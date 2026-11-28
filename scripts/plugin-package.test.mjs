@@ -72,3 +72,23 @@ test('a manifest that already names a hash or target is refused', () => {
   const staticManifest = JSON.stringify({ id: 'okx', target: TARGET });
   assert.throws(() => signedManifestText(staticManifest, Buffer.from('x'), TARGET), /already/);
 });
+
+test('--write-manifest refuses packing options', (t) => {
+  const dir = tempDir(t);
+  const exePath = join(dir, 'plugin');
+  writeFileSync(exePath, Buffer.from('x'));
+  writeFileSync(join(dir, 'key.sec'), secretKeyText(generateKey()));
+  const base = [script, '--exe', exePath, '--manifest', okxManifest, '--target', TARGET, '--write-manifest', join(dir, 'm.json')];
+  for (const extra of [
+    ['--out', join(dir, 'p.mochiplugin')],
+    ['--sign-key', join(dir, 'key.sec')],
+    ['--tauri-sig', join(dir, 'x.sig')],
+  ]) {
+    const run = spawnSync(process.execPath, [...base, ...extra], { encoding: 'utf8' });
+    assert.equal(run.status, 1, extra[0]);
+    assert.match(run.stderr, /--write-manifest only writes the manifest to sign/);
+  }
+  const run = spawnSync(process.execPath, base, { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(dir, 'm.json'), 'utf8'), signedManifestText(readFileSync(okxManifest, 'utf8'), Buffer.from('x'), TARGET));
+});

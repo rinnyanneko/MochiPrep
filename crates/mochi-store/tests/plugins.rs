@@ -60,3 +60,26 @@ fn another_publisher_key_is_a_new_plugin_that_needs_approval() {
     assert_eq!(row.approved_at, None);
     assert!(row.needs_approval());
 }
+
+#[test]
+fn another_comment_line_on_the_same_key_keeps_its_approval() {
+    let conn = open_in_memory().unwrap();
+    let key = "untrusted comment: minisign public key: 0123456789ABCDEF
+RWQBAgM=
+";
+    let recommented = "untrusted comment: anything at all
+RWQBAgM=
+";
+    upsert_plugin(&conn, &record("acme", "1.0.0", key, false, Some(5))).unwrap();
+    upsert_plugin(&conn, &record("acme", "1.1.0", recommented, false, None)).unwrap();
+    let row = plugins(&conn).unwrap().remove(0);
+    assert_eq!(row.publisher_key, recommented);
+    assert_eq!(row.approved_at, Some(5));
+    assert!(!row.needs_approval());
+
+    let other = "untrusted comment: minisign public key: 0123456789ABCDEF
+RWQEBQY=
+";
+    upsert_plugin(&conn, &record("acme", "1.2.0", other, false, None)).unwrap();
+    assert!(plugins(&conn).unwrap()[0].needs_approval());
+}

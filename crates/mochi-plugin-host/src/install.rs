@@ -88,12 +88,14 @@ impl Installer {
         {
             return Err(PackageError::NotVerified);
         }
-        // The signed manifest names the hash, so the same manifest with another executable fails.
-        if sha256_hex(package.executable()) != expected_sha256(&verified.manifest) {
+        // From here on everything comes from the re-parsed package, whose signed text equals the
+        // verified one. The signed manifest names the hash, so another executable fails.
+        let manifest = package.manifest();
+        if sha256_hex(package.executable()) != expected_sha256(manifest) {
             return Err(PackageError::ExecutableMismatch);
         }
-        let id = &verified.manifest.id;
-        let version = &verified.manifest.version;
+        let id = &manifest.id;
+        let version = &manifest.version;
         let id_dir = self.dir.join(id);
         let staging = id_dir.join(format!("{STAGING_PREFIX}{version}"));
         let final_dir = id_dir.join(version);
@@ -102,8 +104,8 @@ impl Installer {
         fs::create_dir_all(&staging).map_err(files("create", &staging))?;
         write(&staging.join(EXECUTABLE), package.executable())?;
         make_executable(&staging.join(EXECUTABLE))?;
-        write(&staging.join(MANIFEST), verified.manifest_text.as_bytes())?;
-        write(&staging.join(SIGNATURE), verified.signature.as_bytes())?;
+        write(&staging.join(MANIFEST), package.manifest_text().as_bytes())?;
+        write(&staging.join(SIGNATURE), package.signature().as_bytes())?;
         write(
             &staging.join(PUBLISHER_KEY),
             verified.trusted_key.as_bytes(),
@@ -126,9 +128,9 @@ impl Installer {
             id: id.clone(),
             version: version.clone(),
             dir: final_dir,
-            manifest: verified.manifest.clone(),
+            manifest: manifest.clone(),
             publisher_key: verified.trusted_key.clone(),
-            key_id: verified.key_id.clone(),
+            key_id: verified.key_id().to_string(),
         })
     }
 

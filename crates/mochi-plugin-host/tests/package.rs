@@ -58,12 +58,12 @@ fn node_signed_fixture_verifies() {
     let verified = package
         .verify_for_target(Trust::Publisher(&key), NODE_FIXTURE_TARGET)
         .unwrap();
-    assert_eq!(verified.manifest.id, "okx");
-    assert!(!verified.official);
+    assert_eq!(verified.manifest().id, "okx");
+    assert!(!verified.official());
     let comment_id = key.lines().next().unwrap().rsplit(' ').next().unwrap();
-    assert_eq!(verified.key_id, comment_id);
-    assert_eq!(verified.key_id.len(), 16);
-    assert_eq!(package.key_id().unwrap(), verified.key_id);
+    assert_eq!(verified.key_id(), comment_id);
+    assert_eq!(verified.key_id().len(), 16);
+    assert_eq!(package.key_id().unwrap(), verified.key_id());
 }
 
 #[test]
@@ -223,8 +223,8 @@ fn official_trust_uses_the_installer_key() {
     let installer = Installer::with_official_key(dir.path(), official.public_key_text());
     let package = Package::parse(&package_bytes(&official, &okx_manifest(), EXE, TARGET)).unwrap();
     let verified = installer.verify(&package, Trust::Official).unwrap();
-    assert!(verified.official);
-    assert_eq!(verified.key_id, official.key_id());
+    assert!(verified.official());
+    assert_eq!(verified.key_id(), official.key_id());
     // The real official key did not sign it.
     assert_eq!(
         package.verify(Trust::Official).unwrap_err(),
@@ -332,6 +332,16 @@ fn unsafe_ids_and_versions_are_refused() {
         ("id", "OKX"),
         ("version", ".."),
         ("version", "1/2"),
+        // Windows strips a trailing dot from a folder name.
+        ("version", "1.0."),
+        ("id", "okx."),
+        ("id", "okx-"),
+        // Windows device names, also with an extension.
+        ("id", "con"),
+        ("id", "lpt9"),
+        ("version", "CON.1"),
+        ("version", "com1"),
+        ("version", "Nul.0.1"),
     ] {
         let mut manifest: Value = serde_json::from_str(&okx_manifest()).unwrap();
         manifest[field] = Value::from(value);
@@ -343,6 +353,23 @@ fn unsafe_ids_and_versions_are_refused() {
             ),
             "{field} {value}"
         );
+    }
+}
+
+#[test]
+fn names_close_to_reserved_ones_are_accepted() {
+    let key = TestKey::generate();
+    for (field, value) in [
+        ("id", "console"),
+        ("id", "com10"),
+        ("id", "lpt0"),
+        ("version", "1.0.0+build.1"),
+        ("version", "auxiliary"),
+    ] {
+        let mut manifest: Value = serde_json::from_str(&okx_manifest()).unwrap();
+        manifest[field] = Value::from(value);
+        let bytes = package_bytes(&key, &manifest.to_string(), EXE, TARGET);
+        Package::parse(&bytes).unwrap_or_else(|e| panic!("{field} {value}: {e}"));
     }
 }
 

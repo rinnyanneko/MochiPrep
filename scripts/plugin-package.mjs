@@ -89,6 +89,11 @@ if (isMain(import.meta.url)) {
     const exe = readFileSync(values.exe);
     const staticManifest = readFileSync(values.manifest, 'utf8');
     if (values['write-manifest']) {
+      // Writing the text to sign and packing are separate steps; mixing them would leave it
+      // unclear which one ran.
+      if (values.out || values['sign-key'] || values['tauri-sig']) {
+        throw new Error('--write-manifest only writes the manifest to sign; run it without --out, --sign-key and --tauri-sig');
+      }
       writeFileSync(values['write-manifest'], signedManifestText(staticManifest, exe, values.target));
     } else {
       if (!values.out) throw new Error('--out is required');

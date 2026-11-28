@@ -2,7 +2,7 @@
 //! the owner approved it. The files themselves live under the plugins folder and are verified
 //! before every start (`mochi-plugin-host`); this table only remembers the owner's decisions.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::StoreError;
 
@@ -29,29 +29,59 @@ impl PluginRecord {
 
 /// Records a plugin, or replaces the record for its id. An update signed by the same key keeps
 /// the earlier approval when the new record has none; a different key is a new plugin, so the
-/// approval becomes the new record's own (none, until the owner approves the new key).
+/// approval becomes the new record's own (none, until the owner approves the new key). "The same
+/// key" compares the key line only, as the signature check does: the untrusted comment line above
+/// it is free text anyone can change.
 pub fn upsert_plugin(conn: &Connection, record: &PluginRecord) -> Result<(), StoreError> {
+    conn.execute_batch("SAVEPOINT upsert_plugin")?;
+    let result = write_plugin(conn, record);
+    if result.is_err() {
+        // The original error matters more than a failed rollback.
+        let _ = conn.execute_batch("ROLLBACK TO upsert_plugin");
+    }
+    conn.execute_batch("RELEASE upsert_plugin")?;
+    result
+}
+
+fn write_plugin(conn: &Connection, record: &PluginRecord) -> Result<(), StoreError> {
+    let stored: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT publisher_key, approved_at FROM exchange_plugins WHERE id=?",
+            [&record.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let approved_at = match stored {
+        Some((key, approved_at)) if key_line(&key) == key_line(&record.publisher_key) => {
+            record.approved_at.or(approved_at)
+        }
+        _ => record.approved_at,
+    };
     conn.execute(
         "INSERT INTO exchange_plugins (id,version,publisher_key,official,enabled,approved_at)
          VALUES (?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            version=excluded.version,
+           publisher_key=excluded.publisher_key,
            official=excluded.official,
            enabled=excluded.enabled,
-           approved_at=CASE WHEN exchange_plugins.publisher_key=excluded.publisher_key
-                         THEN COALESCE(excluded.approved_at, exchange_plugins.approved_at)
-                         ELSE excluded.approved_at END,
-           publisher_key=excluded.publisher_key",
+           approved_at=excluded.approved_at",
         params![
             record.id,
             record.version,
             record.publisher_key,
             record.official,
             record.enabled,
-            record.approved_at
+            approved_at
         ],
     )?;
     Ok(())
+}
+
+/// The key line of a minisign public key text (the line after the comment), or the whole text
+/// when it has no second line.
+fn key_line(key_text: &str) -> &str {
+    key_text.lines().nth(1).unwrap_or(key_text).trim()
 }
 
 /// Every recorded plugin, by id.

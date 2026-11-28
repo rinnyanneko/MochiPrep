@@ -97,18 +97,38 @@ impl fmt::Debug for Package {
     }
 }
 
-/// A package whose signature, executable hash, target and protocol all checked out.
+/// A package whose signature, executable hash, target and protocol all checked out. Its fields
+/// are private, so it is only ever made by a verification and cannot be edited afterwards.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedPackage {
-    pub manifest: Manifest,
-    /// The signing key's id, 16 upper-case hex digits as minisign prints it.
-    pub key_id: String,
-    /// Verified under the official key.
-    pub official: bool,
+    manifest: Manifest,
+    key_id: String,
+    official: bool,
     pub(crate) manifest_text: String,
     pub(crate) signature: String,
     /// The key text it verified under.
     pub(crate) trusted_key: String,
+}
+
+impl VerifiedPackage {
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The signing key's id, 16 upper-case hex digits as minisign prints it.
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    /// Verified under the official key.
+    pub fn official(&self) -> bool {
+        self.official
+    }
+
+    /// The key text it verified under.
+    pub fn trusted_key(&self) -> &str {
+        &self.trusted_key
+    }
 }
 
 impl Package {
@@ -219,12 +239,12 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         serde_json::from_slice(bytes).map_err(|e| PackageError::InvalidManifest(e.to_string()))?;
     if !safe_id(&manifest.id) {
         return Err(PackageError::InvalidManifest(
-            "the id must be lowercase letters, digits, - or _".into(),
+            "the id must be lowercase letters, digits, - or _, end in a letter or digit, and not be a device name".into(),
         ));
     }
     if !safe_version(&manifest.version) {
         return Err(PackageError::InvalidManifest(
-            "the version must be letters, digits, ., - or +".into(),
+            "the version must be letters, digits, ., - or +, end in a letter or digit, and not be a device name".into(),
         ));
     }
     let sha_ok = manifest.executable_sha256.as_deref().is_some_and(|sha| {
@@ -241,22 +261,43 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
     Ok(manifest)
 }
 
-/// A plugin id, which is also its folder name: lowercase letters, digits, `-` and `_`.
+/// A plugin id, which is also its folder name: lowercase letters, digits, `-` and `_`, starting
+/// with a letter and ending with a letter or digit.
 pub(crate) fn safe_id(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id.ends_with(|c: char| c.is_ascii_alphanumeric())
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && !reserved_on_windows(id)
 }
 
-/// A version, which is also a folder name: it cannot be `.`, `..` or start with a dot.
+/// A version, which is also a folder name: it starts and ends with a letter or digit, so it is
+/// never `.`, `..`, hidden, or a name Windows silently strips a trailing dot from (which would
+/// make the cleanup after an install delete the folder just written).
 pub(crate) fn safe_version(version: &str) -> bool {
     version.len() <= 64
         && version.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && version.ends_with(|c: char| c.is_ascii_alphanumeric())
         && version
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        && !reserved_on_windows(version)
+}
+
+/// Windows device names, which name a device instead of a folder even with an extension
+/// (`con.1`). Refused on every platform, so a package installs the same everywhere.
+fn reserved_on_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    match stem.as_str() {
+        "con" | "prn" | "aux" | "nul" => true,
+        _ => {
+            stem.len() == 4
+                && (stem.starts_with("com") || stem.starts_with("lpt"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9')
+        }
+    }
 }
 
 /// The id of the key that made `signature_text`, once it verifies over `message` under
