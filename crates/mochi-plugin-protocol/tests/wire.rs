@@ -122,3 +122,68 @@ fn schema_file_is_current() {
         "run with MOCHI_UPDATE_SCHEMA=1"
     );
 }
+
+fn field(json: &str) -> Result<VenueField, String> {
+    serde_json::from_str::<VenueField>(json).map_err(|error| error.to_string())
+}
+
+#[test]
+fn venue_field_null_must_be_true() {
+    assert_eq!(field(r#"{"null":true}"#), Ok(VenueField::Null));
+    let error = field(r#"{"null":false}"#).unwrap_err();
+    assert!(error.contains(r#""null" must be true"#), "{error}");
+}
+
+#[test]
+fn venue_field_unknown_key_is_an_error() {
+    let error = field(r#"{"number":"1"}"#).unwrap_err();
+    assert!(error.contains("unknown field `number`"), "{error}");
+}
+
+#[test]
+fn venue_field_extra_key_is_an_error() {
+    let error = field(r#"{"text":"1","scalar":"1"}"#).unwrap_err();
+    assert!(error.contains("exactly one key"), "{error}");
+    let error = field(r#"{"null":true,"null":true}"#).unwrap_err();
+    assert!(error.contains("exactly one key"), "{error}");
+}
+
+#[test]
+fn venue_field_needs_one_key() {
+    assert!(field("{}").is_err());
+    assert!(field(r#""1.5""#).is_err());
+    assert!(field("null").is_err());
+}
+
+#[test]
+fn venue_field_strict_inside_a_row() {
+    let error = serde_json::from_str::<VenueOrder>(r#"{"state":{"null":false}}"#).unwrap_err();
+    assert!(
+        error.to_string().contains(r#""null" must be true"#),
+        "{error}"
+    );
+}
+
+#[test]
+fn malformed_reply_reports_its_own_error() {
+    let error = serde_json::from_str::<Line>(r#"{"id":3,"outcome":{"maybe":1}}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("did not match any variant"), "{error}");
+    assert!(error.contains("unknown variant `maybe`"), "{error}");
+}
+
+#[test]
+fn malformed_event_reports_its_own_error() {
+    let error = serde_json::from_str::<Line>(r#"{"event":"history_progress","id":3}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("did not match any variant"), "{error}");
+    assert!(error.contains("missing field `minutes`"), "{error}");
+}
+
+#[test]
+fn a_line_must_be_an_object() {
+    let error = serde_json::from_str::<Line>("[1]").unwrap_err().to_string();
+    assert!(error.contains("must be a JSON object"), "{error}");
+}

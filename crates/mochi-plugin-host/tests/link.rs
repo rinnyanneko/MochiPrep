@@ -1,0 +1,464 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mochi_domain::Environment;
+use mochi_exchange::venue::{VenueAdapter, VenueError};
+use mochi_plugin_host::{
+    CallError, HostError, PluginLink, PluginSource, PluginState, PluginVenue, Redact,
+    RestartPolicy, Supervisor,
+};
+use mochi_plugin_protocol::manifest::Manifest;
+use mochi_plugin_protocol::messages::Request;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::Instant;
+use zeroize::Zeroizing;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn redact() -> Redact {
+    Arc::new(|text: &str| text.replace("REDACTME", "[redacted]"))
+}
+
+fn fake_manifest(protocol: u32) -> Value {
+    json!({
+        "id": "fake",
+        "name": "Fake",
+        "version": "1.0.0",
+        "protocol_version": protocol,
+        "environments": ["demo", "live"],
+        "credential_fields": [{ "name": "api_key", "label": "API key", "secret": true }],
+        "capabilities": {
+            "native_protection": { "stop_loss": true, "take_profit": true, "trailing": false },
+            "key_permissions": true,
+            "demo": true
+        },
+        "domains": ["fake.example"],
+        "instrument_ids": { "quote_suffix": "USDT", "template": "{base}-USDT-SWAP", "keep_if_contains": "-" },
+        "pages": { "recent_fills": 50, "execution_history": 60, "positions_history": 70 }
+    })
+}
+
+/// What a fake plugin does with one request.
+enum Act {
+    Reply(Value, Value),
+    Exit,
+}
+
+fn answer(request: &Value, value: Value) -> Act {
+    Act::Reply(request["id"].clone(), json!({ "ok": value }))
+}
+
+type Script = Box<dyn FnMut(&Value) -> Vec<Act> + Send>;
+
+/// An in-process plugin that answers `hello` with [`fake_manifest`] and everything else with its
+/// script; `make` builds a fresh script for each start.
+fn fake(protocol: u32, make: impl Fn() -> Script + Send + Sync + 'static) -> PluginSource {
+    PluginSource::InProcess(Arc::new(move |input, mut output| {
+        let mut script = make();
+        Box::pin(async move {
+            let mut lines = BufReader::new(input).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let acts = match request["method"] == "hello" {
+                    true => vec![answer(&request, fake_manifest(protocol))],
+                    false => script(&request),
+                };
+                for act in acts {
+                    match act {
+                        Act::Reply(id, outcome) => {
+                            let line = json!({ "id": id, "outcome": outcome });
+                            output
+                                .write_all(format!("{line}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                        Act::Exit => return,
+                    }
+                }
+            }
+        })
+    }))
+}
+
+fn silent() -> PluginSource {
+    fake(1, || Box::new(|_| Vec::new()))
+}
+
+fn credentials() -> BTreeMap<String, Zeroizing<String>> {
+    BTreeMap::from([("api_key".to_string(), Zeroizing::new("k-123".to_string()))])
+}
+
+async fn open_venue(source: PluginSource) -> (Arc<Supervisor>, PluginVenue) {
+    let supervisor = Arc::new(Supervisor::new(source, redact(), RestartPolicy::default()));
+    let manifest: Manifest = serde_json::from_value(fake_manifest(1)).unwrap();
+    let venue = PluginVenue::open(
+        supervisor.clone(),
+        manifest,
+        Environment::Demo,
+        credentials(),
+    )
+    .await
+    .unwrap();
+    (supervisor, venue)
+}
+
+fn test_plugin(scenario: &str) -> PluginSource {
+    PluginSource::ProcessWithArgs {
+        executable: env!("CARGO_BIN_EXE_mochi-test-plugin").into(),
+        args: vec![scenario.to_string()],
+    }
+}
+
+#[tokio::test]
+async fn handshake_reads_manifest() {
+    let (link, manifest) = PluginLink::connect(silent(), redact()).await.unwrap();
+    assert_eq!(manifest.id, "fake");
+    assert_eq!(manifest.name, "Fake");
+    assert_eq!(manifest.pages.execution_history, 60);
+    assert!(!link.is_stopped());
+    assert_eq!(link.pid(), None);
+}
+
+#[tokio::test]
+async fn replies_matched_by_id_out_of_order() {
+    // Holds the first request until the second arrives, then answers the second first.
+    let source = fake(1, || {
+        let mut held: Option<Value> = None;
+        Box::new(move |request| match held.take() {
+            None => {
+                held = Some(request.clone());
+                Vec::new()
+            }
+            Some(first) => vec![
+                answer(request, request["params"].clone()),
+                answer(&first, first["params"].clone()),
+            ],
+        })
+    });
+    let (link, _) = PluginLink::connect(source, redact()).await.unwrap();
+    let track = |symbol: &str| Request::Track {
+        symbol: symbol.into(),
+    };
+    let (first, second) = tokio::join!(
+        link.call(track("AAAUSDT"), TIMEOUT),
+        link.call(track("BBBUSDT"), TIMEOUT)
+    );
+    assert_eq!(first.unwrap(), json!({ "symbol": "AAAUSDT" }));
+    assert_eq!(second.unwrap(), json!({ "symbol": "BBBUSDT" }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_is_unknown() {
+    let source = fake(1, || {
+        Box::new(|request| match request["method"].as_str() {
+            Some("open_session") => vec![answer(request, json!({ "session": 1 }))],
+            _ => Vec::new(),
+        })
+    });
+    let (_supervisor, venue) = open_venue(source).await;
+    let began = Instant::now();
+    assert_eq!(
+        venue.balance().await,
+        Err(VenueError::Unknown(
+            "The Fake plugin did not answer in time".into()
+        ))
+    );
+    assert_eq!(began.elapsed(), Duration::from_secs(30));
+}
+
+#[tokio::test(start_paused = true)]
+async fn crash_mid_call_is_unknown() {
+    let source = fake(1, || {
+        Box::new(|request| match request["method"].as_str() {
+            Some("open_session") => vec![answer(request, json!({ "session": 1 }))],
+            _ => vec![Act::Exit],
+        })
+    });
+    let (_supervisor, venue) = open_venue(source).await;
+    let placed = venue.positions().await;
+    assert_eq!(
+        placed,
+        Err(VenueError::Unknown("The Fake plugin stopped".into()))
+    );
+}
+
+#[tokio::test]
+async fn crash_mid_call_is_stopped_for_a_real_process() {
+    let (link, _) = PluginLink::connect(test_plugin("crash-on-call"), redact())
+        .await
+        .unwrap();
+    let track = Request::Track {
+        symbol: "BTCUSDT".into(),
+    };
+    assert_eq!(link.call(track, TIMEOUT).await, Err(CallError::Stopped));
+    tokio::time::timeout(TIMEOUT, link.stopped()).await.unwrap();
+    // Nothing more is answered once it stopped.
+    assert_eq!(
+        link.call(Request::FeedStart, TIMEOUT).await,
+        Err(CallError::Stopped)
+    );
+}
+
+#[tokio::test]
+async fn wrong_protocol_refused() {
+    let error = PluginLink::connect(fake(2, || Box::new(|_| Vec::new())), redact())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "The Fake plugin speaks protocol 2; this MochiPrep needs 1"
+    );
+    // The supervisor does not retry a plugin that can never match.
+    let supervisor = Supervisor::new(
+        fake(2, || Box::new(|_| Vec::new())),
+        redact(),
+        RestartPolicy::default(),
+    );
+    assert!(matches!(
+        supervisor.link().await,
+        Err(HostError::Protocol { version: 2, .. })
+    ));
+    assert_eq!(
+        supervisor.state(),
+        PluginState::Crashed {
+            text: "The Fake plugin speaks protocol 2; this MochiPrep needs 1".into()
+        }
+    );
+}
+
+/// Collects what the fmt subscriber writes.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Captured {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn stderr_masks_session_secrets() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let (link, _) = PluginLink::connect(test_plugin("echo"), redact())
+        .await
+        .unwrap();
+    link.add_secret(Zeroizing::new("hunter2-secret".into()));
+    let open = Request::OpenSession {
+        environment: Environment::Demo,
+        credentials: BTreeMap::from([
+            ("api_key".to_string(), "hunter2-secret".to_string()),
+            ("note".to_string(), "REDACTME".to_string()),
+        ]),
+    };
+    link.call(open, TIMEOUT).await.unwrap();
+
+    let deadline = Instant::now() + TIMEOUT;
+    while !captured.text().contains("open_session") {
+        assert!(
+            Instant::now() < deadline,
+            "no stderr line: {}",
+            captured.text()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let logs = captured.text();
+    assert!(logs.contains("plugin::test"), "{logs}");
+    assert!(logs.contains(r#""api_key":"***""#), "{logs}");
+    assert!(logs.contains("[redacted]"), "{logs}");
+    assert!(!logs.contains("hunter2-secret"), "{logs}");
+    assert!(!logs.contains("REDACTME"), "{logs}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_backoff_then_crashed() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counter = starts.clone();
+    // Dies at once, before it answers hello.
+    let source = PluginSource::InProcess(Arc::new(move |_, _| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }));
+    let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+    assert_eq!(supervisor.state(), PluginState::Stopped);
+
+    let began = Instant::now();
+    let error = supervisor.link().await.err().unwrap();
+    // The first start and 5 restarts, after 1 + 2 + 4 + 8 + 16 s.
+    assert_eq!(starts.load(Ordering::SeqCst), 6);
+    assert_eq!(began.elapsed(), Duration::from_secs(31));
+    let text = "The plugin kept stopping and was not restarted: \
+                The plugin stopped during its handshake";
+    assert_eq!(error, HostError::Crashed(text.into()));
+    assert_eq!(
+        supervisor.state(),
+        PluginState::Crashed { text: text.into() }
+    );
+
+    // Crashed stays crashed: no more starts.
+    assert!(supervisor.link().await.is_err());
+    assert_eq!(starts.load(Ordering::SeqCst), 6);
+    assert_eq!(*supervisor.on_restart().borrow(), 0);
+}
+
+#[derive(Default)]
+struct Seen {
+    opens: Vec<(usize, Value)>,
+    calls: Vec<(usize, Value)>,
+}
+
+#[tokio::test(start_paused = true)]
+async fn plugin_venue_reopens_session_after_restart() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let source = fake(1, {
+        let seen = seen.clone();
+        move || {
+            let instance = starts.fetch_add(1, Ordering::SeqCst) + 1;
+            let seen = seen.clone();
+            Box::new(move |request| {
+                let params = &request["params"];
+                match request["method"].as_str() {
+                    Some("open_session") => {
+                        let opened = (instance, params["credentials"].clone());
+                        seen.lock().unwrap().opens.push(opened);
+                        vec![answer(request, json!({ "session": instance * 10 }))]
+                    }
+                    // The first instance crashes on its first call.
+                    Some("venue") if instance == 1 => vec![Act::Exit],
+                    Some("venue") => {
+                        let call = (instance, params["session"].clone());
+                        seen.lock().unwrap().calls.push(call);
+                        vec![answer(request, Value::Null)]
+                    }
+                    _ => Vec::new(),
+                }
+            })
+        }
+    });
+    let (supervisor, venue) = open_venue(source).await;
+    assert_eq!(*supervisor.on_restart().borrow(), 1);
+
+    assert_eq!(
+        venue.balance().await,
+        Err(VenueError::Unknown("The Fake plugin stopped".into()))
+    );
+    assert_eq!(supervisor.state(), PluginState::Stopped);
+    assert_eq!(venue.balance().await, Ok(None));
+
+    assert_eq!(*supervisor.on_restart().borrow(), 2);
+    assert_eq!(supervisor.state(), PluginState::Running);
+    let seen = seen.lock().unwrap();
+    let credentials = json!({ "api_key": "k-123" });
+    assert_eq!(
+        seen.opens,
+        [(1, credentials.clone()), (2, credentials.clone())]
+    );
+    assert_eq!(seen.calls, [(2, json!(20))]);
+    // The sync methods come from the manifest.
+    assert_eq!(venue.name(), "Fake");
+    assert_eq!(venue.instrument_id("BTCUSDT"), "BTC-USDT-SWAP");
+    assert_eq!(venue.recent_fills_page(), 50);
+    assert_eq!(venue.execution_history_page(), 60);
+    assert_eq!(venue.positions_history_page(), 70);
+    assert_eq!(
+        venue.client_order_id("order-1"),
+        mochi_exchange::ids::to_cl_ord_id("order-1")
+    );
+}
+
+fn running(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains("mochi-test-plugin")
+    }
+    #[cfg(not(windows))]
+    {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&output.stdout);
+        // A zombie has exited; only its parent has not reaped it yet.
+        !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    }
+}
+
+#[tokio::test]
+async fn child_exits_when_link_dropped() {
+    // `hang` keeps running after its stdin closes, so only the kill ends it.
+    let (link, _) = PluginLink::connect(test_plugin("hang"), redact())
+        .await
+        .unwrap();
+    let pid = link.pid().unwrap();
+    assert!(running(pid));
+    drop(link);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while running(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the plugin is still running"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn child_env_is_cleared() {
+    // Edition 2021: setting it is safe; no other test reads it.
+    std::env::set_var("MOCHIPREP_HOST_TEST", "1");
+    let (link, _) = PluginLink::connect(test_plugin("echo"), redact())
+        .await
+        .unwrap();
+    let answer = link
+        .call(Request::ListInstruments { fresh: false }, TIMEOUT)
+        .await
+        .unwrap();
+    let keys: Vec<String> = serde_json::from_value(answer["env"].clone()).unwrap();
+    assert!(
+        keys.iter().all(|key| !key.starts_with("MOCHIPREP_")),
+        "{keys:?}"
+    );
+    let allowed: &[&str] = if cfg!(windows) {
+        &["PATH", "SYSTEMROOT", "TEMP", "TMP"]
+    } else {
+        &["PATH"]
+    };
+    assert!(
+        keys.iter()
+            .all(|key| allowed.contains(&key.to_uppercase().as_str())),
+        "{keys:?}"
+    );
+    assert!(keys.iter().any(|key| key.eq_ignore_ascii_case("PATH")));
+}

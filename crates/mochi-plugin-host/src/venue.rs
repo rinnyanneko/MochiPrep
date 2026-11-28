@@ -1,0 +1,283 @@
+//! One exchange account as a `VenueAdapter` over its plugin's session. The engine above it keeps
+//! every safety rule; this only carries calls. The sync methods come from the manifest, so the
+//! engine never waits on the plugin for them.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mochi_domain::Environment;
+use mochi_exchange::ids::{to_algo_cl_ord_id, to_cl_ord_id};
+use mochi_exchange::venue::{
+    AlgoKind, BoxFuture, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance, VenueBill,
+    VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError, VenueFill, VenueOrder,
+    VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
+};
+use mochi_plugin_protocol::manifest::Manifest;
+use mochi_plugin_protocol::messages::{Request, VenueCall};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
+
+use crate::link::{CallError, PluginLink};
+use crate::supervisor::Supervisor;
+
+/// Every venue call's limit: longer than the plugin's own HTTP timeout, so its answer, an error
+/// included, arrives first.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct Session {
+    link: Arc<PluginLink>,
+    id: u64,
+}
+
+pub struct PluginVenue {
+    supervisor: Arc<Supervisor>,
+    manifest: Manifest,
+    environment: Environment,
+    /// Kept to reopen the session after the plugin restarts.
+    credentials: BTreeMap<String, Zeroizing<String>>,
+    session: Mutex<Option<Session>>,
+}
+
+impl PluginVenue {
+    /// Opens a session on the plugin with `credentials`, the manifest's credential fields.
+    pub async fn open(
+        supervisor: Arc<Supervisor>,
+        manifest: Manifest,
+        environment: Environment,
+        credentials: BTreeMap<String, Zeroizing<String>>,
+    ) -> Result<PluginVenue, VenueError> {
+        let venue = PluginVenue {
+            supervisor,
+            manifest,
+            environment,
+            credentials,
+            session: Mutex::new(None),
+        };
+        venue.session().await?;
+        Ok(venue)
+    }
+
+    /// The open session, reopened on a new plugin when the one it was on stopped.
+    async fn session(&self) -> Result<Session, VenueError> {
+        let mut current = self.session.lock().await;
+        if let Some(session) = current.as_ref().filter(|s| !s.link.is_stopped()) {
+            return Ok(session.clone());
+        }
+        *current = None;
+        let link = self
+            .supervisor
+            .link()
+            .await
+            .map_err(|error| VenueError::Unknown(error.to_string()))?;
+        for value in self.credentials.values() {
+            link.add_secret(value.clone());
+        }
+        // Plain strings only for the request, which the link wipes once written.
+        let credentials = self
+            .credentials
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_string()))
+            .collect();
+        let open = Request::OpenSession {
+            environment: self.environment,
+            credentials,
+        };
+        let answer = link
+            .call(open, CALL_TIMEOUT)
+            .await
+            .map_err(|error| self.call_error(error))?;
+        let id = answer
+            .get("session")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| self.unreadable())?;
+        let session = Session { link, id };
+        *current = Some(session.clone());
+        Ok(session)
+    }
+
+    async fn call<T: DeserializeOwned>(&self, call: VenueCall) -> Result<T, VenueError> {
+        let session = self.session().await?;
+        let request = Request::Venue {
+            session: session.id,
+            call,
+        };
+        let answer = session
+            .link
+            .call(request, CALL_TIMEOUT)
+            .await
+            .map_err(|error| self.call_error(error))?;
+        // Unreadable is unknown, not invalid: an order it answered may have been placed.
+        serde_json::from_value(answer).map_err(|error| {
+            tracing::warn!(
+                "The {} plugin's answer could not be read: {}",
+                self.manifest.name,
+                session.link.mask(&error.to_string())
+            );
+            self.unreadable()
+        })
+    }
+
+    fn call_error(&self, error: CallError) -> VenueError {
+        let name = &self.manifest.name;
+        match error {
+            CallError::Wire(error) => error.into(),
+            CallError::TimedOut => {
+                VenueError::Unknown(format!("The {name} plugin did not answer in time"))
+            }
+            CallError::Stopped => VenueError::Unknown(format!("The {name} plugin stopped")),
+        }
+    }
+
+    fn unreadable(&self) -> VenueError {
+        VenueError::Unknown(format!(
+            "The {} plugin's answer could not be read",
+            self.manifest.name
+        ))
+    }
+}
+
+/// The plugin drops the session's credentials once it is closed.
+impl Drop for PluginVenue {
+    fn drop(&mut self) {
+        let Some(session) = self.session.get_mut().take() else {
+            return;
+        };
+        if session.link.is_stopped() {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let close = Request::CloseSession {
+                    session: session.id,
+                };
+                let _ = session.link.call(close, CALL_TIMEOUT).await;
+            });
+        }
+    }
+}
+
+impl VenueAdapter for PluginVenue {
+    fn name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
+        Box::pin(self.call(VenueCall::AccountConfig))
+    }
+
+    fn contract(&self, symbol: &str) -> BoxFuture<'_, Result<VenueContract, VenueError>> {
+        Box::pin(self.call(VenueCall::Contract {
+            symbol: symbol.to_string(),
+        }))
+    }
+
+    fn balance(&self) -> BoxFuture<'_, Result<Option<VenueBalance>, VenueError>> {
+        Box::pin(self.call(VenueCall::Balance))
+    }
+
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<VenuePosition>, VenueError>> {
+        Box::pin(self.call(VenueCall::Positions))
+    }
+
+    fn positions_history(
+        &self,
+        after: Option<i64>,
+    ) -> BoxFuture<'_, Result<Vec<VenueClosedPosition>, VenueError>> {
+        Box::pin(self.call(VenueCall::PositionsHistory { after }))
+    }
+
+    fn execution_history(
+        &self,
+        after: Option<u64>,
+    ) -> BoxFuture<'_, Result<Vec<VenueBill>, VenueError>> {
+        Box::pin(self.call(VenueCall::ExecutionHistory { after }))
+    }
+
+    fn recent_fills(&self, symbol: &str) -> BoxFuture<'_, Result<Vec<VenueFill>, VenueError>> {
+        Box::pin(self.call(VenueCall::RecentFills {
+            symbol: symbol.to_string(),
+        }))
+    }
+
+    fn set_leverage(&self, symbol: &str, leverage: u32) -> BoxFuture<'_, Result<(), VenueError>> {
+        Box::pin(self.call(VenueCall::SetLeverage {
+            symbol: symbol.to_string(),
+            leverage,
+        }))
+    }
+
+    fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
+        Box::pin(self.call(VenueCall::PlaceOrder { order }))
+    }
+
+    fn get_order(
+        &self,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<VenueOrder>, VenueError>> {
+        Box::pin(self.call(VenueCall::GetOrder {
+            symbol: symbol.to_string(),
+            client_order_id: client_order_id.to_string(),
+        }))
+    }
+
+    fn cancel_order(
+        &self,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> BoxFuture<'_, Result<(), VenueError>> {
+        Box::pin(self.call(VenueCall::CancelOrder {
+            symbol: symbol.to_string(),
+            client_order_id: client_order_id.to_string(),
+        }))
+    }
+
+    fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
+        Box::pin(self.call(VenueCall::PlaceAlgo { algo }))
+    }
+
+    fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
+        Box::pin(self.call(VenueCall::PendingAlgos { kind }))
+    }
+
+    fn get_algo(
+        &self,
+        client_algo_id: &str,
+    ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>> {
+        Box::pin(self.call(VenueCall::GetAlgo {
+            client_algo_id: client_algo_id.to_string(),
+        }))
+    }
+
+    fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
+        Box::pin(self.call(VenueCall::CancelAlgos { items }))
+    }
+
+    fn client_order_id(&self, order_id: &str) -> String {
+        to_cl_ord_id(order_id)
+    }
+
+    fn client_algo_id(&self, order_id: &str) -> String {
+        to_algo_cl_ord_id(order_id)
+    }
+
+    fn instrument_id(&self, symbol: &str) -> String {
+        self.manifest.instrument_ids.apply(symbol)
+    }
+
+    fn recent_fills_page(&self) -> usize {
+        self.manifest.pages.recent_fills
+    }
+
+    fn execution_history_page(&self) -> usize {
+        self.manifest.pages.execution_history
+    }
+
+    fn positions_history_page(&self) -> usize {
+        self.manifest.pages.positions_history
+    }
+}

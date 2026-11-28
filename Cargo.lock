@@ -2655,6 +2655,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-plugin-host"
+version = "0.1.1"
+dependencies = [
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-host",
+ "mochi-plugin-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-plugin-protocol"
 version = "0.1.1"
 dependencies = [

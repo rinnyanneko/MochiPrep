@@ -1,0 +1,670 @@
+//! One running plugin: its pipes, the requests in flight, its events and its stderr log.
+//!
+//! Requests carry an `id` and are answered by the reply with the same `id`, in any order. When
+//! the plugin's output ends (it exited, crashed or was killed) every request in flight resolves
+//! as [`CallError::Stopped`], so the engine treats an order whose answer was lost as unknown and
+//! looks it up instead of resending.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+#[cfg(feature = "test-seams")]
+use mochi_exchange::venue::BoxFuture;
+use mochi_plugin_protocol::manifest::Manifest;
+use mochi_plugin_protocol::messages::{Envelope, Event, Line, Outcome, Request, WireError};
+use mochi_plugin_protocol::PROTOCOL_VERSION;
+use serde_json::Value;
+#[cfg(feature = "test-seams")]
+use tokio::io::DuplexStream;
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tracing::callsite::{Callsite, Identifier};
+use tracing::field::FieldSet;
+use tracing::metadata::Kind;
+use tracing::subscriber::Interest;
+use tracing::{Level, Metadata};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::Redact;
+
+/// The `hello` handshake's limit.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest line read from the plugin's stdout. Far above any real answer (an instrument list
+/// is a few hundred kilobytes), and it keeps a broken plugin from filling the core's memory.
+const MAX_LINE: usize = 16 << 20;
+/// A longer stderr line is logged in pieces of this size.
+const MAX_LOG_LINE: usize = 64 << 10;
+/// Requests are a few hundred bytes; the buffer is reserved once so the credentials in an
+/// `open_session` line are not left behind in a smaller allocation that grew.
+const REQUEST_CAPACITY: usize = 4 << 10;
+const EVENT_CAPACITY: usize = 1024;
+#[cfg(feature = "test-seams")]
+const PIPE_CAPACITY: usize = 1 << 16;
+
+/// The only environment the plugin child gets: it must not see `MOCHIPREP_*` or anything else.
+#[cfg(windows)]
+const CHILD_ENV: &[&str] = &["PATH", "SYSTEMROOT", "TEMP", "TMP"];
+#[cfg(not(windows))]
+const CHILD_ENV: &[&str] = &["PATH"];
+/// No console window flashes up for the plugin on Windows.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Where a plugin runs.
+#[derive(Clone)]
+pub enum PluginSource {
+    /// A verified executable, started as a child process.
+    Process { executable: PathBuf },
+    /// A process started with arguments, for the scripted test plugin (`mochi-test-plugin`).
+    #[cfg(feature = "test-seams")]
+    ProcessWithArgs {
+        executable: PathBuf,
+        args: Vec<String>,
+    },
+    /// A plugin run as a task in this process: it reads requests from the first stream and
+    /// writes its lines to the second. It has no stderr and skips the signature check, so only
+    /// tests can build it.
+    #[cfg(feature = "test-seams")]
+    InProcess(Arc<dyn Fn(DuplexStream, DuplexStream) -> BoxFuture<'static, ()> + Send + Sync>),
+}
+
+/// Why a plugin could not be started, or why the supervisor stopped restarting it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HostError {
+    #[error("The plugin could not be started: {0}")]
+    Spawn(String),
+    #[error("{0}")]
+    Handshake(String),
+    #[error(
+        "The {name} plugin speaks protocol {version}; this MochiPrep needs {PROTOCOL_VERSION}"
+    )]
+    Protocol { name: String, version: u32 },
+    #[error("{0}")]
+    Crashed(String),
+}
+
+/// How one call ended without an answer of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallError {
+    /// The plugin answered with an error.
+    Wire(WireError),
+    TimedOut,
+    /// The plugin stopped before it answered.
+    Stopped,
+}
+
+struct Pending {
+    reply: oneshot::Sender<Outcome>,
+    /// Only for a call made with progress.
+    progress: Option<mpsc::UnboundedSender<usize>>,
+}
+
+/// What the link's tasks share.
+struct Shared {
+    /// `None` once the plugin stopped: nothing more can be answered.
+    pending: StdMutex<Option<HashMap<u64, Pending>>>,
+    stopped: watch::Sender<bool>,
+    events: broadcast::Sender<Event>,
+    /// Longest first, so a secret that contains another is masked whole.
+    secrets: StdMutex<Vec<Zeroizing<String>>>,
+    redact: Redact,
+    /// Set by the handshake; until then the plugin's name and log target are unknown.
+    name: OnceLock<String>,
+    log_site: OnceLock<&'static StderrSite>,
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn register(&self, id: u64, pending: Pending) -> bool {
+        match lock(&self.pending).as_mut() {
+            Some(map) => {
+                map.insert(id, pending);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn take(&self, id: u64) -> Option<Pending> {
+        lock(&self.pending).as_mut()?.remove(&id)
+    }
+
+    /// Every call in flight resolves as `Stopped` as its sender drops.
+    fn fail(&self) {
+        lock(&self.pending).take();
+        self.stopped.send_replace(true);
+    }
+
+    /// The session secrets masked as `***`, then the redactor.
+    fn mask(&self, text: &str) -> String {
+        let mut text = Zeroizing::new(text.to_string());
+        for secret in lock(&self.secrets).iter() {
+            if text.contains(secret.as_str()) {
+                let masked = text.replace(secret.as_str(), "***");
+                text.zeroize();
+                *text = masked;
+            }
+        }
+        (self.redact)(&text)
+    }
+
+    fn plugin(&self) -> String {
+        match self.name.get() {
+            Some(name) => format!("The {name} plugin"),
+            None => "The plugin".to_string(),
+        }
+    }
+
+    fn handle_line(&self, line: &[u8]) {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        match serde_json::from_slice::<Line>(line) {
+            Ok(Line::Reply(reply)) => match self.take(reply.id) {
+                Some(pending) => {
+                    let _ = pending.reply.send(reply.outcome);
+                }
+                // The call timed out and was given up already.
+                None => tracing::debug!("{} answered request {} late", self.plugin(), reply.id),
+            },
+            Ok(Line::Event(Event::HistoryProgress { id, minutes })) => {
+                if let Some(Pending {
+                    progress: Some(progress),
+                    ..
+                }) = lock(&self.pending).as_ref().and_then(|map| map.get(&id))
+                {
+                    let _ = progress.send(minutes);
+                }
+            }
+            Ok(Line::Event(event)) => {
+                // No subscriber is fine: nobody is listening to the feed yet.
+                let _ = self.events.send(event);
+            }
+            Err(error) => {
+                // Never the line itself; serde's text can quote it, so it is masked first.
+                tracing::warn!(
+                    "{} sent a line that could not be read: {}",
+                    self.plugin(),
+                    self.mask(&error.to_string())
+                );
+                self.fail_unreadable_reply(line);
+            }
+        }
+    }
+
+    /// A reply that could not be read still ends its call, as unknown: an order it answered
+    /// may have been placed.
+    fn fail_unreadable_reply(&self, line: &[u8]) {
+        let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if object.contains_key("event") {
+            return;
+        }
+        let Some(id) = object.get("id").and_then(Value::as_u64) else {
+            return;
+        };
+        if let Some(pending) = self.take(id) {
+            let text = format!("{} sent an answer that could not be read", self.plugin());
+            let _ = pending
+                .reply
+                .send(Outcome::Err(WireError::Unknown { text }));
+        }
+    }
+
+    fn log_stderr(&self, text: &str) {
+        let text = self.mask(text);
+        match self.log_site.get() {
+            Some(site) => site.emit(&text),
+            // Before the handshake names the plugin.
+            None => tracing::info!(target: "plugin", "{text}"),
+        }
+    }
+}
+
+/// The core's connection to one running plugin. Dropping it kills the plugin.
+pub struct PluginLink {
+    shared: Arc<Shared>,
+    writer: Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>,
+    next_id: AtomicU64,
+    /// Held so dropping the link kills the child (`kill_on_drop`).
+    child: StdMutex<Option<Child>>,
+    pid: Option<u32>,
+    /// The stdout reader, the stderr logger and an in-process plugin's task.
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for PluginLink {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.shared.fail();
+    }
+}
+
+impl PluginLink {
+    /// Starts the plugin and reads its manifest with `hello`. `redact` masks every text the host
+    /// logs about it, stderr included.
+    pub async fn connect(
+        source: PluginSource,
+        redact: Redact,
+    ) -> Result<(PluginLink, Manifest), HostError> {
+        let shared = Arc::new(Shared {
+            pending: StdMutex::new(Some(HashMap::new())),
+            stopped: watch::Sender::new(false),
+            events: broadcast::Sender::new(EVENT_CAPACITY),
+            secrets: StdMutex::new(Vec::new()),
+            redact,
+            name: OnceLock::new(),
+            log_site: OnceLock::new(),
+        });
+        let mut tasks = Vec::new();
+        let (writer, reader, child): Pipes = match source {
+            PluginSource::Process { executable } => {
+                spawn(Command::new(&executable), &shared, &mut tasks)?
+            }
+            #[cfg(feature = "test-seams")]
+            PluginSource::ProcessWithArgs { executable, args } => {
+                let mut command = Command::new(&executable);
+                command.args(args);
+                spawn(command, &shared, &mut tasks)?
+            }
+            #[cfg(feature = "test-seams")]
+            PluginSource::InProcess(run) => {
+                let (core_in, plugin_in) = tokio::io::duplex(PIPE_CAPACITY);
+                let (plugin_out, core_out) = tokio::io::duplex(PIPE_CAPACITY);
+                tasks.push(tokio::spawn(run(plugin_in, plugin_out)));
+                (Box::new(core_in), Box::new(core_out), None)
+            }
+        };
+        tasks.push(tokio::spawn(read_lines(reader, shared.clone())));
+        let pid = child.as_ref().and_then(Child::id);
+        let link = PluginLink {
+            shared,
+            writer: Mutex::new(Some(writer)),
+            next_id: AtomicU64::new(1),
+            child: StdMutex::new(child),
+            pid,
+            tasks,
+        };
+        let manifest = link.hello().await?;
+        Ok((link, manifest))
+    }
+
+    async fn hello(&self) -> Result<Manifest, HostError> {
+        let hello = Request::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        };
+        let value = self
+            .call(hello, HELLO_TIMEOUT)
+            .await
+            .map_err(|error| match error {
+                CallError::TimedOut => {
+                    HostError::Handshake("The plugin did not answer its handshake in time".into())
+                }
+                CallError::Stopped => {
+                    HostError::Handshake("The plugin stopped during its handshake".into())
+                }
+                CallError::Wire(error) => HostError::Handshake(format!(
+                    "The plugin refused its handshake: {}",
+                    self.shared
+                        .mask(&mochi_exchange::venue::VenueError::from(error).to_string())
+                )),
+            })?;
+        let manifest: Manifest = serde_json::from_value(value).map_err(|error| {
+            HostError::Handshake(format!(
+                "The plugin's manifest could not be read: {}",
+                self.shared.mask(&error.to_string())
+            ))
+        })?;
+        if manifest.protocol_version != PROTOCOL_VERSION {
+            return Err(HostError::Protocol {
+                name: manifest.name,
+                version: manifest.protocol_version,
+            });
+        }
+        let _ = self.shared.name.set(manifest.name.clone());
+        let _ = self
+            .shared
+            .log_site
+            .set(StderrSite::for_plugin(&manifest.id));
+        Ok(manifest)
+    }
+
+    /// Sends `request` and waits up to `timeout` for its answer.
+    pub async fn call(&self, request: Request, timeout: Duration) -> Result<Value, CallError> {
+        self.exchange(request, timeout, None).await
+    }
+
+    /// As [`PluginLink::call`], for `history_bars`: each progress event calls `on_progress`
+    /// with the minutes done and starts the timeout again.
+    pub async fn call_with_progress(
+        &self,
+        request: Request,
+        timeout: Duration,
+        on_progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<Value, CallError> {
+        self.exchange(request, timeout, Some(on_progress)).await
+    }
+
+    async fn exchange(
+        &self,
+        request: Request,
+        timeout: Duration,
+        on_progress: Option<&(dyn Fn(usize) + Send + Sync)>,
+    ) -> Result<Value, CallError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut envelope = Envelope { id, request };
+        let mut line = Zeroizing::new(Vec::with_capacity(REQUEST_CAPACITY));
+        let encoded = serde_json::to_writer(&mut *line, &envelope);
+        scrub(&mut envelope.request);
+        if encoded.is_err() {
+            return Err(CallError::Wire(WireError::Invalid {
+                text: "The request could not be written".into(),
+            }));
+        }
+        line.push(b'\n');
+
+        let (reply, mut answer) = oneshot::channel();
+        let (progress, mut progress_rx) = match on_progress {
+            Some(_) => {
+                let (sender, receiver) = mpsc::unbounded_channel();
+                (Some(sender), Some(receiver))
+            }
+            None => (None, None),
+        };
+        if !self.shared.register(id, Pending { reply, progress }) {
+            return Err(CallError::Stopped);
+        }
+
+        let mut deadline = Instant::now() + timeout;
+        match tokio::time::timeout_at(deadline, self.write(&line)).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.shared.take(id);
+                return Err(CallError::Stopped);
+            }
+            // A plugin that stopped reading is hung, and a half-written line has broken the
+            // stream, so the plugin is stopped; its calls in flight resolve as `Stopped`.
+            Err(_) => {
+                self.shut_down().await;
+                return Err(CallError::TimedOut);
+            }
+        }
+        drop(line);
+
+        loop {
+            tokio::select! {
+                biased;
+                outcome = &mut answer => {
+                    // Progress the reader passed on before the reply.
+                    if let (Some(receiver), Some(report)) = (progress_rx.as_mut(), on_progress) {
+                        while let Ok(done) = receiver.try_recv() {
+                            report(done);
+                        }
+                    }
+                    return match outcome {
+                        Ok(Outcome::Ok(value)) => Ok(value),
+                        Ok(Outcome::Err(error)) => Err(CallError::Wire(error)),
+                        Err(_) => Err(CallError::Stopped),
+                    };
+                }
+                Some(done) = next_progress(&mut progress_rx) => {
+                    if let Some(report) = on_progress {
+                        report(done);
+                    }
+                    deadline = Instant::now() + timeout;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    self.shared.take(id);
+                    return Err(CallError::TimedOut);
+                }
+            }
+        }
+    }
+
+    /// `false` once the plugin's stdin is gone.
+    async fn write(&self, line: &[u8]) -> bool {
+        let mut writer = self.writer.lock().await;
+        let Some(sink) = writer.as_mut() else {
+            return false;
+        };
+        let written = match sink.write_all(line).await {
+            Ok(()) => sink.flush().await.is_ok(),
+            Err(_) => false,
+        };
+        if !written {
+            writer.take();
+        }
+        written
+    }
+
+    async fn shut_down(&self) {
+        self.shared.fail();
+        self.writer.lock().await.take();
+        if let Some(child) = lock(&self.child).as_mut() {
+            let _ = child.start_kill();
+        }
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
+    /// The plugin's events: quotes and feed statuses.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.shared.events.subscribe()
+    }
+
+    /// Masks `secret` as `***` in the plugin's stderr from now on.
+    pub fn add_secret(&self, secret: Zeroizing<String>) {
+        if secret.is_empty() {
+            return;
+        }
+        let mut secrets = lock(&self.shared.secrets);
+        if secrets.iter().any(|known| **known == *secret) {
+            return;
+        }
+        secrets.push(secret);
+        secrets.sort_by_key(|known| std::cmp::Reverse(known.len()));
+    }
+
+    /// `true` once the plugin stopped; nothing sent to it is answered any more.
+    pub fn is_stopped(&self) -> bool {
+        *self.shared.stopped.borrow()
+    }
+
+    /// Waits until the plugin stops.
+    pub async fn stopped(&self) {
+        let mut stopped = self.shared.stopped.subscribe();
+        let _ = stopped.wait_for(|stopped| *stopped).await;
+    }
+
+    /// The child's process id; `None` for an in-process plugin.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// `text` with the session secrets masked and the redactor applied, for logging.
+    pub(crate) fn mask(&self, text: &str) -> String {
+        self.shared.mask(text)
+    }
+}
+
+type Pipes = (
+    Box<dyn AsyncWrite + Send + Unpin>,
+    Box<dyn AsyncRead + Send + Unpin>,
+    Option<Child>,
+);
+
+/// Starts the child with piped stdio and a cleared environment, and starts logging its stderr.
+fn spawn(
+    mut command: Command,
+    shared: &Arc<Shared>,
+    tasks: &mut Vec<JoinHandle<()>>,
+) -> Result<Pipes, HostError> {
+    command
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for key in CHILD_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command
+        .spawn()
+        .map_err(|error| HostError::Spawn(shared.mask(&error.to_string())))?;
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(HostError::Spawn("its pipes could not be opened".into()));
+    };
+    tasks.push(tokio::spawn(log_stderr(stderr, shared.clone())));
+    Ok((Box::new(stdin), Box::new(stdout), Some(child)))
+}
+
+/// The plaintext credentials in a request are wiped once it is written.
+fn scrub(request: &mut Request) {
+    if let Request::OpenSession { credentials, .. } = request {
+        for value in credentials.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
+async fn next_progress(receiver: &mut Option<mpsc::UnboundedReceiver<usize>>) -> Option<usize> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Reads up to `limit` bytes of one line; `Ok(0)` is the end of the stream.
+async fn read_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    reader.take(limit as u64).read_until(b'\n', line).await
+}
+
+/// The plugin's stdout, until it ends; then every call in flight is stopped.
+async fn read_lines(reader: Box<dyn AsyncRead + Send + Unpin>, shared: Arc<Shared>) {
+    let mut reader = tokio::io::BufReader::new(reader);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match read_line(&mut reader, &mut line, MAX_LINE + 1).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) if read > MAX_LINE => {
+                tracing::warn!(
+                    "{} sent a line over the limit; stopping it",
+                    shared.plugin()
+                );
+                break;
+            }
+            Ok(_) => shared.handle_line(&line),
+        }
+    }
+    shared.fail();
+}
+
+async fn log_stderr(stderr: tokio::process::ChildStderr, shared: Arc<Shared>) {
+    let mut reader = tokio::io::BufReader::new(stderr);
+    // A plugin may write a credential to its log; the buffer is wiped after each line.
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_LOG_LINE));
+    loop {
+        line.zeroize();
+        match read_line(&mut reader, &mut line, MAX_LOG_LINE).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let text = Zeroizing::new(String::from_utf8_lossy(&line).into_owned());
+                let text = text.trim_end_matches(['\r', '\n']);
+                if !text.is_empty() {
+                    shared.log_stderr(text);
+                }
+            }
+        }
+    }
+    line.zeroize();
+}
+
+/// A tracing callsite whose target is `plugin::<id>`. Tracing's macros need a target known at
+/// compile time, and plugin ids are not, so each id gets one leaked callsite, made once.
+struct StderrSite {
+    metadata: OnceLock<Metadata<'static>>,
+}
+
+impl Callsite for StderrSite {
+    fn set_interest(&self, _: Interest) {}
+
+    fn metadata(&self) -> &Metadata<'_> {
+        self.metadata.get().expect("set before it is registered")
+    }
+}
+
+impl StderrSite {
+    fn for_plugin(id: &str) -> &'static StderrSite {
+        static SITES: LazyLock<StdMutex<HashMap<String, &'static StderrSite>>> =
+            LazyLock::new(Default::default);
+        let mut sites = lock(&SITES);
+        if let Some(site) = sites.get(id) {
+            return site;
+        }
+        let target: &'static str = Box::leak(format!("plugin::{id}").into_boxed_str());
+        let site: &'static StderrSite = Box::leak(Box::new(StderrSite {
+            metadata: OnceLock::new(),
+        }));
+        let _ = site.metadata.set(Metadata::new(
+            "plugin stderr",
+            target,
+            Level::INFO,
+            None,
+            None,
+            None,
+            FieldSet::new(&["message"], Identifier(site)),
+            Kind::EVENT,
+        ));
+        tracing::callsite::register(site);
+        sites.insert(id.to_string(), site);
+        site
+    }
+
+    fn emit(&'static self, text: &str) {
+        if Level::INFO > tracing::level_filters::LevelFilter::current() {
+            return;
+        }
+        let Some(metadata) = self.metadata.get() else {
+            return;
+        };
+        let fields = metadata.fields();
+        let Some(message) = fields.field("message") else {
+            return;
+        };
+        let value = tracing::field::display(text);
+        let values = [(&message, Some(&value as &dyn tracing::Value))];
+        let values = fields.value_set(&values);
+        tracing::dispatcher::get_default(|dispatch| {
+            if dispatch.enabled(metadata) {
+                dispatch.event(&tracing::Event::new(metadata, &values));
+            }
+        });
+    }
+}

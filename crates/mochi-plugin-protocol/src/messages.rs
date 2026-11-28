@@ -197,13 +197,37 @@ pub enum Event {
     Quote(#[schemars(with = "serde_json::Value")] Quote),
     FeedStatus(#[schemars(with = "serde_json::Value")] FeedStatus),
     /// Progress of the `history_bars` request `id`, so its timeout counts from the last one.
-    HistoryProgress { id: u64, minutes: usize },
+    HistoryProgress {
+        id: u64,
+        minutes: usize,
+    },
 }
 
-/// Everything a plugin writes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// Everything a plugin writes. An object with an `event` key is an [`Event`], any other a
+/// [`Reply`] (a `history_progress` event has an `id` too, so `event` decides).
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Line {
     Reply(Reply),
     Event(Event),
+}
+
+/// Decodes the chosen variant directly, so a malformed line reports that variant's own error
+/// rather than serde's "did not match any variant". The error text can quote the line, which
+/// comes from the plugin: redact it before logging.
+impl<'de> Deserialize<'de> for Line {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let is_event = match &value {
+            serde_json::Value::Object(object) => object.contains_key("event"),
+            _ => return Err(D::Error::custom("a plugin line must be a JSON object")),
+        };
+        if is_event {
+            Event::deserialize(value).map(Line::Event)
+        } else {
+            Reply::deserialize(value).map(Line::Reply)
+        }
+        .map_err(D::Error::custom)
+    }
 }

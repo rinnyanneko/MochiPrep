@@ -798,7 +798,7 @@
   "line": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Line",
-    "description": "Everything a plugin writes.",
+    "description": "Everything a plugin writes. An object with an `event` key is an [`Event`], any other a\n[`Reply`] (a `history_progress` event has an `id` too, so `event` decides).",
     "anyOf": [
       {
         "$ref": "#/$defs/Reply"

@@ -1,0 +1,189 @@
+//! Starts a plugin when it is first needed and restarts it after it stops, with backoff and a
+//! limit, after which it stays crashed until the owner retries.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{watch, Mutex};
+use tokio::time::Instant;
+
+use crate::link::{HostError, PluginLink, PluginSource};
+use crate::Redact;
+
+/// How often a plugin may be restarted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartPolicy {
+    /// Restarts allowed within `window`; one more and the plugin is crashed.
+    pub max_restarts: usize,
+    pub window: Duration,
+    /// The wait before the first, second, … restart in the window; the last repeats.
+    pub backoff: Vec<Duration>,
+}
+
+/// 5 restarts within 10 minutes, waiting 1, 2, 4, 8 and 16 s before them.
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        RestartPolicy {
+            max_restarts: 5,
+            window: Duration::from_secs(10 * 60),
+            backoff: [1, 2, 4, 8, 16].map(Duration::from_secs).to_vec(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginState {
+    /// Not running; the next use starts it.
+    Stopped,
+    Starting,
+    Running,
+    /// Not restarted again until the owner retries.
+    Crashed {
+        text: String,
+    },
+}
+
+struct Current {
+    state: PluginState,
+    link: Option<Arc<PluginLink>>,
+}
+
+/// Held while starting, so concurrent callers share one start.
+struct Starts {
+    /// Whether a start was ever tried; every later start is a restart.
+    tried: bool,
+    /// When each restart within the window began.
+    restarts: VecDeque<Instant>,
+}
+
+/// One plugin's lifecycle.
+pub struct Supervisor {
+    source: PluginSource,
+    redact: Redact,
+    policy: RestartPolicy,
+    current: StdMutex<Current>,
+    starts: Mutex<Starts>,
+    generation: watch::Sender<u64>,
+}
+
+impl Supervisor {
+    pub fn new(source: PluginSource, redact: Redact, policy: RestartPolicy) -> Supervisor {
+        Supervisor {
+            source,
+            redact,
+            policy,
+            current: StdMutex::new(Current {
+                state: PluginState::Stopped,
+                link: None,
+            }),
+            starts: Mutex::new(Starts {
+                tried: false,
+                restarts: VecDeque::new(),
+            }),
+            generation: watch::Sender::new(0),
+        }
+    }
+
+    fn current(&self) -> std::sync::MutexGuard<'_, Current> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_state(&self, state: PluginState) {
+        self.current().state = state;
+    }
+
+    fn live_link(&self) -> Option<Arc<PluginLink>> {
+        let current = self.current();
+        current
+            .link
+            .as_ref()
+            .filter(|link| !link.is_stopped())
+            .cloned()
+    }
+
+    /// The running plugin's link. A plugin that is not running is started, or restarted after
+    /// the policy's backoff; past the policy's limit it is crashed and this fails.
+    pub async fn link(&self) -> Result<Arc<PluginLink>, HostError> {
+        if let Some(link) = self.live_link() {
+            return Ok(link);
+        }
+        let mut starts = self.starts.lock().await;
+        // Another caller may have started it while this one waited.
+        if let Some(link) = self.live_link() {
+            return Ok(link);
+        }
+        if let PluginState::Crashed { text } = self.state() {
+            return Err(HostError::Crashed(text));
+        }
+        self.current().link = None;
+        let mut last_error: Option<HostError> = None;
+        loop {
+            if starts.tried {
+                let now = Instant::now();
+                let window = self.policy.window;
+                starts
+                    .restarts
+                    .retain(|started| now.duration_since(*started) < window);
+                let restarts = starts.restarts.len();
+                if restarts >= self.policy.max_restarts {
+                    let mut text = "The plugin kept stopping and was not restarted".to_string();
+                    if let Some(error) = last_error {
+                        text = format!("{text}: {error}");
+                    }
+                    self.set_state(PluginState::Crashed { text: text.clone() });
+                    return Err(HostError::Crashed(text));
+                }
+                let wait = self
+                    .policy
+                    .backoff
+                    .get(restarts)
+                    .or(self.policy.backoff.last())
+                    .copied()
+                    .unwrap_or_default();
+                starts.restarts.push_back(now);
+                self.set_state(PluginState::Starting);
+                tokio::time::sleep(wait).await;
+            }
+            starts.tried = true;
+            self.set_state(PluginState::Starting);
+            match PluginLink::connect(self.source.clone(), self.redact.clone()).await {
+                Ok((link, _manifest)) => {
+                    let link = Arc::new(link);
+                    *self.current() = Current {
+                        state: PluginState::Running,
+                        link: Some(link.clone()),
+                    };
+                    self.generation.send_modify(|generation| *generation += 1);
+                    return Ok(link);
+                }
+                // Another start would speak the same protocol.
+                Err(error @ HostError::Protocol { .. }) => {
+                    self.set_state(PluginState::Crashed {
+                        text: error.to_string(),
+                    });
+                    return Err(error);
+                }
+                Err(error) => {
+                    tracing::warn!("{}", (self.redact)(&error.to_string()));
+                    self.set_state(PluginState::Stopped);
+                    last_error = Some(error);
+                }
+            }
+        }
+    }
+
+    pub fn state(&self) -> PluginState {
+        let current = self.current();
+        match (&current.state, &current.link) {
+            (PluginState::Running, Some(link)) if link.is_stopped() => PluginState::Stopped,
+            (state, _) => state.clone(),
+        }
+    }
+
+    /// Counts each start that reached `Running`: the first is 1. A session opened before the
+    /// latest one is gone.
+    pub fn on_restart(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+}

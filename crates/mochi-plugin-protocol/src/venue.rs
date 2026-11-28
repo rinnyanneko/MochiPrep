@@ -23,9 +23,10 @@ use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_string_to_number;
 use mochi_domain::OrderSide;
 
-/// One present field of an exchange row. See the module doc for the four states.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(from = "VenueFieldRepr", into = "VenueFieldRepr")]
+/// One present field of an exchange row. See the module doc for the four states. Decoding is
+/// strict (see the `Deserialize` impl), because rows come from an untrusted plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(into = "VenueFieldRepr")]
 #[schemars(with = "VenueFieldRepr")]
 pub enum VenueField {
     Null,
@@ -36,9 +37,10 @@ pub enum VenueField {
 }
 
 /// The wire form of [`VenueField`]: `{"null":true}`, `{"text":"…"}` or `{"scalar":"…"}`. An absent
-/// field is left out of its row, so all four states and the exact number text survive.
+/// field is left out of its row, so all four states and the exact number text survive. Only
+/// writing goes through it; reading is [`VenueField`]'s own strict `Deserialize`.
 #[doc(hidden)]
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum VenueFieldRepr {
     Null { null: bool },
@@ -56,13 +58,43 @@ impl From<VenueField> for VenueFieldRepr {
     }
 }
 
-impl From<VenueFieldRepr> for VenueField {
-    fn from(repr: VenueFieldRepr) -> Self {
-        match repr {
-            VenueFieldRepr::Null { .. } => VenueField::Null,
-            VenueFieldRepr::Text { text } => VenueField::Text(text),
-            VenueFieldRepr::Scalar { scalar } => VenueField::Scalar(scalar),
+/// Exactly one key: `{"null":true}`, `{"text":"…"}` or `{"scalar":"…"}`. `{"null":false}`, an
+/// unknown key or a second key is an error, so a malformed row never reads as some other state.
+impl<'de> Deserialize<'de> for VenueField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(VenueFieldVisitor)
+    }
+}
+
+struct VenueFieldVisitor;
+
+const VENUE_FIELD_KEYS: &[&str] = &["null", "text", "scalar"];
+
+impl<'de> serde::de::Visitor<'de> for VenueFieldVisitor {
+    type Value = VenueField;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(r#"an object with one key: {"null":true}, {"text":…} or {"scalar":…}"#)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<VenueField, A::Error> {
+        use serde::de::Error;
+        let Some(key) = map.next_key::<String>()? else {
+            return Err(A::Error::invalid_length(0, &self));
+        };
+        let field = match key.as_str() {
+            "null" => match map.next_value::<bool>()? {
+                true => VenueField::Null,
+                false => return Err(A::Error::custom(r#""null" must be true"#)),
+            },
+            "text" => VenueField::Text(map.next_value()?),
+            "scalar" => VenueField::Scalar(map.next_value()?),
+            other => return Err(A::Error::unknown_field(other, VENUE_FIELD_KEYS)),
+        };
+        if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+            return Err(A::Error::custom("a venue field has exactly one key"));
         }
+        Ok(field)
     }
 }
 

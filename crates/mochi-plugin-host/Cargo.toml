@@ -1,0 +1,30 @@
+[package]
+name = "mochi-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# `PluginSource::InProcess`: a plugin run as a task over in-memory pipes, which skips the
+# signature check a real start needs. Only tests enable it (this crate's own dev-dependency on
+# itself, and mochi-server's test-seams).
+test-seams = []
+
+[dependencies]
+mochi-domain = { path = "../mochi-domain" }
+mochi-exchange = { path = "../mochi-exchange" }
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util"] }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+mochi-plugin-host = { path = ".", features = ["test-seams"] }
+# Paused time for the restart and timeout tests.
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+# Captures the plugin's stderr lines as the host logs them.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
