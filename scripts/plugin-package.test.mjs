@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { generateKey, publicKeyText, secretKeyText, sign, verify } from './minisign.mjs';
+import { buildPackage, signedManifestText } from './plugin-package.mjs';
+
+const script = fileURLToPath(new URL('./plugin-package.mjs', import.meta.url));
+const okxManifest = fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url));
+const TARGET = 'x86_64-unknown-linux-gnu';
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-package-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('the package sha256 field matches the executable', (t) => {
+  const dir = tempDir(t);
+  const exe = Buffer.from('#!/bin/sh\necho plugin\n');
+  const exePath = join(dir, 'plugin');
+  writeFileSync(exePath, exe);
+  const key = generateKey();
+  writeFileSync(join(dir, 'key.sec'), secretKeyText(key));
+  const out = join(dir, 'okx.mochiplugin');
+  const run = spawnSync(
+    process.execPath,
+    [script, '--exe', exePath, '--manifest', okxManifest, '--target', TARGET, '--out', out, '--sign-key', join(dir, 'key.sec')],
+    { encoding: 'utf8' },
+  );
+  assert.equal(run.status, 0, run.stderr);
+
+  const pkg = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(Object.keys(pkg), ['format', 'manifest', 'signature', 'publisher_key', 'executable']);
+  assert.equal(pkg.format, 1);
+  const manifest = JSON.parse(pkg.manifest);
+  assert.equal(manifest.executable_sha256, createHash('sha256').update(exe).digest('hex'));
+  assert.equal(manifest.target, TARGET);
+  assert.equal(manifest.id, 'okx');
+  assert.deepEqual(Buffer.from(pkg.executable, 'base64'), exe);
+  assert.equal(pkg.publisher_key, publicKeyText(key.publicKey, key.keyId));
+  assert.ok(verify(Buffer.from(pkg.manifest), pkg.signature, pkg.publisher_key));
+});
+
+test('a Tauri signature of the manifest is decoded into the package', () => {
+  const exe = Buffer.from([0x4d, 0x5a, 0x90, 0x00]);
+  const staticManifest = readFileSync(okxManifest, 'utf8');
+  const manifestText = signedManifestText(staticManifest, exe, TARGET);
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  // `tauri signer sign` writes base64 of the minisign signature text.
+  const tauriSig = Buffer.from(sign(Buffer.from(manifestText), key, 'timestamp:1764288000\tfile:manifest.json')).toString('base64');
+
+  const pkg = JSON.parse(buildPackage({ exe, staticManifest, target: TARGET, tauriSig, officialKey }));
+  assert.equal(pkg.manifest, manifestText);
+  assert.equal(pkg.publisher_key, officialKey);
+  assert.ok(verify(Buffer.from(pkg.manifest), pkg.signature, officialKey));
+
+  const other = generateKey();
+  const wrongSig = Buffer.from(sign(Buffer.from(manifestText), other, 'x')).toString('base64');
+  assert.throws(
+    () => buildPackage({ exe, staticManifest, target: TARGET, tauriSig: wrongSig, officialKey }),
+    /does not verify/,
+  );
+});
+
+test('a manifest that already names a hash or target is refused', () => {
+  const staticManifest = JSON.stringify({ id: 'okx', target: TARGET });
+  assert.throws(() => signedManifestText(staticManifest, Buffer.from('x'), TARGET), /already/);
+});

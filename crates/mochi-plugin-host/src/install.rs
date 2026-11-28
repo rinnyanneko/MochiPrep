@@ -1,0 +1,289 @@
+//! Installed plugins: `plugins/<id>/<version>/` holds the executable (`plugin.exe` on Windows,
+//! `plugin` elsewhere), `manifest.json` (the signed bytes), `manifest.json.minisig` and
+//! `publisher.pub` (the key it verified under). Nothing on disk is trusted: every start re-reads
+//! the files and checks the signature and the executable's hash again.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use mochi_plugin_protocol::manifest::Manifest;
+use sha2::{Digest, Sha256};
+
+use crate::package::{
+    check_runs_here, check_signature, expected_sha256, hex, key_id, parse_manifest, safe_id,
+    safe_version, sha256_hex, Package, PackageError, Trust, VerifiedPackage, OFFICIAL_KEY, TARGET,
+};
+
+const EXECUTABLE: &str = if cfg!(windows) {
+    "plugin.exe"
+} else {
+    "plugin"
+};
+const MANIFEST: &str = "manifest.json";
+const SIGNATURE: &str = "manifest.json.minisig";
+const PUBLISHER_KEY: &str = "publisher.pub";
+/// A version folder being written; `installed` skips folders starting with a dot.
+const STAGING_PREFIX: &str = ".installing-";
+
+/// One installed plugin as its files describe it, not yet verified for a start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledPlugin {
+    pub id: String,
+    pub version: String,
+    /// `plugins/<id>/<version>`.
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+    /// The key it verified under at install, as `publisher.pub` holds it.
+    pub publisher_key: String,
+    pub key_id: String,
+}
+
+pub struct Installer {
+    dir: PathBuf,
+    official_key: String,
+}
+
+impl Installer {
+    /// Plugins under `plugins_dir`, with [`OFFICIAL_KEY`] as the official key.
+    pub fn new(plugins_dir: impl Into<PathBuf>) -> Installer {
+        Installer {
+            dir: plugins_dir.into(),
+            official_key: OFFICIAL_KEY.to_string(),
+        }
+    }
+
+    /// An installer whose official key is `key_text`, so tests can sign official packages.
+    #[cfg(feature = "test-seams")]
+    pub fn with_official_key(
+        plugins_dir: impl Into<PathBuf>,
+        key_text: impl Into<String>,
+    ) -> Installer {
+        Installer {
+            dir: plugins_dir.into(),
+            official_key: key_text.into(),
+        }
+    }
+
+    /// [`Package::verify`], with `Official` meaning this installer's official key.
+    pub fn verify(
+        &self,
+        package: &Package,
+        trust: Trust<'_>,
+    ) -> Result<VerifiedPackage, PackageError> {
+        package.verify_with(&self.official_key, trust, TARGET)
+    }
+
+    /// Writes the package's files and removes every other version of the same id. `bytes` must be
+    /// the package `verified` came from. A running plugin keeps its executable open on Windows,
+    /// so stop it first: a folder that cannot be removed fails the install.
+    pub fn install(
+        &self,
+        verified: &VerifiedPackage,
+        bytes: &[u8],
+    ) -> Result<InstalledPlugin, PackageError> {
+        let package = Package::parse(bytes)?;
+        if package.manifest_text() != verified.manifest_text
+            || package.signature() != verified.signature
+        {
+            return Err(PackageError::NotVerified);
+        }
+        // The signed manifest names the hash, so the same manifest with another executable fails.
+        if sha256_hex(package.executable()) != expected_sha256(&verified.manifest) {
+            return Err(PackageError::ExecutableMismatch);
+        }
+        let id = &verified.manifest.id;
+        let version = &verified.manifest.version;
+        let id_dir = self.dir.join(id);
+        let staging = id_dir.join(format!("{STAGING_PREFIX}{version}"));
+        let final_dir = id_dir.join(version);
+
+        remove_dir(&staging)?;
+        fs::create_dir_all(&staging).map_err(files("create", &staging))?;
+        write(&staging.join(EXECUTABLE), package.executable())?;
+        make_executable(&staging.join(EXECUTABLE))?;
+        write(&staging.join(MANIFEST), verified.manifest_text.as_bytes())?;
+        write(&staging.join(SIGNATURE), verified.signature.as_bytes())?;
+        write(
+            &staging.join(PUBLISHER_KEY),
+            verified.trusted_key.as_bytes(),
+        )?;
+        remove_dir(&final_dir)?;
+        fs::rename(&staging, &final_dir).map_err(files("move", &final_dir))?;
+
+        for entry in fs::read_dir(&id_dir).map_err(files("list", &id_dir))? {
+            let entry = entry.map_err(files("list", &id_dir))?;
+            if entry.file_name() != version.as_str() {
+                let path = entry.path();
+                if path.is_dir() {
+                    remove_dir(&path)?;
+                } else {
+                    fs::remove_file(&path).map_err(files("remove", &path))?;
+                }
+            }
+        }
+        Ok(InstalledPlugin {
+            id: id.clone(),
+            version: version.clone(),
+            dir: final_dir,
+            manifest: verified.manifest.clone(),
+            publisher_key: verified.trusted_key.clone(),
+            key_id: verified.key_id.clone(),
+        })
+    }
+
+    /// Every installed plugin whose files are readable, by id and version. An unreadable folder
+    /// is logged and left out; it could never pass `verify_before_start` anyway.
+    pub fn installed(&self) -> Vec<InstalledPlugin> {
+        let mut out = Vec::new();
+        for id_dir in subdirs(&self.dir) {
+            for version_dir in subdirs(&id_dir) {
+                match load(&id_dir, &version_dir) {
+                    Ok(Some(plugin)) => out.push(plugin),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(
+                        dir = %version_dir.display(),
+                        %error,
+                        "skipping an unreadable installed plugin"
+                    ),
+                }
+            }
+        }
+        out.sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
+        out
+    }
+
+    /// Re-reads the plugin's files and checks them again: the signature over `manifest.json`
+    /// under `trust`, that the manifest is the one for this folder, the target and protocol, and
+    /// the executable's hash. Returns the executable to start.
+    pub fn verify_before_start(
+        &self,
+        plugin: &InstalledPlugin,
+        trust: Trust<'_>,
+    ) -> Result<PathBuf, PackageError> {
+        let trusted = match trust {
+            Trust::Official => self.official_key.as_str(),
+            Trust::Publisher(key) => key,
+        };
+        if !safe_id(&plugin.id) || !safe_version(&plugin.version) {
+            return Err(not_a_plugin(&plugin.id));
+        }
+        let dir = self.dir.join(&plugin.id).join(&plugin.version);
+        let manifest_bytes = read(&dir.join(MANIFEST))?;
+        let signature = String::from_utf8(read(&dir.join(SIGNATURE))?)
+            .map_err(|_| PackageError::BadSignature)?;
+        check_signature(&manifest_bytes, &signature, trusted)?;
+        let manifest = parse_manifest(&manifest_bytes)?;
+        if manifest.id != plugin.id || manifest.version != plugin.version {
+            return Err(PackageError::InvalidManifest(
+                "it names another plugin than its folder".into(),
+            ));
+        }
+        check_runs_here(&manifest, TARGET)?;
+        let exe = dir.join(EXECUTABLE);
+        if hash_file(&exe)? != expected_sha256(&manifest) {
+            return Err(PackageError::ExecutableMismatch);
+        }
+        Ok(exe)
+    }
+
+    /// Removes every installed version of `id`. Removing one that is not installed is not an
+    /// error.
+    pub fn remove(&self, id: &str) -> Result<(), PackageError> {
+        // The id comes from a caller, so it must not name anything outside the plugins folder.
+        if !safe_id(id) {
+            return Err(not_a_plugin(id));
+        }
+        remove_dir(&self.dir.join(id))
+    }
+}
+
+/// The plugin in `version_dir`, or `None` for a folder being written.
+fn load(id_dir: &Path, version_dir: &Path) -> Result<Option<InstalledPlugin>, PackageError> {
+    let (Some(id), Some(version)) = (file_name(id_dir), file_name(version_dir)) else {
+        return Ok(None);
+    };
+    if version.starts_with('.') {
+        return Ok(None);
+    }
+    let manifest = parse_manifest(&read(&version_dir.join(MANIFEST))?)?;
+    if manifest.id != id || manifest.version != version {
+        return Err(PackageError::InvalidManifest(
+            "it names another plugin than its folder".into(),
+        ));
+    }
+    let publisher_key = String::from_utf8(read(&version_dir.join(PUBLISHER_KEY))?)
+        .map_err(|_| PackageError::InvalidKey)?;
+    Ok(Some(InstalledPlugin {
+        key_id: key_id(&publisher_key)?,
+        id,
+        version,
+        dir: version_dir.to_path_buf(),
+        manifest,
+        publisher_key,
+    }))
+}
+
+fn not_a_plugin(id: &str) -> PackageError {
+    PackageError::InvalidManifest(format!("{id:?} is not a plugin id"))
+}
+
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name()?.to_str().map(str::to_string)
+}
+
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// Streams the file through sha256, so a large executable is never held in memory at once.
+fn hash_file(path: &Path) -> Result<String, PackageError> {
+    let mut file = fs::File::open(path).map_err(files("read", path))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(files("read", path))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn files<'a>(action: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> PackageError + 'a {
+    move |e| PackageError::Files(format!("{action} {}: {e}", path.display()))
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, PackageError> {
+    fs::read(path).map_err(files("read", path))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), PackageError> {
+    fs::write(path, bytes).map_err(files("write", path))
+}
+
+fn remove_dir(path: &Path) -> Result<(), PackageError> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(files("remove", path)(e)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<(), PackageError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(files("chmod", path))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> Result<(), PackageError> {
+    Ok(())
+}

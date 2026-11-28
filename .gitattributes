@@ -1,3 +1,5 @@
 crates/golden/*.sqlite binary
 crates/golden/*.json text eol=lf
 crates/mochi-store/migrations/*.sql text eol=lf
+# Signed fixtures: the bytes are what was signed, so line endings must never change.
+crates/mochi-plugin-host/tests/fixtures/* -text
