@@ -246,7 +246,7 @@ impl Server {
                 None => Err(no_session(session)),
             },
             Request::Venue { session, call } => match self.sessions.get(&session) {
-                Some(work) => match work.send(Work::Call(id, Box::new(call))) {
+                Some(work) => match work.send(Work::Call(id, call)) {
                     Ok(()) => return,
                     Err(_) => {
                         self.sessions.remove(&session);

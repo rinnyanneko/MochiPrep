@@ -200,7 +200,10 @@ impl Plugin {
 }
 
 fn venue(session: u64, call: VenueCall) -> Request {
-    Request::Venue { session, call }
+    Request::Venue {
+        session,
+        call: Box::new(call),
+    }
 }
 
 fn market_buy() -> VenuePlaceOrder {

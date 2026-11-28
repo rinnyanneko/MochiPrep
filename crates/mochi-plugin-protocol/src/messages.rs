@@ -35,7 +35,8 @@ pub enum Request {
     },
     Venue {
         session: u64,
-        call: VenueCall,
+        // Boxed only to keep `Request` small; the wire form is the call itself.
+        call: Box<VenueCall>,
     },
     FeedStart,
     FeedStop,

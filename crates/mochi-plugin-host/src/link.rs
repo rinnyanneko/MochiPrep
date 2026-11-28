@@ -120,6 +120,27 @@ struct Shared {
     /// Set by the handshake; until then the plugin's name and log target are unknown.
     name: OnceLock<String>,
     log_site: OnceLock<&'static StderrSite>,
+    /// Killed as soon as the plugin is seen to stop, so a plugin that closed its stdout cannot
+    /// keep running with the credentials it holds. Dropped with the link (`kill_on_drop`).
+    child: StdMutex<Option<Child>>,
+}
+
+/// One call in flight. Dropping it, when the call ends or its caller gives up, forgets the call;
+/// dropped while its line is being written, it stops the plugin, because the half-written line
+/// has broken the stream.
+struct InFlight<'a> {
+    shared: &'a Shared,
+    id: u64,
+    writing: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.shared.take(self.id);
+        if self.writing {
+            self.shared.fail();
+        }
+    }
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -141,9 +162,12 @@ impl Shared {
         lock(&self.pending).as_mut()?.remove(&id)
     }
 
-    /// Every call in flight resolves as `Stopped` as its sender drops.
+    /// Every call in flight resolves as `Stopped` as its sender drops, and the child is killed.
     fn fail(&self) {
         lock(&self.pending).take();
+        if let Some(child) = lock(&self.child).as_mut() {
+            let _ = child.start_kill();
+        }
         self.stopped.send_replace(true);
     }
 
@@ -239,8 +263,6 @@ pub struct PluginLink {
     shared: Arc<Shared>,
     writer: Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>,
     next_id: AtomicU64,
-    /// Held so dropping the link kills the child (`kill_on_drop`).
-    child: StdMutex<Option<Child>>,
     pid: Option<u32>,
     /// The stdout reader, the stderr logger and an in-process plugin's task.
     tasks: Vec<JoinHandle<()>>,
@@ -270,6 +292,7 @@ impl PluginLink {
             redact,
             name: OnceLock::new(),
             log_site: OnceLock::new(),
+            child: StdMutex::new(None),
         });
         let mut tasks = Vec::new();
         let (writer, reader, child): Pipes = match source {
@@ -292,11 +315,11 @@ impl PluginLink {
         };
         tasks.push(tokio::spawn(read_lines(reader, shared.clone())));
         let pid = child.as_ref().and_then(Child::id);
+        *lock(&shared.child) = child;
         let link = PluginLink {
             shared,
             writer: Mutex::new(Some(writer)),
             next_id: AtomicU64::new(1),
-            child: StdMutex::new(child),
             pid,
             tasks,
         };
@@ -389,17 +412,23 @@ impl PluginLink {
         if !self.shared.register(id, Pending { reply, progress }) {
             return Err(CallError::Stopped);
         }
+        let mut in_flight = InFlight {
+            shared: &self.shared,
+            id,
+            writing: true,
+        };
 
         let mut deadline = Instant::now() + timeout;
         match tokio::time::timeout_at(deadline, self.write(&line)).await {
-            Ok(true) => {}
+            Ok(true) => in_flight.writing = false,
             Ok(false) => {
-                self.shared.take(id);
+                in_flight.writing = false;
                 return Err(CallError::Stopped);
             }
             // A plugin that stopped reading is hung, and a half-written line has broken the
             // stream, so the plugin is stopped; its calls in flight resolve as `Stopped`.
             Err(_) => {
+                drop(in_flight);
                 self.shut_down().await;
                 return Err(CallError::TimedOut);
             }
@@ -429,7 +458,6 @@ impl PluginLink {
                     deadline = Instant::now() + timeout;
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    self.shared.take(id);
                     return Err(CallError::TimedOut);
                 }
             }
@@ -455,9 +483,6 @@ impl PluginLink {
     async fn shut_down(&self) {
         self.shared.fail();
         self.writer.lock().await.take();
-        if let Some(child) = lock(&self.child).as_mut() {
-            let _ = child.start_kill();
-        }
         for task in &self.tasks {
             task.abort();
         }
@@ -594,6 +619,15 @@ async fn log_stderr(stderr: tokio::process::ChildStderr, shared: Arc<Shared>) {
         line.zeroize();
         match read_line(&mut reader, &mut line, MAX_LOG_LINE).await {
             Ok(0) | Err(_) => break,
+            // Over the cap. A piece could hold part of a secret that the mask cannot match, so
+            // the whole line is dropped, with a fixed note in its place.
+            Ok(_) if line.len() >= MAX_LOG_LINE && line.last() != Some(&b'\n') => {
+                let ended = skip_rest_of_line(&mut reader, &mut line).await;
+                shared.log_stderr("(a log line over the length limit was dropped)");
+                if ended {
+                    break;
+                }
+            }
             Ok(_) => {
                 let text = Zeroizing::new(String::from_utf8_lossy(&line).into_owned());
                 let text = text.trim_end_matches(['\r', '\n']);
@@ -604,6 +638,21 @@ async fn log_stderr(stderr: tokio::process::ChildStderr, shared: Arc<Shared>) {
         }
     }
     line.zeroize();
+}
+
+/// Reads and wipes the rest of an over-long line; `true` when the stream ended first.
+async fn skip_rest_of_line<R: AsyncBufRead + Unpin>(reader: &mut R, line: &mut Vec<u8>) -> bool {
+    loop {
+        line.zeroize();
+        match read_line(reader, line, MAX_LOG_LINE).await {
+            Ok(0) | Err(_) => return true,
+            Ok(_) if line.last() == Some(&b'\n') => {
+                line.zeroize();
+                return false;
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 /// A tracing callsite whose target is `plugin::<id>`. Tracing's macros need a target known at

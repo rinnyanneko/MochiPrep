@@ -11,6 +11,12 @@ license.workspace = true
 # itself, and mochi-server's test-seams).
 test-seams = []
 
+# The scripted plugin for the real-process tests; a release build never builds it.
+[[bin]]
+name = "mochi-test-plugin"
+path = "src/bin/mochi-test-plugin.rs"
+required-features = ["test-seams"]
+
 [dependencies]
 mochi-domain = { path = "../mochi-domain" }
 mochi-exchange = { path = "../mochi-exchange" }

@@ -3,8 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mochi_domain::Environment;
-use mochi_exchange::venue::{VenueAdapter, VenueError};
+use mochi_domain::{Environment, OrderSide};
+use mochi_exchange::venue::{
+    VenueAdapter, VenueError, VenueMarginMode, VenueOrderType, VenuePlaceOrder,
+};
 use mochi_plugin_host::{
     CallError, HostError, PluginLink, PluginSource, PluginState, PluginVenue, Redact,
     RestartPolicy, Supervisor,
@@ -92,7 +94,14 @@ fn credentials() -> BTreeMap<String, Zeroizing<String>> {
 }
 
 async fn open_venue(source: PluginSource) -> (Arc<Supervisor>, PluginVenue) {
-    let supervisor = Arc::new(Supervisor::new(source, redact(), RestartPolicy::default()));
+    open_venue_with(source, RestartPolicy::default()).await
+}
+
+async fn open_venue_with(
+    source: PluginSource,
+    policy: RestartPolicy,
+) -> (Arc<Supervisor>, PluginVenue) {
+    let supervisor = Arc::new(Supervisor::new(source, redact(), policy));
     let manifest: Manifest = serde_json::from_value(fake_manifest(1)).unwrap();
     let venue = PluginVenue::open(
         supervisor.clone(),
@@ -150,18 +159,37 @@ async fn replies_matched_by_id_out_of_order() {
     assert_eq!(second.unwrap(), json!({ "symbol": "BBBUSDT" }));
 }
 
-#[tokio::test(start_paused = true)]
-async fn timeout_is_unknown() {
-    let source = fake(1, || {
-        Box::new(|request| match request["method"].as_str() {
+fn order() -> VenuePlaceOrder {
+    VenuePlaceOrder {
+        symbol: "BTCUSDT".into(),
+        margin_mode: VenueMarginMode::Isolated,
+        side: OrderSide::Buy,
+        order_type: VenueOrderType::Market,
+        size: "1".into(),
+        client_order_id: "abc".into(),
+        price: None,
+        reduce_only: None,
+        attached_algos: None,
+    }
+}
+
+/// Opens session 1, then answers every venue call with `on_call`.
+fn venue_plugin(on_call: fn(&Value) -> Vec<Act>) -> PluginSource {
+    fake(1, move || {
+        Box::new(move |request| match request["method"].as_str() {
             Some("open_session") => vec![answer(request, json!({ "session": 1 }))],
+            Some("venue") => on_call(request),
             _ => Vec::new(),
         })
-    });
-    let (_supervisor, venue) = open_venue(source).await;
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_is_unknown() {
+    let (_supervisor, venue) = open_venue(venue_plugin(|_| Vec::new())).await;
     let began = Instant::now();
     assert_eq!(
-        venue.balance().await,
+        venue.place_order(order()).await,
         Err(VenueError::Unknown(
             "The Fake plugin did not answer in time".into()
         ))
@@ -171,18 +199,96 @@ async fn timeout_is_unknown() {
 
 #[tokio::test(start_paused = true)]
 async fn crash_mid_call_is_unknown() {
-    let source = fake(1, || {
-        Box::new(|request| match request["method"].as_str() {
-            Some("open_session") => vec![answer(request, json!({ "session": 1 }))],
-            _ => vec![Act::Exit],
-        })
-    });
-    let (_supervisor, venue) = open_venue(source).await;
-    let placed = venue.positions().await;
+    let (_supervisor, venue) = open_venue(venue_plugin(|_| vec![Act::Exit])).await;
     assert_eq!(
-        placed,
+        venue.place_order(order()).await,
         Err(VenueError::Unknown("The Fake plugin stopped".into()))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_reply_is_unknown() {
+    let (_supervisor, venue) = open_venue(venue_plugin(|request| {
+        vec![Act::Reply(request["id"].clone(), json!({ "maybe": 1 }))]
+    }))
+    .await;
+    let began = Instant::now();
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Unknown(
+            "The Fake plugin sent an answer that could not be read".into()
+        ))
+    );
+    // Answered at once, not after the call's timeout.
+    assert_eq!(began.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn undecodable_answer_is_unknown() {
+    // A well-formed reply whose value is not the order id `place_order` returns.
+    let (_supervisor, venue) =
+        open_venue(venue_plugin(|request| vec![answer(request, json!(42))])).await;
+    let began = Instant::now();
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Unknown(
+            "The Fake plugin sent an answer that could not be read".into()
+        ))
+    );
+    assert_eq!(began.elapsed(), Duration::ZERO);
+}
+
+/// The first start opens sessions and dies on its first venue call; every later start dies
+/// before it answers hello.
+fn dies_after_first_call() -> PluginSource {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let PluginSource::InProcess(first) = venue_plugin(|_| vec![Act::Exit]) else {
+        unreachable!()
+    };
+    PluginSource::InProcess(Arc::new(move |input, output| {
+        match starts.fetch_add(1, Ordering::SeqCst) {
+            0 => first(input, output),
+            _ => Box::pin(async {}),
+        }
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn crashed_supervisor_is_invalid() {
+    let policy = RestartPolicy {
+        max_restarts: 1,
+        window: Duration::from_secs(600),
+        backoff: vec![Duration::from_secs(1)],
+    };
+    let (supervisor, venue) = open_venue_with(dies_after_first_call(), policy).await;
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Unknown("The Fake plugin stopped".into()))
+    );
+    // One restart, which dies too: crashed, and nothing is sent.
+    let not_running = Err(VenueError::Invalid("The Fake plugin is not running".into()));
+    assert_eq!(venue.place_order(order()).await, not_running);
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+    assert_eq!(venue.place_order(order()).await, not_running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_restart_is_invalid() {
+    // The default policy's restarts wait 1 + 2 + 4 + 8 + 16 s, past the 30 s bound.
+    let (supervisor, venue) =
+        open_venue_with(dies_after_first_call(), RestartPolicy::default()).await;
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Unknown("The Fake plugin stopped".into()))
+    );
+    let began = Instant::now();
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Invalid("The Fake plugin is not running".into()))
+    );
+    assert_eq!(began.elapsed(), Duration::from_secs(30));
+    // The abandoned start leaves the plugin stopped, not starting.
+    assert_eq!(supervisor.state(), PluginState::Stopped);
 }
 
 #[tokio::test]
@@ -279,9 +385,14 @@ async fn stderr_masks_session_secrets() {
         ]),
     };
     link.call(open, TIMEOUT).await.unwrap();
+    // A line over the cap, with the secret past the cap, is dropped whole.
+    let long = Request::Track {
+        symbol: "LONG".into(),
+    };
+    link.call(long, TIMEOUT).await.unwrap();
 
     let deadline = Instant::now() + TIMEOUT;
-    while !captured.text().contains("open_session") {
+    while !(captured.text().contains("open_session") && captured.text().contains("dropped")) {
         assert!(
             Instant::now() < deadline,
             "no stderr line: {}",
@@ -295,6 +406,14 @@ async fn stderr_masks_session_secrets() {
     assert!(logs.contains("[redacted]"), "{logs}");
     assert!(!logs.contains("hunter2-secret"), "{logs}");
     assert!(!logs.contains("REDACTME"), "{logs}");
+    assert!(
+        logs.contains("(a log line over the length limit was dropped)"),
+        "{logs}"
+    );
+    assert!(
+        !logs.contains("xxxxxxxx"),
+        "no piece of the long line is logged"
+    );
 }
 
 #[tokio::test(start_paused = true)]

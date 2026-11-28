@@ -57,8 +57,18 @@ impl PluginVenue {
             credentials,
             session: Mutex::new(None),
         };
-        venue.session().await?;
+        venue.ready().await?;
         Ok(venue)
+    }
+
+    /// The session to send on, within [`CALL_TIMEOUT`]. Nothing has been sent when this fails,
+    /// so every failure is `Invalid`, never `Unknown`: a plugin that cannot be started, has
+    /// crashed, or restarts too slowly refuses the call instead of leaving it in doubt.
+    async fn ready(&self) -> Result<Session, VenueError> {
+        match tokio::time::timeout(CALL_TIMEOUT, self.session()).await {
+            Ok(session) => session,
+            Err(_) => Err(self.not_running()),
+        }
     }
 
     /// The open session, reopened on a new plugin when the one it was on stopped.
@@ -68,11 +78,11 @@ impl PluginVenue {
             return Ok(session.clone());
         }
         *current = None;
-        let link = self
-            .supervisor
-            .link()
-            .await
-            .map_err(|error| VenueError::Unknown(error.to_string()))?;
+        let link = self.supervisor.link().await.map_err(|error| {
+            // Already masked by the link and the supervisor's redactor.
+            tracing::warn!("The {} plugin is not running: {error}", self.manifest.name);
+            self.not_running()
+        })?;
         for value in self.credentials.values() {
             link.add_secret(value.clone());
         }
@@ -89,22 +99,27 @@ impl PluginVenue {
         let answer = link
             .call(open, CALL_TIMEOUT)
             .await
-            .map_err(|error| self.call_error(error))?;
+            .map_err(|error| match error {
+                // The plugin's own refusal, e.g. a missing field, keeps its text.
+                CallError::Wire(error) => VenueError::Invalid(VenueError::from(error).to_string()),
+                CallError::TimedOut | CallError::Stopped => self.not_running(),
+            })?;
         let id = answer
             .get("session")
             .and_then(Value::as_u64)
-            .ok_or_else(|| self.unreadable())?;
+            .ok_or_else(|| VenueError::Invalid(self.unreadable_text()))?;
         let session = Session { link, id };
         *current = Some(session.clone());
         Ok(session)
     }
 
     async fn call<T: DeserializeOwned>(&self, call: VenueCall) -> Result<T, VenueError> {
-        let session = self.session().await?;
+        let session = self.ready().await?;
         let request = Request::Venue {
             session: session.id,
-            call,
+            call: Box::new(call),
         };
+        // From here the request may have reached the plugin, so a lost answer is `Unknown`.
         let answer = session
             .link
             .call(request, CALL_TIMEOUT)
@@ -117,7 +132,7 @@ impl PluginVenue {
                 self.manifest.name,
                 session.link.mask(&error.to_string())
             );
-            self.unreadable()
+            VenueError::Unknown(self.unreadable_text())
         })
     }
 
@@ -132,11 +147,16 @@ impl PluginVenue {
         }
     }
 
-    fn unreadable(&self) -> VenueError {
-        VenueError::Unknown(format!(
-            "The {} plugin's answer could not be read",
+    fn not_running(&self) -> VenueError {
+        VenueError::Invalid(format!("The {} plugin is not running", self.manifest.name))
+    }
+
+    /// The same text the link gives a reply it could not decode at all.
+    fn unreadable_text(&self) -> String {
+        format!(
+            "The {} plugin sent an answer that could not be read",
             self.manifest.name
-        ))
+        )
     }
 }
 

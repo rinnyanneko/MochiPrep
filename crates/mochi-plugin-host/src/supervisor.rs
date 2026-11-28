@@ -57,6 +57,18 @@ struct Starts {
     restarts: VecDeque<Instant>,
 }
 
+/// Turns a `Starting` left by a cancelled [`Supervisor::link`] back into `Stopped`.
+struct NotStarting<'a>(&'a Supervisor);
+
+impl Drop for NotStarting<'_> {
+    fn drop(&mut self) {
+        let mut current = self.0.current();
+        if current.state == PluginState::Starting {
+            current.state = PluginState::Stopped;
+        }
+    }
+}
+
 /// One plugin's lifecycle.
 pub struct Supervisor {
     source: PluginSource,
@@ -117,6 +129,8 @@ impl Supervisor {
             return Err(HostError::Crashed(text));
         }
         self.current().link = None;
+        // A caller that gives up (a venue call's bound) leaves no start behind.
+        let _starting = NotStarting(self);
         let mut last_error: Option<HostError> = None;
         loop {
             if starts.tried {

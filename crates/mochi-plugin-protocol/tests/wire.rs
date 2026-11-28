@@ -41,10 +41,10 @@ fn request_envelope_shape() {
         id: 7,
         request: Request::Venue {
             session: 1,
-            call: VenueCall::GetOrder {
+            call: Box::new(VenueCall::GetOrder {
                 symbol: "BTCUSDT".into(),
                 client_order_id: "abc".into(),
-            },
+            }),
         },
     };
     let json = serde_json::to_string(&envelope).unwrap();

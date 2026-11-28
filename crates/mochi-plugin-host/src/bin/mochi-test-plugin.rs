@@ -2,7 +2,7 @@
 //! with a minimal manifest, then follows the scenario named by its first argument:
 //!
 //! - `echo`: writes each request line to stderr as it came (credentials included, so the host's
-//!   masking is tested) and answers it with its method, params and the names of its environment.
+//!   masking is tested; a `track` of `LONG` also writes one over-long line) and answers it with its method, params and the names of its environment.
 //! - `crash-on-call`: exits on the first request after `hello`.
 //! - `hang`: never answers after `hello`, and keeps running after its stdin ends.
 //!
@@ -54,6 +54,10 @@ fn main() {
         match scenario.as_str() {
             "echo" => {
                 eprintln!("request: {line}");
+                if request["params"]["symbol"] == "LONG" {
+                    // Over the host's 64 KiB log line cap, with a secret past the cap.
+                    eprintln!("{}hunter2-secret", "x".repeat(100_000));
+                }
                 let env: Vec<String> = std::env::vars_os()
                     .map(|(key, _)| key.to_string_lossy().into_owned())
                     .collect();
