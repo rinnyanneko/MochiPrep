@@ -1,5 +1,5 @@
 //! The live market feed as the runtime sees it. Node's runtime holds an `OkxMarketData`; here
-//! that is [`OkxPublicFeed`] from `mochi-market`. [`OfflineFeed`] never connects: tests use it,
+//! that is [`OkxPublicFeed`] from `mochi-okx`. [`OfflineFeed`] never connects: tests use it,
 //! and so does the server with `MOCHIPREP_OFFLINE=1`.
 
 use futures_util::future::BoxFuture;

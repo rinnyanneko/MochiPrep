@@ -105,6 +105,7 @@ impl Plugin {
         let options = OkxPluginOptions {
             rest_base: REST.into(),
             ws_url: WS.into(),
+            trade_base: Some(REST.into()),
             trade_transport: Some(okx.transport()),
             feed_transport: Some(Arc::new(PublicOkx {
                 sockets: sockets_tx,
@@ -244,7 +245,7 @@ fn manifest_declares_okx() {
     assert_eq!(manifest.capabilities.client_order_lookup_window_secs, None);
     assert_eq!(
         manifest.domains,
-        ["www.okx.com", "ws.okx.com", "wspap.okx.com"]
+        ["www.okx.com", "openapi.okx.com", "ws.okx.com"]
     );
     let feed = manifest.feed.as_ref().unwrap();
     assert_eq!(

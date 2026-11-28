@@ -19,6 +19,8 @@ path = "src/main.rs"
 fake = ["mochi-okx/fake"]
 
 [dependencies]
+# catch_unwind, so a failed session still answers its queued calls.
+futures-util = { workspace = true }
 mochi-domain = { path = "../mochi-domain" }
 mochi-exchange = { path = "../mochi-exchange" }
 mochi-okx = { path = "../mochi-okx" }
@@ -29,7 +31,6 @@ tokio = { workspace = true, features = ["io-std", "io-util"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-futures-util = { workspace = true }
 mochi-exchange-okx = { path = ".", features = ["fake"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tokio-tungstenite = { workspace = true }

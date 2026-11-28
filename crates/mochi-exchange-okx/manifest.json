@@ -15,7 +15,7 @@
     "demo": true,
     "client_order_lookup_window_secs": null
   },
-  "domains": ["www.okx.com", "ws.okx.com", "wspap.okx.com"],
+  "domains": ["www.okx.com", "openapi.okx.com", "ws.okx.com"],
   "instrument_ids": {
     "quote_suffix": "USDT",
     "template": "{base}-USDT-SWAP",

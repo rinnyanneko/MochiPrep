@@ -12,7 +12,9 @@ async fn main() {
     // Only a test build can be pointed away from OKX.
     #[cfg(feature = "fake")]
     {
+        // Trading too, so a fake build never sends demo orders to the real OKX.
         if let Ok(rest_base) = std::env::var("MOCHI_OKX_REST_BASE") {
+            options.trade_base = Some(rest_base.clone());
             options.rest_base = rest_base;
         }
         if let Ok(ws_url) = std::env::var("MOCHI_OKX_WS_URL") {

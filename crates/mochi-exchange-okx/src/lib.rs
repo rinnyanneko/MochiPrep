@@ -7,8 +7,10 @@
 //! output, a whole line at a time.
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use mochi_domain::Environment;
 use mochi_exchange::venue::{VenueAdapter, VenueError};
 use mochi_okx::public::{OkxPublicFeed, REST_BASE, WS_URL};
@@ -26,11 +28,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Where the plugin reaches OKX. Tests swap in fakes.
 pub struct OkxPluginOptions {
-    /// OKX's REST host for the public feed. Trading keeps each environment's own host (demo is
-    /// `OKX_DEMO`) unless this is changed from [`REST_BASE`]; then trading goes here too, so a
-    /// fake OKX receives everything.
+    /// OKX's REST host for the public feed.
     pub rest_base: String,
     pub ws_url: String,
+    /// The REST host for trading. `None` is each environment's own host (`OKX_LIVE`, or
+    /// `OKX_DEMO` for demo); tests point it at a fake.
+    pub trade_base: Option<String>,
     pub trade_transport: Option<Arc<dyn Transport>>,
     pub feed_transport: Option<Arc<dyn mochi_okx::public::Transport>>,
 }
@@ -40,6 +43,7 @@ impl Default for OkxPluginOptions {
         OkxPluginOptions {
             rest_base: REST_BASE.to_string(),
             ws_url: WS_URL.to_string(),
+            trade_base: None,
             trade_transport: None,
             feed_transport: None,
         }
@@ -55,6 +59,10 @@ pub fn manifest() -> Manifest {
 /// Fixed texts, so nothing from a request (which may hold credentials) is ever echoed.
 const UNREADABLE: &str = "The plugin could not read this request";
 const UNWRITABLE: &str = "The plugin could not write its answer";
+/// The session's worker is gone, so a call sent to it may or may not have reached OKX.
+const SESSION_STOPPED: &str = "The OKX session stopped";
+/// The read buffer's size: requests are a few hundred bytes.
+const LINE_CAPACITY: usize = 64 * 1024;
 
 type Sink = Box<dyn AsyncWrite + Unpin + Send>;
 
@@ -118,7 +126,7 @@ where
     let mut server = Server {
         out: out.clone(),
         feed: feed.clone(),
-        trade_base: (options.rest_base != REST_BASE).then(|| options.rest_base.clone()),
+        trade_base: options.trade_base,
         trade_transport: options.trade_transport,
         sessions: HashMap::new(),
         next_session: 1,
@@ -127,8 +135,10 @@ where
     };
     server.forward_feed_events();
 
-    // Request lines can hold credentials, so the buffer is wiped after each one.
-    let mut line = Zeroizing::new(Vec::new());
+    // Request lines can hold credentials, so the buffer is wiped after each one. It is allocated
+    // once, larger than any real request, so it never reallocates; a line longer than this would
+    // grow it and leave the old, unwiped allocation behind.
+    let mut line = Zeroizing::new(Vec::with_capacity(LINE_CAPACITY));
     loop {
         line.zeroize();
         match input.read_until(b'\n', &mut line).await {
@@ -185,8 +195,9 @@ impl Server {
         });
     }
 
-    /// Drops the results of finished tasks.
+    /// Drops the results of finished tasks, and the sessions whose worker has ended.
     fn reap(&mut self) {
+        self.sessions.retain(|_, work| !work.is_closed());
         while self.workers.try_join_next().is_some() {}
         while self.feed_tasks.try_join_next().is_some() {}
     }
@@ -227,12 +238,22 @@ impl Server {
             }
             Request::CloseSession { session } => match self.sessions.remove(&session) {
                 // The worker answers once the calls queued before it are done.
-                Some(work) if work.send(Work::Close(id)).is_ok() => return,
-                _ => Err(no_session(session)),
+                Some(work) => match work.send(Work::Close(id)) {
+                    Ok(()) => return,
+                    // Its worker had already ended: the session is gone all the same.
+                    Err(_) => Ok(Value::Null),
+                },
+                None => Err(no_session(session)),
             },
             Request::Venue { session, call } => match self.sessions.get(&session) {
-                Some(work) if work.send(Work::Call(id, Box::new(call))).is_ok() => return,
-                _ => Err(no_session(session)),
+                Some(work) => match work.send(Work::Call(id, Box::new(call))) {
+                    Ok(()) => return,
+                    Err(_) => {
+                        self.sessions.remove(&session);
+                        Err(session_stopped())
+                    }
+                },
+                None => Err(no_session(session)),
             },
             Request::FeedStart => {
                 feed.start();
@@ -333,6 +354,12 @@ fn no_session(session: u64) -> WireError {
     }
 }
 
+fn session_stopped() -> WireError {
+    WireError::Unknown {
+        text: SESSION_STOPPED.into(),
+    }
+}
+
 fn feed_result<T: Serialize>(result: Result<T, String>) -> Result<Value, WireError> {
     result
         .map_err(|text| WireError::Feed { text })
@@ -344,7 +371,19 @@ async fn run_session(adapter: OkxAdapter, mut queue: mpsc::UnboundedReceiver<Wor
     let mut closed_by = None;
     while let Some(work) = queue.recv().await {
         match work {
-            Work::Call(id, call) => out.reply(id, venue_call(&adapter, *call).await).await,
+            Work::Call(id, call) => {
+                let answer = AssertUnwindSafe(venue_call(&adapter, *call))
+                    .catch_unwind()
+                    .await;
+                let Ok(answer) = answer else {
+                    eprintln!("mochi-exchange-okx: an OKX session failed and was closed");
+                    out.reply(id, Err(session_stopped())).await;
+                    drop(adapter);
+                    answer_stopped(queue, &out).await;
+                    return;
+                };
+                out.reply(id, answer).await;
+            }
             Work::Close(id) => {
                 closed_by = Some(id);
                 break;
@@ -355,6 +394,18 @@ async fn run_session(adapter: OkxAdapter, mut queue: mpsc::UnboundedReceiver<Wor
     drop(adapter);
     if let Some(id) = closed_by {
         out.reply(id, Ok(Value::Null)).await;
+    }
+}
+
+/// Answers every call still queued on a session whose worker failed. The queue is closed first,
+/// so the main loop sees the session gone and sends nothing more to it.
+async fn answer_stopped(mut queue: mpsc::UnboundedReceiver<Work>, out: &Output) {
+    queue.close();
+    while let Some(work) = queue.recv().await {
+        match work {
+            Work::Call(id, _) => out.reply(id, Err(session_stopped())).await,
+            Work::Close(id) => out.reply(id, Ok(Value::Null)).await,
+        }
     }
 }
 
@@ -419,4 +470,43 @@ async fn history_bars(
             .await;
     }
     out.reply(id, feed_result(result)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    /// A failed worker answers what was still queued: calls as unknown, a close as done.
+    #[tokio::test]
+    async fn queued_calls_of_a_stopped_session_are_answered_unknown() {
+        let (writer, reader) = tokio::io::duplex(1 << 16);
+        let out = Output(Arc::new(Mutex::new(Box::new(writer))));
+        let (work, queue) = mpsc::unbounded_channel();
+        work.send(Work::Call(3, Box::new(VenueCall::Balance)))
+            .unwrap();
+        work.send(Work::Close(4)).unwrap();
+        answer_stopped(queue, &out).await;
+        assert!(work.is_closed());
+        assert!(work
+            .send(Work::Call(5, Box::new(VenueCall::Balance)))
+            .is_err());
+        drop(out);
+        let mut lines = BufReader::new(reader).lines();
+        let mut replies = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            replies.push(serde_json::from_str::<Line>(&line).unwrap());
+        }
+        let reply = |id, outcome| Line::Reply(Reply { id, outcome });
+        let stopped = WireError::Unknown {
+            text: SESSION_STOPPED.into(),
+        };
+        assert_eq!(
+            replies,
+            [
+                reply(3, Outcome::Err(stopped)),
+                reply(4, Outcome::Ok(Value::Null))
+            ]
+        );
+    }
 }
