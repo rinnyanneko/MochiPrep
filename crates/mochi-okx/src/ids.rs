@@ -3,7 +3,10 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
+
+// Client ids are the core's concern and shared by every exchange (mochi-exchange).
+pub use mochi_exchange::ids::{to_algo_cl_ord_id, to_cl_ord_id};
 
 /// `BTCUSDT` -> `BTC-USDT-SWAP`. Only one trailing `USDT` is dropped, as Node's `/USDT$/`.
 pub fn to_inst_id(symbol: &str) -> String {
@@ -18,26 +21,6 @@ pub fn from_inst_id(inst_id: &str) -> String {
         Some(base) => format!("{base}USDT"),
         None => inst_id.to_string(),
     }
-}
-
-/// clOrdId allows only 32 alphanumerics. Hashing keeps it deterministic for any local key.
-pub fn to_cl_ord_id(client_order_id: &str) -> String {
-    hex32(client_order_id)
-}
-
-/// Distinct hash input from `to_cl_ord_id` so an order and its algo can never share an id.
-pub fn to_algo_cl_ord_id(local_order_id: &str) -> String {
-    hex32(&format!("algo:{local_order_id}"))
-}
-
-fn hex32(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    hex.truncate(32);
-    hex
 }
 
 /// base64(HMAC-SHA256(secret, timestamp + method + requestPath + body)); `request_path` includes

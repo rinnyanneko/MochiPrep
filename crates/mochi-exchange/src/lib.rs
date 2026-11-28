@@ -3,4 +3,5 @@
 //! calls it. OKX is the only adapter (`mochi_okx::OkxAdapter`).
 
 pub mod engine;
+pub mod ids;
 pub mod venue;

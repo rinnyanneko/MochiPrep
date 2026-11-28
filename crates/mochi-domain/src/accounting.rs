@@ -183,7 +183,8 @@ impl ExchangeId {
 }
 
 /// Demo trades the exchange's virtual funds; Live is real money.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Environment {
     Demo,
     Live,
