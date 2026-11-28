@@ -18,7 +18,7 @@ use axum::Router;
 use fake_okx::{accept, FakeOkx, REST, WS};
 use futures_util::{SinkExt, StreamExt};
 use mochi_domain::{FeedState, FeedStatus, Quote, Timeframe, DEFAULT_SYMBOLS};
-use mochi_market::okx_public::{backoff, OkxPublicFeed};
+use mochi_okx::public::{backoff, OkxPublicFeed};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio::net::TcpListener;

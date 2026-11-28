@@ -6,9 +6,9 @@ use futures_util::future::BoxFuture;
 use mochi_domain::{
     Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
 };
-use mochi_market::okx_public::OkxPublicFeed;
+use mochi_okx::public::OkxPublicFeed;
 
-pub use mochi_market::okx_public::PROVIDER as OKX_PUBLIC;
+pub use mochi_okx::public::PROVIDER as OKX_PUBLIC;
 
 /// Node's text for a feed that has no instrument list.
 const CANNOT_LIST: &str = "This feed cannot list instruments";

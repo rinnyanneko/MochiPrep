@@ -9,7 +9,7 @@ use axum::extract::Query;
 use axum::routing::get;
 use axum::{Json, Router};
 use fake_okx::{FakeOkx, REST, WS};
-use mochi_market::okx_public::OkxPublicFeed;
+use mochi_okx::public::OkxPublicFeed;
 use serde_json::{json, Value};
 
 const START: i64 = 1_767_225_600_000;

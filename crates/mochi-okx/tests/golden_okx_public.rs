@@ -12,8 +12,8 @@ use axum::response::IntoResponse;
 use axum::Router;
 use fake_okx::{FakeOkx, REST, WS};
 use mochi_domain::{Quote, Timeframe, DEFAULT_SYMBOLS};
-use mochi_market::instrument_parse::parse_okx_instrument;
-use mochi_market::okx_public::{parse_okx_candles, OkxPublicFeed};
+use mochi_okx::instrument_parse::parse_okx_instrument;
+use mochi_okx::public::{parse_okx_candles, OkxPublicFeed};
 use serde::Serialize;
 use serde_json::Value;
 

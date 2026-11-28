@@ -16,7 +16,7 @@ use mochi_domain::{
     default_instrument, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote,
     ServerEvent, Topic,
 };
-use mochi_market::okx_public::OkxPublicFeed;
+use mochi_okx::public::OkxPublicFeed;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::LiveFeed;
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};

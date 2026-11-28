@@ -435,7 +435,7 @@ async fn refuses_to_size_orders_if_okx_contract_specs_changed() {
 #[tokio::test]
 async fn refuses_to_connect_if_a_saved_pair_changed_on_okx() {
     let w = World::new().await;
-    let pepe = mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    let pepe = mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",
@@ -455,7 +455,7 @@ async fn refuses_to_connect_if_a_saved_pair_changed_on_okx() {
 #[tokio::test]
 async fn a_pair_held_on_okx_cannot_be_removed() {
     let w = World::new().await;
-    let pepe = mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    let pepe = mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",

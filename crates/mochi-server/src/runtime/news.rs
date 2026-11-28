@@ -4,8 +4,8 @@
 //! are fetched outside the runtime task.
 
 use mochi_domain::{NewsSource, Topic};
+use mochi_market::news::BoxFuture;
 use mochi_market::news::{default_news_sources, validate_feed_url, FeedReply, FeedTransport};
-use mochi_market::okx_public::BoxFuture;
 use mochi_store::{get_setting, set_setting};
 use serde_json::Value;
 

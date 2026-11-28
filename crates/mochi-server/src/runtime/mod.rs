@@ -45,8 +45,8 @@ use mochi_domain::{
     InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState, ServerEvent,
     Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
-use mochi_market::okx_public::OkxPublicFeed;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
+use mochi_okx::public::OkxPublicFeed;
 use mochi_store::{
     delete_instrument, get_setting, has_vault, list_instruments, rows, save_instrument,
     set_setting, SqlitePaperStore, StoreError,

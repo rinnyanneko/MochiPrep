@@ -32,7 +32,7 @@ pub const MAX_RANGE_DAYS: i64 = 90;
 /// The days before the picked range that are downloaded too, so indicators start warm.
 pub const WARMUP_DAYS: i64 = WARMUP_MINUTES as i64 / 1440;
 /// OKX's most bars per history request.
-const BARS_PER_REQUEST: u64 = mochi_market::okx_public::HISTORY_PAGE as u64;
+const BARS_PER_REQUEST: u64 = mochi_okx::public::HISTORY_PAGE as u64;
 /// Measured on 2026-11-22: 2,592 requests took 595 s, pauses for OKX's rate limit included.
 const SECONDS_PER_REQUEST: f64 = 0.23;
 /// Measured on 2026-11-22: 259,200 saved bars took 14.6 MB of database file.

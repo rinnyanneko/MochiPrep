@@ -7,13 +7,14 @@ license.workspace = true
 
 [features]
 # An in-memory OKX for tests, here and in mochi-server's dev-dependencies.
-fake = ["dep:indexmap", "dep:mochi-decimal", "dep:url"]
+fake = ["dep:indexmap"]
 
 [dependencies]
 base64 = "0.22"
+futures-util = { workspace = true }
 hmac = { workspace = true }
 indexmap = { version = "2", features = ["serde"], optional = true }
-mochi-decimal = { path = "../mochi-decimal", optional = true }
+mochi-decimal = { path = "../mochi-decimal" }
 mochi-domain = { path = "../mochi-domain" }
 mochi-exchange = { path = "../mochi-exchange" }
 reqwest = { workspace = true }
@@ -23,13 +24,16 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-url = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true }
+url = { workspace = true }
 webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# The public feed tests' fake OKX: REST routes served in-process or over loopback.
+axum = { workspace = true }
 mochi-core = { path = "../mochi-core" }
-mochi-market = { path = "../mochi-market" }
 mochi-okx = { path = ".", features = ["fake"] }
 mochi-store = { path = "../mochi-store" }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+tower = { workspace = true }

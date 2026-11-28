@@ -2557,6 +2557,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-exchange-okx"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-okx",
+ "mochi-okx",
+ "mochi-plugin-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-launcher"
 version = "0.1.1"
 dependencies = [
@@ -2595,7 +2612,6 @@ version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
- "mochi-decimal",
  "mochi-domain",
  "regex",
  "reqwest",
@@ -2605,8 +2621,6 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
- "tower",
  "url",
  "webpki-roots 1.0.11",
 ]
@@ -2615,14 +2629,15 @@ dependencies = [
 name = "mochi-okx"
 version = "0.1.1"
 dependencies = [
+ "axum",
  "base64 0.22.1",
+ "futures-util",
  "hmac",
  "indexmap 2.14.2",
  "mochi-core",
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
- "mochi-market",
  "mochi-okx",
  "mochi-store",
  "reqwest",
@@ -2632,6 +2647,8 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
+ "tower",
  "url",
  "webpki-roots 1.0.11",
  "zeroize",

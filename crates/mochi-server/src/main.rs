@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mochi_market::okx_public::{OkxPublicFeed, REST_BASE, WS_URL};
+use mochi_okx::public::{OkxPublicFeed, REST_BASE, WS_URL};
 use mochi_server::{
     app, load_config, operation_log, AppState, RuntimeHandle, RuntimeOptions, EXIT_PORT_IN_USE,
     READY_PREFIX,

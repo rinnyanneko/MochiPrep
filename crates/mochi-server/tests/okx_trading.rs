@@ -818,7 +818,7 @@ impl AiProvider for Tiny {
 }
 
 fn pepe() -> InstrumentSpecification {
-    mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",
