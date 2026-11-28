@@ -532,3 +532,92 @@ async fn without_the_okx_plugin_the_feed_says_so() {
     );
     state.runtime.shutdown().await;
 }
+
+/// A restarted OKX plugin is started on its feed again, with the pairs the owner added: the
+/// first run dies on the owner's `track`, and the next run hears `feed_start` and that `track`.
+#[tokio::test]
+async fn a_restarted_plugin_is_subscribed_again() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    // Each run's request methods and params, as the plugin received them.
+    type Requests = Vec<(String, Value)>;
+    let runs: Arc<Mutex<Vec<Requests>>> = Arc::default();
+    let seen = runs.clone();
+    let source = mochi_plugin_host::PluginSource::InProcess(Arc::new(move |input, output| {
+        let run = {
+            let mut runs = seen.lock().unwrap();
+            runs.push(Vec::new());
+            runs.len() - 1
+        };
+        let seen = seen.clone();
+        // Nothing listens there: the feed only tries to connect.
+        let options = OkxPluginOptions {
+            rest_base: "http://127.0.0.1:9".into(),
+            ws_url: "ws://127.0.0.1:9/ws/v5/public".into(),
+            ..OkxPluginOptions::default()
+        };
+        Box::pin(async move {
+            let (mut to_plugin, plugin_in) = tokio::io::duplex(1 << 16);
+            let pump = async {
+                let mut lines = tokio::io::BufReader::new(input).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let method = request["method"].as_str().unwrap_or_default().to_string();
+                    let params = request["params"].clone();
+                    seen.lock().unwrap()[run].push((method.clone(), params.clone()));
+                    if run == 0 && method == "track" && params["symbol"] == "ADAUSDT" {
+                        return;
+                    }
+                    to_plugin
+                        .write_all(format!("{line}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            };
+            let plugin =
+                mochi_exchange_okx::serve(tokio::io::BufReader::new(plugin_in), output, options);
+            tokio::select! {
+                () = plugin => {}
+                () = pump => {}
+            }
+        })
+    }));
+    let mut options = short_tape(RuntimeOptions::with_live_feed(
+        mochi_store::open_in_memory().unwrap(),
+    ));
+    okx_plugin::install(&mut options, source);
+    let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
+    state
+        .runtime
+        .call(|r| r.add_instrument(spec("ADAUSDT", "ADA")).unwrap())
+        .await
+        .unwrap();
+
+    let methods = |run: &[(String, Value)]| -> Vec<(String, Value)> {
+        run.iter()
+            .filter(|(method, _)| method != "hello")
+            .cloned()
+            .collect()
+    };
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let second = runs.lock().unwrap().get(1).map(|run| methods(run));
+            if second.as_ref().is_some_and(|run| run.len() >= 2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the plugin was started again and subscribed");
+    let runs = runs.lock().unwrap().clone();
+    assert_eq!(methods(&runs[0]).first().unwrap().0, "feed_start");
+    assert_eq!(
+        methods(&runs[1])[..2],
+        [
+            ("feed_start".to_string(), Value::Null),
+            ("track".to_string(), json!({ "symbol": "ADAUSDT" })),
+        ]
+    );
+    state.runtime.shutdown().await;
+}

@@ -11,7 +11,8 @@ use std::sync::{Arc, OnceLock};
 
 use mochi_domain::ExchangeId;
 use mochi_plugin_host::{
-    InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy, Supervisor,
+    InstalledPlugin, InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy,
+    Supervisor,
 };
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::PluginRecord;
@@ -66,8 +67,38 @@ impl From<PluginState> for PluginStatus {
     }
 }
 
+/// One recorded plugin, read from its files under the record's trust.
+fn load(installer: &Arc<Installer>, record: &PluginRecord, files: &InstalledPlugin) -> Slot {
+    if files.version != record.version {
+        return Slot::Invalid(format!(
+            "Version {} is installed, but {} was approved",
+            files.version, record.version
+        ));
+    }
+    let trust = if record.official {
+        InstalledTrust::Official
+    } else {
+        InstalledTrust::Publisher(record.publisher_key.clone())
+    };
+    match installer.verified_manifest(files, trust.as_trust()) {
+        Ok(manifest) => Slot::Ready(Box::new(Plugin {
+            source: PluginSource::Installed {
+                installer: installer.clone(),
+                id: record.id.clone(),
+                version: record.version.clone(),
+                trust,
+                manifest: Box::new(manifest.clone()),
+            },
+            manifest,
+            supervisor: OnceLock::new(),
+        })),
+        Err(error) => Slot::Invalid(error.to_string()),
+    }
+}
+
 struct Plugin {
-    /// The signed manifest, checked when the runtime started.
+    /// The signed manifest, checked when the runtime started; a start whose files carry another
+    /// is refused.
     manifest: Manifest,
     source: PluginSource,
     supervisor: OnceLock<Arc<Supervisor>>,
@@ -85,8 +116,10 @@ pub struct ExchangePlugins {
 }
 
 impl ExchangePlugins {
-    /// The plugins the owner installed and approved under `installer`. One whose files fail their
-    /// check is kept as invalid, with the reason, and never started.
+    /// The plugins the owner installed and approved under `installer`. Each manifest's
+    /// signature is checked under the record's key now; the executable is hashed only before
+    /// each start, off the async workers. One that fails is kept as invalid, with the reason,
+    /// and never started.
     pub fn new(installer: Option<Arc<Installer>>, records: &[PluginRecord]) -> Self {
         let mut plugins = HashMap::new();
         if let Some(installer) = installer {
@@ -101,23 +134,7 @@ impl ExchangePlugins {
                 ) else {
                     continue;
                 };
-                let trust = if record.official {
-                    InstalledTrust::Official
-                } else {
-                    InstalledTrust::Publisher(record.publisher_key.clone())
-                };
-                let slot = match installer.verify_before_start(files, trust.as_trust()) {
-                    Ok(_) => Slot::Ready(Box::new(Plugin {
-                        manifest: files.manifest.clone(),
-                        source: PluginSource::Installed {
-                            installer: installer.clone(),
-                            id: record.id.clone(),
-                            trust,
-                        },
-                        supervisor: OnceLock::new(),
-                    })),
-                    Err(error) => Slot::Invalid(error.to_string()),
-                };
+                let slot = load(&installer, record, files);
                 plugins.insert(exchange, slot);
             }
         }

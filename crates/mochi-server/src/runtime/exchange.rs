@@ -125,6 +125,7 @@ impl Serialize for SavedKey<'_> {
     }
 }
 
+/// Every field is present: `connect_now` checked them first.
 fn saved_key(input: &ExchangeConnect, manifest: &Manifest) -> Result<Zeroizing<String>, ApiError> {
     let fields = manifest
         .credential_fields
@@ -255,6 +256,14 @@ impl RuntimeHandle {
             })
             .await??;
         let (supervisor, manifest) = plugin;
+        // Every field the plugin asks for, or nothing is sent or saved.
+        if let Some(field) = manifest
+            .credential_fields
+            .iter()
+            .find(|field| !input.fields.contains_key(&field.name))
+        {
+            return Err(ApiError::bad_request(format!("{} is missing", field.label)));
+        }
         let secrets: Secrets = input.fields.values().cloned().collect();
         let saved = saved_key(&input, &manifest)?;
         // Starts the plugin if it is not running, and hands it the key.

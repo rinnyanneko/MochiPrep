@@ -181,6 +181,34 @@ impl Installer {
         plugin: &InstalledPlugin,
         trust: Trust<'_>,
     ) -> Result<PathBuf, PackageError> {
+        self.verify_for_start(plugin, trust).map(|(exe, _)| exe)
+    }
+
+    /// [`Self::verify_before_start`], also returning the manifest it verified.
+    pub fn verify_for_start(
+        &self,
+        plugin: &InstalledPlugin,
+        trust: Trust<'_>,
+    ) -> Result<(PathBuf, Manifest), PackageError> {
+        let manifest = self.verified_manifest(plugin, trust)?;
+        let exe = self
+            .dir
+            .join(&plugin.id)
+            .join(&plugin.version)
+            .join(EXECUTABLE);
+        if hash_file(&exe)? != expected_sha256(&manifest) {
+            return Err(PackageError::ExecutableMismatch);
+        }
+        Ok((exe, manifest))
+    }
+
+    /// The plugin's manifest, read again from its files and checked as for a start, except for
+    /// the executable's hash: cheap enough to read while the server starts.
+    pub fn verified_manifest(
+        &self,
+        plugin: &InstalledPlugin,
+        trust: Trust<'_>,
+    ) -> Result<Manifest, PackageError> {
         let trusted = match trust {
             Trust::Official => self.official_key.as_str(),
             Trust::Publisher(key) => key,
@@ -200,26 +228,23 @@ impl Installer {
             ));
         }
         check_runs_here(&manifest, TARGET)?;
-        let exe = dir.join(EXECUTABLE);
-        if hash_file(&exe)? != expected_sha256(&manifest) {
-            return Err(PackageError::ExecutableMismatch);
-        }
-        Ok(exe)
+        Ok(manifest)
     }
 
-    /// The executable to start for the installed plugin `id`, after [`Self::verify_before_start`]
-    /// checked its files under `trust`.
+    /// The installed plugin `id` at `version`, its executable and the manifest
+    /// [`Self::verify_for_start`] checked under `trust`.
     pub fn executable_for_start(
         &self,
         id: &str,
+        version: &str,
         trust: Trust<'_>,
-    ) -> Result<PathBuf, PackageError> {
+    ) -> Result<(PathBuf, Manifest), PackageError> {
         let plugin = self
             .installed()
             .into_iter()
-            .rfind(|plugin| plugin.id == id)
+            .find(|plugin| plugin.id == id && plugin.version == version)
             .ok_or_else(|| PackageError::NotInstalled(id.to_string()))?;
-        self.verify_before_start(&plugin, trust)
+        self.verify_for_start(&plugin, trust)
     }
 
     /// Removes every installed version of `id`. Removing one that is not installed is not an

@@ -686,6 +686,8 @@ export interface ArenaRow {
   curve: { ts: number; equity: number }[];
   /** An exchange agent's own P&L over time, from 0 when it was made. Empty on paper and shared rows. */
   pnlCurve: { ts: number; pnl: number }[];
+  /** Why an exchange row has no results, e.g. "Needs the OKX plugin". Absent when it has them. */
+  historyUnavailable?: string;
 }
 
 export interface ExchangeStatus {

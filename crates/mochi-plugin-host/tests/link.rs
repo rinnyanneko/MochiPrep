@@ -616,11 +616,48 @@ async fn installed_source_is_checked_before_every_start() {
         .verify(&Package::parse(&bytes).unwrap(), Trust::Publisher(&trusted))
         .unwrap();
     let installed = installer.install(&verified, &bytes).unwrap();
-    let source = PluginSource::Installed {
-        installer: installer.clone(),
-        id: "test".into(),
-        trust: InstalledTrust::Publisher(trusted.clone()),
-    };
+    let source_with =
+        |trust: InstalledTrust, version: &str, manifest: &Manifest| PluginSource::Installed {
+            installer: installer.clone(),
+            id: "test".into(),
+            version: version.into(),
+            trust,
+            manifest: Box::new(manifest.clone()),
+        };
+    let manifest = installed.manifest.clone();
+    let source = source_with(
+        InstalledTrust::Publisher(trusted.clone()),
+        "0.0.0",
+        &manifest,
+    );
+
+    // Another version than the approved one, or another manifest than the core read, is refused.
+    let other_version = source_with(
+        InstalledTrust::Publisher(trusted.clone()),
+        "0.0.1",
+        &manifest,
+    );
+    let supervisor = Supervisor::new(other_version, redact(), RestartPolicy::default());
+    assert_eq!(
+        supervisor.link().await.err(),
+        Some(HostError::Invalid(
+            "The test plugin is not installed".into()
+        ))
+    );
+    let mut renamed = manifest.clone();
+    renamed.name = "Renamed".into();
+    let changed_manifest = source_with(
+        InstalledTrust::Publisher(trusted.clone()),
+        "0.0.0",
+        &renamed,
+    );
+    let supervisor = Supervisor::new(changed_manifest, redact(), RestartPolicy::default());
+    assert_eq!(
+        supervisor.link().await.err(),
+        Some(HostError::Invalid(
+            "The plugin's files changed since MochiPrep started".into()
+        ))
+    );
 
     let supervisor = Supervisor::new(source.clone(), redact(), RestartPolicy::default());
     let link = supervisor.link().await.unwrap();
@@ -664,11 +701,11 @@ async fn installed_source_is_checked_before_every_start() {
 
     // Trust comes from the caller's record, not the key saved beside the files.
     let other = TestKey::generate();
-    let wrong = PluginSource::Installed {
-        installer,
-        id: "test".into(),
-        trust: InstalledTrust::Publisher(other.public_key_text()),
-    };
+    let wrong = source_with(
+        InstalledTrust::Publisher(other.public_key_text()),
+        "0.0.0",
+        &manifest,
+    );
     let supervisor = Supervisor::new(wrong, redact(), RestartPolicy::default());
     assert!(matches!(
         supervisor.link().await,

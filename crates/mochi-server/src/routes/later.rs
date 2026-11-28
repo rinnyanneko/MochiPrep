@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::error::ApiError;
+use crate::runtime::plugins::display_name;
 use crate::runtime::Runtime;
 use crate::validate::{self, DecisionQuery, Schema};
 use crate::AppState;
@@ -98,6 +99,11 @@ struct ArenaRow {
     /// adds its result when it closed, and the last point adds what is still open. Empty on a
     /// paper row, whose `curve` is the account's equity, and on a shared row.
     pnl_curve: Vec<PnlPoint>,
+    /// Why an exchange row's results are missing: its exchange history cannot be read without
+    /// the exchange's plugin, and a result from part of it would read as the whole. Only there
+    /// when it applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_unavailable: Option<String>,
 }
 
 /// Whose result an arena row shows.
@@ -189,6 +195,7 @@ fn arena_rows(runtime: &Runtime) -> Result<Vec<ArenaRow>, ApiError> {
             estimated_ai_cost: stats.estimated_cost.map(cost_text),
             curve: result.curve,
             pnl_curve: result.pnl_curve,
+            history_unavailable: result.history_unavailable,
         });
     }
     Ok(out)
@@ -205,6 +212,7 @@ struct RowResult {
     trade_count: usize,
     curve: Vec<CurvePoint>,
     pnl_curve: Vec<PnlPoint>,
+    history_unavailable: Option<String>,
 }
 
 /// A paper account's result: its equity against its starting balance, as Node computes it.
@@ -264,6 +272,7 @@ fn paper_result(
         trade_count: closed.len(),
         curve,
         pnl_curve: Vec::new(),
+        history_unavailable: None,
     })
 }
 
@@ -276,11 +285,12 @@ fn exchange_result(
     agents: &[rows::Agent],
 ) -> Result<RowResult, ApiError> {
     let conn = runtime.connection();
-    let shared_row = || -> Result<RowResult, ApiError> {
+    // No result columns; the trade count is the agent's own fills, which are local rows.
+    let empty_row = |attribution, history_unavailable| -> Result<RowResult, ApiError> {
         let trade_count = rows::count_agent_fills(conn, &account.id, &agent.id)
             .map_err(|e| runtime.api_error(e))?;
         Ok(RowResult {
-            attribution: Attribution::Shared,
+            attribution,
             pnl: None,
             return_pct: None,
             realized_pnl: None,
@@ -289,15 +299,38 @@ fn exchange_result(
             trade_count,
             curve: Vec::new(),
             pnl_curve: Vec::new(),
+            history_unavailable,
         })
     };
-    // Every pair is attributed on its own; one pair the agent cannot claim alone makes the
-    // whole row shared, since a partial sum would read as the agent's full result.
-    let mut pairs = Vec::new();
+    // One pair the agent cannot claim alone makes the whole row shared, since a partial sum
+    // would read as the agent's full result.
+    if agent
+        .symbols
+        .iter()
+        .any(|symbol| shares_pair(account, agent, agents, symbol))
+    {
+        return empty_row(Attribution::Shared, None);
+    }
+    // The exchange's history is recorded under its own instrument ids, which only its plugin
+    // knows. Without it nothing can be matched, and an empty match would look like no trades.
+    let AccountVenue::Exchange { exchange, .. } = &account.venue else {
+        return empty_row(Attribution::Agent, None);
+    };
+    let mut inst_ids = Vec::new();
     for symbol in &agent.symbols {
-        match pair_result(runtime, account, agent, agents, symbol)? {
+        match runtime.instrument_id(exchange, symbol) {
+            Some(inst_id) => inst_ids.push((symbol, inst_id)),
+            None => {
+                let text = format!("Needs the {} plugin", display_name(exchange));
+                return empty_row(Attribution::Agent, Some(text));
+            }
+        }
+    }
+    let mut pairs = Vec::new();
+    for (symbol, inst_id) in inst_ids {
+        match pair_result(runtime, account, agent, symbol, &inst_id)? {
             Some(pair) => pairs.push(pair),
-            None => return shared_row(),
+            None => return empty_row(Attribution::Shared, None),
         }
     }
     let zero = || Dec::parse("0").expect("0 is a decimal");
@@ -330,6 +363,7 @@ fn exchange_result(
         } else {
             Vec::new()
         },
+        history_unavailable: None,
     })
 }
 
@@ -347,23 +381,32 @@ struct PairResult {
     open_until: Option<i64>,
 }
 
-/// One pair of an exchange agent, or `None` when another agent shares it: one-way position mode
-/// nets both agents' trades into one OKX position, so neither owns its result.
-fn pair_result(
-    runtime: &Runtime,
+/// Whether another agent trades `symbol` on the same account: one-way position mode nets both
+/// agents' trades into one OKX position, so neither owns its result.
+fn shares_pair(
     account: &PaperAccount,
     agent: &rows::Agent,
     agents: &[rows::Agent],
     symbol: &str,
-) -> Result<Option<PairResult>, ApiError> {
-    let conn = runtime.connection();
-    if agents.iter().any(|other| {
+) -> bool {
+    agents.iter().any(|other| {
         other.id != agent.id
             && other.account_id == account.id
             && other.symbols.iter().any(|s| s == symbol)
-    }) {
-        return Ok(None);
-    }
+    })
+}
+
+/// One pair of an exchange agent that no other agent trades; `inst_id` is the exchange's id
+/// for it. `None` when another agent's fills fall in one of its positions, so the agent does not
+/// own its result.
+fn pair_result(
+    runtime: &Runtime,
+    account: &PaperAccount,
+    agent: &rows::Agent,
+    symbol: &str,
+    inst_id: &str,
+) -> Result<Option<PairResult>, ApiError> {
+    let conn = runtime.connection();
 
     let executions =
         rows::agent_executions(conn, &account.id, symbol).map_err(|e| runtime.api_error(e))?;
@@ -373,20 +416,11 @@ fn pair_result(
         .into_iter()
         .filter(|o| o.symbol == symbol)
         .collect();
-    // The exchange's id for the pair comes from its plugin; without the plugin the closed
-    // positions recorded under that id cannot be matched to the pair, so none are counted.
-    let inst_id = match &account.venue {
-        AccountVenue::Exchange { exchange, .. } => runtime.instrument_id(exchange, symbol),
-        AccountVenue::Paper => None,
-    };
-    let history = match inst_id {
-        Some(inst_id) => runtime
-            .engine()
-            .store()
-            .list_position_records(&account.id, &inst_id, 0)
-            .map_err(|e| runtime.api_error(e))?,
-        None => Vec::new(),
-    };
+    let history = runtime
+        .engine()
+        .store()
+        .list_position_records(&account.id, inst_id, 0)
+        .map_err(|e| runtime.api_error(e))?;
 
     struct Lifetime<'a> {
         opened_at: i64,

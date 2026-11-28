@@ -69,7 +69,12 @@ pub enum PluginSource {
     Installed {
         installer: Arc<Installer>,
         id: String,
+        /// The version the owner approved; another one on disk is not started.
+        version: String,
         trust: InstalledTrust,
+        /// The manifest the core already uses. A start whose verified files carry another one
+        /// is refused, so the core never runs a plugin under rules it did not read.
+        manifest: Box<Manifest>,
     },
     /// A verified executable, started as a child process.
     Process { executable: PathBuf },
@@ -311,15 +316,22 @@ impl PluginLink {
             PluginSource::Installed {
                 installer,
                 id,
+                version,
                 trust,
+                manifest,
             } => {
                 // Reads and hashes the files, so it runs off the async workers.
                 let checked = tokio::task::spawn_blocking(move || {
-                    installer.executable_for_start(&id, trust.as_trust())
+                    installer.executable_for_start(&id, &version, trust.as_trust())
                 })
                 .await;
                 let executable = match checked {
-                    Ok(Ok(executable)) => executable,
+                    Ok(Ok((executable, verified))) if verified == *manifest => executable,
+                    Ok(Ok(_)) => {
+                        return Err(HostError::Invalid(
+                            "The plugin's files changed since MochiPrep started".into(),
+                        ))
+                    }
                     Ok(Err(error)) => {
                         return Err(HostError::Invalid(shared.mask(&error.to_string())))
                     }

@@ -49,16 +49,23 @@ impl Drop for Saved {
 }
 
 impl Saved {
-    /// The plugin's credential fields, by the names its manifest gives them.
-    fn credentials(&mut self, manifest: &Manifest) -> BTreeMap<String, Zeroizing<String>> {
-        manifest
-            .credential_fields
-            .iter()
-            .filter_map(|field| {
-                let value = self.fields.remove(&saved_name(&field.name))?;
-                Some((field.name.clone(), Zeroizing::new(value)))
-            })
-            .collect()
+    /// The plugin's credential fields, by the names its manifest gives them. A key saved
+    /// without one of them is refused, never sent short.
+    fn credentials(
+        &mut self,
+        manifest: &Manifest,
+    ) -> Result<BTreeMap<String, Zeroizing<String>>, ApiError> {
+        let mut fields = BTreeMap::new();
+        for field in &manifest.credential_fields {
+            let Some(value) = self.fields.remove(&saved_name(&field.name)) else {
+                return Err(ApiError::bad_request(format!(
+                    "The saved key is missing its {}. Connect it again by hand.",
+                    field.label
+                )));
+            };
+            fields.insert(field.name.clone(), Zeroizing::new(value));
+        }
+        Ok(fields)
     }
 }
 
@@ -135,21 +142,24 @@ impl RuntimeHandle {
                     .map(|saved| (saved, manifest))
                     .map_err(ApiError::bad_request)
             }) {
-                Ok((mut saved, manifest)) => {
-                    let input = ExchangeConnect {
-                        name: account.name.clone(),
-                        environment: saved.environment.clone(),
-                        fields: saved.credentials(&manifest),
-                        limits: account
-                            .live_limits
-                            .clone()
-                            .unwrap_or_else(default_live_limits),
-                        remember: true,
-                    };
-                    self.connect_now(input, Some(account_id.clone()), Some(epoch))
-                        .await
-                        .map(|_| ())
-                }
+                Ok((mut saved, manifest)) => match saved.credentials(&manifest) {
+                    Ok(fields) => {
+                        let input = ExchangeConnect {
+                            name: account.name.clone(),
+                            environment: saved.environment.clone(),
+                            fields,
+                            limits: account
+                                .live_limits
+                                .clone()
+                                .unwrap_or_else(default_live_limits),
+                            remember: true,
+                        };
+                        self.connect_now(input, Some(account_id.clone()), Some(epoch))
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(error) => Err(error),
+                },
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
@@ -284,5 +294,34 @@ impl Runtime {
             }
         }
         self.after_live_sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Saved;
+
+    /// A saved key that lacks a field the plugin asks for is refused, naming the field only.
+    #[test]
+    fn a_saved_key_missing_a_field_is_refused() {
+        let manifest = mochi_exchange_okx::manifest();
+        let mut saved: Saved = serde_json::from_str(
+            r#"{"apiKey":"key-1","secretKey":"secret-1","environment":"OKX_LIVE"}"#,
+        )
+        .unwrap();
+        let error = saved.credentials(&manifest).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "The saved key is missing its Passphrase. Connect it again by hand."
+        );
+
+        let mut saved: Saved = serde_json::from_str(
+            r#"{"apiKey":"key-1","secretKey":"secret-1","passphrase":"pass-1","environment":"OKX_LIVE"}"#,
+        )
+        .unwrap();
+        let fields = saved.credentials(&manifest).unwrap();
+        let names: Vec<_> = fields.keys().map(String::as_str).collect();
+        assert_eq!(names, ["api_key", "passphrase", "secret_key"]);
+        assert_eq!(fields["secret_key"].as_str(), "secret-1");
     }
 }

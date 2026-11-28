@@ -296,7 +296,10 @@ async fn arena_return_is_null_for_a_zero_balance() {
 /// An OKX account first connected with dust in it, then funded by a transfer, shared by three
 /// agents: two on BTC, one on ETH.
 async fn exchange_arena_fixture() -> AppState {
-    let state = state();
+    exchange_arena_fixture_on(state()).await
+}
+
+async fn exchange_arena_fixture_on(state: AppState) -> AppState {
     let (_, account) = send(
         &state,
         "POST",
@@ -937,4 +940,51 @@ async fn arena_requires_unambiguous_opening_execution_evidence() {
         assert_eq!(row["curve"], json!([]), "{change}");
         state.runtime.shutdown().await;
     }
+}
+
+/// Without the OKX plugin the exchange history cannot be matched to pairs, so the agent's row
+/// says why its results are missing instead of showing what an empty match would give. With the
+/// plugin the same rows have their numbers and no marker.
+#[tokio::test]
+async fn arena_without_the_okx_plugin_marks_exchange_results_unavailable() {
+    let mut options = RuntimeOptions::new(mochi_store::open_in_memory().unwrap());
+    options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
+    let without = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
+    let without = exchange_arena_fixture_on(without).await;
+    let with = exchange_arena_fixture().await;
+    let row = |arena: &Value, id: &str| {
+        arena
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["agentId"] == id)
+            .unwrap()
+            .clone()
+    };
+    let arena = get(&without, "/api/arena").await;
+    let c = row(&arena, "agent_c");
+    assert_eq!(c["attribution"], "AGENT");
+    assert_eq!(c["historyUnavailable"], "Needs the OKX plugin");
+    for key in [
+        "pnl",
+        "realizedPnl",
+        "returnPct",
+        "maxDrawdownPct",
+        "winRatePct",
+    ] {
+        assert_eq!(c[key], Value::Null, "{key}");
+    }
+    assert_eq!(c["pnlCurve"], json!([]));
+    // Shared rows show no results either way.
+    assert_eq!(row(&arena, "agent_a")["attribution"], "SHARED");
+
+    let arena = get(&with, "/api/arena").await;
+    let c = row(&arena, "agent_c");
+    assert_eq!(c["pnl"], "0.95");
+    assert_eq!(c["winRatePct"], json!(50));
+    for row in arena.as_array().unwrap() {
+        assert!(row.get("historyUnavailable").is_none(), "{row}");
+    }
+    without.runtime.shutdown().await;
+    with.runtime.shutdown().await;
 }

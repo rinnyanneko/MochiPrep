@@ -725,6 +725,9 @@ async fn instrument_registries_stay_in_step() {
         let okx = mochi_domain::ExchangeId::okx();
         let in_step = |r: &mochi_server::runtime::Runtime| {
             assert_eq!(r.contract_specs(&okx), r.instruments());
+            // Nothing left behind in OKX's registry that the list no longer has.
+            let registry = r.contract_registry(&okx).unwrap();
+            assert_eq!(registry.specs().count(), r.instruments().len());
             for spec in r.instruments() {
                 assert_eq!(r.engine().instruments().get(&spec.symbol), Some(spec));
             }
@@ -747,6 +750,9 @@ async fn instrument_registries_stay_in_step() {
 
         r.unregister_instrument("ADAUSDT");
         assert!(r.engine().instruments().get("ADAUSDT").is_none());
+        let registry = r.contract_registry(&okx).unwrap();
+        assert!(registry.get("ADAUSDT").is_none());
+        assert_eq!(registry.specs().count(), DEFAULT_SYMBOLS.len());
         assert!(!r.has_instrument("ADAUSDT"));
         in_step(r);
 

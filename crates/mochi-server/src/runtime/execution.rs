@@ -822,6 +822,24 @@ impl RuntimeHandle {
         .await?
     }
 
+    /// An account's saved key in plain text, opened with the unlocked vault's data key.
+    #[doc(hidden)]
+    pub async fn open_saved_key_for_test(&self, account_id: &str) -> Option<String> {
+        let id = account_id.to_string();
+        self.call(move |r| {
+            let key = r.data_key()?;
+            let sealed = mochi_store::list_sealed_exchange_credentials(r.connection())
+                .ok()?
+                .into_iter()
+                .find(|(saved, _)| *saved == id)?
+                .1;
+            mochi_vault::open(key, &sealed, &mochi_vault::exchange_context(&id)).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Arms or disarms a session without the phrase.
     #[doc(hidden)]
     pub async fn set_armed_for_test(&self, account_id: &str, armed: bool) -> Result<(), ApiError> {

@@ -3082,8 +3082,8 @@ async fn okx_accounts_list_without_plugin() {
 /// Installed plugins load by the owner's record: an approved one is ready (not started), an
 /// unapproved one is not installed, and one whose files fail the check under the record's key is
 /// invalid, with the reason.
-#[test]
-fn installed_plugins_load_by_their_record() {
+#[tokio::test]
+async fn installed_plugins_load_by_their_record() {
     use mochi_plugin_host::package::{Package, Trust, TARGET};
     use mochi_plugin_host::test_signer::{package_bytes, TestKey};
     use mochi_plugin_host::Installer;
@@ -3142,16 +3142,88 @@ fn installed_plugins_load_by_their_record() {
     } else {
         "plugin"
     });
+    // Another version on disk than the one approved.
+    let other_version = PluginRecord {
+        version: "9.9.9".into(),
+        ..approved.clone()
+    };
+    let plugins = load(&other_version);
+    let problem = format!(
+        "Version {} is installed, but 9.9.9 was approved",
+        installed.version
+    );
+    assert_eq!(
+        plugins.state(&okx),
+        PluginStatus::Invalid {
+            problem: problem.clone()
+        }
+    );
+    assert_eq!(
+        plugins.venue(&okx).err().unwrap().message(),
+        format!("The OKX plugin cannot start: {problem}")
+    );
+    // Through a runtime started on that record and folder: the feed says why it is down.
+    let db = mochi_store::open_in_memory().unwrap();
+    mochi_store::upsert_plugin(&db, &other_version).unwrap();
+    let mut options = RuntimeOptions::with_live_feed(db);
+    options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
+    options.plugins_dir = Some(dir.path().to_path_buf());
+    let rt = RuntimeHandle::start(options).unwrap();
+    let feeds = rt.call(|r| r.feeds()).await.unwrap();
+    assert_eq!(
+        feeds[1].detail.as_deref(),
+        Some(format!("The OKX plugin cannot start: {problem}").as_str())
+    );
+    rt.shutdown().await;
+
+    // The executable is hashed before each start, not while loading: a changed one loads, and
+    // its start is refused with the reason.
     std::fs::write(&exe, b"something else").unwrap();
     let plugins = load(&approved);
+    assert_eq!(plugins.state(&okx), PluginStatus::Stopped);
+    let (supervisor, _) = plugins.venue(&okx).unwrap();
+    assert!(supervisor.link().await.is_err());
     assert_eq!(
         plugins.state(&okx),
         PluginStatus::Invalid {
             problem: "The plugin file does not match its signature".into()
         }
     );
+}
+
+/// The sealed saved key is Node's `SavedOkxCredentials`, byte for byte.
+#[tokio::test]
+async fn the_saved_okx_key_keeps_its_format() {
+    let w = World::new().await;
+    enable(&w).await;
+    let account = w.connect_with("OKX_LIVE", true).await.unwrap();
+    let saved = w.rt.open_saved_key_for_test(&account.id).await.unwrap();
     assert_eq!(
-        plugins.venue(&okx).err().unwrap().message(),
-        "The OKX plugin cannot start: The plugin file does not match its signature"
+        saved,
+        format!(
+            r#"{{"apiKey":"{API_KEY}","secretKey":"{SECRET_KEY}","passphrase":"{PASSPHRASE}","environment":"OKX_LIVE"}}"#
+        )
     );
+    w.rt.shutdown().await;
+}
+
+/// A connect without every field the plugin asks for is refused before anything is sent.
+#[tokio::test]
+async fn a_connect_missing_a_credential_field_is_refused() {
+    let w = World::new().await;
+    let fields = [("api_key", API_KEY), ("secret_key", SECRET_KEY)]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), zeroize::Zeroizing::new(value.to_string())))
+        .collect();
+    let input = mochi_server::runtime::ExchangeConnect {
+        name: "OKX".into(),
+        environment: AccountVenue::okx_live(),
+        fields,
+        limits: default_live_limits(),
+        remember: false,
+    };
+    let error = w.rt.connect_exchange(input, None).await.unwrap_err();
+    assert_eq!(error.message(), "Passphrase is missing");
+    assert!(w.okx.state().calls.is_empty(), "nothing was sent to OKX");
+    w.rt.shutdown().await;
 }

@@ -13,7 +13,7 @@ mod exchange;
 mod exchange_sync;
 mod execution;
 mod position_watch;
-pub use exchange::{ExchangeStatus, ARM_PHRASE};
+pub use exchange::{ExchangeConnect, ExchangeStatus, ARM_PHRASE};
 pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
@@ -171,13 +171,22 @@ type LiveParts = (
 
 /// The OKX plugin's feed, which shares its process with OKX trading.
 fn plugin_live_feed(plugins: &ExchangePlugins) -> LiveParts {
-    let feed = plugins
-        .venue(&ExchangeId::okx())
-        .ok()
-        .and_then(|(supervisor, manifest)| PluginFeed::new(supervisor, &manifest));
+    let okx = ExchangeId::okx();
+    let feed = match plugins.venue(&okx) {
+        Ok((supervisor, manifest)) => PluginFeed::new(supervisor, &manifest),
+        // Installed but broken: say why, not that it is missing.
+        Err(error) if plugins.state(&okx) != PluginStatus::NotInstalled => {
+            return (
+                Arc::new(NeedsPluginFeed::cannot_start(error.message().to_string())),
+                None,
+                None,
+            );
+        }
+        Err(_) => None,
+    };
     match feed {
         Some((feed, (quotes, statuses))) => (Arc::new(feed), Some(quotes), Some(statuses)),
-        None => (Arc::new(NeedsPluginFeed), None, None),
+        None => (Arc::new(NeedsPluginFeed::missing()), None, None),
     }
 }
 
@@ -432,6 +441,23 @@ pub struct Runtime {
     live_ticking: bool,
 }
 
+/// The specs in `registry`, in `order` when given (the pairs it lists that the registry holds),
+/// else by symbol.
+fn ordered_specs(
+    registry: &Instruments,
+    order: Option<&[InstrumentSpecification]>,
+) -> Vec<InstrumentSpecification> {
+    if let Some(order) = order {
+        return order
+            .iter()
+            .filter_map(|spec| registry.get(&spec.symbol).cloned())
+            .collect();
+    }
+    let mut specs: Vec<_> = registry.specs().cloned().collect();
+    specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    specs
+}
+
 /// How exchange accounts are reached, for [`Runtime::open`].
 struct Exchanges {
     plugins: ExchangePlugins,
@@ -659,16 +685,13 @@ impl Runtime {
         let Some(registry) = self.exchange_instruments.for_exchange(exchange) else {
             return Vec::new();
         };
-        if *exchange == ExchangeId::okx() {
-            return self
-                .instruments
-                .iter()
-                .filter_map(|spec| registry.get(&spec.symbol).cloned())
-                .collect();
-        }
-        let mut specs: Vec<_> = registry.specs().cloned().collect();
-        specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        specs
+        let order = (*exchange == ExchangeId::okx()).then_some(self.instruments.as_slice());
+        ordered_specs(registry, order)
+    }
+
+    /// `exchange`'s own contract registry, when it has one.
+    pub fn contract_registry(&self, exchange: &ExchangeId) -> Option<&Instruments> {
+        self.exchange_instruments.for_exchange(exchange)
     }
 
     /// The exchange plugins: what is installed, and each one's state.
@@ -1228,5 +1251,37 @@ async fn next_status(
     match statuses {
         Some(statuses) => statuses.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(symbol: &str) -> InstrumentSpecification {
+        let mut spec = default_instrument("SOLUSDT").expect("a default pair");
+        spec.symbol = symbol.to_string();
+        spec
+    }
+
+    /// Another exchange's registry has no order of its own, so its specs come by symbol.
+    #[test]
+    fn other_exchanges_specs_come_by_symbol() {
+        let mut registry = Instruments::empty();
+        for symbol in ["XRPUSDT", "ADAUSDT", "DOGEUSDT"] {
+            registry.register(spec(symbol));
+        }
+        let symbols: Vec<_> = ordered_specs(&registry, None)
+            .into_iter()
+            .map(|spec| spec.symbol)
+            .collect();
+        assert_eq!(symbols, ["ADAUSDT", "DOGEUSDT", "XRPUSDT"]);
+        // With an order, that order, and only the pairs the registry holds.
+        let order = [spec("XRPUSDT"), spec("BTCUSDT"), spec("ADAUSDT")];
+        let symbols: Vec<_> = ordered_specs(&registry, Some(&order))
+            .into_iter()
+            .map(|spec| spec.symbol)
+            .collect();
+        assert_eq!(symbols, ["XRPUSDT", "ADAUSDT"]);
     }
 }

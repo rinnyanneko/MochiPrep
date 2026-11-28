@@ -13,7 +13,7 @@ use mochi_domain::{
     Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
 };
 use mochi_exchange::venue::VenueError;
-use mochi_plugin_host::{CallError, PluginLink, Supervisor};
+use mochi_plugin_host::{CallError, HostError, PluginLink, Supervisor};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::{Event, Request, WireError};
 use serde::de::DeserializeOwned;
@@ -170,6 +170,27 @@ fn call_text(name: &str, error: CallError) -> String {
     }
 }
 
+/// Ends a task when dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Sends the feed's requests to one running plugin, one at a time in order. Kept apart from the
+/// event loop, so waiting on an answer never stops the loop from draining quotes.
+async fn send_requests(
+    inner: Arc<Inner>,
+    link: Arc<PluginLink>,
+    mut requests: mpsc::UnboundedReceiver<Request>,
+) {
+    while let Some(request) = requests.recv().await {
+        inner.send(&link, request).await;
+    }
+}
+
 /// Starts the plugin's feed, forwards its events, and starts it again after the plugin restarts.
 async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
     let mut restarts = inner.supervisor.on_restart();
@@ -178,7 +199,13 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
             Ok(link) => link,
             Err(error) => {
                 // Crashed or refused: the owner's retry starts it again.
-                inner.disconnected(error.to_string());
+                let detail = match error {
+                    HostError::Invalid(text) => {
+                        format!("The {} plugin cannot start: {text}", inner.name)
+                    }
+                    error => error.to_string(),
+                };
+                inner.disconnected(detail);
                 if restarts.changed().await.is_err() {
                     return;
                 }
@@ -186,12 +213,18 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
             }
         };
         let mut events = link.events();
+        let (requests, queue) = mpsc::unbounded_channel();
+        let _sender = AbortOnDrop(tokio::spawn(send_requests(
+            inner.clone(),
+            link.clone(),
+            queue,
+        )));
         // The full list below covers whatever was queued before this start.
         while ops.try_recv().is_ok() {}
         let tracked = inner.state().tracked.clone();
-        inner.send(&link, Request::FeedStart).await;
+        let _ = requests.send(Request::FeedStart);
         for symbol in tracked {
-            inner.send(&link, Request::Track { symbol }).await;
+            let _ = requests.send(Request::Track { symbol });
         }
         loop {
             tokio::select! {
@@ -204,13 +237,14 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                op = ops.recv() => match op {
-                    Some(Op::Track(symbol)) => inner.send(&link, Request::Track { symbol }).await,
-                    Some(Op::Untrack(symbol)) => {
-                        inner.send(&link, Request::Untrack { symbol }).await
-                    }
-                    None => return,
-                },
+                op = ops.recv() => {
+                    let request = match op {
+                        Some(Op::Track(symbol)) => Request::Track { symbol },
+                        Some(Op::Untrack(symbol)) => Request::Untrack { symbol },
+                        None => return,
+                    };
+                    let _ = requests.send(request);
+                }
                 () = link.stopped() => break,
             }
         }

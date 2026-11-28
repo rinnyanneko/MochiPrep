@@ -111,9 +111,29 @@ impl LiveFeed for OfflineFeed {
     }
 }
 
-/// The live feed while the OKX plugin is not installed: no quotes, and every request says the
-/// plugin is needed.
-pub struct NeedsPluginFeed;
+/// The live feed while the OKX plugin cannot run: no quotes, and every request says why.
+pub struct NeedsPluginFeed {
+    detail: String,
+    refusal: String,
+}
+
+impl NeedsPluginFeed {
+    /// Not installed: install it.
+    pub fn missing() -> Self {
+        NeedsPluginFeed {
+            detail: INSTALL_OKX_TEXT.to_string(),
+            refusal: needs_plugin(&ExchangeId::okx()),
+        }
+    }
+
+    /// Installed, but it cannot start, for this reason.
+    pub fn cannot_start(text: String) -> Self {
+        NeedsPluginFeed {
+            detail: text.clone(),
+            refusal: text,
+        }
+    }
+}
 
 impl LiveFeed for NeedsPluginFeed {
     fn track(&self, _symbol: &str) {}
@@ -130,7 +150,7 @@ impl LiveFeed for NeedsPluginFeed {
             provider: OKX_PUBLIC.to_string(),
             state: FeedState::Disconnected,
             last_message_at: None,
-            detail: Some(INSTALL_OKX_TEXT.to_string()),
+            detail: Some(self.detail.clone()),
         }
     }
 
@@ -140,11 +160,11 @@ impl LiveFeed for NeedsPluginFeed {
         _timeframe: Timeframe,
         _limit: usize,
     ) -> FeedResult<'a, Vec<Candle>> {
-        Box::pin(async { Err(needs_plugin(&ExchangeId::okx())) })
+        Box::pin(async { Err(self.refusal.clone()) })
     }
 
     fn list_instruments(&self, _fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
-        Box::pin(async { Err(needs_plugin(&ExchangeId::okx())) })
+        Box::pin(async { Err(self.refusal.clone()) })
     }
 
     fn history_bars<'a>(
@@ -154,6 +174,6 @@ impl LiveFeed for NeedsPluginFeed {
         _minutes: usize,
         _progress: &'a (dyn Fn(usize) + Send + Sync),
     ) -> FeedResult<'a, Vec<Candle>> {
-        Box::pin(async { Err(needs_plugin(&ExchangeId::okx())) })
+        Box::pin(async { Err(self.refusal.clone()) })
     }
 }
