@@ -64,6 +64,8 @@ pub enum PackageError {
     NotVerified,
     #[error("The plugin files could not be read or written: {0}")]
     Files(String),
+    #[error("The {0} plugin is not installed")]
+    NotInstalled(String),
 }
 
 #[derive(Deserialize)]

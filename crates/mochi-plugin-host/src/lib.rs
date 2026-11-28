@@ -19,7 +19,7 @@ pub mod supervisor;
 pub mod test_signer;
 pub mod venue;
 
-pub use install::{InstalledPlugin, Installer};
+pub use install::{InstalledPlugin, InstalledTrust, Installer};
 pub use link::{CallError, HostError, PluginLink, PluginSource};
 pub use supervisor::{PluginState, RestartPolicy, Supervisor};
 pub use venue::PluginVenue;

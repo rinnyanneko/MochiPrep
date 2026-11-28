@@ -76,6 +76,10 @@ impl LiveFeed for History {
             Ok(bars)
         })
     }
+    /// OKX's history page.
+    fn history_page(&self) -> Option<usize> {
+        Some(100)
+    }
 }
 
 fn start(path: &std::path::Path, feed: Arc<History>) -> RuntimeHandle {

@@ -1,22 +1,23 @@
 //! Keeping exchange accounts in step with OKX: the sync every 5 s inside the live tick, which
 //! pauses agents when sync is lost, and unlock's reconnect of saved keys.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
 use mochi_core::paper::PaperStore;
-use mochi_domain::{default_live_limits, ServerEvent, ToastLevel, Topic};
+use mochi_domain::{default_live_limits, AccountVenue, ServerEvent, ToastLevel, Topic};
 use mochi_exchange::engine::ExchangeEngine;
+use mochi_plugin_protocol::manifest::Manifest;
 use mochi_vault::{exchange_context, open, DataKey};
 use serde::Deserialize;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, Zeroizing};
 
-use super::execution::{okx_venue, WeakRuntimeHandle};
+use super::exchange::{saved_name, ExchangeConnect};
+use super::execution::{exchange_of, WeakRuntimeHandle};
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
-use crate::validate::OkxConnectInput;
-use mochi_domain::AccountVenue;
 
 /// Node's `EXCHANGE_SYNC_MS`.
 pub(super) const EXCHANGE_SYNC: Duration = Duration::from_secs(5);
@@ -30,15 +31,35 @@ const SYNCED: &[Topic] = &[
     Topic::Arena,
 ];
 
-/// Node's `SavedOkxCredentials`, read back. Wiped when dropped.
-#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase")]
+/// A saved key read back (for OKX, Node's `SavedOkxCredentials`): the environment, and the
+/// credential fields under their saved names. Wiped when dropped.
+#[derive(Deserialize)]
 struct Saved {
-    api_key: String,
-    secret_key: String,
-    passphrase: String,
-    #[zeroize(skip)]
     environment: AccountVenue,
+    #[serde(flatten)]
+    fields: HashMap<String, String>,
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        for value in self.fields.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
+impl Saved {
+    /// The plugin's credential fields, by the names its manifest gives them.
+    fn credentials(&mut self, manifest: &Manifest) -> BTreeMap<String, Zeroizing<String>> {
+        manifest
+            .credential_fields
+            .iter()
+            .filter_map(|field| {
+                let value = self.fields.remove(&saved_name(&field.name))?;
+                Some((field.name.clone(), Zeroizing::new(value)))
+            })
+            .collect()
+    }
 }
 
 /// Node's `syncExchanges`: one full sync per session, one after another. The work reaches the
@@ -96,26 +117,29 @@ impl RuntimeHandle {
                         .into_iter()
                         .find(|(saved_id, _)| *saved_id == id)?
                         .1;
-                    Some((account, sealed, r.session_seq))
+                    // An account on an exchange without its plugin is reported, never connected,
+                    // whatever its saved key says.
+                    let manifest = match exchange_of(&account.venue) {
+                        Some((exchange, _)) => r.plugins.venue(&exchange).map(|(_, m)| m),
+                        None => Err(ApiError::bad_request("Not an exchange account")),
+                    };
+                    Some((account, sealed, manifest, r.session_seq))
                 })
                 .await?;
             // Gone, forgotten, or already connected by hand: nothing to reconnect.
-            let Some((account, sealed, epoch)) = current else {
+            let Some((account, sealed, manifest, epoch)) = current else {
                 continue;
             };
-            // An account on an exchange this build cannot trade is reported, never connected,
-            // whatever its saved key says.
-            let supported = okx_venue(&account.venue).map(|_| ());
-            let result = match supported.and_then(|()| {
-                read_saved(data_key, &sealed, &account_id).map_err(ApiError::bad_request)
+            let result = match manifest.and_then(|manifest| {
+                read_saved(data_key, &sealed, &account_id)
+                    .map(|saved| (saved, manifest))
+                    .map_err(ApiError::bad_request)
             }) {
-                Ok(saved) => {
-                    let input = OkxConnectInput {
-                        api_key: saved.api_key.clone(),
-                        secret_key: saved.secret_key.clone(),
-                        passphrase: saved.passphrase.clone(),
+                Ok((mut saved, manifest)) => {
+                    let input = ExchangeConnect {
                         name: account.name.clone(),
                         environment: saved.environment.clone(),
+                        fields: saved.credentials(&manifest),
                         limits: account
                             .live_limits
                             .clone()

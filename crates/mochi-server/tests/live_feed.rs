@@ -16,7 +16,7 @@ use mochi_domain::{
     default_instrument, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote,
     ServerEvent, Topic,
 };
-use mochi_okx::public::OkxPublicFeed;
+use mochi_exchange_okx::OkxPluginOptions;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::LiveFeed;
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
@@ -25,6 +25,9 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
+
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 
@@ -380,11 +383,19 @@ async fn local_okx() -> LocalOkx {
 async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     let okx = local_okx().await;
     let ws_url = format!("ws://{}/ws/v5/public", okx.ws.local_addr().unwrap());
-    let feed = OkxPublicFeed::new(&okx.rest_base, &ws_url);
-    let options = short_tape(RuntimeOptions::with_live_feed(
+    let mut options = short_tape(RuntimeOptions::with_live_feed(
         mochi_store::open_in_memory().unwrap(),
-        feed,
     ));
+    let rest_base = okx.rest_base.clone();
+    let plugin_ws_url = ws_url.clone();
+    okx_plugin::install(
+        &mut options,
+        okx_plugin::source(move || OkxPluginOptions {
+            rest_base: rest_base.clone(),
+            ws_url: plugin_ws_url.clone(),
+            ..OkxPluginOptions::default()
+        }),
+    );
     let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
     let mut events = state.runtime.subscribe();
     let wait = Duration::from_secs(10);
@@ -484,6 +495,40 @@ async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     assert_eq!(
         *okx.candle_urls.lock().unwrap(),
         ["/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=4H&limit=300"]
+    );
+    state.runtime.shutdown().await;
+}
+
+/// Online without the OKX plugin: the live feed says it is needed, and live requests refuse.
+#[tokio::test]
+async fn without_the_okx_plugin_the_feed_says_so() {
+    let options = short_tape(RuntimeOptions::with_live_feed(
+        mochi_store::open_in_memory().unwrap(),
+    ));
+    let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
+    let (status, body) = send(&state, "GET", "/api/state", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["feeds"][1],
+        json!({
+            "source": "LIVE", "provider": "OKX public", "state": "DISCONNECTED",
+            "lastMessageAt": null, "detail": "Install the OKX plugin for live market data",
+        })
+    );
+    let needs = "Needs the OKX plugin. Install it in Settings > Exchanges.";
+    assert_eq!(
+        send(
+            &state,
+            "GET",
+            "/api/market/candles?source=LIVE&symbol=BTCUSDT&timeframe=1m",
+            None
+        )
+        .await,
+        error(400, needs)
+    );
+    assert_eq!(
+        send(&state, "GET", "/api/instruments/available", None).await,
+        error(400, needs)
     );
     state.runtime.shutdown().await;
 }

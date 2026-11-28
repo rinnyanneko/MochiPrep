@@ -17,10 +17,12 @@ use mochi_domain::{
     DataSource, Environment, ExchangeId, FeedState, FeedStatus, OrderRequest, PaperAccount, Quote,
     ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus,
 };
+use mochi_exchange_okx::mochi_okx;
 use mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
+use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::agents::CycleTrigger;
-use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, OkxOptions, ARM_PHRASE};
+use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, ARM_PHRASE};
 use mochi_server::validate::{self, AgentInput, OkxConnectInput, Schema};
 use mochi_server::{app, ApiError, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_vault::KdfParams;
@@ -28,6 +30,9 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::broadcast;
 use tower::ServiceExt;
+
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 const CREDS: [&str; 3] = [API_KEY, SECRET_KEY, PASSPHRASE];
@@ -158,6 +163,18 @@ fn boot(
     seen: &Arc<Mutex<Vec<String>>>,
     answer: &Arc<Mutex<String>>,
 ) -> RuntimeHandle {
+    let okx = okx.clone();
+    let plugin = okx_plugin::source(move || okx_plugin::trading_options(&okx));
+    boot_with(path, seen, answer, Some(plugin))
+}
+
+/// [`boot`] with the OKX plugin running from `plugin`, or with no OKX plugin at all.
+fn boot_with(
+    path: &Path,
+    seen: &Arc<Mutex<Vec<String>>>,
+    answer: &Arc<Mutex<String>>,
+    plugin: Option<PluginSource>,
+) -> RuntimeHandle {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
     options.live = Arc::new(Feed);
@@ -169,22 +186,31 @@ fn boot(
             answer: answer.clone(),
         }))
     }));
-    options.okx = OkxOptions {
-        transport: Some(okx.transport()),
-        base_url: Some("https://okx.invalid".into()),
-        ..OkxOptions::default()
-    };
+    if let Some(plugin) = plugin {
+        okx_plugin::install(&mut options, plugin);
+    }
     RuntimeHandle::start(options).unwrap()
 }
 
 impl World {
     async fn new() -> Self {
+        Self::with_plugin(|okx| {
+            let okx = okx.clone();
+            Some(okx_plugin::source(move || {
+                okx_plugin::trading_options(&okx)
+            }))
+        })
+        .await
+    }
+
+    /// A world whose OKX plugin comes from `plugin`, given the fake OKX; `None` has none.
+    async fn with_plugin(plugin: impl FnOnce(&Arc<FakeOkx>) -> Option<PluginSource>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         let okx = FakeOkx::new();
         let seen = Arc::default();
         let answer = Arc::new(Mutex::new(long()));
-        let rt = boot(&path, &okx, &seen, &answer);
+        let rt = boot_with(&path, &seen, &answer, plugin(&okx));
         rt.call(|r| {
             r.connection()
                 .execute_batch(
@@ -708,7 +734,7 @@ async fn an_exchange_account_without_a_session_says_it_is_not_connected() {
     w.rt.shutdown().await;
 }
 
-const NO_BYBIT: &str = "No exchange support installed for BYBIT";
+const NO_BYBIT: &str = "Needs the BYBIT plugin. Install it in Settings > Exchanges.";
 
 /// An account row on an exchange this build has no support for, written straight to the store.
 async fn insert_bybit_account(w: &World) -> PaperAccount {
@@ -2872,4 +2898,260 @@ async fn a_refused_okx_order_does_not_hide_the_owners_close() {
     assert_eq!(w.seen.lock().unwrap().len(), 2);
     assert_eq!(last_trigger(&w, &agent).await, "POSITION_CHANGE");
     w.rt.shutdown().await;
+}
+
+// ---- the OKX plugin ---------------------------------------------------------------------------
+
+/// The plugin's output, which drops every line once OKX holds more than `placed` orders.
+struct DropAfterPlacement {
+    inner: tokio::io::DuplexStream,
+    okx: Arc<FakeOkx>,
+    placed: usize,
+}
+
+impl tokio::io::AsyncWrite for DropAfterPlacement {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.okx.state().placed.len() > self.placed {
+            return std::task::Poll::Ready(Ok(buf.len()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// The OKX plugin, whose first run panics as soon as OKX has applied an order, before its answer
+/// leaves the plugin. Every later run is the plain plugin.
+fn dies_on_first_order(okx: &Arc<FakeOkx>) -> PluginSource {
+    let okx = okx.clone();
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    PluginSource::InProcess(Arc::new(move |input, output| {
+        let options = okx_plugin::trading_options(&okx);
+        let input = tokio::io::BufReader::new(input);
+        if starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Box::pin(mochi_exchange_okx::serve(input, output, options));
+        }
+        let okx = okx.clone();
+        Box::pin(async move {
+            let placed = okx.state().placed.len();
+            let output = DropAfterPlacement {
+                inner: output,
+                okx: okx.clone(),
+                placed,
+            };
+            let applied = async {
+                while okx.state().placed.len() == placed {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::select! {
+                () = mochi_exchange_okx::serve(input, output, options) => {}
+                () = applied => panic!("the OKX plugin crashed with an order in flight"),
+            }
+        })
+    }))
+}
+
+#[tokio::test]
+async fn plugin_restart_resolves_unknown_order_by_lookup() {
+    let w = World::with_plugin(|okx| Some(dies_on_first_order(okx))).await;
+    let account = w.connect("OKX_DEMO").await;
+    // OKX applies the order and its answer is lost; the plugin then dies before it replies.
+    w.okx.state().lose_next_response = true;
+    let result = w.place(&account.id).await;
+
+    // The restarted plugin found the order by its client id; nothing was sent twice.
+    assert_eq!(w.placed(), 1);
+    let calls = w.okx.state().calls.clone();
+    let placements: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| *call == "POST /api/v5/trade/order")
+        .collect();
+    assert_eq!(placements.len(), 1, "{calls:?}");
+    let placed_at = placements[0].0;
+    assert!(
+        calls[placed_at + 1..]
+            .iter()
+            .any(|call| call == "GET /api/v5/trade/order"),
+        "looked up after the restart: {calls:?}"
+    );
+    assert_eq!(result["order"]["status"], "FILLED", "{result}");
+    assert!(result["order"]["exchangeOrderId"].is_string(), "{result}");
+    assert_eq!(result["duplicate"], false, "{result}");
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn okx_accounts_list_without_plugin() {
+    let w = World::with_plugin(|_| None).await;
+    // An OKX account an upgrade left behind, with an order in its history.
+    let account = PaperAccount {
+        id: "acct_okx".into(),
+        name: "Main".into(),
+        source: DataSource::Live,
+        venue: AccountVenue::okx_live(),
+        exchange_uid: Some("42".into()),
+        live_limits: None,
+        is_demo: false,
+        initial_balance: "100".into(),
+        wallet_balance: "0".into(),
+        used_margin: "0".into(),
+        realized_pnl: "0".into(),
+        fees_paid: "0".into(),
+        funding_paid: "0".into(),
+        config: default_account_config(),
+        created_at: 1,
+    };
+    let row = account.clone();
+    w.rt.call(move |r| {
+        r.engine().store().insert_account(&row).unwrap();
+        r.connection()
+            .execute_batch(
+                "INSERT INTO orders (id,account_id,client_order_id,symbol,side,type,quantity,
+                   leverage,reduce_only,close_position,status,filled_quantity,reserved_margin,
+                   created_at,updated_at) VALUES
+                   ('o_1','acct_okx','c1','BTCUSDT','BUY','MARKET','1',1,0,0,'FILLED','1','0',
+                   8,8)",
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let (status, body) = w.send("GET", "/api/accounts", None).await;
+    assert_eq!(status, 200);
+    let listed = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "acct_okx")
+        .expect("the OKX account is listed")
+        .clone();
+    assert_eq!(listed["venue"], "OKX_LIVE");
+    let (status, orders) = w.send("GET", "/api/accounts/acct_okx/orders", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(orders[0]["id"], "o_1", "{orders}");
+    let (status, _) = w
+        .send("GET", "/api/accounts/acct_okx/closed-positions", None)
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = w.send("GET", "/api/arena", None).await;
+    assert_eq!(status, 200);
+
+    let error = w.connect_with("OKX_LIVE", false).await.unwrap_err();
+    assert_eq!(
+        (error.status().as_u16(), error.message()),
+        (
+            400,
+            "Needs the OKX plugin. Install it in Settings > Exchanges."
+        )
+    );
+    assert!(w.okx.state().calls.is_empty(), "nothing was sent to OKX");
+    assert_eq!(
+        w.rt.call(|r| r.plugins().state(&ExchangeId::okx()))
+            .await
+            .unwrap(),
+        mochi_server::runtime::PluginStatus::NotInstalled
+    );
+
+    // The replay still plays.
+    let before = w.rt.replay_state().await.unwrap().now.unwrap();
+    w.rt.step_replay(1).await.unwrap();
+    let after = w.rt.replay_state().await.unwrap().now.unwrap();
+    assert_eq!(after - before, 60_000);
+    w.rt.shutdown().await;
+}
+
+/// Installed plugins load by the owner's record: an approved one is ready (not started), an
+/// unapproved one is not installed, and one whose files fail the check under the record's key is
+/// invalid, with the reason.
+#[test]
+fn installed_plugins_load_by_their_record() {
+    use mochi_plugin_host::package::{Package, Trust, TARGET};
+    use mochi_plugin_host::test_signer::{package_bytes, TestKey};
+    use mochi_plugin_host::Installer;
+    use mochi_server::runtime::{ExchangePlugins, PluginStatus};
+    use mochi_store::PluginRecord;
+
+    let dir = tempfile::tempdir().unwrap();
+    let installer = Arc::new(Installer::new(dir.path()));
+    let key = TestKey::generate();
+    let manifest = serde_json::to_string(&mochi_exchange_okx::manifest()).unwrap();
+    let bytes = package_bytes(&key, &manifest, b"standing in for the plugin", TARGET);
+    let package = Package::parse(&bytes).unwrap();
+    let verified = installer
+        .verify(&package, Trust::Publisher(&key.public_key_text()))
+        .unwrap();
+    let installed = installer.install(&verified, &bytes).unwrap();
+    let approved = PluginRecord {
+        id: "okx".into(),
+        version: installed.version.clone(),
+        publisher_key: key.public_key_text(),
+        official: false,
+        enabled: true,
+        approved_at: Some(1),
+    };
+    let okx = ExchangeId::okx();
+    let load = |record: &PluginRecord| {
+        ExchangePlugins::new(Some(installer.clone()), std::slice::from_ref(record))
+    };
+
+    let plugins = load(&approved);
+    assert_eq!(plugins.state(&okx), PluginStatus::Stopped);
+    assert_eq!(plugins.manifest(&okx).unwrap().name, "OKX");
+
+    let unapproved = PluginRecord {
+        approved_at: None,
+        ..approved.clone()
+    };
+    assert_eq!(load(&unapproved).state(&okx), PluginStatus::NotInstalled);
+    let disabled = PluginRecord {
+        enabled: false,
+        ..approved.clone()
+    };
+    assert_eq!(load(&disabled).state(&okx), PluginStatus::NotInstalled);
+    // The record's key decides, not the one saved beside the files.
+    let official = PluginRecord {
+        official: true,
+        ..approved.clone()
+    };
+    assert!(matches!(
+        load(&official).state(&okx),
+        PluginStatus::Invalid { .. }
+    ));
+
+    let exe = installed.dir.join(if cfg!(windows) {
+        "plugin.exe"
+    } else {
+        "plugin"
+    });
+    std::fs::write(&exe, b"something else").unwrap();
+    let plugins = load(&approved);
+    assert_eq!(
+        plugins.state(&okx),
+        PluginStatus::Invalid {
+            problem: "The plugin file does not match its signature".into()
+        }
+    );
+    assert_eq!(
+        plugins.venue(&okx).err().unwrap().message(),
+        "The OKX plugin cannot start: The plugin file does not match its signature"
+    );
 }

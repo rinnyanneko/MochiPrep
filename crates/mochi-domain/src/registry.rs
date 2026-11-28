@@ -42,6 +42,11 @@ impl Instruments {
         self.by_symbol.get(symbol)
     }
 
+    /// Every spec, in no particular order.
+    pub fn specs(&self) -> impl Iterator<Item = &InstrumentSpecification> {
+        self.by_symbol.values()
+    }
+
     /// Adds an instrument read from OKX, or replaces one with the same symbol.
     pub fn register(&mut self, spec: InstrumentSpecification) {
         self.by_symbol.insert(spec.symbol.clone(), spec);

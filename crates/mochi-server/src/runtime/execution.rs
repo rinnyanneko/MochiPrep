@@ -14,16 +14,16 @@ use mochi_domain::{
     PaperAccount, PositionView, Protection, Topic,
 };
 use mochi_exchange::engine::{
-    EngineDeps, EngineError, ExchangeEngine, Rows, StoreAccess, StoreWork, UnsentOrder,
+    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnsentOrder,
 };
-use mochi_exchange::venue::VenueAdapter;
+use mochi_exchange::venue::{BoxFuture as VenueFuture, VenueAdapter};
 #[cfg(feature = "test-seams")]
-use mochi_okx::OkxAdapter;
-use mochi_okx::{Clock, Credentials, NetTransport, OkxClient, Transport, Venue};
+use mochi_plugin_host::PluginVenue;
 use tokio::sync::{broadcast, mpsc};
 use zeroize::Zeroizing;
 
-use super::{stopped, unix_ms, Command, LiveFeed, Runtime, RuntimeHandle};
+use super::plugins::{display_name, needs_plugin};
+use super::{stopped, Command, LiveFeed, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 
 /// Who asked for a protection change, as Node's `setProtection` meta.
@@ -111,50 +111,11 @@ pub enum ExecutionTarget {
     Exchange(Arc<ExchangeEngine>),
 }
 
-/// How OKX is reached. Tests inject an in-process fake and a fixed clock.
-#[derive(Clone)]
-pub struct OkxOptions {
-    /// `None`: the real network, through `NetTransport`.
-    pub transport: Option<Arc<dyn Transport>>,
-    /// Node's `okx.baseUrl`: overrides the venue's host.
-    pub base_url: Option<String>,
-    /// Signs requests and timestamps engine decisions, in Unix milliseconds.
-    pub now: Clock,
-}
-
-impl Default for OkxOptions {
-    fn default() -> Self {
-        OkxOptions {
-            transport: None,
-            base_url: None,
-            now: Arc::new(unix_ms),
-        }
-    }
-}
-
-impl OkxOptions {
-    fn transport(&self) -> Arc<dyn Transport> {
-        self.transport
-            .clone()
-            .unwrap_or_else(|| Arc::new(NetTransport::new()))
-    }
-
-    /// A signed client for this key, on the venue's host unless a test overrides it.
-    pub(super) fn client(&self, credentials: Credentials, venue: Venue) -> OkxClient {
-        let mut client = OkxClient::new(credentials, venue, self.transport());
-        if let Some(base) = &self.base_url {
-            client = client.with_base_url(base.clone());
-        }
-        let now = self.now.clone();
-        client.with_clock(move || now())
-    }
-}
-
 /// A connected exchange account. Sessions live in memory only, so a restart forgets them.
 pub(super) struct ExchangeSession {
     pub engine: Arc<ExchangeEngine>,
-    /// OKX Demo or live, from the account's venue; fixed for the session's life.
-    pub venue: Venue,
+    /// Demo or live, from the account's venue; fixed for the session's life.
+    pub environment: Environment,
     pub armed: Arc<AtomicBool>,
     /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
     /// every text that leaves the runtime has them removed. Wiped when the session goes.
@@ -195,22 +156,14 @@ impl ExchangeSession {
     }
 }
 
-/// The OKX venue an exchange account trades on; `None` for paper. An account on an exchange
-/// this build has no support for is refused here, so nothing builds an OKX client for it.
-pub(super) fn okx_venue(venue: &AccountVenue) -> Result<Option<Venue>, ApiError> {
+/// The exchange and environment an account trades on; `None` for paper.
+pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environment)> {
     match venue {
-        AccountVenue::Paper => Ok(None),
+        AccountVenue::Paper => None,
         AccountVenue::Exchange {
             exchange,
             environment,
-        } if *exchange == ExchangeId::okx() => Ok(Some(match environment {
-            Environment::Demo => Venue::OkxDemo,
-            Environment::Live => Venue::OkxLive,
-        })),
-        AccountVenue::Exchange { exchange, .. } => Err(ApiError::bad_request(format!(
-            "No exchange support installed for {}",
-            exchange.as_str().to_ascii_uppercase()
-        ))),
+        } => Some((exchange.clone(), *environment)),
     }
 }
 
@@ -220,7 +173,7 @@ pub(super) fn exchange_engine(
     runtime: WeakRuntimeHandle,
     account_id: &str,
     venue: Arc<dyn VenueAdapter>,
-    options: &OkxOptions,
+    now: Now,
     live: Arc<dyn LiveFeed>,
     armed: Arc<AtomicBool>,
     link: Arc<SessionLink>,
@@ -230,7 +183,7 @@ pub(super) fn exchange_engine(
         venue,
         store: Arc::new(ActorStore { runtime, link }),
         get_quote: Arc::new(move |symbol: &str| live.get_quote(symbol)),
-        now: options.now.clone(),
+        now,
         is_armed: Arc::new(move || armed.load(Ordering::SeqCst)),
         new_id: Arc::new(|prefix: &str| format!("{prefix}_{}", uuid::Uuid::new_v4())),
     })
@@ -239,16 +192,22 @@ pub(super) fn exchange_engine(
 impl Runtime {
     /// Node's `execution(accountId)`. An exchange account without a session cannot trade.
     pub fn execution(&self, account: &PaperAccount) -> Result<ExecutionTarget, ApiError> {
-        if okx_venue(&account.venue)?.is_none() {
+        let Some((exchange, _)) = exchange_of(&account.venue) else {
             return Ok(ExecutionTarget::Paper);
+        };
+        if let Some(session) = self.exchanges.get(&account.id) {
+            return Ok(ExecutionTarget::Exchange(session.engine.clone()));
         }
-        match self.exchanges.get(&account.id) {
-            Some(session) => Ok(ExecutionTarget::Exchange(session.engine.clone())),
-            None => Err(ApiError::bad_request(format!(
-                "{} is not connected to OKX. Enter its API key in Settings.",
-                account.name
-            ))),
+        // OKX accounts predate plugins and keep their text, which sends the owner to Settings;
+        // connecting there says the plugin is missing.
+        if exchange != ExchangeId::okx() && self.plugins.manifest(&exchange).is_none() {
+            return Err(ApiError::bad_request(needs_plugin(&exchange)));
         }
+        Err(ApiError::bad_request(format!(
+            "{} is not connected to {}. Enter its API key in Settings.",
+            account.name,
+            display_name(&exchange)
+        )))
     }
 
     /// `execution(accountId)` by id. A missing account is Node's plain `Unknown account` (400).
@@ -311,7 +270,7 @@ impl Runtime {
                 store: self.engine().store(),
                 instruments: self.instruments(),
             };
-            let now = (self.okx.now)();
+            let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
                 Ok(_) => false,
                 Err(error) => {
@@ -424,7 +383,7 @@ pub(super) struct ActorStore {
 }
 
 impl StoreAccess for ActorStore {
-    fn run(&self, work: StoreWork) -> mochi_okx::BoxFuture<'static, ()> {
+    fn run(&self, work: StoreWork) -> VenueFuture<'static, ()> {
         let runtime = self.runtime.upgrade();
         let link = self.link.clone();
         Box::pin(async move {
@@ -794,39 +753,47 @@ impl RuntimeHandle {
         .await
     }
 
-    /// Builds an OKX session for an existing exchange account and runs its first full sync, with
-    /// none of the connect checks.
+    /// Opens a session on its exchange's plugin for an existing exchange account and runs its
+    /// first full sync, with none of the connect checks. `credentials` are the plugin's
+    /// credential fields.
     #[doc(hidden)]
     pub async fn attach_okx_for_test(
         &self,
         account_id: &str,
-        credentials: Credentials,
+        credentials: impl Into<std::collections::BTreeMap<String, Zeroizing<String>>>,
         armed: bool,
     ) -> Result<(), ApiError> {
+        let credentials = credentials.into();
         let id = account_id.to_string();
-        let (venue, options, live, epoch) = self
+        let (environment, plugin, now, live, epoch) = self
             .call(move |r| {
                 let account = r.require_account(&id)?;
-                let venue = okx_venue(&account.venue)?
+                let (exchange, environment) = exchange_of(&account.venue)
                     .ok_or_else(|| ApiError::bad_request("Not an exchange account"))?;
+                let plugin = r.plugins.venue(&exchange)?;
                 r.restore_retired_order(&id)
                     .map_err(|error| r.api_error(error))?;
-                Ok((venue, r.okx.clone(), r.live(), r.session_seq))
+                Ok((
+                    environment,
+                    plugin,
+                    r.exchange_clock.clone(),
+                    r.live(),
+                    r.session_seq,
+                ))
             })
             .await??;
-        let secrets = vec![
-            Zeroizing::new(credentials.api_key().to_string()),
-            Zeroizing::new(credentials.secret_key().to_string()),
-            Zeroizing::new(credentials.passphrase().to_string()),
-        ];
-        let adapter = Arc::new(OkxAdapter::new(options.client(credentials, venue)));
+        let (supervisor, manifest) = plugin;
+        let secrets = credentials.values().cloned().collect();
+        let venue = PluginVenue::open(supervisor, manifest, environment, credentials)
+            .await
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
         let flag = Arc::new(AtomicBool::new(armed));
         let link = SessionLink::new(account_id, epoch);
         let engine = exchange_engine(
             self.downgrade(),
             account_id,
-            adapter,
-            &options,
+            Arc::new(venue),
+            now,
             live,
             flag.clone(),
             link.clone(),
@@ -839,7 +806,7 @@ impl RuntimeHandle {
         self.call(move |r| {
             let session = ExchangeSession {
                 engine,
-                venue,
+                environment,
                 armed: flag,
                 secrets,
                 was_healthy: true,

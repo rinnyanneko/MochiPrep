@@ -3,27 +3,31 @@
 //! model. The sync loop and the unlock reconnect are in `exchange_sync.rs`.
 //!
 //! Network work never runs on the runtime task: a connect checks and snapshots on the task,
-//! talks to OKX off it, and comes back to write what it learned.
+//! talks to the exchange's plugin off it, and comes back to write what it learned.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use mochi_core::paper::PaperStore;
 use mochi_domain::jsnum::js_string_to_number;
 use mochi_domain::{
-    default_account_config, default_live_limits, AccountVenue, ExchangeId, InstrumentSpecification,
-    PaperAccount, RiskSettings, Topic, VaultStatus,
+    default_account_config, default_live_limits, AccountVenue, Environment,
+    InstrumentSpecification, PaperAccount, RiskSettings, Topic, VaultStatus,
 };
 use mochi_exchange::engine::ExchangeEngine;
 use mochi_exchange::venue::{VenueAccountConfig, VenueAdapter};
-use mochi_okx::{Credentials, OkxAdapter, Venue};
+use mochi_plugin_host::PluginVenue;
+use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::rows;
 use mochi_vault::{exchange_context, seal};
-use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::execution::{exchange_engine, okx_venue, ExchangeSession, SessionLink};
+use super::execution::{exchange_engine, exchange_of, ExchangeSession, SessionLink};
+use super::plugins::display_name;
 use super::redact::redact_secrets;
 use super::{internal_error, unix_ms, Runtime, RuntimeHandle};
 use crate::error::ApiError;
@@ -57,27 +61,91 @@ pub struct ExchangeStatus {
     pub limits: RiskSettings,
 }
 
-/// Node's `SavedOkxCredentials`, in its key order, as `JSON.stringify` writes it.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SavedCredentials<'a> {
-    api_key: &'a str,
-    secret_key: &'a str,
-    passphrase: &'a str,
-    environment: AccountVenue,
+/// A connect to any exchange: its plugin's credential fields by name, wiped when dropped.
+pub struct ExchangeConnect {
+    pub name: String,
+    /// The exchange and environment, e.g. `OKX_LIVE`.
+    pub environment: AccountVenue,
+    pub fields: BTreeMap<String, Zeroizing<String>>,
+    pub limits: RiskSettings,
+    /// Save the key sealed by the master password.
+    pub remember: bool,
+}
+
+impl From<&OkxConnectInput> for ExchangeConnect {
+    /// OKX's three fields, as its plugin names them.
+    fn from(input: &OkxConnectInput) -> Self {
+        let fields = [
+            ("api_key", &input.api_key),
+            ("secret_key", &input.secret_key),
+            ("passphrase", &input.passphrase),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), Zeroizing::new(value.clone())))
+        .collect();
+        ExchangeConnect {
+            name: input.name.clone(),
+            environment: input.environment.clone(),
+            fields,
+            limits: input.limits.clone(),
+            remember: input.remember,
+        }
+    }
+}
+
+/// A field's name in a saved key: `api_key` is `apiKey`.
+pub(super) fn saved_name(field: &str) -> String {
+    let mut parts = field.split('_');
+    let mut name = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            name.extend(first.to_uppercase());
+            name.push_str(chars.as_str());
+        }
+    }
+    name
+}
+
+/// A saved key: the fields in the manifest's order, then the environment. For OKX that is
+/// Node's `SavedOkxCredentials`, byte for byte as `JSON.stringify` writes it.
+struct SavedKey<'a> {
+    fields: Vec<(String, &'a str)>,
+    environment: &'a AccountVenue,
+}
+
+impl Serialize for SavedKey<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.fields.len() + 1))?;
+        for (name, value) in &self.fields {
+            map.serialize_entry(name, value)?;
+        }
+        map.serialize_entry("environment", self.environment)?;
+        map.end()
+    }
+}
+
+fn saved_key(input: &ExchangeConnect, manifest: &Manifest) -> Result<Zeroizing<String>, ApiError> {
+    let fields = manifest
+        .credential_fields
+        .iter()
+        .filter_map(|field| {
+            let value = input.fields.get(&field.name)?;
+            Some((saved_name(&field.name), value.as_str()))
+        })
+        .collect();
+    let saved = SavedKey {
+        fields,
+        environment: &input.environment,
+    };
+    serde_json::to_string(&saved)
+        .map(Zeroizing::new)
+        .map_err(|_| internal_error())
 }
 
 /// The values of the key a session was connected with, kept for redaction and wiped when
-/// dropped. For OKX: the key, secret and passphrase, in that order.
+/// dropped.
 pub(super) type Secrets = Vec<Zeroizing<String>>;
-
-fn secrets_of(input: &OkxConnectInput) -> Secrets {
-    vec![
-        Zeroizing::new(input.api_key.clone()),
-        Zeroizing::new(input.secret_key.clone()),
-        Zeroizing::new(input.passphrase.clone()),
-    ]
-}
 
 /// Why the account a key belongs to may not be connected, checked in Node's order (steps 2-5).
 /// `name` is the venue's, as the texts show it.
@@ -137,6 +205,16 @@ impl RuntimeHandle {
         input: OkxConnectInput,
         expected_account_id: Option<String>,
     ) -> Result<PaperAccount, ApiError> {
+        self.connect_exchange(ExchangeConnect::from(&input), expected_account_id)
+            .await
+    }
+
+    /// [`Self::connect_okx`] for the exchange `input.environment` names, through its plugin.
+    pub async fn connect_exchange(
+        &self,
+        input: ExchangeConnect,
+        expected_account_id: Option<String>,
+    ) -> Result<PaperAccount, ApiError> {
         let handle = self.clone();
         tokio::spawn(async move { handle.connect_now(input, expected_account_id, None).await })
             .await
@@ -148,44 +226,49 @@ impl RuntimeHandle {
     /// so a disconnect, manual connect or forgotten key after that read is never undone.
     pub(super) async fn connect_now(
         &self,
-        input: OkxConnectInput,
+        input: ExchangeConnect,
         expected_account_id: Option<String>,
         epoch: Option<u64>,
     ) -> Result<PaperAccount, ApiError> {
-        let venue = okx_venue(&input.environment)?
+        let (exchange, environment) = exchange_of(&input.environment)
             .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
         let remember = input.remember;
-        // 1. Before any network call.
-        let (options, live, specs, epoch, vault) = self
+        // 1. Before any network call: the plugin, then the vault.
+        let (plugin, now, live, specs, epoch, vault) = self
             .call(move |r| {
+                let plugin = r.plugins.venue(&exchange)?;
                 if remember && r.vault_status()? != VaultStatus::Unlocked {
-                    return Err(ApiError::bad_request(
-                        "Set a master password and unlock it to save OKX keys",
-                    ));
+                    return Err(ApiError::bad_request(format!(
+                        "Set a master password and unlock it to save {} keys",
+                        display_name(&exchange)
+                    )));
                 }
                 let epoch = epoch.unwrap_or(r.session_seq);
                 Ok((
-                    r.okx.clone(),
+                    plugin,
+                    r.exchange_clock.clone(),
                     r.live(),
-                    r.contract_specs(&ExchangeId::okx()),
+                    r.contract_specs(&exchange),
                     epoch,
                     r.vault.generation,
                 ))
             })
             .await??;
-        let secrets = secrets_of(&input);
-        let saved = Zeroizing::new(
-            serde_json::to_string(&SavedCredentials {
-                api_key: &input.api_key,
-                secret_key: &input.secret_key,
-                passphrase: &input.passphrase,
-                environment: input.environment.clone(),
-            })
-            .map_err(|_| internal_error())?,
-        );
-        let credentials = Credentials::new(&*input.api_key, &*input.secret_key, &*input.passphrase);
-        let adapter: Arc<dyn VenueAdapter> =
-            Arc::new(OkxAdapter::new(options.client(credentials, venue)));
+        let (supervisor, manifest) = plugin;
+        let secrets: Secrets = input.fields.values().cloned().collect();
+        let saved = saved_key(&input, &manifest)?;
+        // Starts the plugin if it is not running, and hands it the key.
+        let adapter: Arc<dyn VenueAdapter> = match PluginVenue::open(
+            supervisor,
+            manifest,
+            environment,
+            input.fields.clone(),
+        )
+        .await
+        {
+            Ok(venue) => Arc::new(venue),
+            Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
+        };
 
         // 2-6. The checks that ask the exchange: its account config first, then each contract.
         let config = match adapter.account_config().await {
@@ -204,7 +287,7 @@ impl RuntimeHandle {
         // 7. The account row. A new one is written before the first sync, as Node writes it; an
         // existing one keeps its limits until registration, so a connect refused there leaves
         // them as they were.
-        let (name, environment, limits) = (
+        let (name, venue, limits) = (
             input.name.clone(),
             input.environment.clone(),
             input.limits.clone(),
@@ -212,7 +295,7 @@ impl RuntimeHandle {
         let reconnect = expected_account_id.is_some();
         let account = self
             .call(move |r| {
-                let account = r.okx_account(name, environment, uid, limits, expected_account_id)?;
+                let account = r.okx_account(name, venue, uid, limits, expected_account_id)?;
                 // Checked before the first sync too, so a connect that will be refused does not
                 // reconcile an account the owner has just disconnected or connected anew.
                 r.registration_refusal(&account, reconnect, epoch)?;
@@ -230,7 +313,7 @@ impl RuntimeHandle {
             self.downgrade(),
             &account.id,
             adapter,
-            &options,
+            now,
             live,
             armed.clone(),
             link.clone(),
@@ -255,7 +338,7 @@ impl RuntimeHandle {
         let session = ExchangeSession {
             was_healthy: true,
             engine: engine.clone(),
-            venue,
+            environment,
             armed,
             secrets,
             link,
@@ -433,7 +516,7 @@ impl Runtime {
         let engine = session.engine.clone();
         session
             .armed
-            .store(session.venue == Venue::OkxDemo, Ordering::SeqCst);
+            .store(session.environment == Environment::Demo, Ordering::SeqCst);
         self.exchanges.insert(account.id.clone(), session);
         let now = unix_ms();
         if let Some(vault) = remember {
@@ -527,7 +610,7 @@ impl Runtime {
             }
             // The venue is fixed for the session's life, so this needs no store read: a read that
             // failed would leave real money armed.
-            if session.venue == Venue::OkxLive {
+            if session.environment == Environment::Live {
                 session.armed.store(false, Ordering::SeqCst);
             }
         }
@@ -579,9 +662,11 @@ impl Runtime {
             return Ok(());
         };
         let Some(session) = self.exchanges.get(&account.id) else {
+            let exchange = exchange_of(&account.venue).map(|(exchange, _)| exchange);
             return Err(ApiError::bad_request(format!(
-                "{} is not connected to OKX",
-                account.name
+                "{} is not connected to {}",
+                account.name,
+                exchange.as_ref().map_or_else(String::new, display_name)
             )));
         };
         if !session.engine.healthy() {

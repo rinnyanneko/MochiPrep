@@ -42,6 +42,11 @@ pub enum PluginState {
     Crashed {
         text: String,
     },
+    /// The installed files did not pass their check before a start; not started again until
+    /// the owner retries or reinstalls it.
+    Invalid {
+        text: String,
+    },
 }
 
 struct Current {
@@ -125,8 +130,10 @@ impl Supervisor {
         if let Some(link) = self.live_link() {
             return Ok(link);
         }
-        if let PluginState::Crashed { text } = self.state() {
-            return Err(HostError::Crashed(text));
+        match self.state() {
+            PluginState::Crashed { text } => return Err(HostError::Crashed(text)),
+            PluginState::Invalid { text } => return Err(HostError::Invalid(text)),
+            _ => {}
         }
         self.current().link = None;
         // A caller that gives up (a venue call's bound) leaves no start behind.
@@ -177,6 +184,12 @@ impl Supervisor {
                         text: error.to_string(),
                     });
                     return Err(error);
+                }
+                // The same files would fail the same check.
+                Err(HostError::Invalid(text)) => {
+                    tracing::warn!("{}", (self.redact)(&text));
+                    self.set_state(PluginState::Invalid { text: text.clone() });
+                    return Err(HostError::Invalid(text));
                 }
                 Err(error) => {
                     tracing::warn!("{}", (self.redact)(&error.to_string()));

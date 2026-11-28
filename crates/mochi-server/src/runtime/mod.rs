@@ -1,7 +1,7 @@
 //! The runtime: one task that owns the paper engine, the replay tape, the live feed handle, the
 //! settings, agent futures, provider keys, the master password's data key and the instrument
-//! registry, and the OKX sessions. Slow analysis, key derivation and OKX requests leave the actor
-//! with owned snapshots and return to apply their result.
+//! registry, the exchange plugins and the exchange sessions. Slow analysis, key derivation and
+//! exchange requests leave the actor with owned snapshots and return to apply their result.
 //!
 //! Routes reach it through [`RuntimeHandle`]: every method sends a message to that one task and
 //! awaits the answer. The engine is synchronous and not `Sync`, so this way it is only ever used
@@ -14,15 +14,15 @@ mod exchange_sync;
 mod execution;
 mod position_watch;
 pub use exchange::{ExchangeStatus, ARM_PHRASE};
-pub use execution::{
-    ExecutionEngine, ExecutionTarget, OkxOptions, ProtectionFailure, ProtectionMeta,
-};
+pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
 pub mod events;
 pub mod live_feed;
 pub mod news;
+pub mod plugin_feed;
+pub mod plugins;
 pub mod redact;
 pub mod replay_clock;
 mod replay_data;
@@ -45,8 +45,11 @@ use mochi_domain::{
     FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
     ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
+use mochi_exchange::engine::Now;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
-use mochi_okx::public::OkxPublicFeed;
+use mochi_plugin_host::Installer;
+#[cfg(feature = "test-seams")]
+use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::{
     delete_instrument, get_setting, has_vault, list_instruments, rows, save_instrument,
     set_setting, SqlitePaperStore, StoreError,
@@ -59,8 +62,10 @@ use tokio::time::{interval_at, sleep_until, Instant, MissedTickBehavior};
 
 use crate::error::ApiError;
 use events::EventHub;
-pub use live_feed::{LiveFeed, OfflineFeed};
+pub use live_feed::{LiveFeed, NeedsPluginFeed, OfflineFeed};
 pub use news::{NewsService, OfflineNews};
+use plugin_feed::PluginFeed;
+pub use plugins::{ExchangePlugins, PluginStatus};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
@@ -97,6 +102,9 @@ pub struct RuntimeOptions {
     /// Off, the bundled synthetic tape plays from the start, as tests and offline runs need.
     pub replay_history: bool,
     pub live: Arc<dyn LiveFeed>,
+    /// Take the live feed from the OKX plugin instead of `live` and the two channels below: its
+    /// [`PluginFeed`], or [`NeedsPluginFeed`] while it is not installed.
+    pub plugin_feed: bool,
     /// Quotes the live feed receives, in arrival order. `None` when it sends none.
     pub live_quotes: Option<mpsc::Receiver<Quote>>,
     /// The live feed's connection changes, each sent to the web app as a `feed` event.
@@ -107,9 +115,16 @@ pub struct RuntimeOptions {
     /// The scrypt cost for new password wraps. Tests use a cheap one; a stored wrap always
     /// carries its own cost, so this never affects unlocking.
     pub kdf: KdfParams,
-    /// How OKX private trading is reached.
-    pub okx: OkxOptions,
+    /// The installed exchange plugins: `plugins/` in the data folder. `None`: none installed.
+    pub plugins_dir: Option<std::path::PathBuf>,
+    /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
+    pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
+    /// Tests' plugins, by exchange id (`okx`): run in this process, with the manifest given as
+    /// their signed one, in place of anything installed.
+    #[cfg(feature = "test-seams")]
+    pub plugin_sources:
+        std::collections::HashMap<String, (mochi_plugin_host::PluginSource, Manifest)>,
 }
 
 impl RuntimeOptions {
@@ -122,35 +137,47 @@ impl RuntimeOptions {
             builtin_symbols: DEFAULT_SYMBOLS.to_vec(),
             replay_history: false,
             live: Arc::new(OfflineFeed),
+            plugin_feed: false,
             live_quotes: None,
             live_statuses: None,
             news: NewsService::with_transport(Arc::new(OfflineNews), Arc::new(unix_ms)),
             provider_factory: None,
             kdf: DEFAULT_KDF,
-            okx: OkxOptions::default(),
+            plugins_dir: None,
+            exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
+            #[cfg(feature = "test-seams")]
+            plugin_sources: Default::default(),
         }
     }
 
-    /// The real OKX public feed, its quotes and status changes wired to the runtime, and the
-    /// real news feeds.
-    pub fn with_live_feed(db: Connection, feed: OkxPublicFeed) -> Self {
-        let live_quotes = Some(feed.quotes());
-        let live_statuses = Some(feed.statuses());
+    /// Live market data from the OKX plugin's public feed, its quotes and status changes wired
+    /// to the runtime, recorded OKX history for the replay, and the real news feeds.
+    pub fn with_live_feed(db: Connection) -> Self {
         RuntimeOptions {
-            db,
-            replay_minutes: None,
-            builtin_symbols: DEFAULT_SYMBOLS.to_vec(),
             replay_history: true,
-            live: Arc::new(feed),
-            live_quotes,
-            live_statuses,
+            plugin_feed: true,
             news: NewsService::new(),
-            provider_factory: None,
-            kdf: DEFAULT_KDF,
-            okx: OkxOptions::default(),
-            operation_logs: None,
+            ..RuntimeOptions::new(db)
         }
+    }
+}
+
+type LiveParts = (
+    Arc<dyn LiveFeed>,
+    Option<mpsc::Receiver<Quote>>,
+    Option<mpsc::UnboundedReceiver<FeedStatus>>,
+);
+
+/// The OKX plugin's feed, which shares its process with OKX trading.
+fn plugin_live_feed(plugins: &ExchangePlugins) -> LiveParts {
+    let feed = plugins
+        .venue(&ExchangeId::okx())
+        .ok()
+        .and_then(|(supervisor, manifest)| PluginFeed::new(supervisor, &manifest));
+    match feed {
+        Some((feed, (quotes, statuses))) => (Arc::new(feed), Some(quotes), Some(statuses)),
+        None => (Arc::new(NeedsPluginFeed), None, None),
     }
 }
 
@@ -202,10 +229,21 @@ impl RuntimeHandle {
         options: RuntimeOptions,
         open_log: impl FnOnce() -> Option<Arc<crate::operation_log::OperationLog>>,
     ) -> Result<Self, StartError> {
-        let live = LiveChannels {
-            quotes: options.live_quotes,
-            statuses: options.live_statuses,
+        let installer = options.plugins_dir.map(|dir| Arc::new(Installer::new(dir)));
+        #[allow(unused_mut)]
+        let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
+        #[cfg(feature = "test-seams")]
+        for (id, (source, manifest)) in options.plugin_sources {
+            if let Some(exchange) = ExchangeId::new(&id) {
+                plugins.set_override(exchange, source, manifest);
+            }
+        }
+        let (live_feed, quotes, statuses) = if options.plugin_feed {
+            plugin_live_feed(&plugins)
+        } else {
+            (options.live, options.live_quotes, options.live_statuses)
         };
+        let live = LiveChannels { quotes, statuses };
         let replay = if options.replay_history {
             ReplayMarketData::unloaded(&options.builtin_symbols)
         } else {
@@ -214,11 +252,14 @@ impl RuntimeHandle {
         let mut runtime = Runtime::open(
             options.db,
             replay,
-            options.live,
+            live_feed,
             options.news,
             options.provider_factory,
             options.kdf,
-            options.okx,
+            Exchanges {
+                plugins,
+                clock: options.exchange_clock,
+            },
         )?;
         runtime.replay_history = options.replay_history;
         runtime.operation_logs = options.operation_logs.or_else(open_log);
@@ -376,7 +417,10 @@ pub struct Runtime {
     /// session, so a reconnect does not drop it: retried on every sync until it succeeds, and
     /// until then the account's agents are not scheduled.
     pause_owed: std::collections::HashSet<String>,
-    okx: OkxOptions,
+    /// The exchange plugins sessions trade through.
+    plugins: ExchangePlugins,
+    /// Timestamps exchange engine decisions.
+    exchange_clock: Now,
     /// The task's own handle, weak so that work it owns never keeps it alive. Set by `start`.
     handle: Option<execution::WeakRuntimeHandle>,
     /// Work out on the network that ends with something for the task to run.
@@ -386,6 +430,12 @@ pub struct Runtime {
     last_exchange_sync_at: Option<Instant>,
     /// A live tick waiting on its exchange sync: later ticks are skipped until it is done.
     live_ticking: bool,
+}
+
+/// How exchange accounts are reached, for [`Runtime::open`].
+struct Exchanges {
+    plugins: ExchangePlugins,
+    clock: Now,
 }
 
 /// The data behind a poisoned lock is still consistent here: nothing panics halfway through
@@ -411,7 +461,7 @@ impl Runtime {
         news: NewsService,
         provider_factory: Option<agents::ProviderFactory>,
         kdf: KdfParams,
-        okx: OkxOptions,
+        exchanges: Exchanges,
     ) -> Result<Self, StartError> {
         let builtin = replay.symbols();
         let replay = Arc::new(Mutex::new(replay));
@@ -480,7 +530,8 @@ impl Runtime {
             session_seq: 0,
             session_changed_at: Default::default(),
             pause_owed: Default::default(),
-            okx,
+            plugins: exchanges.plugins,
+            exchange_clock: exchanges.clock,
             handle: None,
             tasks: Default::default(),
             last_exchange_sync_at: None,
@@ -601,16 +652,35 @@ impl Runtime {
         self.engine.instruments_mut().unregister(symbol);
     }
 
-    /// The specs an account on `exchange` checks against its exchange's contracts, in the order
-    /// of `instruments()`. An exchange with no registry has none.
+    /// The specs an account on `exchange` checks against its exchange's contracts. OKX's come in
+    /// the order of `instruments()`, which is kept in step with them; any other exchange's by
+    /// symbol. An exchange with no registry has none.
     pub fn contract_specs(&self, exchange: &ExchangeId) -> Vec<InstrumentSpecification> {
         let Some(registry) = self.exchange_instruments.for_exchange(exchange) else {
             return Vec::new();
         };
-        self.instruments
-            .iter()
-            .filter_map(|spec| registry.get(&spec.symbol).cloned())
-            .collect()
+        if *exchange == ExchangeId::okx() {
+            return self
+                .instruments
+                .iter()
+                .filter_map(|spec| registry.get(&spec.symbol).cloned())
+                .collect();
+        }
+        let mut specs: Vec<_> = registry.specs().cloned().collect();
+        specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        specs
+    }
+
+    /// The exchange plugins: what is installed, and each one's state.
+    pub fn plugins(&self) -> &ExchangePlugins {
+        &self.plugins
+    }
+
+    /// The exchange's own id for `symbol`, by its plugin's rule; `None` without the plugin.
+    pub fn instrument_id(&self, exchange: &ExchangeId, symbol: &str) -> Option<String> {
+        self.plugins
+            .manifest(exchange)
+            .map(|manifest| manifest.instrument_ids.apply(symbol))
     }
 
     pub fn instruments(&self) -> &[InstrumentSpecification] {

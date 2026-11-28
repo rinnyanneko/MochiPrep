@@ -581,3 +581,97 @@ async fn child_env_is_cleared() {
     );
     assert!(keys.iter().any(|key| key.eq_ignore_ascii_case("PATH")));
 }
+
+/// The test plugin's own `hello` manifest, as a package's static manifest.
+fn test_plugin_manifest() -> String {
+    json!({
+        "id": "test", "name": "Test", "version": "0.0.0", "protocol_version": 1,
+        "environments": ["demo"], "credential_fields": [],
+        "capabilities": {
+            "native_protection": { "stop_loss": false, "take_profit": false, "trailing": false },
+            "key_permissions": false, "demo": true
+        },
+        "domains": [],
+        "instrument_ids": { "quote_suffix": "USDT", "template": "{base}-USDT", "keep_if_contains": "-" },
+        "pages": { "recent_fills": 10, "execution_history": 10, "positions_history": 10 }
+    })
+    .to_string()
+}
+
+/// An installed plugin's files are checked before it starts: the signed install starts, and
+/// once its executable changes on disk the next start is refused and the state says why.
+#[tokio::test]
+async fn installed_source_is_checked_before_every_start() {
+    use mochi_plugin_host::package::{Package, Trust, TARGET};
+    use mochi_plugin_host::test_signer::{package_bytes, TestKey};
+    use mochi_plugin_host::{InstalledTrust, Installer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = TestKey::generate();
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_mochi-test-plugin")).unwrap();
+    let installer = Arc::new(Installer::new(dir.path()));
+    let bytes = package_bytes(&key, &test_plugin_manifest(), &exe, TARGET);
+    let trusted = key.public_key_text();
+    let verified = installer
+        .verify(&Package::parse(&bytes).unwrap(), Trust::Publisher(&trusted))
+        .unwrap();
+    let installed = installer.install(&verified, &bytes).unwrap();
+    let source = PluginSource::Installed {
+        installer: installer.clone(),
+        id: "test".into(),
+        trust: InstalledTrust::Publisher(trusted.clone()),
+    };
+
+    let supervisor = Supervisor::new(source.clone(), redact(), RestartPolicy::default());
+    let link = supervisor.link().await.unwrap();
+    assert!(link.pid().is_some());
+    assert_eq!(supervisor.state(), PluginState::Running);
+    drop(link);
+    drop(supervisor);
+
+    // A running executable cannot be written on Windows, so wait for the killed child to go.
+    let path = installed.dir.join(if cfg!(windows) {
+        "plugin.exe"
+    } else {
+        "plugin"
+    });
+    let mut changed = exe.clone();
+    changed.push(0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::write(&path, &changed).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the plugin is still running"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+    let text = "The plugin file does not match its signature".to_string();
+    assert_eq!(
+        supervisor.link().await.err(),
+        Some(HostError::Invalid(text.clone()))
+    );
+    assert_eq!(
+        supervisor.state(),
+        PluginState::Invalid { text: text.clone() }
+    );
+    // It stays refused: the same files would fail the same check.
+    assert_eq!(
+        supervisor.link().await.err(),
+        Some(HostError::Invalid(text))
+    );
+
+    // Trust comes from the caller's record, not the key saved beside the files.
+    let other = TestKey::generate();
+    let wrong = PluginSource::Installed {
+        installer,
+        id: "test".into(),
+        trust: InstalledTrust::Publisher(other.public_key_text()),
+    };
+    let supervisor = Supervisor::new(wrong, redact(), RestartPolicy::default());
+    assert!(matches!(
+        supervisor.link().await,
+        Err(HostError::Invalid(_))
+    ));
+}

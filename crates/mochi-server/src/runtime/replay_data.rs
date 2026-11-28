@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use mochi_domain::{Candle, DataSource, ServerEvent, Topic};
+use mochi_domain::{Candle, DataSource, ExchangeId, ServerEvent, Topic};
 use mochi_market::replay::ReplayMarketData;
 use mochi_market::tape::{Tape, WARMUP_MINUTES};
 use mochi_store::{
@@ -15,6 +15,7 @@ use mochi_store::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::plugins::needs_plugin;
 use super::{lock, unix_ms, Command, Runtime};
 use crate::error::ApiError;
 
@@ -31,8 +32,6 @@ const LEAD_MINUTES: i64 = 60;
 pub const MAX_RANGE_DAYS: i64 = 90;
 /// The days before the picked range that are downloaded too, so indicators start warm.
 pub const WARMUP_DAYS: i64 = WARMUP_MINUTES as i64 / 1440;
-/// OKX's most bars per history request.
-const BARS_PER_REQUEST: u64 = mochi_okx::public::HISTORY_PAGE as u64;
 /// Measured on 2026-11-22: 2,592 requests took 595 s, pauses for OKX's rate limit included.
 const SECONDS_PER_REQUEST: f64 = 0.23;
 /// Measured on 2026-11-22: 259,200 saved bars took 14.6 MB of database file.
@@ -276,6 +275,12 @@ impl Runtime {
             return Err(bad(OFFLINE));
         }
         let window = self.check_range(range)?;
+        // The feed's most bars per history request: its plugin's `feed.history_page`.
+        let bars_per_request =
+            self.live
+                .history_page()
+                .filter(|&page| page > 0)
+                .ok_or_else(|| bad(needs_plugin(&ExchangeId::okx())))? as u64;
         let missing = self.missing(window)?;
         let missing_minutes: u64 = missing
             .iter()
@@ -283,7 +288,7 @@ impl Runtime {
             .sum();
         let requests: u64 = missing
             .iter()
-            .map(|(_, (s, e))| (((e - s) / MINUTE_MS) as u64).div_ceil(BARS_PER_REQUEST))
+            .map(|(_, (s, e))| (((e - s) / MINUTE_MS) as u64).div_ceil(bars_per_request))
             .sum();
         let saved_bars =
             count_replay_bars(self.connection(), window.span()).map_err(|e| self.api_error(e))?;

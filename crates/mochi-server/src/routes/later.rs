@@ -373,11 +373,20 @@ fn pair_result(
         .into_iter()
         .filter(|o| o.symbol == symbol)
         .collect();
-    let history = runtime
-        .engine()
-        .store()
-        .list_position_records(&account.id, &mochi_okx::ids::to_inst_id(symbol), 0)
-        .map_err(|e| runtime.api_error(e))?;
+    // The exchange's id for the pair comes from its plugin; without the plugin the closed
+    // positions recorded under that id cannot be matched to the pair, so none are counted.
+    let inst_id = match &account.venue {
+        AccountVenue::Exchange { exchange, .. } => runtime.instrument_id(exchange, symbol),
+        AccountVenue::Paper => None,
+    };
+    let history = match inst_id {
+        Some(inst_id) => runtime
+            .engine()
+            .store()
+            .list_position_records(&account.id, &inst_id, 0)
+            .map_err(|e| runtime.api_error(e))?,
+        None => Vec::new(),
+    };
 
     struct Lifetime<'a> {
         opened_at: i64,

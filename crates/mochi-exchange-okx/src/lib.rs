@@ -26,6 +26,10 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinSet;
 use zeroize::{Zeroize, Zeroizing};
 
+/// The OKX crate, for tests that drive the fake OKX this plugin talks to.
+#[cfg(feature = "fake")]
+pub use mochi_okx;
+
 /// Where the plugin reaches OKX. Tests swap in fakes.
 pub struct OkxPluginOptions {
     /// OKX's REST host for the public feed.

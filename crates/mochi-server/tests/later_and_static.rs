@@ -25,6 +25,9 @@ const HOST: &str = "localhost:8787";
 #[folder = "tests/web"]
 struct TestWeb;
 
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
+
 fn config() -> Config {
     let mut config = config_from(|_| None);
     config.data_dir = PathBuf::from(".");
@@ -35,6 +38,12 @@ fn options(db: rusqlite::Connection) -> RuntimeOptions {
     // A short tape: these tests never step far, and the full one takes a while to generate.
     let mut options = RuntimeOptions::new(db);
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
+    // OKX accounts' closed positions are matched to pairs by the OKX plugin's instrument ids.
+    // Nothing here connects, so the plugin never starts.
+    okx_plugin::install(
+        &mut options,
+        okx_plugin::source(mochi_exchange_okx::OkxPluginOptions::default),
+    );
     options
 }
 

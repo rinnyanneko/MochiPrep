@@ -1,0 +1,318 @@
+//! The live feed from an exchange plugin's market data: today the OKX plugin's public feed.
+//!
+//! The plugin sends quotes and connection changes as events. They land here, in the latest quote
+//! per pair and the latest status, and go on to the runtime through the `live_quotes` and
+//! `live_statuses` channels, as the feed's own channels did before it moved into the plugin. A
+//! restarted plugin is started on its feed again, with every pair the owner added.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use mochi_domain::{
+    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
+};
+use mochi_exchange::venue::VenueError;
+use mochi_plugin_host::{CallError, PluginLink, Supervisor};
+use mochi_plugin_protocol::manifest::Manifest;
+use mochi_plugin_protocol::messages::{Event, Request, WireError};
+use serde::de::DeserializeOwned;
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+
+use super::live_feed::{FeedResult, LiveFeed};
+use super::unix_ms;
+
+/// A feed call's limit.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// `history_bars`'s limit with no progress event; each one starts it again.
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Quotes waiting for the runtime; a full queue makes the feed wait, as it did in-process.
+const QUOTE_QUEUE: usize = 1024;
+
+/// Subscriptions the owner changed while the feed runs, sent to the plugin in order.
+enum Op {
+    Track(String),
+    Untrack(String),
+}
+
+struct State {
+    /// The pairs the owner added. The built-in pairs are the plugin feed's own business.
+    tracked: Vec<String>,
+    latest: HashMap<String, Quote>,
+    status: FeedStatus,
+    /// Set while started.
+    ops: Option<mpsc::UnboundedSender<Op>>,
+    driver: Option<JoinHandle<()>>,
+}
+
+struct Inner {
+    supervisor: Arc<Supervisor>,
+    /// The plugin's name, for the texts it is named in.
+    name: String,
+    history_page: usize,
+    state: Mutex<State>,
+    quotes: mpsc::Sender<Quote>,
+    statuses: mpsc::UnboundedSender<FeedStatus>,
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_status(&self, status: FeedStatus) {
+        self.state().status = status.clone();
+        // Nobody listening any more is fine.
+        let _ = self.statuses.send(status);
+    }
+
+    /// Disconnected, keeping the provider and the last message time.
+    fn disconnected(&self, detail: String) {
+        let status = FeedStatus {
+            state: FeedState::Disconnected,
+            detail: Some(detail),
+            ..self.state().status.clone()
+        };
+        self.set_status(status);
+    }
+
+    async fn on_quote(&self, quote: Quote) {
+        {
+            let mut state = self.state();
+            state.status.last_message_at = Some(unix_ms());
+            state.latest.insert(quote.symbol.clone(), quote.clone());
+        }
+        let _ = self.quotes.send(quote).await;
+    }
+
+    async fn send(&self, link: &PluginLink, request: Request) {
+        if let Err(error) = link.call(request, CALL_TIMEOUT).await {
+            tracing::warn!(
+                "The {} plugin's feed refused a request: {}",
+                self.name,
+                call_text(&self.name, error)
+            );
+        }
+    }
+}
+
+/// See the module docs. Dropping it does not stop the plugin: [`LiveFeed::stop`] does.
+pub struct PluginFeed {
+    inner: Arc<Inner>,
+}
+
+/// The channels a [`PluginFeed`] fills, for `RuntimeOptions`.
+pub type FeedChannels = (mpsc::Receiver<Quote>, mpsc::UnboundedReceiver<FeedStatus>);
+
+impl PluginFeed {
+    /// The feed of the plugin `supervisor` runs, or `None` when its manifest declares none.
+    pub fn new(supervisor: Arc<Supervisor>, manifest: &Manifest) -> Option<(Self, FeedChannels)> {
+        let feed = manifest.feed.as_ref()?;
+        let (quotes, quotes_rx) = mpsc::channel(QUOTE_QUEUE);
+        let (statuses, statuses_rx) = mpsc::unbounded_channel();
+        let state = State {
+            tracked: Vec::new(),
+            latest: HashMap::new(),
+            // What the feed said before it started: disconnected, nothing heard yet.
+            status: FeedStatus {
+                source: DataSource::Live,
+                provider: feed.provider.clone(),
+                state: FeedState::Disconnected,
+                last_message_at: None,
+                detail: None,
+            },
+            ops: None,
+            driver: None,
+        };
+        let inner = Arc::new(Inner {
+            supervisor,
+            name: manifest.name.clone(),
+            history_page: feed.history_page,
+            state: Mutex::new(state),
+            quotes,
+            statuses,
+        });
+        Some((PluginFeed { inner }, (quotes_rx, statuses_rx)))
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        request: Request,
+        progress: Option<&(dyn Fn(usize) + Send + Sync)>,
+    ) -> Result<T, String> {
+        let name = &self.inner.name;
+        let not_running = || format!("The {name} plugin is not running");
+        let link = tokio::time::timeout(CALL_TIMEOUT, self.inner.supervisor.link())
+            .await
+            .map_err(|_| not_running())?
+            .map_err(|_| not_running())?;
+        let answer = match progress {
+            Some(progress) => {
+                link.call_with_progress(request, HISTORY_TIMEOUT, progress)
+                    .await
+            }
+            None => link.call(request, CALL_TIMEOUT).await,
+        };
+        let value = answer.map_err(|error| call_text(name, error))?;
+        serde_json::from_value(value)
+            .map_err(|_| format!("The {name} plugin sent an answer that could not be read"))
+    }
+}
+
+/// A failed feed call as the route answers it: the plugin's own text when it gave one.
+fn call_text(name: &str, error: CallError) -> String {
+    match error {
+        CallError::Wire(WireError::Feed { text }) => text,
+        CallError::Wire(error) => VenueError::from(error).to_string(),
+        CallError::TimedOut => format!("The {name} plugin did not answer in time"),
+        CallError::Stopped => format!("The {name} plugin stopped"),
+    }
+}
+
+/// Starts the plugin's feed, forwards its events, and starts it again after the plugin restarts.
+async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
+    let mut restarts = inner.supervisor.on_restart();
+    loop {
+        let link = match inner.supervisor.link().await {
+            Ok(link) => link,
+            Err(error) => {
+                // Crashed or refused: the owner's retry starts it again.
+                inner.disconnected(error.to_string());
+                if restarts.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        let mut events = link.events();
+        // The full list below covers whatever was queued before this start.
+        while ops.try_recv().is_ok() {}
+        let tracked = inner.state().tracked.clone();
+        inner.send(&link, Request::FeedStart).await;
+        for symbol in tracked {
+            inner.send(&link, Request::Track { symbol }).await;
+        }
+        loop {
+            tokio::select! {
+                biased;
+                event = events.recv() => match event {
+                    Ok(Event::Quote(quote)) => inner.on_quote(quote).await,
+                    Ok(Event::FeedStatus(status)) => inner.set_status(status),
+                    Ok(Event::HistoryProgress { .. }) => {}
+                    // Behind by some quotes: the next ones are newer anyway.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                op = ops.recv() => match op {
+                    Some(Op::Track(symbol)) => inner.send(&link, Request::Track { symbol }).await,
+                    Some(Op::Untrack(symbol)) => {
+                        inner.send(&link, Request::Untrack { symbol }).await
+                    }
+                    None => return,
+                },
+                () = link.stopped() => break,
+            }
+        }
+        inner.disconnected(format!("The {} plugin stopped", inner.name));
+    }
+}
+
+impl LiveFeed for PluginFeed {
+    fn start(&self) {
+        let mut state = self.inner.state();
+        if state.driver.is_some() {
+            return;
+        }
+        let (ops, queue) = mpsc::unbounded_channel();
+        state.ops = Some(ops);
+        state.driver = Some(tokio::spawn(drive(self.inner.clone(), queue)));
+    }
+
+    fn stop(&self) {
+        let driver = {
+            let mut state = self.inner.state();
+            state.ops = None;
+            state.driver.take()
+        };
+        let Some(driver) = driver else {
+            return;
+        };
+        driver.abort();
+        self.inner.disconnected("Feed stopped".into());
+        // Only a plugin still running is told; a stopped one is not started for this.
+        if self.inner.supervisor.state() == mochi_plugin_host::PluginState::Running {
+            let inner = self.inner.clone();
+            tokio::spawn(async move {
+                if let Ok(link) = inner.supervisor.link().await {
+                    inner.send(&link, Request::FeedStop).await;
+                }
+            });
+        }
+    }
+
+    fn track(&self, symbol: &str) {
+        let mut state = self.inner.state();
+        if state.tracked.iter().any(|s| s == symbol) {
+            return;
+        }
+        state.tracked.push(symbol.to_string());
+        if let Some(ops) = &state.ops {
+            let _ = ops.send(Op::Track(symbol.to_string()));
+        }
+    }
+
+    fn untrack(&self, symbol: &str) {
+        let mut state = self.inner.state();
+        state.tracked.retain(|s| s != symbol);
+        state.latest.remove(symbol);
+        if let Some(ops) = &state.ops {
+            let _ = ops.send(Op::Untrack(symbol.to_string()));
+        }
+    }
+
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        self.inner.state().latest.get(symbol).cloned()
+    }
+
+    fn status(&self) -> FeedStatus {
+        self.inner.state().status.clone()
+    }
+
+    fn candles<'a>(
+        &'a self,
+        symbol: &'a str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> FeedResult<'a, Vec<Candle>> {
+        let request = Request::Candles {
+            symbol: symbol.to_string(),
+            timeframe,
+            limit,
+        };
+        Box::pin(self.request(request, None))
+    }
+
+    fn list_instruments(&self, fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        Box::pin(self.request(Request::ListInstruments { fresh }, None))
+    }
+
+    fn history_bars<'a>(
+        &'a self,
+        symbol: &'a str,
+        start: i64,
+        minutes: usize,
+        progress: &'a (dyn Fn(usize) + Send + Sync),
+    ) -> FeedResult<'a, Vec<Candle>> {
+        let request = Request::HistoryBars {
+            symbol: symbol.to_string(),
+            start,
+            minutes,
+        };
+        Box::pin(self.request(request, Some(progress)))
+    }
+
+    fn history_page(&self) -> Option<usize> {
+        Some(self.inner.history_page)
+    }
+}

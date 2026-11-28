@@ -34,6 +34,7 @@ use tracing::subscriber::Interest;
 use tracing::{Level, Metadata};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::install::{InstalledTrust, Installer};
 use crate::Redact;
 
 /// The `hello` handshake's limit.
@@ -62,6 +63,14 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Where a plugin runs.
 #[derive(Clone)]
 pub enum PluginSource {
+    /// An installed plugin. Every start, restarts included, first checks its files again
+    /// ([`Installer::verify_before_start`]), then starts the executable that passed; one that
+    /// fails is never started.
+    Installed {
+        installer: Arc<Installer>,
+        id: String,
+        trust: InstalledTrust,
+    },
     /// A verified executable, started as a child process.
     Process { executable: PathBuf },
     /// A process started with arguments, for the scripted test plugin (`mochi-test-plugin`).
@@ -90,6 +99,9 @@ pub enum HostError {
     Protocol { name: String, version: u32 },
     #[error("{0}")]
     Crashed(String),
+    /// The installed plugin's files did not pass their check, so it was not started.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// How one call ended without an answer of its own.
@@ -296,6 +308,29 @@ impl PluginLink {
         });
         let mut tasks = Vec::new();
         let (writer, reader, child): Pipes = match source {
+            PluginSource::Installed {
+                installer,
+                id,
+                trust,
+            } => {
+                // Reads and hashes the files, so it runs off the async workers.
+                let checked = tokio::task::spawn_blocking(move || {
+                    installer.executable_for_start(&id, trust.as_trust())
+                })
+                .await;
+                let executable = match checked {
+                    Ok(Ok(executable)) => executable,
+                    Ok(Err(error)) => {
+                        return Err(HostError::Invalid(shared.mask(&error.to_string())))
+                    }
+                    Err(_) => {
+                        return Err(HostError::Invalid(
+                            "The plugin's files could not be checked".into(),
+                        ))
+                    }
+                };
+                spawn(Command::new(&executable), &shared, &mut tasks)?
+            }
             PluginSource::Process { executable } => {
                 spawn(Command::new(&executable), &shared, &mut tasks)?
             }

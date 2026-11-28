@@ -44,6 +44,24 @@ pub struct Installer {
     official_key: String,
 }
 
+/// [`Trust`] that owns its key, so a plugin source can keep it for every restart. It comes from
+/// the owner's record of the plugin, never from `publisher.pub` on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstalledTrust {
+    Official,
+    /// The approved publisher's minisign public key text.
+    Publisher(String),
+}
+
+impl InstalledTrust {
+    pub fn as_trust(&self) -> Trust<'_> {
+        match self {
+            InstalledTrust::Official => Trust::Official,
+            InstalledTrust::Publisher(key) => Trust::Publisher(key),
+        }
+    }
+}
+
 impl Installer {
     /// Plugins under `plugins_dir`, with [`OFFICIAL_KEY`] as the official key.
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Installer {
@@ -187,6 +205,21 @@ impl Installer {
             return Err(PackageError::ExecutableMismatch);
         }
         Ok(exe)
+    }
+
+    /// The executable to start for the installed plugin `id`, after [`Self::verify_before_start`]
+    /// checked its files under `trust`.
+    pub fn executable_for_start(
+        &self,
+        id: &str,
+        trust: Trust<'_>,
+    ) -> Result<PathBuf, PackageError> {
+        let plugin = self
+            .installed()
+            .into_iter()
+            .rfind(|plugin| plugin.id == id)
+            .ok_or_else(|| PackageError::NotInstalled(id.to_string()))?;
+        self.verify_before_start(&plugin, trust)
     }
 
     /// Removes every installed version of `id`. Removing one that is not installed is not an
