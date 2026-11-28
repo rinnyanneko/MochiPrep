@@ -27,7 +27,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::execution::{exchange_engine, exchange_of, ExchangeSession, SessionLink};
-use super::plugins::display_name;
+use super::plugins::{display_name, PluginStateView};
 use super::redact::redact_secrets;
 use super::{internal_error, unix_ms, Runtime, RuntimeHandle};
 use crate::error::ApiError;
@@ -59,6 +59,8 @@ pub struct ExchangeStatus {
     pub last_sync_at: Option<i64>,
     pub error: Option<String>,
     pub limits: RiskSettings,
+    /// The state of the exchange's plugin. Not in Node, which had no plugins.
+    pub plugin: PluginStateView,
 }
 
 /// A connect to any exchange: its plugin's credential fields by name, wiped when dropped.
@@ -580,12 +582,26 @@ impl Runtime {
     /// Node's `disconnectExchange`. Also forgets saved credentials, so a disconnected account
     /// does not return on the next unlock.
     pub fn disconnect_exchange(&mut self, account_id: &str) -> Result<(), ApiError> {
+        self.end_exchange_session(account_id, true, "OKX disconnected")
+    }
+
+    /// Ends the account's session and pauses its agents with `reason`. `forget_key` also deletes
+    /// its saved key, as a disconnect does; a plugin being replaced or removed keeps it, so the
+    /// account reconnects on the next unlock once its plugin is back.
+    pub(super) fn end_exchange_session(
+        &mut self,
+        account_id: &str,
+        forget_key: bool,
+        reason: &str,
+    ) -> Result<(), ApiError> {
         // First, before anything fallible: a connect still out must not undo this.
         self.bump_session(account_id);
         let finalized = self.retire_exchange_session(account_id);
-        mochi_store::delete_sealed_exchange_credentials(self.connection(), account_id)
-            .map_err(|e| self.api_error(e))?;
-        self.pause_account_agents(account_id, "OKX disconnected")?;
+        if forget_key {
+            mochi_store::delete_sealed_exchange_credentials(self.connection(), account_id)
+                .map_err(|e| self.api_error(e))?;
+        }
+        self.pause_account_agents(account_id, reason)?;
         // Every running agent is paused now, so no lost-sync pause is owed any more.
         self.pause_owed.remove(account_id);
         self.invalidate(&[Topic::Accounts, Topic::Orders, Topic::Exchange]);
@@ -743,6 +759,10 @@ impl Runtime {
             let saved = rows::has_sealed_exchange_credentials(self.connection(), &account.id)
                 .map_err(|e| self.api_error(e))?;
             let session = self.exchanges.get(&account.id);
+            let plugin = match exchange_of(&account.venue) {
+                Some((exchange, _)) => self.plugin_state_view(&exchange),
+                None => continue,
+            };
             statuses.push(ExchangeStatus {
                 account_id: account.id.clone(),
                 name: account.name,
@@ -756,6 +776,7 @@ impl Runtime {
                     .and_then(|s| s.engine.error())
                     .map(|error| self.redact(&error)),
                 limits: account.live_limits.unwrap_or_else(default_live_limits),
+                plugin,
             });
         }
         Ok(statuses)

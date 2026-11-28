@@ -535,6 +535,16 @@ impl PluginLink {
         }
     }
 
+    /// Stops the plugin and waits until its process has exited, which releases its executable.
+    pub async fn stop(&self) {
+        self.shut_down().await;
+        // `shut_down` started the kill; this waits for the exit.
+        let child = lock(&self.shared.child).take();
+        if let Some(mut child) = child {
+            let _ = child.wait().await;
+        }
+    }
+
     /// The plugin's events: quotes and feed statuses.
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.shared.events.subscribe()

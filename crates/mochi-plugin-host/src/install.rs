@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::package::{
     check_runs_here, check_signature, expected_sha256, hex, key_id, parse_manifest, safe_id,
-    safe_version, sha256_hex, Package, PackageError, Trust, VerifiedPackage, OFFICIAL_KEY, TARGET,
+    safe_version, same_key, sha256_hex, Package, PackageError, Trust, VerifiedPackage,
+    OFFICIAL_KEY, TARGET,
 };
 
 const EXECUTABLE: &str = if cfg!(windows) {
@@ -81,6 +82,11 @@ impl Installer {
             dir: plugins_dir.into(),
             official_key: key_text.into(),
         }
+    }
+
+    /// Whether `key_text` is this installer's official key.
+    pub fn is_official_key(&self, key_text: &str) -> bool {
+        same_key(key_text, &self.official_key)
     }
 
     /// [`Package::verify`], with `Official` meaning this installer's official key.

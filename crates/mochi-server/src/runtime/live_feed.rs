@@ -3,6 +3,8 @@
 //! connects: tests use it, and so does the server with `MOCHIPREP_OFFLINE=1`. [`NeedsPluginFeed`]
 //! stands in while the OKX plugin is not installed.
 
+use std::sync::{Arc, PoisonError, RwLock};
+
 use futures_util::future::BoxFuture;
 use mochi_domain::{
     Candle, DataSource, ExchangeId, FeedState, FeedStatus, InstrumentSpecification, Quote,
@@ -175,5 +177,89 @@ impl LiveFeed for NeedsPluginFeed {
         _progress: &'a (dyn Fn(usize) + Send + Sync),
     ) -> FeedResult<'a, Vec<Candle>> {
         Box::pin(async { Err(self.refusal.clone()) })
+    }
+}
+
+/// The live feed the runtime holds while it takes market data from the OKX plugin: whichever
+/// feed is current, replaced when the owner installs, retries or removes the plugin. The engine
+/// and every exchange session keep this one, so they follow the replacement without a restart.
+pub struct SwitchFeed {
+    current: RwLock<Arc<dyn LiveFeed>>,
+}
+
+impl SwitchFeed {
+    pub fn new(feed: Arc<dyn LiveFeed>) -> Self {
+        SwitchFeed {
+            current: RwLock::new(feed),
+        }
+    }
+
+    fn current(&self) -> Arc<dyn LiveFeed> {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Makes `feed` current and returns the one it replaced. Neither is started or stopped.
+    pub fn replace(&self, feed: Arc<dyn LiveFeed>) -> Arc<dyn LiveFeed> {
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *current, feed)
+    }
+}
+
+impl LiveFeed for SwitchFeed {
+    fn start(&self) {
+        self.current().start();
+    }
+
+    fn stop(&self) {
+        self.current().stop();
+    }
+
+    fn track(&self, symbol: &str) {
+        self.current().track(symbol);
+    }
+
+    fn untrack(&self, symbol: &str) {
+        self.current().untrack(symbol);
+    }
+
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        self.current().get_quote(symbol)
+    }
+
+    fn status(&self) -> FeedStatus {
+        self.current().status()
+    }
+
+    fn candles<'a>(
+        &'a self,
+        symbol: &'a str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> FeedResult<'a, Vec<Candle>> {
+        let feed = self.current();
+        Box::pin(async move { feed.candles(symbol, timeframe, limit).await })
+    }
+
+    fn list_instruments(&self, fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        let feed = self.current();
+        Box::pin(async move { feed.list_instruments(fresh).await })
+    }
+
+    fn history_bars<'a>(
+        &'a self,
+        symbol: &'a str,
+        start: i64,
+        minutes: usize,
+        progress: &'a (dyn Fn(usize) + Send + Sync),
+    ) -> FeedResult<'a, Vec<Candle>> {
+        let feed = self.current();
+        Box::pin(async move { feed.history_bars(symbol, start, minutes, progress).await })
+    }
+
+    fn history_page(&self) -> Option<usize> {
+        self.current().history_page()
     }
 }

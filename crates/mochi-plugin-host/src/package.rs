@@ -371,3 +371,9 @@ pub fn key_id(key_text: &str) -> Result<String, PackageError> {
     let id: [u8; 8] = bin[2..10].try_into().expect("8 bytes");
     Ok(format!("{:016X}", u64::from_le_bytes(id)))
 }
+
+/// Whether two minisign public key texts hold the same key. Only the key line counts: the
+/// comment above it is free text anyone can change. A text that is not a key matches nothing.
+pub fn same_key(a: &str, b: &str) -> bool {
+    matches!((key_line(a), key_line(b)), (Ok(a), Ok(b)) if a == b)
+}

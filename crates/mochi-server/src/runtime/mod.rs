@@ -62,10 +62,15 @@ use tokio::time::{interval_at, sleep_until, Instant, MissedTickBehavior};
 
 use crate::error::ApiError;
 use events::EventHub;
+use live_feed::SwitchFeed;
 pub use live_feed::{LiveFeed, NeedsPluginFeed, OfflineFeed};
 pub use news::{NewsService, OfflineNews};
-use plugin_feed::PluginFeed;
-pub use plugins::{ExchangePlugins, PluginStatus};
+use plugin_feed::FeedSenders;
+pub use plugins::{
+    ExchangePlugins, InstalledPluginView, PendingPluginView, PluginListView, PluginStatus,
+    PluginUpload,
+};
+use plugins::{LiveSwitch, PendingPlugins};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
@@ -103,7 +108,8 @@ pub struct RuntimeOptions {
     pub replay_history: bool,
     pub live: Arc<dyn LiveFeed>,
     /// Take the live feed from the OKX plugin instead of `live` and the two channels below: its
-    /// [`PluginFeed`], or [`NeedsPluginFeed`] while it is not installed.
+    /// [`plugin_feed::PluginFeed`], or [`NeedsPluginFeed`] while it cannot run. It follows the
+    /// owner installing, retrying and removing the plugin.
     pub plugin_feed: bool,
     /// Quotes the live feed receives, in arrival order. `None` when it sends none.
     pub live_quotes: Option<mpsc::Receiver<Quote>>,
@@ -125,6 +131,9 @@ pub struct RuntimeOptions {
     #[cfg(feature = "test-seams")]
     pub plugin_sources:
         std::collections::HashMap<String, (mochi_plugin_host::PluginSource, Manifest)>,
+    /// A test key to treat as the official one, so tests can sign official packages.
+    #[cfg(feature = "test-seams")]
+    pub official_key: Option<String>,
 }
 
 impl RuntimeOptions {
@@ -148,6 +157,8 @@ impl RuntimeOptions {
             operation_logs: None,
             #[cfg(feature = "test-seams")]
             plugin_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            official_key: None,
         }
     }
 
@@ -160,33 +171,6 @@ impl RuntimeOptions {
             news: NewsService::new(),
             ..RuntimeOptions::new(db)
         }
-    }
-}
-
-type LiveParts = (
-    Arc<dyn LiveFeed>,
-    Option<mpsc::Receiver<Quote>>,
-    Option<mpsc::UnboundedReceiver<FeedStatus>>,
-);
-
-/// The OKX plugin's feed, which shares its process with OKX trading.
-fn plugin_live_feed(plugins: &ExchangePlugins) -> LiveParts {
-    let okx = ExchangeId::okx();
-    let feed = match plugins.venue(&okx) {
-        Ok((supervisor, manifest)) => PluginFeed::new(supervisor, &manifest),
-        // Installed but broken: say why, not that it is missing.
-        Err(error) if plugins.state(&okx) != PluginStatus::NotInstalled => {
-            return (
-                Arc::new(NeedsPluginFeed::cannot_start(error.message().to_string())),
-                None,
-                None,
-            );
-        }
-        Err(_) => None,
-    };
-    match feed {
-        Some((feed, (quotes, statuses))) => (Arc::new(feed), Some(quotes), Some(statuses)),
-        None => (Arc::new(NeedsPluginFeed::missing()), None, None),
     }
 }
 
@@ -238,7 +222,15 @@ impl RuntimeHandle {
         options: RuntimeOptions,
         open_log: impl FnOnce() -> Option<Arc<crate::operation_log::OperationLog>>,
     ) -> Result<Self, StartError> {
-        let installer = options.plugins_dir.map(|dir| Arc::new(Installer::new(dir)));
+        #[cfg(feature = "test-seams")]
+        let official_key = options.official_key;
+        let installer = options.plugins_dir.map(|dir| {
+            #[cfg(feature = "test-seams")]
+            if let Some(key) = official_key {
+                return Arc::new(Installer::with_official_key(dir, key));
+            }
+            Arc::new(Installer::new(dir))
+        });
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]
@@ -247,10 +239,25 @@ impl RuntimeHandle {
                 plugins.set_override(exchange, source, manifest);
             }
         }
-        let (live_feed, quotes, statuses) = if options.plugin_feed {
-            plugin_live_feed(&plugins)
+        // The OKX plugin's feed shares its process with OKX trading.
+        let (live_feed, quotes, statuses, live_switch) = if options.plugin_feed {
+            let (senders, (quotes, statuses)) = FeedSenders::new();
+            let (feed, serving) = plugins::okx_feed(&plugins, &senders);
+            let feed = Arc::new(SwitchFeed::new(feed));
+            let switch = LiveSwitch {
+                feed: feed.clone(),
+                senders,
+                serving,
+            };
+            let feed: Arc<dyn LiveFeed> = feed;
+            (feed, Some(quotes), Some(statuses), Some(switch))
         } else {
-            (options.live, options.live_quotes, options.live_statuses)
+            (
+                options.live,
+                options.live_quotes,
+                options.live_statuses,
+                None,
+            )
         };
         let live = LiveChannels { quotes, statuses };
         let replay = if options.replay_history {
@@ -268,6 +275,7 @@ impl RuntimeHandle {
             Exchanges {
                 plugins,
                 clock: options.exchange_clock,
+                live_switch,
             },
         )?;
         runtime.replay_history = options.replay_history;
@@ -428,6 +436,12 @@ pub struct Runtime {
     pause_owed: std::collections::HashSet<String>,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
+    /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
+    live_switch: Option<LiveSwitch>,
+    /// Third-party plugin uploads waiting for the owner's approval.
+    pending_plugins: PendingPlugins,
+    /// Exchanges whose plugin is being installed or removed right now.
+    plugins_changing: std::collections::HashSet<ExchangeId>,
     /// Timestamps exchange engine decisions.
     exchange_clock: Now,
     /// The task's own handle, weak so that work it owns never keeps it alive. Set by `start`.
@@ -462,6 +476,7 @@ fn ordered_specs(
 struct Exchanges {
     plugins: ExchangePlugins,
     clock: Now,
+    live_switch: Option<LiveSwitch>,
 }
 
 /// The data behind a poisoned lock is still consistent here: nothing panics halfway through
@@ -557,6 +572,9 @@ impl Runtime {
             session_changed_at: Default::default(),
             pause_owed: Default::default(),
             plugins: exchanges.plugins,
+            live_switch: exchanges.live_switch,
+            pending_plugins: Default::default(),
+            plugins_changing: Default::default(),
             exchange_clock: exchanges.clock,
             handle: None,
             tasks: Default::default(),

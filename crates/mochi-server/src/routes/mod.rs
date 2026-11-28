@@ -10,6 +10,7 @@ pub mod market;
 pub mod news;
 mod operation_logs;
 pub mod orders;
+pub mod plugins;
 pub mod providers;
 pub mod replay;
 pub mod state;
@@ -46,6 +47,7 @@ pub fn router() -> Router<AppState> {
         .merge(replay::router())
         .merge(vault::router())
         .merge(exchange::router())
+        .merge(plugins::router())
         .merge(later::router())
 }
 

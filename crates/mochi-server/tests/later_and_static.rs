@@ -236,6 +236,7 @@ async fn a_locked_vault_hides_plaintext_keys_and_saved_okx_keys_show() {
                 "maxOpenPositions": 2, "requireStopLoss": true, "maxQuoteAgeSec": 10,
                 "maxNotional": 100,
             },
+            "plugin": { "state": "stopped" },
         }])
     );
     state.runtime.shutdown().await;

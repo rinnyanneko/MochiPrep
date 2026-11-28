@@ -102,15 +102,42 @@ pub struct PluginFeed {
     inner: Arc<Inner>,
 }
 
-/// The channels a [`PluginFeed`] fills, for `RuntimeOptions`.
+/// The channels the runtime reads a plugin feed's quotes and status changes from.
 pub type FeedChannels = (mpsc::Receiver<Quote>, mpsc::UnboundedReceiver<FeedStatus>);
 
-impl PluginFeed {
-    /// The feed of the plugin `supervisor` runs, or `None` when its manifest declares none.
-    pub fn new(supervisor: Arc<Supervisor>, manifest: &Manifest) -> Option<(Self, FeedChannels)> {
-        let feed = manifest.feed.as_ref()?;
+/// Where every plugin feed of one runtime sends its quotes and status changes. The runtime makes
+/// them once and keeps them, so a feed that replaces another (the owner installed or removed the
+/// plugin) reaches it through the same channels.
+#[derive(Clone)]
+pub struct FeedSenders {
+    quotes: mpsc::Sender<Quote>,
+    statuses: mpsc::UnboundedSender<FeedStatus>,
+}
+
+impl FeedSenders {
+    pub fn new() -> (Self, FeedChannels) {
         let (quotes, quotes_rx) = mpsc::channel(QUOTE_QUEUE);
         let (statuses, statuses_rx) = mpsc::unbounded_channel();
+        (FeedSenders { quotes, statuses }, (quotes_rx, statuses_rx))
+    }
+
+    /// A status change for the web app, in order after the ones feeds already sent.
+    pub fn send_status(&self, status: FeedStatus) {
+        // Nobody listening any more is fine.
+        let _ = self.statuses.send(status);
+    }
+}
+
+impl PluginFeed {
+    /// The feed of the plugin `supervisor` runs, sending to `senders`, or `None` when its
+    /// manifest declares none.
+    pub fn new(
+        supervisor: Arc<Supervisor>,
+        manifest: &Manifest,
+        senders: &FeedSenders,
+    ) -> Option<Self> {
+        let feed = manifest.feed.as_ref()?;
+        let FeedSenders { quotes, statuses } = senders.clone();
         let state = State {
             tracked: Vec::new(),
             latest: HashMap::new(),
@@ -133,7 +160,7 @@ impl PluginFeed {
             quotes,
             statuses,
         });
-        Some((PluginFeed { inner }, (quotes_rx, statuses_rx)))
+        Some(PluginFeed { inner })
     }
 
     async fn request<T: DeserializeOwned>(

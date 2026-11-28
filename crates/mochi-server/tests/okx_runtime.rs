@@ -606,7 +606,9 @@ async fn a_connect_writes_the_account_and_its_status_in_node_order() {
             "healthy",
             "lastSyncAt",
             "error",
-            "limits"
+            "limits",
+            // After Node's keys: Node had no plugins.
+            "plugin"
         ]
     );
     assert_eq!(statuses[0]["connected"], true);

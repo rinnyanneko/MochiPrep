@@ -198,6 +198,11 @@ fn without_post_node_fields(path: &str, text: String) -> String {
     if path.starts_with("/api/agents") {
         return pairs.replace_all(&text, "").into_owned();
     }
+    // Each exchange account's plugin state: Node had no plugins.
+    if path == "/api/exchange/status" {
+        let plugin = regex::Regex::new(r#","plugin":\{[^{}]*\}"#).unwrap();
+        return plugin.replace_all(&text, "").into_owned();
+    }
     if path != "/api/arena" {
         return text;
     }

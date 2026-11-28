@@ -82,7 +82,12 @@ pub struct Supervisor {
     current: StdMutex<Current>,
     starts: Mutex<Starts>,
     generation: watch::Sender<u64>,
+    /// Set by [`Supervisor::shut_down`]: never started again.
+    retired: watch::Sender<bool>,
 }
+
+/// Why a plugin that was shut down does not start.
+const RETIRED: &str = "The plugin was stopped to be removed or replaced";
 
 impl Supervisor {
     pub fn new(source: PluginSource, redact: Redact, policy: RestartPolicy) -> Supervisor {
@@ -99,7 +104,12 @@ impl Supervisor {
                 restarts: VecDeque::new(),
             }),
             generation: watch::Sender::new(0),
+            retired: watch::Sender::new(false),
         }
+    }
+
+    fn is_retired(&self) -> bool {
+        *self.retired.borrow()
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Current> {
@@ -126,6 +136,9 @@ impl Supervisor {
             return Ok(link);
         }
         let mut starts = self.starts.lock().await;
+        if self.is_retired() {
+            return Err(HostError::Invalid(RETIRED.into()));
+        }
         // Another caller may have started it while this one waited.
         if let Some(link) = self.live_link() {
             return Ok(link);
@@ -164,7 +177,14 @@ impl Supervisor {
                     .unwrap_or_default();
                 starts.restarts.push_back(now);
                 self.set_state(PluginState::Starting);
-                tokio::time::sleep(wait).await;
+                // A shut-down does not wait out the backoff.
+                let mut retired = self.retired.subscribe();
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    _ = retired.wait_for(|retired| *retired) => {
+                        return Err(HostError::Invalid(RETIRED.into()));
+                    }
+                }
             }
             starts.tried = true;
             self.set_state(PluginState::Starting);
@@ -205,6 +225,39 @@ impl Supervisor {
         match (&current.state, &current.link) {
             (PluginState::Running, Some(link)) if link.is_stopped() => PluginState::Stopped,
             (state, _) => state.clone(),
+        }
+    }
+
+    /// The owner's retry: clears `Crashed` or `Invalid` and the restart history, so the next use
+    /// starts it at once, as if new. An installed plugin's files are checked again on that
+    /// start, so one the owner reinstalled or repaired runs, and one still broken is invalid
+    /// again. A running plugin is left as it is.
+    pub async fn retry(&self) {
+        let mut starts = self.starts.lock().await;
+        starts.tried = false;
+        starts.restarts.clear();
+        let mut current = self.current();
+        if matches!(
+            current.state,
+            PluginState::Crashed { .. } | PluginState::Invalid { .. }
+        ) {
+            current.state = PluginState::Stopped;
+        }
+    }
+
+    /// Stops the plugin for good and waits until its process has exited, so its files can be
+    /// replaced or removed: Windows cannot delete a running executable's folder. A start in
+    /// progress finishes or gives up first; every later use is refused.
+    pub async fn shut_down(&self) {
+        self.retired.send_replace(true);
+        let _starts = self.starts.lock().await;
+        let link = {
+            let mut current = self.current();
+            current.state = PluginState::Stopped;
+            current.link.take()
+        };
+        if let Some(link) = link {
+            link.stop().await;
         }
     }
 

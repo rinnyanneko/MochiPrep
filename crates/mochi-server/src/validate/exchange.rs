@@ -1,5 +1,5 @@
 //! Exchange-account bodies: `OkxConnectSchema` and `ArmSchema` in
-//! `packages/shared/src/schemas.ts`.
+//! `packages/shared/src/schemas.ts`, and the plugin approval, which Node never had.
 use super::*;
 use mochi_domain::{default_live_limits, AccountVenue, RiskSettings};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -54,6 +54,20 @@ pub(super) fn okx_connect(input: Input) -> Checked {
 
 pub(super) fn arm(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
+    fields.required("confirmation", |v| check_string(v, &CONFIRMATION));
+    fields.strict()
+}
+
+/// The token a third-party upload was held under, and the typed `TRUST <KEYID>`.
+#[derive(Debug, Deserialize)]
+pub struct PluginApproveInput {
+    pub token: String,
+    pub confirmation: String,
+}
+
+pub(super) fn plugin_approve(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("token", |v| check_string(v, &CONFIRMATION));
     fields.required("confirmation", |v| check_string(v, &CONFIRMATION));
     fields.strict()
 }

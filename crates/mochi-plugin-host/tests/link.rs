@@ -712,3 +712,92 @@ async fn installed_source_is_checked_before_every_start() {
         Err(HostError::Invalid(_))
     ));
 }
+
+/// A plugin that dies at once while `broken` is set, else answers `hello` and then waits.
+fn breakable(broken: Arc<std::sync::atomic::AtomicBool>, starts: Arc<AtomicUsize>) -> PluginSource {
+    let PluginSource::InProcess(run) = silent() else {
+        unreachable!("the fake runs in process")
+    };
+    PluginSource::InProcess(Arc::new(move |input, output| {
+        starts.fetch_add(1, Ordering::SeqCst);
+        if broken.load(Ordering::SeqCst) {
+            Box::pin(async {})
+        } else {
+            run(input, output)
+        }
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_clears_crashed_and_starts_again() {
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let supervisor = Supervisor::new(
+        breakable(broken.clone(), starts.clone()),
+        redact(),
+        RestartPolicy::default(),
+    );
+    assert!(supervisor.link().await.is_err());
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+    assert_eq!(starts.load(Ordering::SeqCst), 6);
+
+    // Fixed, and retried: the first start comes at once, with the restart history cleared.
+    broken.store(false, Ordering::SeqCst);
+    supervisor.retry().await;
+    assert_eq!(supervisor.state(), PluginState::Stopped);
+    let began = Instant::now();
+    supervisor.link().await.unwrap();
+    assert_eq!(began.elapsed(), Duration::ZERO);
+    assert_eq!(supervisor.state(), PluginState::Running);
+    assert_eq!(starts.load(Ordering::SeqCst), 7);
+
+    // Retrying a running plugin leaves it running.
+    supervisor.retry().await;
+    assert_eq!(supervisor.state(), PluginState::Running);
+    assert_eq!(starts.load(Ordering::SeqCst), 7);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shut_down_stops_the_plugin_for_good() {
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let supervisor = Arc::new(Supervisor::new(
+        breakable(broken.clone(), starts.clone()),
+        redact(),
+        RestartPolicy::default(),
+    ));
+    let link = supervisor.link().await.unwrap();
+    supervisor.shut_down().await;
+    assert!(link.is_stopped());
+    let error = supervisor.link().await.err().unwrap();
+    assert_eq!(
+        error,
+        HostError::Invalid("The plugin was stopped to be removed or replaced".into())
+    );
+    // A retry does not bring it back.
+    supervisor.retry().await;
+    assert!(supervisor.link().await.is_err());
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    // A start waiting out its backoff gives up as soon as the plugin is shut down.
+    broken.store(true, Ordering::SeqCst);
+    let restarting = Arc::new(Supervisor::new(
+        breakable(broken, starts.clone()),
+        redact(),
+        RestartPolicy::default(),
+    ));
+    let waiting = tokio::spawn({
+        let restarting = restarting.clone();
+        async move { restarting.link().await.err() }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let began = Instant::now();
+    restarting.shut_down().await;
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        waiting.await.unwrap(),
+        Some(HostError::Invalid(
+            "The plugin was stopped to be removed or replaced".into()
+        ))
+    );
+}
