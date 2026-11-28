@@ -39,11 +39,11 @@ use axum::http::StatusCode;
 use mochi_core::paper::{
     EngineError, EngineEvent, PaperEngineDeps, PaperExecutionEngine, PaperStore,
 };
-use mochi_domain::registry::Instruments;
+use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
-    default_instrument, AccountBalance, AccountVenue, Candle, DataSource, FeedState, FeedStatus,
-    InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState, ServerEvent,
-    Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
+    default_instrument, AccountBalance, AccountVenue, Candle, DataSource, ExchangeId, FeedState,
+    FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
+    ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
 use mochi_okx::public::OkxPublicFeed;
@@ -339,6 +339,9 @@ pub struct Runtime {
     /// global INSTRUMENTS object, which `/api/state` sends. The engine keeps its own copy,
     /// updated alongside this one in `register_instrument` and `unregister_instrument`.
     instruments: Vec<InstrumentSpecification>,
+    /// Each exchange's own contract specs. OKX's is kept in step with `instruments`; an account
+    /// reads the registry of the exchange it trades on.
+    exchange_instruments: ExchangeInstruments,
     /// The pairs on the replay tape, which can never be removed.
     builtin: Vec<&'static str>,
     /// The replay plays recorded OKX history rather than the synthetic tape.
@@ -457,6 +460,9 @@ impl Runtime {
                 .iter()
                 .filter_map(|symbol| default_instrument(symbol))
                 .collect(),
+            exchange_instruments: ExchangeInstruments::with_okx(Instruments::with_builtin(
+                &builtin,
+            )),
             builtin,
             replay_history: false,
             replay_download: None,
@@ -578,6 +584,9 @@ impl Runtime {
             Some(existing) => *existing = spec.clone(),
             None => self.instruments.push(spec.clone()),
         }
+        self.exchange_instruments
+            .for_exchange_mut(&ExchangeId::okx())
+            .register(spec.clone());
         self.engine.instruments_mut().register(spec);
     }
 
@@ -586,7 +595,22 @@ impl Runtime {
         if !self.builtin.contains(&symbol) {
             self.instruments.retain(|s| s.symbol != symbol);
         }
+        self.exchange_instruments
+            .for_exchange_mut(&ExchangeId::okx())
+            .unregister(symbol);
         self.engine.instruments_mut().unregister(symbol);
+    }
+
+    /// The specs an account on `exchange` checks against its exchange's contracts, in the order
+    /// of `instruments()`. An exchange with no registry has none.
+    pub fn contract_specs(&self, exchange: &ExchangeId) -> Vec<InstrumentSpecification> {
+        let Some(registry) = self.exchange_instruments.for_exchange(exchange) else {
+            return Vec::new();
+        };
+        self.instruments
+            .iter()
+            .filter_map(|spec| registry.get(&spec.symbol).cloned())
+            .collect()
     }
 
     pub fn instruments(&self) -> &[InstrumentSpecification] {

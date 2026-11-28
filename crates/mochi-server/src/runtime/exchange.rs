@@ -11,7 +11,7 @@ use std::sync::Arc;
 use mochi_core::paper::PaperStore;
 use mochi_domain::jsnum::js_string_to_number;
 use mochi_domain::{
-    default_account_config, default_live_limits, AccountVenue, InstrumentSpecification,
+    default_account_config, default_live_limits, AccountVenue, ExchangeId, InstrumentSpecification,
     PaperAccount, RiskSettings, Topic, VaultStatus,
 };
 use mochi_exchange::engine::ExchangeEngine;
@@ -167,7 +167,7 @@ impl RuntimeHandle {
                 Ok((
                     r.okx.clone(),
                     r.live(),
-                    r.instruments().to_vec(),
+                    r.contract_specs(&ExchangeId::okx()),
                     epoch,
                     r.vault.generation,
                 ))
