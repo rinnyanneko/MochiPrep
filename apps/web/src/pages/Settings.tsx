@@ -1,5 +1,6 @@
 import { KeyRound, Pencil, Plug, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { ExchangeCard } from '@/components/ExchangeCard';
+import { ExchangesCard } from '@/components/ExchangesCard';
 import { NewsSourcesCard } from '@/components/NewsPanel';
 import { PairsCard } from '@/components/PairsCard';
 import { useMemo, useState } from 'react';
@@ -270,6 +271,8 @@ export function SettingsPage() {
         <PairsCard />
 
         <NewsSourcesCard />
+
+        <ExchangesCard />
 
         <ExchangeCard />
       </div>

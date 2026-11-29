@@ -1,0 +1,251 @@
+import { Download, RotateCcw, ShieldAlert, Trash2, TriangleAlert, Upload } from 'lucide-react';
+import { useRef, useState, type ChangeEvent } from 'react';
+import {
+  pluginTrustPhrase,
+  type ExchangePluginList,
+  type ExchangePluginUpload,
+  type InstalledExchangePlugin,
+  type PendingExchangePlugin,
+} from '@mochiprep/shared';
+import { api } from '@/lib/api';
+import { attempt, useApp, useQuery } from '@/store';
+import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from './ui';
+
+/** Shown before the phrase input: a third-party plugin sees the key and is outside the risk checks. */
+export const THIRD_PARTY_WARNING =
+  "This plugin is not made by MochiPrep. It receives your API key for this exchange and can place any order with it, and it could misreport positions or key permissions. MochiPrep's risk checks only cover orders placed through MochiPrep, and MochiPrep cannot limit which sites it connects to. Only use plugins you trust, with a sub-account that cannot withdraw and holds limited funds.";
+
+export const missingPluginPositionsText = (name: string): string =>
+  `Positions on ${name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on ${name} still work. Close positions on the ${name} website if needed.`;
+
+/** The limit the server enforces on an upload. */
+const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
+
+const STATE_LABEL: Record<InstalledExchangePlugin['state'], { text: string; tone: Tone }> = {
+  running: { text: 'Running', tone: 'up' },
+  starting: { text: 'Starting', tone: 'info' },
+  stopped: { text: 'Stopped', tone: 'neutral' },
+  crashed: { text: 'Crashed', tone: 'down' },
+  invalid: { text: 'Invalid', tone: 'down' },
+};
+
+/** What an exchange row says while its plugin is not installed. `hasPositions` adds what that means for open positions. */
+export function MissingPluginNotice({ name, hasPositions }: Readonly<{ name: string; hasPositions: boolean }>) {
+  return (
+    <div className="w-full space-y-1 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="needs-plugin">
+      <p className="font-semibold">Needs the {name} plugin. Install it in Settings &gt; Exchanges.</p>
+      {hasPositions && <p data-testid="needs-plugin-positions">{missingPluginPositionsText(name)}</p>}
+    </div>
+  );
+}
+
+function PluginKey({ plugin }: Readonly<{ plugin: { keyId: string; publisherKey: string } }>) {
+  // Both lines: a key id is chosen by the publisher, so only the whole key identifies it.
+  return (
+    <div className="w-full space-y-0.5 text-[11px] text-ink-3" data-testid="plugin-key">
+      <div>Key id <code className="num text-ink-2">{plugin.keyId}</code></div>
+      <div className="break-all">Publisher key <code className="num text-ink-2">{plugin.publisherKey}</code></div>
+    </div>
+  );
+}
+
+interface ViewProps {
+  list: ExchangePluginList;
+  busy: boolean;
+  onInstall(id: string): void;
+  onRetry(id: string): void;
+  onRemove(plugin: InstalledExchangePlugin): void;
+}
+
+/** The lists, with no requests of its own. */
+export function ExchangesView({ list, busy, onInstall, onRetry, onRemove }: Readonly<ViewProps>) {
+  const known = new Set([...list.installed.map((p) => p.id), ...list.needed.map((p) => p.id)]);
+  const offered = list.catalog.available.filter((entry) => !known.has(entry.id));
+  return (
+    <div data-testid="exchange-plugins">
+      {list.installed.map((plugin) => {
+        const state = STATE_LABEL[plugin.state];
+        return (
+          <div key={plugin.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="plugin-row">
+            <span className="font-semibold">{plugin.name}</span>
+            <span className="num text-xs text-ink-3">{plugin.version}</span>
+            {plugin.official ? <Badge tone="up">Official</Badge> : <Badge tone="warn">Third party</Badge>}
+            <Badge tone={state.tone}>{state.text}</Badge>
+            <span className="ml-auto flex gap-1">
+              {(plugin.state === 'crashed' || plugin.state === 'invalid') && (
+                <Button size="sm" disabled={busy} onClick={() => onRetry(plugin.id)}><RotateCcw /> Retry</Button>
+              )}
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => onRemove(plugin)}><Trash2 /> Remove</Button>
+            </span>
+            {plugin.problem && <p className="w-full text-xs text-down" data-testid="plugin-problem">{plugin.problem}</p>}
+            {!plugin.official && <PluginKey plugin={plugin} />}
+          </div>
+        );
+      })}
+      {list.needed.map((plugin) => (
+        <div key={plugin.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="plugin-needed">
+          <span className="font-semibold">{plugin.name}</span>
+          <Badge tone="warn">Not installed</Badge>
+          <span className="ml-auto">
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => onInstall(plugin.id)}><Download /> Install</Button>
+          </span>
+          {plugin.problem && <p className="w-full text-xs text-down" data-testid="plugin-problem">{plugin.problem}</p>}
+        </div>
+      ))}
+      {offered.map((entry) => (
+        <div key={entry.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="plugin-offered">
+          <span className="font-semibold">{entry.name}</span>
+          <span className="num text-xs text-ink-3">{entry.version}</span>
+          <Badge tone="up">Official</Badge>
+          <span className="ml-auto">
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => onInstall(entry.id)}><Download /> Install</Button>
+          </span>
+        </div>
+      ))}
+      {list.catalog.error && <p className="border-t border-line px-5 py-3 text-xs text-warn" data-testid="catalog-error">{list.catalog.error}</p>}
+      {!list.installed.length && !list.needed.length && !offered.length && !list.catalog.error && (
+        <p className="border-t border-line px-5 py-3 text-xs text-ink-3">No exchange plugins are installed.</p>
+      )}
+    </div>
+  );
+}
+
+interface ApprovalProps {
+  pending: PendingExchangePlugin;
+  phrase: string;
+  busy: boolean;
+  onPhrase(value: string): void;
+  onApprove(): void;
+  onCancel(): void;
+}
+
+/** The approval step for a plugin signed by a key the owner has not trusted. Approve needs the exact phrase. */
+export function ApprovalForm({ pending, phrase, busy, onPhrase, onApprove, onCancel }: Readonly<ApprovalProps>) {
+  const expected = pluginTrustPhrase(pending.keyId);
+  return (
+    <>
+      <p className="mb-3 flex items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="third-party-warning">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+        {THIRD_PARTY_WARNING}
+      </p>
+      <div className="mb-3 space-y-1 text-[13px] text-ink-2">
+        <div><span className="font-semibold">{pending.name}</span> <span className="num text-ink-3">{pending.version}</span></div>
+        <PluginKey plugin={pending} />
+        <div data-testid="plugin-domains">Says it connects to: {pending.domains.length ? pending.domains.join(', ') : 'no sites'}</div>
+        <p className="text-[11px] text-ink-3">A key id is chosen by whoever made the key. Compare the whole publisher key with the one the publisher gave you.</p>
+      </div>
+      <Field label={`Type ${expected} to confirm`}>
+        <Input autoComplete="off" value={phrase} onChange={(e) => onPhrase(e.target.value)} aria-label="Plugin approval" />
+      </Field>
+      <div className="mt-4 flex justify-end gap-2">
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="danger" disabled={busy || phrase !== expected} onClick={onApprove}><ShieldAlert /> Approve plugin</Button>
+      </div>
+    </>
+  );
+}
+
+export function RemoveForm({ plugin, busy, onRemove, onCancel }: Readonly<{ plugin: InstalledExchangePlugin; busy: boolean; onRemove(): void; onCancel(): void }>) {
+  return (
+    <>
+      <p className="text-[13px] text-ink-2" data-testid="remove-warning">
+        Removing the {plugin.name} plugin disarms and disconnects every {plugin.name} account. Saved keys stay, and the accounts reconnect once a plugin is installed again. Positions on {plugin.name} cannot be closed through MochiPrep meanwhile.
+      </p>
+      <div className="mt-4 flex justify-end gap-2">
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button variant="danger" disabled={busy} onClick={onRemove}><Trash2 /> Remove plugin</Button>
+      </div>
+    </>
+  );
+}
+
+export function ExchangesCard() {
+  const toast = useApp((s) => s.toast);
+  const { data: list, error, reload } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingExchangePlugin | null>(null);
+  const [phrase, setPhrase] = useState('');
+  const [removing, setRemoving] = useState<InstalledExchangePlugin | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const run = async (action: () => Promise<unknown>): Promise<boolean> => {
+    setBusy(true);
+    const result = await attempt(async () => (await action(), true));
+    setBusy(false);
+    reload();
+    return !!result;
+  };
+
+  const install = async (id: string) => {
+    if (await run(() => api.post('/exchange-plugins/install', { id }))) toast('info', 'Plugin installed.');
+  };
+  const retry = async (id: string) => {
+    if (await run(() => api.post(`/exchange-plugins/${encodeURIComponent(id)}/retry`))) toast('info', 'Plugin restarted.');
+  };
+  const remove = async () => {
+    if (!removing) return;
+    const id = removing.id;
+    if (await run(() => api.del(`/exchange-plugins/${encodeURIComponent(id)}`))) {
+      setRemoving(null);
+      toast('info', 'Plugin removed.');
+    }
+  };
+
+  const choose = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_PACKAGE_BYTES) {
+      toast('error', 'That file is larger than the 64 MiB a plugin package can be.');
+      return;
+    }
+    setBusy(true);
+    const result = await attempt(() => api.upload<ExchangePluginUpload>('/exchange-plugins/upload', file));
+    setBusy(false);
+    reload();
+    if (!result) return;
+    if ('pending' in result) {
+      setPhrase('');
+      setPending(result.pending);
+    } else {
+      toast('info', `${result.installed.name} installed.`);
+    }
+  };
+
+  const approve = async () => {
+    if (!pending) return;
+    const token = pending.token;
+    if (await run(() => api.post('/exchange-plugins/approve', { token, confirmation: phrase }))) {
+      toast('info', `${pending.name} approved.`);
+      setPending(null);
+      setPhrase('');
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        title="Exchanges"
+        description="Each exchange runs as a separate plugin program. The official OKX plugin is signed by MochiPrep and installs by itself."
+        action={
+          <>
+            <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label="Plugin package" onChange={choose} />
+            <Button disabled={busy} onClick={() => picker.current?.click()}><Upload /> Upload plugin</Button>
+          </>
+        }
+      />
+      {error && <p className="border-t border-line px-5 py-3 text-xs text-down" data-testid="plugins-error">{error}</p>}
+      {list && <ExchangesView list={list} busy={busy} onInstall={install} onRetry={retry} onRemove={setRemoving} />}
+      {pending && (
+        <Dialog open onOpenChange={() => setPending(null)} title={`Trust ${pending.name}?`} description="This plugin is signed by a key you have not approved.">
+          <ApprovalForm pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={() => setPending(null)} />
+        </Dialog>
+      )}
+      {removing && (
+        <Dialog open onOpenChange={() => setRemoving(null)} title={`Remove ${removing.name}?`}>
+          <RemoveForm plugin={removing} busy={busy} onRemove={remove} onCancel={() => setRemoving(null)} />
+        </Dialog>
+      )}
+    </Card>
+  );
+}

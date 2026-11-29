@@ -1,11 +1,12 @@
 import { Link2, ShieldAlert, ShieldOff, TriangleAlert, Unplug } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ARM_PHRASE, DEFAULT_LIVE_LIMITS, type ExchangeStatus, type RiskSettings } from '@mochiprep/shared';
+import { ARM_PHRASE, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PositionView, type RiskSettings } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { cancellable, type Cancellable } from '@/lib/cancellable';
 
 import { DYOR_NOTICE } from '@/lib/notices';
-import { attempt, useApp, useDateTime } from '@/store';
+import { attempt, useApp, useDateTime, useQuery } from '@/store';
+import { MissingPluginNotice } from './ExchangesCard';
 import { VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
 
@@ -136,9 +137,16 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   );
 }
 
+/** Whether closing is impossible matters only while positions are open, so it asks. */
+function MissingPluginRow({ status }: { status: ExchangeStatus }) {
+  const { data: positions } = useQuery(() => api.get<PositionView[]>(`/accounts/${status.accountId}/positions`), [status.accountId], ['positions']);
+  return <MissingPluginNotice name="OKX" hasPositions={(positions ?? []).some((p) => p.status === 'OPEN')} />;
+}
+
 function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onReconnect(): void; onArm(): void }) {
   const dateTime = useDateTime();
   const real = status.venue === 'OKX_LIVE';
+  const missing = status.plugin.state === 'missing';
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="exchange-row">
       <span className="font-semibold">{status.name}</span>
@@ -154,7 +162,7 @@ function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onR
       {status.saved && <Badge tone="info" title="Encrypted with your master password">Key saved</Badge>}
       <span className="num text-xs text-ink-3">{status.lastSyncAt ? dateTime(status.lastSyncAt) : ''}</span>
       <span className="ml-auto flex gap-1">
-        {!status.connected && <Button size="sm" onClick={onReconnect}><Link2 /> Reconnect</Button>}
+        {!status.connected && !missing && <Button size="sm" onClick={onReconnect}><Link2 /> Reconnect</Button>}
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> Arm</Button>}
         {status.connected && real && status.armed && (
           <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/okx/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>
@@ -163,6 +171,7 @@ function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onR
           <Button size="sm" variant="ghost" onClick={() => attempt(() => api.post(`/exchange/okx/${status.accountId}/disconnect`))}><Unplug /> Disconnect</Button>
         )}
       </span>
+      {missing && <MissingPluginRow status={status} />}
     </div>
   );
 }
@@ -171,13 +180,17 @@ export function ExchangeCard() {
   const exchange = useApp((s) => s.exchange);
   const [connecting, setConnecting] = useState<ExchangeStatus | 'new' | null>(null);
   const [arming, setArming] = useState<ExchangeStatus | null>(null);
+  const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  // While the list loads the button stays; the server refuses a connect without a plugin anyway.
+  const canConnect = !plugins || plugins.installed.some((p) => p.id === 'okx' && p.state !== 'invalid');
   return (
     <Card>
       <CardHeader
         title="OKX trading"
         description="Lets you and your agents place orders on OKX. Exchange accounts appear under Live OKX."
-        action={<Button variant="primary" onClick={() => setConnecting('new')}><Link2 /> Connect OKX</Button>}
+        action={canConnect && <Button variant="primary" onClick={() => setConnecting('new')}><Link2 /> Connect OKX</Button>}
       />
+      {!canConnect && <div className="px-5 pb-3"><MissingPluginNotice name="OKX" hasPositions={false} /></div>}
       {exchange.map((status) => (
         <StatusRow key={status.accountId} status={status} onReconnect={() => setConnecting(status)} onArm={() => setArming(status)} />
       ))}
