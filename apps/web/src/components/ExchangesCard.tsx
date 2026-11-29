@@ -37,7 +37,7 @@ const STATE_LABEL: Record<InstalledExchangePlugin['state'], { text: string; tone
   invalid: { text: 'Invalid', tone: 'down' },
 };
 
-/** What an exchange row says while its plugin is not installed. `hasPositions` adds what that means for open positions. */
+/** What an exchange row says while its plugin is not installed. `hasPositions` adds what that means for open positions: set on an account's row, whose positions cannot be read without the plugin. */
 export function MissingPluginNotice({ name, hasPositions }: Readonly<{ name: string; hasPositions: boolean }>) {
   return (
     <div className="w-full space-y-1 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="needs-plugin">

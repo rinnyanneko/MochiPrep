@@ -275,21 +275,26 @@ impl Runtime {
             return Err(bad(OFFLINE));
         }
         let window = self.check_range(range)?;
-        // The feed's most bars per history request: its plugin's `feed.history_page`.
-        let bars_per_request =
-            self.live
-                .history_page()
-                .filter(|&page| page > 0)
-                .ok_or_else(|| bad(needs_plugin(&ExchangeId::okx())))? as u64;
         let missing = self.missing(window)?;
         let missing_minutes: u64 = missing
             .iter()
             .map(|(_, (s, e))| ((e - s) / MINUTE_MS) as u64)
             .sum();
-        let requests: u64 = missing
-            .iter()
-            .map(|(_, (s, e))| (((e - s) / MINUTE_MS) as u64).div_ceil(bars_per_request))
-            .sum();
+        // Dates saved whole load from the database, so only a download needs the feed's plugin
+        // and its most bars per history request (`feed.history_page`).
+        let requests: u64 = if missing.is_empty() {
+            0
+        } else {
+            let bars_per_request =
+                self.live
+                    .history_page()
+                    .filter(|&page| page > 0)
+                    .ok_or_else(|| bad(needs_plugin(&ExchangeId::okx())))? as u64;
+            missing
+                .iter()
+                .map(|(_, (s, e))| (((e - s) / MINUTE_MS) as u64).div_ceil(bars_per_request))
+                .sum()
+        };
         let saved_bars =
             count_replay_bars(self.connection(), window.span()).map_err(|e| self.api_error(e))?;
         Ok(ReplayPlan {

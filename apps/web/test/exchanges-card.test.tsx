@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { ExchangePluginList, PendingExchangePlugin } from '@mochiprep/shared';
+import { DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
+import { StatusRow } from '../src/components/ExchangeCard';
 import {
   ApprovalForm,
   EXCHANGES_DESCRIPTION,
@@ -97,5 +98,28 @@ describe('Exchanges card', () => {
       'Positions on OKX cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on OKX still work. Close positions on the OKX website if needed.',
     );
     expect(renderToStaticMarkup(<MissingPluginNotice name="OKX" hasPositions={false} />)).not.toContain('cannot be closed');
+  });
+
+  it('says on an account row without its plugin that positions cannot be closed, since they cannot be read', () => {
+    const status: ExchangeStatus = {
+      accountId: 'a1',
+      name: 'Main',
+      venue: 'OKX_LIVE',
+      connected: false,
+      saved: true,
+      armed: false,
+      healthy: false,
+      lastSyncAt: null,
+      error: null,
+      limits: DEFAULT_LIVE_LIMITS,
+      plugin: { state: 'missing' },
+    };
+    const html = renderToStaticMarkup(<StatusRow status={status} onReconnect={noop} onArm={noop} />);
+    expect(html).toContain(
+      'Positions on OKX cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on OKX still work. Close positions on the OKX website if needed.',
+    );
+    expect(html).not.toContain('Reconnect');
+    const installed = renderToStaticMarkup(<StatusRow status={{ ...status, plugin: { state: 'running' } }} onReconnect={noop} onArm={noop} />);
+    expect(installed).not.toContain('needs-plugin');
   });
 });

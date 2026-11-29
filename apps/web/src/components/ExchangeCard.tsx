@@ -1,6 +1,6 @@
 import { Link2, ShieldAlert, ShieldOff, TriangleAlert, Unplug } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ARM_PHRASE, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PositionView, type RiskSettings } from '@mochiprep/shared';
+import { ARM_PHRASE, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type RiskSettings } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { cancellable, type Cancellable } from '@/lib/cancellable';
 
@@ -137,13 +137,11 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   );
 }
 
-/** Whether closing is impossible matters only while positions are open, so it asks. */
-function MissingPluginRow({ status }: Readonly<{ status: ExchangeStatus }>) {
-  const { data: positions } = useQuery(() => api.get<PositionView[]>(`/accounts/${status.accountId}/positions`), [status.accountId], ['positions']);
-  return <MissingPluginNotice name="OKX" hasPositions={(positions ?? []).some((p) => p.status === 'OPEN')} />;
-}
-
-function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onReconnect(): void; onArm(): void }) {
+/**
+ * One account. Without its plugin the account has no session, so the server cannot list its
+ * positions on OKX; the notice says what that means for any open ones in every case.
+ */
+export function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onReconnect(): void; onArm(): void }) {
   const dateTime = useDateTime();
   const real = status.venue === 'OKX_LIVE';
   const missing = status.plugin.state === 'missing';
@@ -171,7 +169,7 @@ function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onR
           <Button size="sm" variant="ghost" onClick={() => attempt(() => api.post(`/exchange/okx/${status.accountId}/disconnect`))}><Unplug /> Disconnect</Button>
         )}
       </span>
-      {missing && <MissingPluginRow status={status} />}
+      {missing && <MissingPluginNotice name="OKX" hasPositions />}
     </div>
   );
 }
