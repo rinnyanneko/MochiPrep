@@ -38,7 +38,8 @@ export function versionProblem(staticManifest, version) {
   const manifestVersion = JSON.parse(staticManifest).version;
   if (!version) return 'Cargo.toml has no [workspace.package] version';
   if (manifestVersion !== version) {
-    return `the manifest's version ${JSON.stringify(manifestVersion)} is not the workspace version ${JSON.stringify(version)} ([workspace.package] in Cargo.toml); set the manifest's version to match`;
+    // Only this tree's version is shown, never text read from the manifest file.
+    return `the manifest's version is not the workspace version ${JSON.stringify(version)} ([workspace.package] in Cargo.toml); set the manifest's version to match`;
   }
   return null;
 }

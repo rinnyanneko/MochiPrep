@@ -16,8 +16,9 @@ export function allowedRoots(env = process.env, cwd = process.cwd()) {
 }
 
 function inside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  // Both are already `path.resolve`d, so a plain prefix check on the separator is exact.
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  return candidate === root || candidate.startsWith(prefix);
 }
 
 /**

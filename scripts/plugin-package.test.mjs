@@ -140,7 +140,7 @@ test('a manifest whose version is not the workspace version is refused', (t) => 
   manifest.version = '0.0.0-other';
   assert.equal(
     versionProblem(JSON.stringify(manifest), '1.2.3'),
-    'the manifest\'s version "0.0.0-other" is not the workspace version "1.2.3" ([workspace.package] in Cargo.toml); set the manifest\'s version to match',
+    'the manifest\'s version is not the workspace version "1.2.3" ([workspace.package] in Cargo.toml); set the manifest\'s version to match',
   );
 
   const dir = tempDir(t);
@@ -153,5 +153,5 @@ test('a manifest whose version is not the workspace version is refused', (t) => 
     { encoding: 'utf8' },
   );
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /plugin-package: the manifest's version "0\.0\.0-other" is not the workspace version/);
+  assert.match(run.stderr, /plugin-package: the manifest's version is not the workspace version/);
 });
