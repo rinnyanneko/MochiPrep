@@ -1,10 +1,55 @@
-# Trading on OKX
+# Exchanges and exchange plugins
+
+> **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
+
+An exchange is a plugin: a separate program that MochiPrep starts and talks to over a small protocol ([plugin protocol](PLUGIN_PROTOCOL.md)). OKX is the only exchange today, and its plugin is the OKX program in this repository. What is specific to OKX is in the [OKX appendix](#appendix-okx) at the end of this page.
+
+## What a plugin does, and what it does not
+
+A plugin translates MochiPrep's calls into the exchange's own API and translates the answers back. It receives the API key for its own exchange and nothing else: never the master password, the data key, your AI keys, or another exchange's key. It is started with a cleared environment, and its key is sent over standard input only, so the key is never on the command line or on disk in plain text.
+
+MochiPrep itself decides every safety rule: the account limits, arming, the refusal of a key that can withdraw, never resending an order after an unknown outcome, and the ledger. A plugin cannot switch these off. It can still place any order with the key it holds, which is why only plugins you trust should get a key.
+
+## Official and third-party plugins
+
+- **Official plugins** are built and signed by the MochiPrep release process. Each release publishes a signed list of them (`plugins.json`). MochiPrep checks the list's signature against the MochiPrep updater key before it downloads anything, and checks each plugin's signature and hash again. On upgrade, if you already have OKX accounts, the OKX plugin installs by itself from this list. You can also install an official plugin yourself in **Settings > Exchanges**. With `MOCHIPREP_OFFLINE=1` nothing is downloaded.
+- **Third-party plugins** are anyone else's. You upload a `.mochiplugin` file in **Settings > Exchanges**. MochiPrep shows the publisher's key id and public key and the sites the plugin says it connects to, and warns you in these words: "This plugin is not made by MochiPrep. It receives your API key for this exchange and can place any order with it, and it could misreport positions or key permissions. MochiPrep's risk checks only cover orders placed through MochiPrep, and MochiPrep cannot limit which sites it connects to. Only use plugins you trust, with a sub-account that cannot withdraw and holds limited funds."
+
+To approve a third-party plugin you type `TRUST` and the publisher's key id, for example `TRUST 10D591AE9B6E8A17`. The key id is 16 upper-case hex digits. Typing it means you have read the key shown on screen. Check that it is the key the publisher announced somewhere else, such as their website. MochiPrep remembers the approval for that key only: a plugin signed by another key asks again. An upload that waits more than 10 minutes for your approval is dropped.
+
+A plugin that is not signed, or whose signature or hash does not match its file, never starts. This is checked before every start, not only when you install it.
+
+## Plugin states
+
+Settings > Exchanges shows each plugin as stopped, starting, running, crashed or invalid.
+
+- **Crashed.** MochiPrep restarts a plugin that exits, waiting 1, 2, 4, 8 and 16 seconds. After 5 restarts within 10 minutes it stops trying, and the plugin stays crashed until you press **Retry**.
+- **Invalid.** The installed files no longer match their signature, or the plugin cannot run on this computer. It does not start again until you press **Retry** or install it again.
+- **A call that gets no answer** is treated like an exchange that did not answer: the outcome is unknown, and MochiPrep looks the order up. It does not send it again.
+
+## A missing plugin
+
+An account whose exchange has no installed plugin stays listed, disconnected. It shows: "Needs the {name} plugin. Install it in Settings > Exchanges."
+
+If the account has open positions, Settings also says: "Positions on {name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on {name} still work. Close positions on the {name} website if needed." The orders already on the exchange stay there. MochiPrep cannot place, change or cancel anything until the plugin is back, so close what you need to close on the exchange's website.
+
+## Removing a plugin
+
+Remove it in Settings > Exchanges. This does not touch positions or orders on the exchange. Accounts that used it become "missing plugin" accounts as above.
+
+## What has not been verified
+
+This applies to every exchange plugin, and the OKX plugin in particular: it has only been run against the in-process fake OKX. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx).
+
+---
+
+## Appendix: OKX
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
 
 > **Status: tested only against a simulated exchange.** The OKX client follows OKX's published API, and its signature format was accepted by the real endpoint, but no order has ever been placed on OKX Demo Trading or a real account. Real money can be lost, including through a bug in this software, and AI decisions can be wrong. You are responsible for every order.
 
-## Before your first real order
+### Before your first real order
 
 Go through these steps in order, and stop at the first surprise.
 
@@ -16,7 +61,7 @@ Go through these steps in order, and stop at the first surprise.
 6. Stop the network or MochiPrep while a position is open, and confirm the stop loss is still on OKX.
 7. Only then create a real key, again with **Trade** only and no Withdraw permission, and start with small limits.
 
-## How orders are protected
+### How orders are protected
 
 | Layer | What it does |
 | --- | --- |
@@ -44,7 +89,7 @@ An agent that reads news on a real account takes third-party text as input. Anyo
 
 Keys with Trade permission can also transfer funds and change account settings on OKX. Store them as carefully as a password. We suggest a separate OKX sub-account that holds only money you can afford to lose.
 
-## Stop losses, take profits and trailing stops
+### Stop losses, take profits and trailing stops
 
 A position's protection is its stop loss, an optional take profit and an optional trailing stop. You can change them from the position's pencil button. An agent can also change them with a `PROTECT` decision.
 
@@ -56,7 +101,7 @@ A position's protection is its stop loss, an optional take profit and an optiona
 - **External orders.** Stops and targets you place in the OKX app appear on the position as External. MochiPrep never cancels or edits them.
 - **Cleanup.** When a position closes on OKX, MochiPrep cancels its own leftover stops only after the position has been missing for two checks at least 10 seconds apart. A failed cancel shows as a Cancel pending badge and is retried on every sync.
 
-## Trailing stops: what is not verified yet
+### Trailing stops: what is not verified yet
 
 Live trailing stops and protection changes have not been verified on OKX Demo Trading, and they are untested with real money. Treat them as experimental until you have tried them on a Demo account. These points are still unconfirmed against OKX. Until they are, MochiPrep does the following:
 
@@ -75,7 +120,7 @@ Live trailing stops and protection changes have not been verified on OKX Demo Tr
 10. **Oversized stop at trigger.** It is not confirmed whether OKX trims or rejects a triggered reduce-only stop that is larger than the remaining position. If it rejects, part of the position may stay open after its stop triggers.
 11. **Net-mode fill classification.** The OKX fills endpoint documents subtypes `3` and `4` for opening long and short. MochiPrep requires these explicit open subtypes before using a newer fill to confirm that an earlier entry still belongs to the current position. Demo testing is needed to confirm which subtypes OKX returns for adds to an isolated net swap position. [OKX fills endpoint](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days)
 
-## Agent results in the Trading Arena
+### Agent results in the Trading Arena
 
 An exchange account's balance moves with deposits and transfers, so the arena shows no return for an OKX agent. It shows the agent's own P&L in USDT instead:
 
@@ -91,22 +136,30 @@ Not yet confirmed against OKX:
 3. **Open time.** MochiPrep reads a position's open time from `cTime`, and assumes a position that went flat and reopened gets a new `cTime`. An open position without one is left out.
 4. **Realized P&L on an open position.** MochiPrep assumes the open position's `realizedPnl` already includes any partial close, and then skips that position's history record so it is not counted twice.
 
-## Trading pairs
+### Trading pairs
 
 Pairs you add in **Settings** trade on OKX like the built-in ones. Orders are sent in contracts, and contract sizes vary widely: a BTC contract is 0.01 BTC, and a PEPE contract is 10,000,000 PEPE. One contract can be larger than a small order, and each pair has its own minimum size.
 
 Specifications are read from OKX when you add a pair, and checked again every time you connect. If they have changed, connecting stops. Prices are rounded to the pair's tick size before they are sent. Check the first order on any new pair on OKX, and remember that small coins move faster and have thinner order books than BTC.
 
-## Restarts
+### Restarts
 
 By default, OKX keys are held only in memory. After a restart, the account stays listed but is disconnected and disarmed, and its agents are paused. Your positions and stop losses remain on OKX. Reconnect in **Settings**, then arm again.
 
 With a master password set, you can tick **Save encrypted with my master password** when you connect. The key is then stored encrypted, and it reconnects when you unlock after a restart. Reconnecting runs every check a manual connect does. A real account always comes back **disarmed**, so you must arm it again yourself. Disconnecting an account, or turning off the master password, deletes the saved key.
 
-## Limits
+### Limits
 
 - Balances and positions come from OKX and refresh every 5 seconds. MochiPrep keeps no ledger for exchange accounts.
 - You can change protection from MochiPrep. Anything you place on OKX yourself is shown as External and is never touched.
 - A stop or take profit that fills on OKX appears as a position change, not as a fill in MochiPrep's history, so it has no chart marker.
 - Daily loss is measured from the first equity snapshot of each UTC day, and it includes deposits and withdrawals made that day.
 - Order status is checked by polling, not streamed.
+
+### Plugin-specific items not verified yet
+
+These were added when OKX became a plugin. They sit with the unconfirmed list above, and they are the owner's recommended check before trusting real money, not a release condition (owner decision 2026-11-16).
+
+1. **The OKX plugin on a real account.** Like OKX before it, the plugin has only been run against the in-process fake OKX, never OKX Demo Trading or a real account.
+2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.
+3. **Release signing and upload.** The release workflow's plugin signing and upload have not run in CI.

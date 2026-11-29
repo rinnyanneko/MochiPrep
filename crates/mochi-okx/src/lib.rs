@@ -1,6 +1,6 @@
 //! OKX for MochiPrep: the signed REST client for private trading, byte-compatible with
 //! `packages/exchanges/src/okx-client.ts`; the public market data feed ([`public`]); and (behind
-//! the `fake` feature) an in-memory OKX for tests. Real money: see docs/OKX_TRADING.md.
+//! the `fake` feature) an in-memory OKX for tests. Real money: see docs/EXCHANGES.md.
 
 pub mod adapter;
 pub mod client;

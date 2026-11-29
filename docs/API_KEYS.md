@@ -80,7 +80,7 @@ X-Title: MochiPrep
 
 ## OKX
 
-> **Real money warning:** MochiPrep's OKX order handling has only been tested against a simulated exchange. It has never placed an order on real OKX. Verify it on Demo Trading first, step by step, and read [Trading on OKX](OKX_TRADING.md).
+> **Real money warning:** MochiPrep's OKX order handling has only been tested against a simulated exchange. It has never placed an order on real OKX. Verify it on Demo Trading first, step by step, and read [Exchanges and OKX](EXCHANGES.md).
 
 You get three values, and you need all of them: the **API key**, the **Secret key** and the **Passphrase**.
 
@@ -108,7 +108,7 @@ Demo keys and real keys are not interchangeable.
 
 ### Real account key
 
-1. Make sure you have finished the [checks before your first real order](OKX_TRADING.md#before-your-first-real-order) on Demo Trading.
+1. Make sure you have finished the [checks before your first real order](EXCHANGES.md#before-your-first-real-order) on Demo Trading.
 2. Open OKX's [API management page](https://www.okx.com/account/my-api) and create a new API key.
 3. Tick **only Read and Trade. Never tick Withdraw.** MochiPrep refuses any key that can withdraw.
 4. Set a Passphrase. Binding the key to your IP address is recommended.
