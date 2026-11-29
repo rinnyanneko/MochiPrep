@@ -164,6 +164,15 @@ Connect an account in **Settings**, using Demo Trading or a real account. Your O
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
 - Other exchanges are planned but not available.
 
+## Memory
+
+Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The release notes list the numbers. The budgets are split:
+
+- the backend (`mochi-server`) must stay at or under 32 MiB of working set;
+- each exchange plugin process must stay at or under 20 MiB. The OKX plugin, which delivers the live feed, is one such process.
+
+The total of the backend and its plugins is reported but not gated. Each plugin is its own process, and a working set counts the shared libraries a process maps (TLS, HTTP, the async runtime) in every process that maps them, so the sum counts that shared code more than once. Measure it yourself with `node scripts/measure-memory.mjs --binary <mochi-server> --plugin <okx .mochiplugin> --gate` after a release build.
+
 ## License
 
 MochiPrep is licensed under the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. If you run a modified version as a network service, you must offer its users the source.

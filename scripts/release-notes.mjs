@@ -6,6 +6,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
+import { GATE_MIB, PLUGIN_GATE_MIB } from './measure-memory.mjs';
 
 /** Every `memory-*.json` under `dir`, recursively (download-artifact makes one folder each). */
 export function readReports(dir) {
@@ -18,19 +19,31 @@ export function readReports(dir) {
   return reports;
 }
 
+/** One table row. A report from before plugins has only the backend's number. */
+function row(r) {
+  const backend = r.backend?.mib ?? r.mib;
+  const plugins = Array.isArray(r.plugins) && r.plugins.length ? r.plugins.map((p) => `${p.name} ${p.mib}`).join(', ') : 'none';
+  const total = r.total?.mib ?? r.mib;
+  return `| ${r.target} | ${r.metric} | ${backend} | ${plugins} | ${total} | ${r.liveFeed} |`;
+}
+
 export function buildNotes(reports, ref = 'HEAD') {
   const readme = `https://github.com/rinnyanneko/MochiPrep/blob/${ref}/README.md`;
   const rows = [...reports]
     .sort((a, b) => String(a.target).localeCompare(String(b.target)))
-    .map((r) => `| ${r.target} | ${r.metric} | ${r.mib} | ${r.liveFeed} |`);
+    .map(row);
   const table = rows.length
-    ? ['| Target | Metric | MiB | Live feed |', '| --- | --- | --- | --- |', ...rows].join('\n')
+    ? [
+        '| Target | Metric | Backend MiB | Plugin processes MiB | Total MiB | Live feed |',
+        '| --- | --- | --- | --- | --- | --- |',
+        ...rows,
+      ].join('\n')
     : 'No memory reports were produced for this build.';
   return `## Memory
 
 ${table}
 
-Method: the backend runs with the interface closed, idle for about 12 s, with the live OKX feed connected through the OKX plugin; the number is the backend plus its plugin processes. Targets are \`<platform>-<arch>\` as Node names them (\`win32-x64\` is Windows x86_64). The metric is the working set on Windows, VmRSS on Linux and the footprint on macOS. The 32 MiB gate is checked on Windows x86_64 before a release; CI numbers are for reference. The Node backend measured 83 MiB at \`bd11fbe\`. Runs without a connected feed are not comparable.
+Method: the backend runs with the interface closed, idle for about 12 s, with the live OKX feed connected through the OKX plugin, which runs as its own process.Targets are \`<platform>-<arch>\` as Node names them (\`win32-x64\` is Windows x86_64). The metric is the working set on Windows, VmRSS on Linux and the footprint on macOS. The budgets are split: the backend gate is ${GATE_MIB} MiB and the plugin gate is ${PLUGIN_GATE_MIB} MiB for each plugin process. The total is reported, not gated, because each process's working set counts the shared libraries it maps again. The gates are checked on Windows x86_64 before a release; CI numbers are for reference. The Node backend measured 83 MiB at \`bd11fbe\`. Runs without a connected feed are not comparable.
 
 ## Install
 

@@ -12,19 +12,36 @@ const mac = { target: 'darwin-arm64', metric: 'footprint', bytes: 25165824, mib:
 test('notes have a memory table row per target, sorted, with the method and caveats', () => {
   const notes = buildNotes([mac, win]);
   assert.match(notes, /^## Memory/m);
+  assert.match(notes, /^\| Target \| Metric \| Backend MiB \| Plugin processes MiB \| Total MiB \| Live feed \|$/m);
   const rows = notes.split('\n').filter((l) => l.startsWith('| ') && !l.includes('---') && !l.startsWith('| Target'));
   assert.equal(rows.length, 2);
-  assert.equal(rows[0], '| darwin-arm64 | footprint | 24 | degraded |');
-  assert.equal(rows[1], '| win32-x64 | workingSet | 18.4 | connected |');
+  // Reports from before plugins: the backend alone, which is also the total.
+  assert.equal(rows[0], '| darwin-arm64 | footprint | 24 | none | 24 | degraded |');
+  assert.equal(rows[1], '| win32-x64 | workingSet | 18.4 | none | 18.4 | connected |');
   assert.match(notes, /interface closed/);
-  assert.match(notes, /backend plus its plugin processes/);
   assert.match(notes, /12 s/);
   assert.match(notes, /83 MiB/);
   assert.match(notes, /bd11fbe/);
-  assert.match(notes, /32 MiB gate is checked on Windows x86_64 before a release; CI numbers are for reference/);
+  assert.match(notes, /the backend gate is 32 MiB and the plugin gate is 20 MiB for each plugin process/);
+  assert.match(notes, /total is reported, not gated/);
+  assert.match(notes, /gates are checked on Windows x86_64 before a release; CI numbers are for reference/);
   assert.match(notes, /`win32-x64` is Windows x86_64/);
   assert.doesNotMatch(notes, /is gated/);
   assert.match(notes, /without a connected feed are not comparable/);
+});
+
+test('a row shows the backend, each plugin process and the total', () => {
+  const withPlugin = {
+    ...win,
+    mib: 15.64,
+    backend: { bytes: 16400000, mib: 15.64 },
+    plugins: [{ name: 'plugin', bytes: 18330000, mib: 17.48 }],
+    total: { bytes: 34730000, mib: 33.12 },
+  };
+  const row = buildNotes([withPlugin]).split('\n').find((l) => l.startsWith('| win32-x64'));
+  assert.equal(row, '| win32-x64 | workingSet | 15.64 | plugin 17.48 | 33.12 | connected |');
+  const two = { ...withPlugin, plugins: [...withPlugin.plugins, { name: 'other', bytes: 1, mib: 2 }] };
+  assert.match(buildNotes([two]), /\| plugin 17\.48, other 2 \|/);
 });
 
 test('notes have Install and OKX sections', () => {
