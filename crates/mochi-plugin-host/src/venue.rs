@@ -14,7 +14,7 @@ use mochi_exchange::venue::{
     VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
 };
 use mochi_plugin_protocol::manifest::Manifest;
-use mochi_plugin_protocol::messages::{Request, VenueCall};
+use mochi_plugin_protocol::messages::{Request, VenueCall, WireError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -100,8 +100,8 @@ impl PluginVenue {
             .call(open, CALL_TIMEOUT)
             .await
             .map_err(|error| match error {
-                // The plugin's own refusal, e.g. a missing field, keeps its text.
-                CallError::Wire(error) => VenueError::Invalid(VenueError::from(error).to_string()),
+                // The plugin's own refusal, e.g. a missing field, keeps its text, masked.
+                CallError::Wire(error) => VenueError::Invalid(masked(&link, error).to_string()),
                 CallError::TimedOut | CallError::Stopped => self.not_running(),
             })?;
         let id = answer
@@ -120,11 +120,25 @@ impl PluginVenue {
             call: Box::new(call),
         };
         // From here the request may have reached the plugin, so a lost answer is `Unknown`.
-        let answer = session
-            .link
-            .call(request, CALL_TIMEOUT)
-            .await
-            .map_err(|error| self.call_error(error))?;
+        let answer = match session.link.call(request, CALL_TIMEOUT).await {
+            Ok(answer) => answer,
+            // The plugin lives but no longer has the session (its worker for it ended): nothing
+            // was done. The next call opens a new one.
+            Err(CallError::Wire(WireError::NoSession { .. })) => {
+                let mut current = self.session.lock().await;
+                if current
+                    .as_ref()
+                    .is_some_and(|s| s.id == session.id && Arc::ptr_eq(&s.link, &session.link))
+                {
+                    *current = None;
+                }
+                return Err(VenueError::Invalid(format!(
+                    "The {} plugin had closed this account's session; try again",
+                    self.manifest.name
+                )));
+            }
+            Err(error) => return Err(self.call_error(&session.link, error)),
+        };
         // Unreadable is unknown, not invalid: an order it answered may have been placed.
         serde_json::from_value(answer).map_err(|error| {
             tracing::warn!(
@@ -136,10 +150,10 @@ impl PluginVenue {
         })
     }
 
-    fn call_error(&self, error: CallError) -> VenueError {
+    fn call_error(&self, link: &PluginLink, error: CallError) -> VenueError {
         let name = &self.manifest.name;
         match error {
-            CallError::Wire(error) => error.into(),
+            CallError::Wire(error) => masked(link, error),
             CallError::TimedOut => {
                 VenueError::Unknown(format!("The {name} plugin did not answer in time"))
             }
@@ -157,6 +171,26 @@ impl PluginVenue {
             "The {} plugin sent an answer that could not be read",
             self.manifest.name
         )
+    }
+}
+
+/// The plugin's error with every text it wrote masked by the link (the session secrets, then the
+/// redactor): these texts are saved with orders and shown in the browser.
+fn masked(link: &PluginLink, error: WireError) -> VenueError {
+    match VenueError::from(error) {
+        VenueError::Rejection {
+            code,
+            message,
+            display,
+            kind,
+        } => VenueError::Rejection {
+            code: link.mask(&code),
+            message: link.mask(&message),
+            display: link.mask(&display),
+            kind,
+        },
+        VenueError::Unknown(text) => VenueError::Unknown(link.mask(&text)),
+        VenueError::Invalid(text) => VenueError::Invalid(link.mask(&text)),
     }
 }
 

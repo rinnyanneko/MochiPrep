@@ -77,6 +77,14 @@ fn wire_error_round_trips_venue_error() {
         text: "feed down".into(),
     };
     assert_eq!(VenueError::from(feed).to_string(), "feed down");
+    // A missing session is its own kind on the wire, so the core can tell it from any refusal,
+    // and reads as not done.
+    let gone: WireError = serde_json::from_str(r#"{"kind":"no_session","session":4}"#).unwrap();
+    assert_eq!(gone, WireError::NoSession { session: 4 });
+    assert_eq!(
+        VenueError::from(gone),
+        VenueError::Invalid("No session 4".into())
+    );
 }
 
 #[test]

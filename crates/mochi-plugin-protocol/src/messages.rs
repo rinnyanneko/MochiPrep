@@ -148,6 +148,11 @@ pub enum WireError {
     Feed {
         text: String,
     },
+    /// The plugin has no open session `session`: it was never opened, was closed, or its worker
+    /// stopped. Nothing was done; the core opens a new session for its next call.
+    NoSession {
+        session: u64,
+    },
 }
 
 impl From<VenueError> for WireError {
@@ -170,7 +175,8 @@ impl From<VenueError> for WireError {
     }
 }
 
-/// A feed failure has no `VenueError` form, so it reads as `Unknown` with its text unchanged.
+/// A feed failure has no `VenueError` form, so it reads as `Unknown` with its text unchanged. A
+/// missing session reads as `Invalid`: the call was not run.
 impl From<WireError> for VenueError {
     fn from(error: WireError) -> Self {
         match error {
@@ -187,6 +193,9 @@ impl From<WireError> for VenueError {
             },
             WireError::Unknown { text } | WireError::Feed { text } => VenueError::Unknown(text),
             WireError::Invalid { text } => VenueError::Invalid(text),
+            WireError::NoSession { session } => {
+                VenueError::Invalid(format!("No session {session}"))
+            }
         }
     }
 }

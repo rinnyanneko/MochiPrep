@@ -513,6 +513,134 @@ async fn plugin_venue_reopens_session_after_restart() {
     );
 }
 
+/// A session the plugin no longer has is opened again on the same plugin: the call that found it
+/// gone fails as not done, and the next one runs on the new session.
+#[tokio::test(start_paused = true)]
+async fn plugin_venue_reopens_a_session_the_plugin_lost() {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let source = fake(1, {
+        let opens = opens.clone();
+        move || {
+            let opens = opens.clone();
+            Box::new(move |request| match request["method"].as_str() {
+                Some("open_session") => {
+                    let session = opens.fetch_add(1, Ordering::SeqCst) + 1;
+                    vec![answer(request, json!({ "session": session }))]
+                }
+                // Session 1 is gone on the plugin's side, as after its worker stopped.
+                Some("venue") if request["params"]["session"] == 1 => vec![Act::Reply(
+                    request["id"].clone(),
+                    json!({ "err": { "kind": "no_session", "session": 1 } }),
+                )],
+                Some("venue") => vec![answer(request, Value::Null)],
+                _ => Vec::new(),
+            })
+        }
+    });
+    let (supervisor, venue) = open_venue(source).await;
+    assert_eq!(
+        venue.balance().await,
+        Err(VenueError::Invalid(
+            "The Fake plugin had closed this account's session; try again".into()
+        ))
+    );
+    assert_eq!(venue.balance().await, Ok(None));
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    // The plugin was never restarted.
+    assert_eq!(*supervisor.on_restart().borrow(), 1);
+}
+
+/// Every text a plugin writes into an error is masked before it becomes a `VenueError`, which is
+/// saved with orders and shown in the browser: the session's credentials, then the redactor.
+#[tokio::test(start_paused = true)]
+async fn plugin_error_texts_are_masked() {
+    let (_supervisor, venue) = open_venue(venue_plugin(|request| {
+        let error = match request["params"]["call"]["call"].as_str() {
+            Some("balance") => json!({ "kind": "unknown", "text": "lost k-123 REDACTME" }),
+            Some("positions") => json!({ "kind": "invalid", "text": "bad k-123" }),
+            _ => json!({
+                "kind": "rejection",
+                "code": "k-123",
+                "message": "refused k-123",
+                "display": "Fake: refused k-123 REDACTME",
+            }),
+        };
+        vec![Act::Reply(request["id"].clone(), json!({ "err": error }))]
+    }))
+    .await;
+    assert_eq!(
+        venue.balance().await,
+        Err(VenueError::Unknown("lost *** [redacted]".into()))
+    );
+    assert_eq!(
+        venue.positions().await,
+        Err(VenueError::Invalid("bad ***".into()))
+    );
+    assert_eq!(
+        venue.place_order(order()).await,
+        Err(VenueError::Rejection {
+            code: "***".into(),
+            message: "refused ***".into(),
+            display: "Fake: refused *** [redacted]".into(),
+            kind: None,
+        })
+    );
+}
+
+/// The plugin's refusal of a session is masked too.
+#[tokio::test(start_paused = true)]
+async fn open_session_refusal_is_masked() {
+    let source = fake(1, || {
+        Box::new(|request| match request["method"].as_str() {
+            Some("open_session") => vec![Act::Reply(
+                request["id"].clone(),
+                json!({ "err": { "kind": "invalid", "text": "key k-123 REDACTME refused" } }),
+            )],
+            _ => Vec::new(),
+        })
+    });
+    let supervisor = Arc::new(Supervisor::new(source, redact(), RestartPolicy::default()));
+    let manifest: Manifest = serde_json::from_value(fake_manifest(1)).unwrap();
+    let opened = PluginVenue::open(supervisor, manifest, Environment::Demo, credentials()).await;
+    assert_eq!(
+        opened.err(),
+        Some(VenueError::Invalid("key *** [redacted] refused".into()))
+    );
+}
+
+/// A plugin that closed its stdin is stopped at the first write that fails, so the supervisor
+/// starts a new one instead of every call failing on the same link.
+#[tokio::test]
+async fn a_plugin_that_stops_reading_is_stopped() {
+    let source = PluginSource::InProcess(Arc::new(|input, mut output| {
+        Box::pin(async move {
+            let mut lines = BufReader::new(input).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let hello: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({ "id": hello["id"], "outcome": { "ok": fake_manifest(1) } });
+            output
+                .write_all(
+                    format!(
+                        "{reply}
+"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            // Stdin closed, stdout still open.
+            drop(lines);
+            std::future::pending::<()>().await;
+        })
+    }));
+    let (link, _) = PluginLink::connect(source, redact()).await.unwrap();
+    let track = Request::Track {
+        symbol: "BTCUSDT".into(),
+    };
+    assert_eq!(link.call(track, TIMEOUT).await, Err(CallError::Stopped));
+    assert!(link.is_stopped());
+}
+
 fn running(pid: u32) -> bool {
     #[cfg(windows)]
     {

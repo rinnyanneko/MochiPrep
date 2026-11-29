@@ -91,7 +91,7 @@ impl Inner {
             tracing::warn!(
                 "The {} plugin's feed refused a request: {}",
                 self.name,
-                call_text(&self.name, error)
+                link.mask(&call_text(&self.name, error))
             );
         }
     }
@@ -181,19 +181,39 @@ impl PluginFeed {
             }
             None => link.call(request, CALL_TIMEOUT).await,
         };
-        let value = answer.map_err(|error| call_text(name, error))?;
+        let value = answer.map_err(|error| link.mask(&call_text(name, error)))?;
         serde_json::from_value(value)
             .map_err(|_| format!("The {name} plugin sent an answer that could not be read"))
     }
 }
 
-/// A failed feed call as the route answers it: the plugin's own text when it gave one.
+/// A failed feed call as the route answers it: the plugin's own text when it gave one. The
+/// caller masks it with the link, as every text a plugin writes.
 fn call_text(name: &str, error: CallError) -> String {
     match error {
         CallError::Wire(WireError::Feed { text }) => text,
         CallError::Wire(error) => VenueError::from(error).to_string(),
         CallError::TimedOut => format!("The {name} plugin did not answer in time"),
         CallError::Stopped => format!("The {name} plugin stopped"),
+    }
+}
+
+/// A plugin's quote is a live quote whatever its `source` says, so it can never reach the
+/// replay's accounts.
+fn live_quote(quote: Quote) -> Quote {
+    Quote {
+        source: DataSource::Live,
+        ..quote
+    }
+}
+
+/// A plugin's status, as live, with the texts it wrote masked: they are shown in the browser.
+fn live_status(status: FeedStatus, mask: impl Fn(&str) -> String) -> FeedStatus {
+    FeedStatus {
+        source: DataSource::Live,
+        provider: mask(&status.provider),
+        detail: status.detail.as_deref().map(&mask),
+        ..status
     }
 }
 
@@ -257,8 +277,10 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
             tokio::select! {
                 biased;
                 event = events.recv() => match event {
-                    Ok(Event::Quote(quote)) => inner.on_quote(quote).await,
-                    Ok(Event::FeedStatus(status)) => inner.set_status(status),
+                    Ok(Event::Quote(quote)) => inner.on_quote(live_quote(quote)).await,
+                    Ok(Event::FeedStatus(status)) => {
+                        inner.set_status(live_status(status, |text| link.mask(text)));
+                    }
                     Ok(Event::HistoryProgress { .. }) => {}
                     // Behind by some quotes: the next ones are newer anyway.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -375,5 +397,42 @@ impl LiveFeed for PluginFeed {
 
     fn history_page(&self) -> Option<usize> {
         Some(self.inner.history_page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_quotes_and_statuses_are_live_and_masked() {
+        let quote = Quote {
+            source: DataSource::Replay,
+            symbol: "BTCUSDT".into(),
+            bid: "1".into(),
+            ask: "2".into(),
+            last: "1.5".into(),
+            mark: "1.5".into(),
+            mark_estimated: false,
+            funding_rate: None,
+            next_funding_time: None,
+            ts: 7,
+        };
+        assert_eq!(live_quote(quote).source, DataSource::Live);
+        let status = FeedStatus {
+            source: DataSource::Replay,
+            provider: "okx secret".into(),
+            state: FeedState::Connected,
+            last_message_at: Some(5),
+            detail: Some("lost secret".into()),
+        };
+        let status = live_status(status, |text| text.replace("secret", "***"));
+        assert_eq!(status.source, DataSource::Live);
+        assert_eq!(status.provider, "okx ***");
+        assert_eq!(status.detail.as_deref(), Some("lost ***"));
+        assert_eq!(
+            (status.state, status.last_message_at),
+            (FeedState::Connected, Some(5))
+        );
     }
 }

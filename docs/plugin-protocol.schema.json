@@ -936,6 +936,25 @@
               "kind",
               "text"
             ]
+          },
+          {
+            "description": "The plugin has no open session `session`: it was never opened, was closed, or its worker\nstopped. Nothing was done; the core opens a new session for its next call.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "no_session"
+              },
+              "session": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ]
           }
         ]
       },

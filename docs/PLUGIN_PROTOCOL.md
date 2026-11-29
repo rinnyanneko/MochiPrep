@@ -31,10 +31,13 @@ The `venue` calls follow the exchange-neutral `VenueAdapter` in `crates/mochi-ex
 - `unknown`: the plugin does not know whether the call took effect. MochiPrep then looks the order up and never sends it again.
 - `invalid`: the request was not valid for this exchange.
 - `feed`: a feed failure, with its text unchanged.
+- `no_session`: the plugin has no open session with that id (never opened, closed, or its worker for it stopped). Carries `session`. Nothing was done. MochiPrep drops the session, fails that call as not done, and opens a new session for the next call. Answer this, not `invalid` or `unknown`, for a `venue` call on a session you do not have, or MochiPrep keeps sending to it.
+
+MochiPrep masks the session's credentials and anything shaped like a key in every error text a plugin sends before it saves or shows it. Do not rely on that: never put credentials in an error.
 
 **Events (plugin to core).** Lines with an `event` key and no request to answer: `quote`, `feed_status`, and `history_progress` while a `history_bars` request is running.
 
-Money, prices and sizes are decimal strings, never JSON floats.
+Money, prices and sizes in `venue` calls and answers are decimal strings, never JSON floats. Candles (`candles`, `history_bars`) are the exception: their prices and volume are JSON numbers, as the charts and the replay use them.
 
 ## The manifest
 
@@ -79,7 +82,7 @@ Only prehashed (`ED`) minisign signatures are accepted. That is what `minisign` 
        node scripts/plugin-package.mjs --exe path/to/plugin --manifest manifest.json \
          --target x86_64-pc-windows-msvc --sign-key publisher.key --out myexchange.mochiplugin
 
-   The script adds `executable_sha256` and `target`, signs that manifest text, and writes the package. Every path you pass must be inside the MochiPrep checkout, the current directory or a temp directory; copy files there first if they live elsewhere.
+   The script adds `executable_sha256` and `target`, signs that manifest text, and writes the package. Every path you pass must be inside the MochiPrep checkout, the current directory, the system temp directory or, on GitHub Actions, `$RUNNER_TEMP`; copy files there first if they live elsewhere.
 
 3. Publish the public key and its key id where owners can find it, apart from where they download the plugin. The owner approves your plugin by typing `TRUST` and the key id: 16 upper-case hex digits, shown in the key's first line (`minisign public key: 0123456789ABCDEF`).
 

@@ -525,7 +525,8 @@ impl PluginLink {
         }
     }
 
-    /// `false` once the plugin's stdin is gone.
+    /// `false` once the plugin's stdin is gone. A plugin that no longer reads can answer nothing
+    /// more, so it is stopped then: the supervisor starts a new one, and sessions reopen on it.
     async fn write(&self, line: &[u8]) -> bool {
         let mut writer = self.writer.lock().await;
         let Some(sink) = writer.as_mut() else {
@@ -537,6 +538,7 @@ impl PluginLink {
         };
         if !written {
             writer.take();
+            self.shared.fail();
         }
         written
     }
@@ -593,8 +595,9 @@ impl PluginLink {
         self.pid
     }
 
-    /// `text` with the session secrets masked and the redactor applied, for logging.
-    pub(crate) fn mask(&self, text: &str) -> String {
+    /// `text` with the session secrets masked and the redactor applied: for logging, and for
+    /// every text from the plugin that is saved or shown.
+    pub fn mask(&self, text: &str) -> String {
         self.shared.mask(text)
     }
 }

@@ -344,12 +344,18 @@ async fn missing_credential_is_invalid() {
         })
     );
     let outcome = plugin.call(2, venue(7, VenueCall::Balance)).await;
-    assert_eq!(
-        outcome,
-        Outcome::Err(WireError::Invalid {
-            text: "No session 7".into()
-        })
-    );
+    assert_eq!(outcome, Outcome::Err(WireError::NoSession { session: 7 }));
+    plugin.finish().await;
+}
+
+/// A call on a closed session says so with `no_session`, so the core opens a new one.
+#[tokio::test]
+async fn a_closed_session_answers_no_session() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open_session(1).await;
+    plugin.ok(2, Request::CloseSession { session }).await;
+    let outcome = plugin.call(3, venue(session, VenueCall::Balance)).await;
+    assert_eq!(outcome, Outcome::Err(WireError::NoSession { session }));
     plugin.finish().await;
 }
 

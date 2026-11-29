@@ -18,8 +18,10 @@ static KEY_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     // without also folding a Kelvin sign into K. Rust's default \s and (?i) differ on both.
     let spaces =
         r"\t-\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
+    // OKX's three signed headers come after the Node patterns, which they extend: an OKX
+    // client error that quotes its request headers must not carry the key or its signature.
     Regex::new(&format!(
-        r#"((?i-u:authorization|x-api-key|x-goog-api-key|api[_-]?key))(["':={spaces}]+)((?i-u:bearer)[{spaces}]+)?[^{spaces}"',}}]+"#,
+        r#"((?i-u:authorization|x-api-key|x-goog-api-key|api[_-]?key|ok-access-key|ok-access-sign|ok-access-passphrase))(["':={spaces}]+)((?i-u:bearer)[{spaces}]+)?[^{spaces}"',}}]+"#,
     )).unwrap()
 });
 
@@ -98,6 +100,18 @@ mod tests {
             ),
             // The `bearer ` group is matched but, as in Node, not put back.
             r#"Authorization: [REDACTED], "api_key":"[REDACTED]" X-API-KEY=[REDACTED]"#
+        );
+    }
+
+    #[test]
+    fn removes_okx_signed_header_values() {
+        let none: [&str; 0] = [];
+        assert_eq!(
+            redact_secrets(
+                r#"OK-ACCESS-KEY: abc123 ok-access-sign=c2lnbmF0dXJl "OK-Access-Passphrase":"pass" OK-ACCESS-TIMESTAMP: 2026"#,
+                none
+            ),
+            r#"OK-ACCESS-KEY: [REDACTED] ok-access-sign=[REDACTED] "OK-Access-Passphrase":"[REDACTED]" OK-ACCESS-TIMESTAMP: 2026"#
         );
     }
 }

@@ -252,9 +252,11 @@ impl Server {
             Request::Venue { session, call } => match self.sessions.get(&session) {
                 Some(work) => match work.send(Work::Call(id, call)) {
                     Ok(()) => return,
+                    // Its worker had ended, so the call never reached it and nothing was sent
+                    // to OKX: the session is gone, and the core opens a new one.
                     Err(_) => {
                         self.sessions.remove(&session);
-                        Err(session_stopped())
+                        Err(no_session(session))
                     }
                 },
                 None => Err(no_session(session)),
@@ -353,9 +355,7 @@ impl Server {
 }
 
 fn no_session(session: u64) -> WireError {
-    WireError::Invalid {
-        text: format!("No session {session}"),
-    }
+    WireError::NoSession { session }
 }
 
 fn session_stopped() -> WireError {
