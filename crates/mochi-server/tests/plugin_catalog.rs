@@ -28,6 +28,7 @@ use mochi_store::SqlitePaperStore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 const HOST: &str = "localhost:8787";
@@ -40,11 +41,16 @@ const MOVED: &str = "/moved";
 
 // ---- the release downloads --------------------------------------------------------------------
 
+type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 /// What the local server answers, by path, and every path asked for.
 #[derive(Clone, Default)]
 struct Files {
     bodies: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// A path whose next request waits: the first sender is told it arrived, and the
+    /// answer goes out once the second receiver hears or its sender is dropped.
+    holds: Arc<Mutex<HashMap<String, Hold>>>,
 }
 
 impl Files {
@@ -65,6 +71,17 @@ impl Files {
             .count()
     }
 
+    /// Holds the next request for `path`: returns when it arrived, and what lets it go.
+    fn hold(&self, path: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reached_rx) = oneshot::channel();
+        let (release_tx, release) = oneshot::channel();
+        self.holds
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), (reached, release));
+        (reached_rx, release_tx)
+    }
+
     fn asked_any(&self) -> usize {
         self.asked.lock().unwrap().len()
     }
@@ -73,6 +90,11 @@ impl Files {
 async fn serve_file(State(files): State<Files>, uri: Uri) -> Response {
     let path = uri.path().to_string();
     files.asked.lock().unwrap().push(path.clone());
+    let hold = files.holds.lock().unwrap().remove(&path);
+    if let Some((reached, release)) = hold {
+        let _ = reached.send(());
+        let _ = release.await;
+    }
     if path == MOVED {
         let location = format!("http://example.invalid{PACKAGE}");
         return (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
@@ -101,8 +123,12 @@ fn sha256(bytes: &[u8]) -> String {
 /// The OKX plugin's package, signed by `key`. The executable is not a program: these tests only
 /// install it.
 fn package(key: &TestKey) -> Vec<u8> {
+    package_at(key, VERSION)
+}
+
+fn package_at(key: &TestKey, version: &str) -> Vec<u8> {
     let mut manifest = serde_json::to_value(mochi_exchange_okx::manifest()).unwrap();
-    manifest["version"] = json!(VERSION);
+    manifest["version"] = json!(version);
     package_bytes(
         key,
         &manifest.to_string(),
@@ -247,6 +273,38 @@ impl World {
         let status = response.status().as_u16();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn upload(&self, bytes: Vec<u8>) -> (u16, Value) {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/exchange-plugins/upload")
+            .header("host", HOST)
+            .header("authorization", format!("Bearer {}", self.state.token))
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(bytes))
+            .unwrap();
+        let response = app(self.state.clone()).oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// Installs the OKX plugin at `version` signed by a third-party `key`, approving it.
+    async fn install_third_party(&self, key: &TestKey, version: &str) {
+        let (status, body) = self.upload(package_at(key, version)).await;
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = self
+            .send(
+                "POST",
+                "/api/exchange-plugins/approve",
+                Some(json!({
+                    "token": body["pending"]["token"],
+                    "confirmation": format!("TRUST {}", key.key_id()),
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
     }
 
     async fn list(&self) -> Value {
@@ -538,5 +596,86 @@ async fn auto_install_failure_leaves_retry() {
             json!({ "error": "The plugin catalog has no BYBIT plugin" })
         )
     );
+    w.shutdown().await;
+}
+
+/// A catalog install that began with no OKX plugin never replaces one the owner installed while
+/// it downloaded: it is refused before any account is disconnected, and the owner's stays.
+#[tokio::test]
+async fn a_late_download_never_replaces_a_plugin_installed_meanwhile() {
+    let w = world(Setup {
+        okx_account: false,
+        ..UPGRADE
+    })
+    .await;
+    let (reached, release) = w.files.hold(PACKAGE);
+    let installing = tokio::spawn({
+        let state = w.state.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/exchange-plugins/install")
+                .header("host", HOST)
+                .header("authorization", format!("Bearer {}", state.token))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "id": "okx" }).to_string()))
+                .unwrap();
+            let response = app(state).oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    });
+    reached.await.unwrap();
+    let (status, body) = w.upload(package_at(&w.official, "9.9.8")).await;
+    assert_eq!(status, 200, "{body}");
+    release.send(()).unwrap();
+
+    assert_eq!(
+        installing.await.unwrap(),
+        (
+            409,
+            json!({ "error": "The OKX plugin was installed while the catalog's was downloading. Nothing was changed." })
+        )
+    );
+    let records = w.records().await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].version, "9.9.8");
+    assert!(w._dir.path().join("plugins/okx/9.9.8").is_dir());
+    assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
+    w.shutdown().await;
+}
+
+/// Why a catalog install failed is forgotten once the plugin is installed or removed, so the
+/// list never shows a reason that no longer holds.
+#[tokio::test]
+async fn a_removal_clears_why_a_catalog_install_failed() {
+    let w = world(Setup {
+        release: |files, addr, key| {
+            publish(files, addr, key);
+            files.remove(PACKAGE);
+        },
+        ..UPGRADE
+    })
+    .await;
+    assert!(w.okx_problem().await.is_string());
+    let publisher = TestKey::generate();
+    w.install_third_party(&publisher, "9.9.8").await;
+
+    // The catalog's would replace the third-party plugin: refused, and why is kept.
+    publish(&w.files, w.addr, &w.official);
+    let (status, body) = w.install().await;
+    assert_eq!(
+        (status, body),
+        (
+            409,
+            json!({ "error": "A third-party OKX plugin is installed. Remove it first to install the official one." })
+        )
+    );
+
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    // Needed again, with no stale reason.
+    assert_eq!(w.okx_problem().await, Value::Null);
     w.shutdown().await;
 }

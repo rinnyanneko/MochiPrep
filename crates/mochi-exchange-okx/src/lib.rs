@@ -481,6 +481,13 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
+    /// The plugin says the version it is built as; `scripts/plugin-package.mjs` refuses to pack
+    /// a manifest that says another.
+    #[test]
+    fn the_manifest_carries_the_crate_version() {
+        assert_eq!(manifest().version, env!("CARGO_PKG_VERSION"));
+    }
+
     /// A failed worker answers what was still queued: calls as unknown, a close as done.
     #[tokio::test]
     async fn queued_calls_of_a_stopped_session_are_answered_unknown() {

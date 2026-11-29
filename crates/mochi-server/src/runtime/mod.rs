@@ -138,6 +138,11 @@ pub struct RuntimeOptions {
     /// A test key to treat as the official one, so tests can sign official packages.
     #[cfg(feature = "test-seams")]
     pub official_key: Option<String>,
+    /// Tests' plugins, by exchange id, run in this process in place of the executable of
+    /// whatever plugin of that exchange is installed, once its record and files pass their
+    /// check.
+    #[cfg(feature = "test-seams")]
+    pub installed_sources: std::collections::HashMap<String, mochi_plugin_host::PluginSource>,
 }
 
 impl RuntimeOptions {
@@ -164,6 +169,8 @@ impl RuntimeOptions {
             plugin_sources: Default::default(),
             #[cfg(feature = "test-seams")]
             official_key: None,
+            #[cfg(feature = "test-seams")]
+            installed_sources: Default::default(),
         }
     }
 
@@ -238,6 +245,18 @@ impl RuntimeHandle {
         });
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
+        #[cfg(feature = "test-seams")]
+        if !options.installed_sources.is_empty() {
+            for (id, source) in options.installed_sources {
+                if let Some(exchange) = ExchangeId::new(&id) {
+                    plugins.set_installed_source(exchange, source);
+                }
+            }
+            // Loaded again, so plugins already installed run from their test sources too.
+            for record in mochi_store::plugins(&options.db)? {
+                plugins.reload(&record);
+            }
+        }
         #[cfg(feature = "test-seams")]
         for (id, (source, manifest)) in options.plugin_sources {
             if let Some(exchange) = ExchangeId::new(&id) {
@@ -469,6 +488,9 @@ pub struct Runtime {
     /// The startup install of the OKX plugin, for tests to wait on.
     #[cfg(feature = "test-seams")]
     startup_install: Option<tokio::task::JoinHandle<()>>,
+    /// Signals tests order their steps by.
+    #[cfg(feature = "test-seams")]
+    test_hooks: plugins::TestHooks,
     /// The `session_seq` of each exchange's last plugin change, so a connect that began on the
     /// old plugin is refused at registration.
     plugin_changed_at: std::collections::HashMap<ExchangeId, u64>,
@@ -611,6 +633,8 @@ impl Runtime {
             catalog_problems: Default::default(),
             #[cfg(feature = "test-seams")]
             startup_install: None,
+            #[cfg(feature = "test-seams")]
+            test_hooks: Default::default(),
             plugin_changed_at: Default::default(),
             exchange_clock: exchanges.clock,
             handle: None,

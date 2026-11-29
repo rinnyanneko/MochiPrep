@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { generateKey, publicKeyText, secretKeyText, sign, verify } from './minisign.mjs';
-import { buildPackage, resignPackage, signedManifestText } from './plugin-package.mjs';
+import { workspaceVersion } from './check-version.mjs';
+import { buildPackage, resignPackage, signedManifestText, versionProblem } from './plugin-package.mjs';
 
 const script = fileURLToPath(new URL('./plugin-package.mjs', import.meta.url));
 const okxManifest = fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url));
@@ -125,4 +126,32 @@ test('--unsigned writes a package with no signature, and resignPackage signs it 
   );
   assert.equal(both.status, 1);
   assert.match(both.stderr, /exactly one of --sign-key, --tauri-sig and --unsigned/);
+});
+
+test('the OKX manifest carries the workspace version', () => {
+  const version = workspaceVersion(readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8'));
+  assert.ok(version);
+  assert.equal(JSON.parse(readFileSync(okxManifest, 'utf8')).version, version);
+  assert.equal(versionProblem(readFileSync(okxManifest, 'utf8'), version), null);
+});
+
+test('a manifest whose version is not the workspace version is refused', (t) => {
+  const manifest = JSON.parse(readFileSync(okxManifest, 'utf8'));
+  manifest.version = '0.0.0-other';
+  assert.equal(
+    versionProblem(JSON.stringify(manifest), '1.2.3'),
+    'the manifest\'s version "0.0.0-other" is not the workspace version "1.2.3" ([workspace.package] in Cargo.toml); set the manifest\'s version to match',
+  );
+
+  const dir = tempDir(t);
+  const exePath = join(dir, 'plugin');
+  writeFileSync(exePath, Buffer.from('x'));
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+  const run = spawnSync(
+    process.execPath,
+    [script, '--exe', exePath, '--manifest', join(dir, 'manifest.json'), '--target', TARGET, '--out', join(dir, 'p.mochiplugin'), '--unsigned'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /plugin-package: the manifest's version "0\.0\.0-other" is not the workspace version/);
 });

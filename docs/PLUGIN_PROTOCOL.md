@@ -81,7 +81,7 @@ Only prehashed (`ED`) minisign signatures are accepted. That is what `minisign` 
 
    The script adds `executable_sha256` and `target`, signs that manifest text, and writes the package.
 
-3. Publish the public key and its key id where owners can find it, apart from where they download the plugin. The owner approves your plugin by typing `TRUST` and the key id: 16 upper-case hex digits, shown in the key's first line (`minisign public key: 10D591AE9B6E8A17`).
+3. Publish the public key and its key id where owners can find it, apart from where they download the plugin. The owner approves your plugin by typing `TRUST` and the key id: 16 upper-case hex digits, shown in the key's first line (`minisign public key: 0123456789ABCDEF`).
 
 ### Official plugins
 

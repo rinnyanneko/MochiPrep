@@ -15,6 +15,14 @@ import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from
 export const THIRD_PARTY_WARNING =
   "This plugin is not made by MochiPrep. It receives your API key for this exchange and can place any order with it, and it could misreport positions or key permissions. MochiPrep's risk checks only cover orders placed through MochiPrep, and MochiPrep cannot limit which sites it connects to. Only use plugins you trust, with a sub-account that cannot withdraw and holds limited funds.";
 
+/** What removing a plugin does to its accounts, and when their saved keys reconnect. */
+export const removeWarningText = (name: string): string =>
+  `Removing the ${name} plugin disarms and disconnects every ${name} account. Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, not armed; while locked, they reconnect at the next unlock. Positions on ${name} cannot be closed through MochiPrep meanwhile.`;
+
+/** The card's description. */
+export const EXCHANGES_DESCRIPTION =
+  'Each exchange runs as a separate plugin program. The official OKX plugin is signed by MochiPrep. It installs automatically on upgrade when you have OKX accounts; otherwise press Install.';
+
 export const missingPluginPositionsText = (name: string): string =>
   `Positions on ${name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on ${name} still work. Close positions on the ${name} website if needed.`;
 
@@ -138,7 +146,7 @@ export function ApprovalForm({ pending, phrase, busy, onPhrase, onApprove, onCan
         <Input autoComplete="off" value={phrase} onChange={(e) => onPhrase(e.target.value)} aria-label="Plugin approval" />
       </Field>
       <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={onCancel}>Cancel</Button>
+        <Button disabled={busy} onClick={onCancel}>Cancel</Button>
         <Button variant="danger" disabled={busy || phrase !== expected} onClick={onApprove}><ShieldAlert /> Approve plugin</Button>
       </div>
     </>
@@ -149,7 +157,7 @@ export function RemoveForm({ plugin, busy, onRemove, onCancel }: Readonly<{ plug
   return (
     <>
       <p className="text-[13px] text-ink-2" data-testid="remove-warning">
-        Removing the {plugin.name} plugin disarms and disconnects every {plugin.name} account. Saved keys stay, and the accounts reconnect once a plugin is installed again. Positions on {plugin.name} cannot be closed through MochiPrep meanwhile.
+        {removeWarningText(plugin.name)}
       </p>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
@@ -167,6 +175,7 @@ export function ExchangesCard() {
   const [phrase, setPhrase] = useState('');
   const [removing, setRemoving] = useState<InstalledExchangePlugin | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const approving = useRef(false);
 
   const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
@@ -215,18 +224,26 @@ export function ExchangesCard() {
   const approve = async () => {
     if (!pending) return;
     const token = pending.token;
-    if (await run(() => api.post('/exchange-plugins/approve', { token, confirmation: phrase }))) {
+    approving.current = true;
+    const approved = await run(() => api.post('/exchange-plugins/approve', { token, confirmation: phrase }));
+    approving.current = false;
+    if (approved) {
       toast('info', `${pending.name} approved.`);
       setPending(null);
       setPhrase('');
     }
+  };
+  // Closed while the approval is out, a refused approval would leave no way to approve the
+  // upload the server still holds without uploading it again.
+  const closePending = () => {
+    if (!approving.current) setPending(null);
   };
 
   return (
     <Card>
       <CardHeader
         title="Exchanges"
-        description="Each exchange runs as a separate plugin program. The official OKX plugin is signed by MochiPrep and installs by itself."
+        description={EXCHANGES_DESCRIPTION}
         action={
           <>
             <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label="Plugin package" onChange={choose} />
@@ -237,8 +254,8 @@ export function ExchangesCard() {
       {error && <p className="border-t border-line px-5 py-3 text-xs text-down" data-testid="plugins-error">{error}</p>}
       {list && <ExchangesView list={list} busy={busy} onInstall={install} onRetry={retry} onRemove={setRemoving} />}
       {pending && (
-        <Dialog open onOpenChange={() => setPending(null)} title={`Trust ${pending.name}?`} description="This plugin is signed by a key you have not approved.">
-          <ApprovalForm pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={() => setPending(null)} />
+        <Dialog open onOpenChange={closePending} title={`Trust ${pending.name}?`} description="This plugin is signed by a key you have not approved.">
+          <ApprovalForm pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={closePending} />
         </Dialog>
       )}
       {removing && (

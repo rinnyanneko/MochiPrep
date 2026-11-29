@@ -706,17 +706,20 @@ async fn installing_over_a_running_plugin_disconnects_its_accounts_first() {
 #[tokio::test]
 async fn an_install_whose_request_goes_away_still_finishes() {
     let gate = Arc::new(tokio::sync::Notify::new());
+    let (entered, entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let w = world_with(|dir, key| {
         let mut options = options(dir, key, false);
         let PluginSource::InProcess(run) = okx_plugin::source(Default::default) else {
             unreachable!()
         };
         let gate = gate.clone();
-        // The running plugin's first start waits at the gate, so stopping it takes a while.
+        // The running plugin's first start says it began, then waits at the gate, so stopping
+        // it waits for the gate too.
         okx_plugin::install(
             &mut options,
             PluginSource::InProcess(Arc::new(move |input, output| {
                 let gate = gate.clone();
+                let _ = entered.send(());
                 let serve = run(input, output);
                 Box::pin(async move {
                     gate.notified().await;
@@ -726,6 +729,8 @@ async fn an_install_whose_request_goes_away_still_finishes() {
         );
         options
     });
+    let mut entered = entered_rx;
+    let mut steps = w.state.runtime.plugin_changes_for_test().await.unwrap();
     let supervisor = w
         .state
         .runtime
@@ -738,30 +743,48 @@ async fn an_install_whose_request_goes_away_still_finishes() {
         .await
         .unwrap();
     let starting = tokio::spawn(async move { supervisor.link().await.map(|_| ()) });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    entered.recv().await.unwrap();
 
-    // The install waits for that start to finish; its request gives up meanwhile.
-    let gave_up = tokio::time::timeout(
-        Duration::from_millis(300),
-        w.upload(package(&w.official, "9.9.9")),
-    )
-    .await;
+    // The install begins, then waits for that start to finish; its request goes away meanwhile.
+    let upload = tokio::spawn({
+        let state = w.state.clone();
+        let bytes = package(&w.official, "9.9.9");
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(UPLOAD)
+                .header("host", HOST)
+                .header("authorization", format!("Bearer {}", state.token))
+                .header("content-type", "application/octet-stream")
+                .body(Body::from(bytes))
+                .unwrap();
+            app(state).oneshot(request).await.unwrap().status()
+        }
+    });
+    let okx = mochi_domain::ExchangeId::okx();
+    assert_eq!(
+        steps.recv().await,
+        Some(mochi_server::runtime::plugins::PluginChangeStep::Begun(
+            okx.clone()
+        ))
+    );
     assert!(
-        gave_up.is_err(),
+        !upload.is_finished(),
         "the install was still stopping the plugin"
     );
+    upload.abort();
+    let _ = upload.await;
     gate.notify_one();
     starting.await.unwrap().unwrap();
 
-    let mut installed = false;
-    for _ in 0..100 {
-        if w.list().await["installed"][0]["version"] == "9.9.9" {
-            installed = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(installed, "the install finished without its request");
+    assert_eq!(
+        steps.recv().await,
+        Some(mochi_server::runtime::plugins::PluginChangeStep::Finished(
+            okx
+        )),
+        "the install finished without its request"
+    );
+    assert_eq!(w.list().await["installed"][0]["version"], "9.9.9");
     let (status, body) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
     assert_eq!((status, body), (200, json!({ "ok": true })));
     w.shutdown().await;
@@ -789,5 +812,51 @@ async fn a_refused_approval_keeps_the_upload() {
     // Installed, it is no longer held.
     let (status, _) = w.approve(&token, &phrase).await;
     assert_eq!(status, 404);
+    w.shutdown().await;
+}
+
+/// The id in a removal is checked, and lowercased, before anything changes: an id that names no
+/// plugin leaves the exchange's accounts connected and armed, and `OKX` removes the `okx` plugin.
+#[tokio::test]
+async fn a_removal_checks_its_id_before_it_disconnects_anything() {
+    let okx = FakeOkx::new();
+    let w = trading_world(&okx).await;
+    let (_, body) = w.upload(package(&w.official, "9.9.9")).await;
+    assert_eq!(body["installed"]["version"], "9.9.9", "{body}");
+    // The upload disconnected the account; connect it again on the test's plugin.
+    w.state
+        .runtime
+        .set_plugin_for_test(
+            "okx",
+            okx_plugin::source({
+                let okx = okx.clone();
+                move || okx_plugin::trading_options(&okx)
+            }),
+            mochi_exchange_okx::manifest(),
+        )
+        .await
+        .unwrap();
+    w.state
+        .runtime
+        .attach_okx_for_test(ACCOUNT, fake::credentials(), true)
+        .await
+        .unwrap();
+
+    for bad in ["con", "o.k", "okx-"] {
+        let (status, body) = w
+            .send("DELETE", &format!("/api/exchange-plugins/{bad}"), None)
+            .await;
+        assert_eq!(status, 404, "{bad}: {body}");
+        let (_, status) = w.send("GET", "/api/exchange/status", None).await;
+        assert_eq!(status[0]["connected"], true, "{bad}");
+        assert_eq!(status[0]["armed"], true, "{bad}");
+    }
+
+    let (status, body) = w.send("DELETE", "/api/exchange-plugins/OKX", None).await;
+    assert_eq!((status, body), (200, json!({ "ok": true })));
+    assert!(w.records().await.is_empty());
+    assert!(!w._dir.path().join("okx").exists());
+    let (_, status) = w.send("GET", "/api/exchange/status", None).await;
+    assert_eq!(status[0]["connected"], false);
     w.shutdown().await;
 }

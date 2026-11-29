@@ -20,7 +20,9 @@ use std::time::Duration;
 use axum::body::Bytes;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{ExchangeId, Topic};
-use mochi_plugin_host::package::{key_id, same_key, Package, PackageError, Trust, VerifiedPackage};
+use mochi_plugin_host::package::{
+    key_id, safe_id, same_key, Package, PackageError, Trust, VerifiedPackage,
+};
 use mochi_plugin_host::{
     InstalledPlugin, InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy,
     Supervisor,
@@ -261,6 +263,10 @@ pub struct ExchangePlugins {
     /// `None`: no plugins folder, so nothing can be installed.
     installer: Option<Arc<Installer>>,
     redact: Redact,
+    /// Tests' in-process plugins, run in place of an installed plugin's executable once its
+    /// record and files have passed their check.
+    #[cfg(feature = "test-seams")]
+    installed_sources: HashMap<ExchangeId, PluginSource>,
 }
 
 impl ExchangePlugins {
@@ -274,6 +280,8 @@ impl ExchangePlugins {
             installer,
             // The link masks each session's credentials itself; this catches key shapes.
             redact: Arc::new(|text: &str| redact_secrets(text, std::iter::empty::<&str>())),
+            #[cfg(feature = "test-seams")]
+            installed_sources: HashMap::new(),
         };
         if let Some(installer) = plugins.installer.clone() {
             let installed = installer.installed();
@@ -293,7 +301,15 @@ impl ExchangePlugins {
         let Some(exchange) = ExchangeId::new(&record.id) else {
             return;
         };
-        match load(installer, record, installed) {
+        #[allow(unused_mut)]
+        let mut slot = load(installer, record, installed);
+        #[cfg(feature = "test-seams")]
+        if let (Some(Slot::Ready(plugin)), Some(source)) =
+            (&mut slot, self.installed_sources.get(&exchange))
+        {
+            plugin.source = source.clone();
+        }
+        match slot {
             Some(slot) => self.plugins.insert(exchange, slot),
             None => self.plugins.remove(&exchange),
         };
@@ -336,6 +352,13 @@ impl ExchangePlugins {
             supervisor: OnceLock::new(),
         };
         self.plugins.insert(exchange, Slot::Ready(Box::new(plugin)));
+    }
+
+    /// A test's plugin for `exchange`, run in this process whenever an installed plugin of it
+    /// is loaded, with the installed plugin's manifest.
+    #[cfg(feature = "test-seams")]
+    pub fn set_installed_source(&mut self, exchange: ExchangeId, source: PluginSource) {
+        self.installed_sources.insert(exchange, source);
     }
 
     /// The plugin to trade `exchange` through, with its manifest. Nothing is started yet.
@@ -516,8 +539,67 @@ enum Upload {
     Pending(PendingPluginView),
 }
 
+/// How a checked package is installed.
+#[derive(Debug, Default)]
+pub(super) struct InstallAs {
+    /// The owner's approval of a third-party key; `None` keeps an earlier approval of the same
+    /// key.
+    pub(super) approved_at: Option<i64>,
+    /// The held upload's token, forgotten once it is installed.
+    pub(super) held: Option<String>,
+    /// Only when nothing of the plugin is installed by the time the install begins: a catalog
+    /// download that started with none.
+    pub(super) only_if_absent: bool,
+}
+
 /// A change under way: the installer, the exchange, and its plugin to shut down first.
 type Change = (Arc<Installer>, ExchangeId, Option<Arc<Supervisor>>);
+
+/// A plugin id from a caller, as installed plugins are named: lowercase, and safe as a folder
+/// name. Checked before anything is changed, so an id that could never be removed does not
+/// disconnect the exchange's accounts first.
+fn plugin_id(id: &str) -> Result<String, ApiError> {
+    let exchange = exchange_id(id)?;
+    if !safe_id(exchange.as_str()) {
+        return Err(ApiError::not_found(format!("No plugin is called {id:?}")));
+    }
+    Ok(exchange.as_str().to_string())
+}
+
+/// A step of a plugin change, as tests are told it.
+#[cfg(feature = "test-seams")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginChangeStep {
+    /// The exchange's accounts are disconnected and its plugin taken out.
+    Begun(ExchangeId),
+    /// The outcome is recorded and the plugin loaded again.
+    Finished(ExchangeId),
+}
+
+/// Holds the next connect once its checks on the exchange are done, before it writes the
+/// account: `reached` is told, then it waits for `release` (or for it to be dropped).
+#[cfg(feature = "test-seams")]
+pub(super) struct ConnectGate {
+    pub(super) reached: tokio::sync::oneshot::Sender<()>,
+    pub(super) release: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Signals that let tests order their steps without sleeping.
+#[cfg(feature = "test-seams")]
+#[derive(Default)]
+pub(super) struct TestHooks {
+    pub(super) plugin_changes: Option<tokio::sync::mpsc::UnboundedSender<PluginChangeStep>>,
+    pub(super) connect_gate: Option<ConnectGate>,
+}
+
+#[cfg(feature = "test-seams")]
+impl Runtime {
+    fn plugin_change_step(&self, step: PluginChangeStep) {
+        if let Some(steps) = &self.test_hooks.plugin_changes {
+            let _ = steps.send(step);
+        }
+    }
+}
 
 impl Runtime {
     fn plugin_record(&self, id: &str) -> Result<Option<PluginRecord>, ApiError> {
@@ -679,7 +761,8 @@ impl Runtime {
     }
 
     /// Disarms and ends the session of every connected account on `exchange`. Their saved keys
-    /// stay, so they reconnect on the next unlock once the plugin is back.
+    /// stay: they reconnect when a plugin is installed again while unlocked, else on the next
+    /// unlock.
     ///
     /// Every account on the exchange, connected or not, and the exchange itself count as
     /// changed: a connect or unlock reconnect still out on the old plugin is refused when it
@@ -737,7 +820,16 @@ impl Runtime {
         self.plugins_changing.insert(exchange.clone());
         let old = self.plugins.take(&exchange);
         self.refresh_live_feed();
+        #[cfg(feature = "test-seams")]
+        self.plugin_change_step(PluginChangeStep::Begun(exchange.clone()));
         Ok((installer, exchange, old))
+    }
+
+    /// Whether anything of plugin `id` is installed: a record, or a loaded plugin.
+    pub(super) fn plugin_present(&self, id: &str) -> Result<bool, ApiError> {
+        let exchange = exchange_id(id)?;
+        Ok(self.plugin_record(exchange.as_str())?.is_some()
+            || self.plugins.state(&exchange) != PluginStatus::NotInstalled)
     }
 
     /// The second half: records the outcome, then loads whatever the record and the files now
@@ -749,18 +841,17 @@ impl Runtime {
     ) -> Result<(), ApiError> {
         self.plugins_changing.remove(exchange);
         let written = match outcome {
-            Ok(Some(record)) => {
-                let written = mochi_store::upsert_plugin(self.connection(), &record);
-                if written.is_ok() {
-                    // Installed, however: an earlier failed catalog install no longer applies.
-                    self.catalog_problems.remove(exchange);
-                }
-                written.map_err(|e| self.api_error(e))
-            }
+            Ok(Some(record)) => mochi_store::upsert_plugin(self.connection(), &record)
+                .map_err(|e| self.api_error(e)),
             Ok(None) => mochi_store::delete_plugin(self.connection(), exchange.as_str())
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
+        if written.is_ok() {
+            // Installed or removed, however: why an earlier catalog install failed (a
+            // third-party plugin in the way, say) no longer applies.
+            self.catalog_problems.remove(exchange);
+        }
         match self.plugin_record(exchange.as_str()) {
             Ok(Some(record)) => self.plugins.reload(&record),
             _ => {
@@ -769,6 +860,8 @@ impl Runtime {
         }
         self.refresh_live_feed();
         self.invalidate(&[Topic::Exchange]);
+        #[cfg(feature = "test-seams")]
+        self.plugin_change_step(PluginChangeStep::Finished(exchange.clone()));
         written
     }
 
@@ -902,7 +995,8 @@ impl RuntimeHandle {
         {
             Upload::Pending(view) => Ok(PluginUpload::Pending(view)),
             Upload::Install(verified, bytes) => Ok(PluginUpload::Installed(
-                self.install_plugin(*verified, bytes, None, None).await?,
+                self.install_plugin(*verified, bytes, InstallAs::default())
+                    .await?,
             )),
         }
     }
@@ -920,13 +1014,16 @@ impl RuntimeHandle {
                 move |r| r.approved_upload(&token, &confirmation)
             })
             .await??;
-        self.install_plugin(verified, bytes, Some(unix_ms()), Some(token))
-            .await
+        let install = InstallAs {
+            approved_at: Some(unix_ms()),
+            held: Some(token),
+            only_if_absent: false,
+        };
+        self.install_plugin(verified, bytes, install).await
     }
 
-    /// Stops the exchange's plugin, writes the package's files and records it. `approved_at` is
-    /// the owner's approval of a third-party key; `None` keeps an earlier approval of the same
-    /// key. `held` is the upload's token, forgotten once it is installed.
+    /// Stops the exchange's plugin, writes the package's files and records it, then, while
+    /// unlocked, reconnects the exchange's accounts that have a saved key.
     ///
     /// Runs as its own task: a change once begun always finishes, even when the client goes
     /// away, or the exchange would stay "being changed".
@@ -934,11 +1031,10 @@ impl RuntimeHandle {
         &self,
         verified: VerifiedPackage,
         bytes: Bytes,
-        approved_at: Option<i64>,
-        held: Option<String>,
+        install: InstallAs,
     ) -> Result<InstalledPluginView, ApiError> {
         let handle = self.clone();
-        tokio::spawn(async move { handle.install_now(verified, bytes, approved_at, held).await })
+        tokio::spawn(async move { handle.install_now(verified, bytes, install).await })
             .await
             .unwrap_or_else(|_| Err(internal_error()))
     }
@@ -947,15 +1043,31 @@ impl RuntimeHandle {
         &self,
         verified: VerifiedPackage,
         bytes: Bytes,
-        approved_at: Option<i64>,
-        held: Option<String>,
+        install: InstallAs,
     ) -> Result<InstalledPluginView, ApiError> {
+        let InstallAs {
+            approved_at,
+            held,
+            only_if_absent,
+        } = install;
         let id = verified.manifest().id.clone();
         let official = verified.official();
         let (installer, exchange, old) = self
             .call({
                 let id = id.clone();
-                move |r| r.begin_plugin_change(&id, Some(official))
+                move |r| {
+                    // Checked in the same step that disconnects the accounts, so a download
+                    // that ends late never replaces a plugin the owner installed meanwhile.
+                    if only_if_absent && r.plugin_present(&id)? {
+                        let name =
+                            exchange_id(&id).map_or_else(|_| id.clone(), |e| display_name(&e));
+                        return Err(ApiError::conflict(format!(
+                            "The {name} plugin was installed while the catalog's was downloading. \
+                             Nothing was changed."
+                        )));
+                    }
+                    r.begin_plugin_change(&id, Some(official))
+                }
             })
             .await??;
         if let Some(old) = old {
@@ -977,14 +1089,26 @@ impl RuntimeHandle {
                 approved_at,
             })
         });
-        self.call(move |r| {
-            r.finish_plugin_change(&exchange, outcome)?;
-            if let Some(token) = held {
-                r.pending_plugins.0.remove(&token);
+        let (view, data_key) = self
+            .call({
+                let exchange = exchange.clone();
+                move |r| {
+                    r.finish_plugin_change(&exchange, outcome)?;
+                    if let Some(token) = held {
+                        r.pending_plugins.0.remove(&token);
+                    }
+                    Ok::<_, ApiError>((r.installed_view_of(&id)?, r.data_key().cloned()))
+                }
+            })
+            .await??;
+        // The keys the owner saved reconnect now, as on unlock: every connect check, and never
+        // armed. Locked, they reconnect on the next unlock instead.
+        if let Some(data_key) = data_key {
+            if let Err(error) = self.reconnect_saved(&data_key, Some(&exchange)).await {
+                tracing::warn!(error = %error.message(), "could not reconnect saved keys after a plugin install");
             }
-            r.installed_view_of(&id)
-        })
-        .await?
+        }
+        Ok(view)
     }
 
     /// `DELETE /api/exchange-plugins/{id}`: disarms and disconnects every account of the
@@ -998,6 +1122,7 @@ impl RuntimeHandle {
     }
 
     async fn remove_now(&self, id: String) -> Result<(), ApiError> {
+        let id = plugin_id(&id)?;
         let (installer, exchange, old) = self
             .call({
                 let id = id.clone();
@@ -1059,6 +1184,37 @@ impl RuntimeHandle {
             r.refresh_live_feed();
         })
         .await
+    }
+
+    /// Each step of every plugin change from now on, as it happens.
+    #[doc(hidden)]
+    pub async fn plugin_changes_for_test(
+        &self,
+    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<PluginChangeStep>, ApiError> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.call(move |r| r.test_hooks.plugin_changes = Some(sender))
+            .await?;
+        Ok(receiver)
+    }
+
+    /// Holds the next connect once its checks on the exchange are done, before it writes the
+    /// account. The first receiver is told when it is held; it goes on once the sender is used
+    /// or dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_connect_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.connect_gate = Some(ConnectGate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
     }
 }
 

@@ -6,6 +6,7 @@
 //! looks it up instead of resending.
 
 use std::collections::HashMap;
+#[cfg(feature = "test-seams")]
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,7 +64,8 @@ const CHILD_ENV: &[&str] = &["PATH"];
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
-/// Where a plugin runs.
+/// Where a plugin runs. Outside tests only `Installed` exists, so nothing starts a plugin
+/// without checking its signature and hash first.
 #[derive(Clone)]
 pub enum PluginSource {
     /// An installed plugin. Every start, restarts included, first checks its files again
@@ -79,8 +81,6 @@ pub enum PluginSource {
         /// is refused, so the core never runs a plugin under rules it did not read.
         manifest: Box<Manifest>,
     },
-    /// A verified executable, started as a child process.
-    Process { executable: PathBuf },
     /// A process started with arguments, for the scripted test plugin (`mochi-test-plugin`).
     #[cfg(feature = "test-seams")]
     ProcessWithArgs {
@@ -315,7 +315,9 @@ impl PluginLink {
             child: StdMutex::new(None),
         });
         let mut tasks = Vec::new();
-        let (writer, reader, child): Pipes = match source {
+        // The manifest the core verified, for an installed plugin: its name and id, not the ones
+        // the plugin's own `hello` claims, are what texts and the log target use.
+        let ((writer, reader, child), signed): (Pipes, Option<Manifest>) = match source {
             PluginSource::Installed {
                 installer,
                 id,
@@ -344,23 +346,21 @@ impl PluginLink {
                         ))
                     }
                 };
-                spawn(Command::new(&executable), &shared, &mut tasks)?
-            }
-            PluginSource::Process { executable } => {
-                spawn(Command::new(&executable), &shared, &mut tasks)?
+                let pipes = spawn(Command::new(&executable), &shared, &mut tasks)?;
+                (pipes, Some(*manifest))
             }
             #[cfg(feature = "test-seams")]
             PluginSource::ProcessWithArgs { executable, args } => {
                 let mut command = Command::new(&executable);
                 command.args(args);
-                spawn(command, &shared, &mut tasks)?
+                (spawn(command, &shared, &mut tasks)?, None)
             }
             #[cfg(feature = "test-seams")]
             PluginSource::InProcess(run) => {
                 let (core_in, plugin_in) = tokio::io::duplex(PIPE_CAPACITY);
                 let (plugin_out, core_out) = tokio::io::duplex(PIPE_CAPACITY);
                 tasks.push(tokio::spawn(run(plugin_in, plugin_out)));
-                (Box::new(core_in), Box::new(core_out), None)
+                ((Box::new(core_in), Box::new(core_out), None), None)
             }
         };
         tasks.push(tokio::spawn(read_lines(reader, shared.clone())));
@@ -373,11 +373,13 @@ impl PluginLink {
             pid,
             tasks,
         };
-        let manifest = link.hello().await?;
+        let manifest = link.hello(signed).await?;
         Ok((link, manifest))
     }
 
-    async fn hello(&self) -> Result<Manifest, HostError> {
+    /// The handshake. With `signed`, the verified manifest of an installed plugin, a plugin
+    /// whose `hello` names another id is refused, and `signed` is the manifest returned.
+    async fn hello(&self, signed: Option<Manifest>) -> Result<Manifest, HostError> {
         let hello = Request::Hello {
             protocol_version: PROTOCOL_VERSION,
         };
@@ -405,10 +407,19 @@ impl PluginLink {
         })?;
         if manifest.protocol_version != PROTOCOL_VERSION {
             return Err(HostError::Protocol {
-                name: manifest.name,
+                name: signed.map_or(manifest.name, |signed| signed.name),
                 version: manifest.protocol_version,
             });
         }
+        if let Some(signed) = &signed {
+            if manifest.id != signed.id {
+                return Err(HostError::Invalid(format!(
+                    "The {} plugin's handshake names another plugin than its signed manifest",
+                    signed.name
+                )));
+            }
+        }
+        let manifest = signed.unwrap_or(manifest);
         let _ = self.shared.name.set(manifest.name.clone());
         let _ = self
             .shared

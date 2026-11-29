@@ -265,7 +265,7 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
 
 /// A plugin id, which is also its folder name: lowercase letters, digits, `-` and `_`, starting
 /// with a letter and ending with a letter or digit.
-pub(crate) fn safe_id(id: &str) -> bool {
+pub fn safe_id(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_lowercase())
         && id.ends_with(|c: char| c.is_ascii_alphanumeric())

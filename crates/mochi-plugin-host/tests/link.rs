@@ -713,6 +713,56 @@ async fn installed_source_is_checked_before_every_start() {
     ));
 }
 
+/// An installed plugin is named by the manifest the core verified, not by its own `hello`; one
+/// whose `hello` names another id than its signed manifest never starts.
+#[tokio::test]
+async fn an_installed_plugin_is_named_by_its_signed_manifest() {
+    use mochi_plugin_host::package::{Package, Trust, TARGET};
+    use mochi_plugin_host::test_signer::{package_bytes, TestKey};
+    use mochi_plugin_host::{InstalledTrust, Installer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = TestKey::generate();
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_mochi-test-plugin")).unwrap();
+    let installer = Arc::new(Installer::new(dir.path()));
+    let trusted = key.public_key_text();
+    // The test plugin's `hello` says id `test`, name `Test`.
+    let install = |id: &str, name: &str| {
+        let mut manifest: Value = serde_json::from_str(&test_plugin_manifest()).unwrap();
+        manifest["id"] = json!(id);
+        manifest["name"] = json!(name);
+        let bytes = package_bytes(&key, &manifest.to_string(), &exe, TARGET);
+        let verified = installer
+            .verify(&Package::parse(&bytes).unwrap(), Trust::Publisher(&trusted))
+            .unwrap();
+        let installed = installer.install(&verified, &bytes).unwrap();
+        PluginSource::Installed {
+            installer: installer.clone(),
+            id: id.into(),
+            version: "0.0.0".into(),
+            trust: InstalledTrust::Publisher(trusted.clone()),
+            manifest: Box::new(installed.manifest),
+        }
+    };
+
+    let (link, manifest) = PluginLink::connect(install("test", "Signed Test"), redact())
+        .await
+        .unwrap();
+    assert_eq!(manifest.name, "Signed Test");
+    drop(link);
+
+    let error = PluginLink::connect(install("other", "Other"), redact())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        HostError::Invalid(
+            "The Other plugin's handshake names another plugin than its signed manifest".into()
+        )
+    );
+}
+
 /// A plugin that dies at once while `broken` is set, else answers `hello` and then waits.
 fn breakable(broken: Arc<std::sync::atomic::AtomicBool>, starts: Arc<AtomicUsize>) -> PluginSource {
     let PluginSource::InProcess(run) = silent() else {

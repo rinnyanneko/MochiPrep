@@ -12,10 +12,10 @@ MochiPrep itself decides every safety rule: the account limits, arming, the refu
 
 ## Official and third-party plugins
 
-- **Official plugins** are built and signed by the MochiPrep release process. Each release publishes a signed list of them (`plugins.json`). MochiPrep checks the list's signature against the MochiPrep updater key before it downloads anything, and checks each plugin's signature and hash again. On upgrade, if you already have OKX accounts, the OKX plugin installs by itself from this list. You can also install an official plugin yourself in **Settings > Exchanges**. With `MOCHIPREP_OFFLINE=1` nothing is downloaded.
+- **Official plugins** are built and signed by the MochiPrep release process. Each release publishes a signed list of them (`plugins.json`). MochiPrep checks the list's signature against the MochiPrep updater key before it downloads anything, and checks each plugin's signature and hash again. On upgrade, if you already have OKX accounts, the OKX plugin installs automatically from this list. Otherwise press **Install** in **Settings > Exchanges**. With `MOCHIPREP_OFFLINE=1` nothing is downloaded.
 - **Third-party plugins** are anyone else's. You upload a `.mochiplugin` file in **Settings > Exchanges**. MochiPrep shows the publisher's key id and public key and the sites the plugin says it connects to, and warns you in these words: "This plugin is not made by MochiPrep. It receives your API key for this exchange and can place any order with it, and it could misreport positions or key permissions. MochiPrep's risk checks only cover orders placed through MochiPrep, and MochiPrep cannot limit which sites it connects to. Only use plugins you trust, with a sub-account that cannot withdraw and holds limited funds."
 
-To approve a third-party plugin you type `TRUST` and the publisher's key id, for example `TRUST 10D591AE9B6E8A17`. The key id is 16 upper-case hex digits. Typing it means you have read the key shown on screen. Check that it is the key the publisher announced somewhere else, such as their website. MochiPrep remembers the approval for that key only: a plugin signed by another key asks again. An upload that waits more than 10 minutes for your approval is dropped.
+To approve a third-party plugin you type `TRUST` and the publisher's key id, for example `TRUST 0123456789ABCDEF`. The key id is 16 upper-case hex digits. Typing it means you have read the key shown on screen. Check that it is the key the publisher announced somewhere else, such as their website. MochiPrep remembers the approval for that key only: a plugin signed by another key asks again. An upload that waits more than 10 minutes for your approval is dropped.
 
 A plugin that is not signed, or whose signature or hash does not match its file, never starts. This is checked before every start, not only when you install it.
 
@@ -35,7 +35,13 @@ If the account has open positions, Settings also says: "Positions on {name} cann
 
 ## Removing a plugin
 
-Remove it in Settings > Exchanges. This does not touch positions or orders on the exchange. Accounts that used it become "missing plugin" accounts as above.
+Remove it in Settings > Exchanges. This first disarms and disconnects every account of that exchange. It does not touch positions or orders on the exchange. Accounts that used it become "missing plugin" accounts as above.
+
+Keys you saved with your master password stay saved. When a plugin for that exchange is installed again while MochiPrep is unlocked, those accounts reconnect at once, through every check a manual connect runs. While MochiPrep is locked, they reconnect at the next unlock. A real account always comes back **disarmed**, so you must arm it again yourself.
+
+## Updating a plugin
+
+An installed plugin is not updated automatically yet. To move to a newer version, remove the plugin and install it again.
 
 ## What has not been verified
 
@@ -158,7 +164,7 @@ With a master password set, you can tick **Save encrypted with my master passwor
 
 ### Plugin-specific items not verified yet
 
-These were added when OKX became a plugin. They sit with the unconfirmed list above, and they are the owner's recommended check before trusting real money, not a release condition (owner decision 2026-11-16).
+These were added when OKX became a plugin. They have the same status as the OKX list above.
 
 1. **The OKX plugin on a real account.** Like OKX before it, the plugin has only been run against the in-process fake OKX, never OKX Demo Trading or a real account.
 2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.

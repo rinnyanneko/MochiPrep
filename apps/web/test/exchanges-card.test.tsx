@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ExchangePluginList, PendingExchangePlugin } from '@mochiprep/shared';
-import { ApprovalForm, ExchangesView, MissingPluginNotice, THIRD_PARTY_WARNING } from '../src/components/ExchangesCard';
+import {
+  ApprovalForm,
+  EXCHANGES_DESCRIPTION,
+  ExchangesView,
+  MissingPluginNotice,
+  RemoveForm,
+  THIRD_PARTY_WARNING,
+} from '../src/components/ExchangesCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -62,6 +69,25 @@ describe('Exchanges card', () => {
     expect(html).toContain('RWRfullpublisherkeyline');
     expect(html).toContain('api.acme.example');
     expect(html).not.toContain('secret-token');
+  });
+
+  it('keeps Cancel disabled while the approval is out, so a refused one keeps the upload', () => {
+    const render = (busy: boolean) =>
+      renderToStaticMarkup(<ApprovalForm pending={pending} phrase="" busy={busy} onPhrase={noop} onApprove={noop} onCancel={noop} />);
+    const cancel = (html: string) => /<button[^>]*>Cancel<\/button>/.exec(html)![0];
+    expect(cancel(render(true))).toContain('disabled=""');
+    expect(cancel(render(false))).not.toContain('disabled=""');
+  });
+
+  it('says when saved keys reconnect after a removal, and when the official plugin installs', () => {
+    const html = renderToStaticMarkup(
+      <RemoveForm plugin={list.installed[0]!} busy={false} onRemove={noop} onCancel={noop} />,
+    );
+    expect(html).toContain(
+      'Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, not armed; while locked, they reconnect at the next unlock.',
+    );
+    expect(EXCHANGES_DESCRIPTION).toContain('It installs automatically on upgrade when you have OKX accounts; otherwise press Install.');
+    expect(EXCHANGES_DESCRIPTION).not.toContain('by itself');
   });
 
   it('says closing is impossible when the plugin is missing and positions are open', () => {

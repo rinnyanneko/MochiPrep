@@ -237,7 +237,7 @@ impl RuntimeHandle {
             .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
         let remember = input.remember;
         // 1. Before any network call: the plugin, then the vault.
-        let (plugin, now, live, specs, epoch, vault) = self
+        let (gate, plugin, now, live, specs, epoch, vault) = self
             .call(move |r| {
                 let plugin = r.plugins.venue(&exchange)?;
                 if remember && r.vault_status()? != VaultStatus::Unlocked {
@@ -247,7 +247,12 @@ impl RuntimeHandle {
                     )));
                 }
                 let epoch = epoch.unwrap_or(r.session_seq);
+                #[cfg(feature = "test-seams")]
+                let gate = r.test_hooks.connect_gate.take();
+                #[cfg(not(feature = "test-seams"))]
+                let gate = ();
                 Ok((
+                    gate,
                     plugin,
                     r.exchange_clock.clone(),
                     r.live(),
@@ -294,6 +299,13 @@ impl RuntimeHandle {
         }
         // A config without a uid gives the empty string.
         let uid = config.uid.unwrap_or_default();
+        #[cfg(feature = "test-seams")]
+        if let Some(gate) = gate {
+            let _ = gate.reached.send(());
+            let _ = gate.release.await;
+        }
+        #[cfg(not(feature = "test-seams"))]
+        let () = gate;
 
         // 7. The account row. A new one is written before the first sync, as Node writes it; an
         // existing one keeps its limits until registration, so a connect refused there leaves

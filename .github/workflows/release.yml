@@ -180,10 +180,11 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_ID: ${{ needs.draft.outputs.release-id }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm 12 support)
       - uses: actions/setup-node@v4
         with:
@@ -193,6 +194,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The packages as the draft serves them, so each sha256 is of the bytes a download gets.
       - name: Download the OKX plugin packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --paginate \
             --jq '.[] | "\(.id)\t\(.name)"' > assets.tsv
@@ -218,6 +221,8 @@ jobs:
           pnpm tauri signer sign plugins.json
           node scripts/plugins-catalog.mjs --catalog plugins.json --tauri-sig plugins.json.sig --out plugins.json.minisig
       - name: Upload the catalog to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # A re-run replaces the catalog and signature it uploaded before.
           for name in plugins.json plugins.json.minisig; do

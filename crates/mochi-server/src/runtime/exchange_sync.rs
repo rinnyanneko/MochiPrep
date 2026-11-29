@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use mochi_core::paper::PaperStore;
-use mochi_domain::{default_live_limits, AccountVenue, ServerEvent, ToastLevel, Topic};
+use mochi_domain::{default_live_limits, AccountVenue, ExchangeId, ServerEvent, ToastLevel, Topic};
 use mochi_exchange::engine::ExchangeEngine;
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_vault::{exchange_context, open, DataKey};
@@ -100,9 +100,12 @@ impl RuntimeHandle {
     /// Node's unlock reconnect: each saved key, one after another, through every connect check.
     /// It never arms: a reconnected real account waits for the typed phrase. Returns the names of
     /// accounts that could not reconnect.
-    pub(super) async fn reconnect_saved_okx(
+    ///
+    /// `only`: just the accounts on that exchange, after its plugin was installed.
+    pub(super) async fn reconnect_saved(
         &self,
         data_key: &DataKey,
+        only: Option<&ExchangeId>,
     ) -> Result<Vec<String>, ApiError> {
         let saved = self
             .call(|r| {
@@ -113,12 +116,18 @@ impl RuntimeHandle {
         let mut failed = Vec::new();
         for (account_id, _) in saved {
             let id = account_id.clone();
+            let only = only.cloned();
             // The saved key is read again here, with the session count, in one step: an account
             // disconnected while an earlier one reconnected has no key left to use.
             let current = self
                 .call(move |r| {
                     let account = r.engine().store().get_account(&id).ok().flatten();
-                    let account = account.filter(|_| r.exchange_session(&id).is_none())?;
+                    let account = account.filter(|account| {
+                        r.exchange_session(&id).is_none()
+                            && only.as_ref().is_none_or(|only| {
+                                exchange_of(&account.venue).is_some_and(|(e, _)| e == *only)
+                            })
+                    })?;
                     let sealed = mochi_store::list_sealed_exchange_credentials(r.connection())
                         .ok()?
                         .into_iter()

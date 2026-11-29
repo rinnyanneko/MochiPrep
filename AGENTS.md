@@ -70,5 +70,6 @@ Before pushing or opening or updating a pull request, verify the publishing GitH
 - Never resend an order after an unknown outcome: resolve it by lookup. Every OKX order passes `pre_trade_refusal` (`crates/mochi-exchange/src/engine/refusal.rs`).
 - Contract specs come from the account's exchange, never from guesses. A symbol is open-ended: look it up in the instrument registry (`crates/mochi-domain/src/registry.rs`), and remember replay has only `DEFAULT_SYMBOLS`.
 - A key that can withdraw is always refused. Exits stay possible when disarmed.
+- Every plugin start is signature- and hash-verified, with trust from the owner's record; nothing else may start a plugin.
 - Never present simulated results as predictive, and never claim an unimplemented feature works.
 - Comments explain why. Do not add placeholder code for future markets.

@@ -36,7 +36,7 @@ use url::{Host, Url};
 
 use super::execution::exchange_of;
 use super::plugins::{
-    blocking, display_name, exchange_id, no_plugins_folder, CatalogEntry, CatalogView,
+    blocking, display_name, exchange_id, no_plugins_folder, CatalogEntry, CatalogView, InstallAs,
     InstalledPluginView, PluginListView, PluginStatus,
 };
 use super::{internal_error, Runtime, RuntimeHandle};
@@ -395,24 +395,26 @@ fn verify_package(
 }
 
 impl Runtime {
-    /// Starts a catalog install of plugin `id`, refusing a second one of the same plugin.
+    /// Starts a catalog install of plugin `id`, refusing a second one of the same plugin. The
+    /// flag says whether nothing of it was installed when it began.
     fn begin_catalog_install(
         &mut self,
         id: &str,
-    ) -> Result<(Catalog, Arc<Installer>, ExchangeId), ApiError> {
+    ) -> Result<(Catalog, Arc<Installer>, ExchangeId, bool), ApiError> {
         let catalog = self
             .catalog
             .clone()
             .ok_or_else(|| ApiError::bad_request(CATALOG_OFFLINE_TEXT))?;
         let installer = self.plugins.installer().ok_or_else(no_plugins_folder)?;
         let exchange = exchange_id(id)?;
+        let absent = !self.plugin_present(exchange.as_str())?;
         if !self.catalog_installs.insert(exchange.clone()) {
             return Err(ApiError::conflict(format!(
                 "The {} plugin is being installed. Try again when that is done.",
                 display_name(&exchange)
             )));
         }
-        Ok((catalog, installer, exchange))
+        Ok((catalog, installer, exchange, absent))
     }
 
     /// Ends a catalog install, keeping why it failed for the list to show.
@@ -489,11 +491,11 @@ impl RuntimeHandle {
     ///
     /// Runs as its own task, as an upload's install does, so it always finishes.
     pub async fn install_from_catalog(&self, id: String) -> Result<InstalledPluginView, ApiError> {
-        let (catalog, installer, exchange) =
+        let (catalog, installer, exchange, absent) =
             self.call(move |r| r.begin_catalog_install(&id)).await??;
         let handle = self.clone();
         tokio::spawn(async move {
-            let install = handle.catalog_install_now(catalog, installer, exchange.clone());
+            let install = handle.catalog_install_now(catalog, installer, exchange.clone(), absent);
             let result = AssertUnwindSafe(install)
                 .catch_unwind()
                 .await
@@ -513,6 +515,7 @@ impl RuntimeHandle {
         catalog: Catalog,
         installer: Arc<Installer>,
         exchange: ExchangeId,
+        absent: bool,
     ) -> Result<InstalledPluginView, ApiError> {
         let name = display_name(&exchange);
         let plugins = catalog
@@ -533,7 +536,13 @@ impl RuntimeHandle {
         })
         .await?
         .map_err(ApiError::bad_request)?;
-        self.install_plugin(verified, bytes, None, None).await
+        // One that began with nothing installed (the startup install always does) stays that
+        // way: a plugin the owner installed during the download is never replaced.
+        let install = InstallAs {
+            only_if_absent: absent,
+            ..InstallAs::default()
+        };
+        self.install_plugin(verified, bytes, install).await
     }
 
     /// Installs the official OKX plugin from the catalog once, when the owner has OKX accounts

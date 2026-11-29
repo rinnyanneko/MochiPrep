@@ -18,6 +18,9 @@ test('notes have a memory table row per target, sorted, with the method and cave
   // Reports from before plugins: the backend alone, which is also the total.
   assert.equal(rows[0], '| darwin-arm64 | footprint | 24 | none | 24 | degraded |');
   assert.equal(rows[1], '| win32-x64 | workingSet | 18.4 | none | 18.4 | connected |');
+  assert.ok(
+    notes.includes('through the OKX plugin, which runs as its own process. Targets are `<platform>-<arch>` as Node names them'),
+  );
   assert.match(notes, /interface closed/);
   assert.match(notes, /12 s/);
   assert.match(notes, /83 MiB/);

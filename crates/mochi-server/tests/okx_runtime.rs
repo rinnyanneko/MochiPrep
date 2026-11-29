@@ -175,6 +175,17 @@ fn boot_with(
     answer: &Arc<Mutex<String>>,
     plugin: Option<PluginSource>,
 ) -> RuntimeHandle {
+    boot_with_options(path, seen, answer, plugin, |_| {})
+}
+
+/// [`boot_with`], with `tweak` applied to the options last.
+fn boot_with_options(
+    path: &Path,
+    seen: &Arc<Mutex<Vec<String>>>,
+    answer: &Arc<Mutex<String>>,
+    plugin: Option<PluginSource>,
+    tweak: impl FnOnce(&mut RuntimeOptions),
+) -> RuntimeHandle {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
     options.live = Arc::new(Feed);
@@ -191,6 +202,7 @@ fn boot_with(
     if let Some(plugin) = plugin {
         okx_plugin::install(&mut options, plugin);
     }
+    tweak(&mut options);
     RuntimeHandle::start(options).unwrap()
 }
 
@@ -207,12 +219,25 @@ impl World {
 
     /// A world whose OKX plugin comes from `plugin`, given the fake OKX; `None` has none.
     async fn with_plugin(plugin: impl FnOnce(&Arc<FakeOkx>) -> Option<PluginSource>) -> Self {
+        Self::with_boot(|path, seen, answer, okx| boot_with(path, seen, answer, plugin(okx))).await
+    }
+
+    /// A world whose runtime `boot` starts, given the database path, the model's record and
+    /// answer, and the fake OKX.
+    async fn with_boot(
+        boot: impl FnOnce(
+            &Path,
+            &Arc<Mutex<Vec<String>>>,
+            &Arc<Mutex<String>>,
+            &Arc<FakeOkx>,
+        ) -> RuntimeHandle,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         let okx = FakeOkx::new();
         let seen = Arc::default();
         let answer = Arc::new(Mutex::new(long()));
-        let rt = boot_with(&path, &seen, &answer, plugin(&okx));
+        let rt = boot(&path, &seen, &answer, &okx);
         rt.call(|r| {
             r.connection()
                 .execute_batch(
@@ -3379,42 +3404,20 @@ async fn an_order_out_when_the_plugin_is_removed_resolves_by_lookup() {
 
 /// A connect still out on the old plugin when it is removed is refused when it comes back, and
 /// registers no session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_connect_out_when_its_plugin_is_removed_is_refused() {
     let w = World::new().await;
-    let hold = w.okx.hold_next("GET", "/account/config");
+    // The connect is held once its checks on OKX are done, before it writes the account, so
+    // the removal runs entirely between the two, and stopping the plugin cuts no call short.
+    let (reached, release) = w.rt.hold_next_connect_for_test().await.unwrap();
     let connecting = tokio::spawn({
         let rt = w.rt.clone();
         async move { rt.connect_okx(connect_input("OKX_LIVE", false), None).await }
     });
-    hold.reached().await;
-    // The runtime task is held, so the removal's first step is queued ahead of the connect's
-    // next one.
-    let (open, gate) = std::sync::mpsc::channel::<()>();
-    let held = tokio::spawn({
-        let rt = w.rt.clone();
-        async move {
-            rt.call(move |_| {
-                tokio::task::block_in_place(|| {
-                    let _ = gate.recv();
-                })
-            })
-            .await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let removing = tokio::spawn(send_to(
-        w.state.clone(),
-        "DELETE",
-        "/api/exchange-plugins/okx",
-    ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    hold.release();
-    // The connect finishes its checks on OKX and waits on the runtime task.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    open.send(()).unwrap();
-    held.await.unwrap().unwrap();
-    assert_eq!(removing.await.unwrap(), (200, json!({ "ok": true })));
+    reached.await.unwrap();
+    let removed = send_to(w.state.clone(), "DELETE", "/api/exchange-plugins/okx").await;
+    assert_eq!(removed, (200, json!({ "ok": true })));
+    release.send(()).unwrap();
     let refused = connecting.await.unwrap().unwrap_err();
     assert!(
         refused
@@ -3445,5 +3448,71 @@ async fn removing_the_plugin_keeps_the_saved_key() {
         (status["connected"].clone(), status["saved"].clone()),
         (json!(false), json!(true))
     );
+    w.rt.shutdown().await;
+}
+
+/// Installing the plugin while unlocked reconnects the accounts whose keys the owner saved,
+/// through every connect check, and never arms a real one: arming takes the typed phrase.
+#[tokio::test]
+async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_arming() {
+    use mochi_plugin_host::package::TARGET;
+    use mochi_plugin_host::test_signer::{package_bytes, TestKey};
+
+    let official = TestKey::generate();
+    let w = World::with_boot(|path, seen, answer, okx| {
+        let okx = okx.clone();
+        let official = official.public_key_text();
+        // No plugin yet. Once one is installed, it runs here, trading on the fake OKX.
+        boot_with_options(path, seen, answer, None, move |options| {
+            options.official_key = Some(official);
+            options.installed_sources.insert(
+                "okx".into(),
+                okx_plugin::source(move || okx_plugin::trading_options(&okx)),
+            );
+        })
+    })
+    .await;
+    let package = package_bytes(
+        &official,
+        &serde_json::to_string(&mochi_exchange_okx::manifest()).unwrap(),
+        b"standing in for the OKX plugin",
+        TARGET,
+    );
+    let upload = |bytes: Vec<u8>| {
+        let state = w.state.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/exchange-plugins/upload")
+                .header("host", HOST)
+                .header("authorization", format!("Bearer {}", state.token))
+                .header("content-type", "application/octet-stream")
+                .body(Body::from(bytes))
+                .unwrap();
+            app(state).oneshot(request).await.unwrap().status().as_u16()
+        }
+    };
+
+    assert_eq!(upload(package.clone()).await, 200);
+    enable(&w).await;
+    let account = w.connect_with("OKX_LIVE", true).await.unwrap();
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    let status = &w.statuses().await[0];
+    assert_eq!(
+        (status["connected"].clone(), status["saved"].clone()),
+        (json!(false), json!(true))
+    );
+
+    let mut events = w.rt.subscribe();
+    assert_eq!(upload(package).await, 200);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["accountId"], account.id.as_str());
+    assert_eq!(status["connected"], true, "{status}");
+    assert_eq!(status["armed"], false, "{status}");
+    assert_eq!(status["saved"], true, "{status}");
+    assert!(toasts(&mut events)
+        .iter()
+        .all(|(_, message)| !message.contains("could not reconnect")));
     w.rt.shutdown().await;
 }

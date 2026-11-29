@@ -21,11 +21,26 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { workspaceVersion } from './check-version.mjs';
 import { isMain } from './is-main.mjs';
 import { parseSecretKey, publicKeyText, sign, verify } from './minisign.mjs';
 
 export const PACKAGE_FORMAT = 1;
 const TAURI_CONF = new URL('../crates/mochi-launcher/tauri.conf.json', import.meta.url);
+const CARGO_TOML = new URL('../Cargo.toml', import.meta.url);
+
+/**
+ * Null when the static manifest's `version` is `version`, the workspace's, else why not. A
+ * plugin built from this tree carries its version, so a package never claims another one.
+ */
+export function versionProblem(staticManifest, version) {
+  const manifestVersion = JSON.parse(staticManifest).version;
+  if (!version) return 'Cargo.toml has no [workspace.package] version';
+  if (manifestVersion !== version) {
+    return `the manifest's version ${JSON.stringify(manifestVersion)} is not the workspace version ${JSON.stringify(version)} ([workspace.package] in Cargo.toml); set the manifest's version to match`;
+  }
+  return null;
+}
 
 /** The manifest text the package signs: the static manifest plus the executable's hash and target. */
 export function signedManifestText(staticManifest, exe, target) {
@@ -118,6 +133,8 @@ if (isMain(import.meta.url)) {
     }
     const exe = readFileSync(values.exe);
     const staticManifest = readFileSync(values.manifest, 'utf8');
+    const problem = versionProblem(staticManifest, workspaceVersion(readFileSync(CARGO_TOML, 'utf8')));
+    if (problem) throw new Error(problem);
     if (values['write-manifest']) {
       // Writing the text to sign and packing are separate steps; mixing them would leave it
       // unclear which one ran.
