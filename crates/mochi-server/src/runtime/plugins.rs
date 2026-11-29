@@ -26,7 +26,7 @@ use mochi_plugin_host::{
     Supervisor,
 };
 use mochi_plugin_protocol::manifest::Manifest;
-use mochi_store::PluginRecord;
+use mochi_store::{key_line, PluginRecord};
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -193,16 +193,6 @@ pub struct PendingPluginView {
 pub enum PluginUpload {
     Installed(InstalledPluginView),
     Pending(PendingPluginView),
-}
-
-/// The key line of a minisign public key text, the line that holds the key.
-fn key_line(key_text: &str) -> String {
-    key_text
-        .lines()
-        .nth(1)
-        .unwrap_or(key_text)
-        .trim()
-        .to_string()
 }
 
 /// One recorded plugin, read from its files under the record's trust. `None` when the record
@@ -591,7 +581,7 @@ impl Runtime {
             version: record.version.clone(),
             official: record.official,
             key_id: key_id(&record.publisher_key).unwrap_or_default(),
-            publisher_key: key_line(&record.publisher_key),
+            publisher_key: key_line(&record.publisher_key).to_string(),
             state,
             problem,
         }
@@ -689,22 +679,34 @@ impl Runtime {
 
     /// Disarms and ends the session of every connected account on `exchange`. Their saved keys
     /// stay, so they reconnect on the next unlock once the plugin is back.
+    ///
+    /// Every account on the exchange, connected or not, and the exchange itself count as
+    /// changed: a connect or unlock reconnect still out on the old plugin is refused when it
+    /// comes back to register, even one for an account it has yet to create.
     fn end_sessions_on(&mut self, exchange: &ExchangeId) -> Result<(), ApiError> {
         let accounts = self
             .engine()
             .store()
             .list_accounts()
             .map_err(|e| self.api_error(e))?;
+        self.session_seq += 1;
+        self.plugin_changed_at
+            .insert(exchange.clone(), self.session_seq);
         let reason = format!("{} disconnected", display_name(exchange));
         for account in accounts {
-            let on_exchange = exchange_of(&account.venue).is_some_and(|(e, _)| e == *exchange);
-            if !on_exchange || !self.exchanges.contains_key(&account.id) {
+            if !exchange_of(&account.venue).is_some_and(|(e, _)| e == *exchange) {
+                continue;
+            }
+            self.bump_session(&account.id);
+            if !self.exchanges.contains_key(&account.id) {
                 continue;
             }
             self.disarm(Some(&account.id));
-            // The session is gone even when pausing its agents failed; the plugin stops anyway.
+            // The session is gone even when a later step failed, and the plugin stops anyway.
+            // Agents not paused stay unscheduled until a pause succeeds (`pause_owed`).
             if let Err(error) = self.end_exchange_session(&account.id, false, &reason) {
                 tracing::warn!(account = %account.id, error = %error.message(), "could not fully disconnect an account for a plugin change");
+                self.pause_owed.insert(account.id.clone());
             }
         }
         Ok(())
@@ -793,15 +795,16 @@ impl Runtime {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             key_id: verified.key_id().to_string(),
-            publisher_key: key_line(verified.trusted_key()),
+            publisher_key: key_line(verified.trusted_key()).to_string(),
             domains: manifest.domains.clone(),
         };
         let token = self.pending_plugins.hold(verified, bytes);
         Ok(Upload::Pending(PendingPluginView { token, ..view }))
     }
 
-    /// The held upload `token` names, once `confirmation` is exactly `TRUST <KEYID>`.
-    fn take_approved(
+    /// The held upload `token` names, once `confirmation` is exactly `TRUST <KEYID>`. It stays
+    /// held until it is installed, so a refused install does not need another upload.
+    fn approved_upload(
         &mut self,
         token: &str,
         confirmation: &str,
@@ -815,8 +818,8 @@ impl Runtime {
         let id = pending.verified.manifest().id.clone();
         let name = ExchangeId::new(&id).map_or_else(|| id.clone(), |e| display_name(&e));
         mix_refusal(self.plugin_record(&id)?.as_ref(), false, &name)?;
-        let pending = self.pending_plugins.0.remove(token).expect("just found");
-        Ok((pending.verified, pending.bytes))
+        let pending = self.pending_plugins.get(token)?;
+        Ok((pending.verified.clone(), pending.bytes.clone()))
     }
 
     /// Whether anything of plugin `id` is there to remove.
@@ -892,7 +895,7 @@ impl RuntimeHandle {
         {
             Upload::Pending(view) => Ok(PluginUpload::Pending(view)),
             Upload::Install(verified, bytes) => Ok(PluginUpload::Installed(
-                self.install_plugin(*verified, bytes, None).await?,
+                self.install_plugin(*verified, bytes, None, None).await?,
             )),
         }
     }
@@ -905,19 +908,40 @@ impl RuntimeHandle {
         confirmation: String,
     ) -> Result<InstalledPluginView, ApiError> {
         let (verified, bytes) = self
-            .call(move |r| r.take_approved(&token, &confirmation))
+            .call({
+                let token = token.clone();
+                move |r| r.approved_upload(&token, &confirmation)
+            })
             .await??;
-        self.install_plugin(verified, bytes, Some(unix_ms())).await
+        self.install_plugin(verified, bytes, Some(unix_ms()), Some(token))
+            .await
     }
 
     /// Stops the exchange's plugin, writes the package's files and records it. `approved_at` is
     /// the owner's approval of a third-party key; `None` keeps an earlier approval of the same
-    /// key.
+    /// key. `held` is the upload's token, forgotten once it is installed.
+    ///
+    /// Runs as its own task: a change once begun always finishes, even when the client goes
+    /// away, or the exchange would stay "being changed".
     async fn install_plugin(
         &self,
         verified: VerifiedPackage,
         bytes: Bytes,
         approved_at: Option<i64>,
+        held: Option<String>,
+    ) -> Result<InstalledPluginView, ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.install_now(verified, bytes, approved_at, held).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn install_now(
+        &self,
+        verified: VerifiedPackage,
+        bytes: Bytes,
+        approved_at: Option<i64>,
+        held: Option<String>,
     ) -> Result<InstalledPluginView, ApiError> {
         let id = verified.manifest().id.clone();
         let official = verified.official();
@@ -948,6 +972,9 @@ impl RuntimeHandle {
         });
         self.call(move |r| {
             r.finish_plugin_change(&exchange, outcome)?;
+            if let Some(token) = held {
+                r.pending_plugins.0.remove(&token);
+            }
             r.installed_view_of(&id)
         })
         .await?
@@ -955,8 +982,15 @@ impl RuntimeHandle {
 
     /// `DELETE /api/exchange-plugins/{id}`: disarms and disconnects every account of the
     /// exchange, stops its plugin, then deletes the files and the record. Accounts and their
-    /// history stay.
+    /// history stay. Runs as its own task, as an install does.
     pub async fn remove_plugin(&self, id: String) -> Result<(), ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.remove_now(id).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn remove_now(&self, id: String) -> Result<(), ApiError> {
         let (installer, exchange, old) = self
             .call({
                 let id = id.clone();
@@ -998,6 +1032,26 @@ impl RuntimeHandle {
             r.installed_view_of(&id)
         })
         .await?
+    }
+}
+
+#[cfg(feature = "test-seams")]
+impl RuntimeHandle {
+    /// A test's plugin for exchange `id`, run in this process, as if the owner had installed it
+    /// now: the live feed follows it.
+    #[doc(hidden)]
+    pub async fn set_plugin_for_test(
+        &self,
+        id: &str,
+        source: PluginSource,
+        manifest: Manifest,
+    ) -> Result<(), ApiError> {
+        let exchange = exchange_id(id)?;
+        self.call(move |r| {
+            r.plugins.set_override(exchange, source, manifest);
+            r.refresh_live_feed();
+        })
+        .await
     }
 }
 

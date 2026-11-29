@@ -643,3 +643,145 @@ async fn retry_reloads_a_plugin_that_failed_its_check() {
     );
     w.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_declared_length_over_the_limit_is_refused_unread() {
+    let w = world(false);
+    let request = Request::builder()
+        .method("POST")
+        .uri(UPLOAD)
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {}", w.state.token))
+        .header("content-type", "application/octet-stream")
+        .header("content-length", (64 * 1024 * 1024 + 1).to_string())
+        .body(Body::from("small"))
+        .unwrap();
+    let response = app(w.state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), 413);
+    w.shutdown().await;
+}
+
+/// The OKX plugin from the fake, connected for an armed account through the seam.
+async fn trading_world(okx: &Arc<FakeOkx>) -> World {
+    let w = world_with(|dir, key| {
+        let mut options = options(dir, key, false);
+        okx_plugin::install_trading(&mut options, okx);
+        options
+    });
+    let rt = &w.state.runtime;
+    rt.call(|r| r.engine().store().insert_account(&okx_account()).unwrap())
+        .await
+        .unwrap();
+    rt.attach_okx_for_test(ACCOUNT, fake::credentials(), true)
+        .await
+        .unwrap();
+    w
+}
+
+#[tokio::test]
+async fn installing_over_a_running_plugin_disconnects_its_accounts_first() {
+    let okx = FakeOkx::new();
+    let w = trading_world(&okx).await;
+    let (_, status) = w.send("GET", "/api/exchange/status", None).await;
+    assert_eq!(status[0]["plugin"]["state"], "running");
+
+    let (status, body) = w.upload(package(&w.official, "9.9.9")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["installed"]["version"], "9.9.9");
+    let (_, status) = w.send("GET", "/api/exchange/status", None).await;
+    assert_eq!(status[0]["accountId"], ACCOUNT);
+    assert_eq!(status[0]["connected"], false);
+    assert_eq!(status[0]["armed"], false);
+    w.shutdown().await;
+}
+
+/// A request that goes away part way through an install does not leave the exchange "being
+/// changed": the install finishes on its own, and the next change goes through.
+#[tokio::test]
+async fn an_install_whose_request_goes_away_still_finishes() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let w = world_with(|dir, key| {
+        let mut options = options(dir, key, false);
+        let PluginSource::InProcess(run) = okx_plugin::source(Default::default) else {
+            unreachable!()
+        };
+        let gate = gate.clone();
+        // The running plugin's first start waits at the gate, so stopping it takes a while.
+        okx_plugin::install(
+            &mut options,
+            PluginSource::InProcess(Arc::new(move |input, output| {
+                let gate = gate.clone();
+                let serve = run(input, output);
+                Box::pin(async move {
+                    gate.notified().await;
+                    serve.await
+                })
+            })),
+        );
+        options
+    });
+    let supervisor = w
+        .state
+        .runtime
+        .call(|r| {
+            r.plugins()
+                .venue(&mochi_domain::ExchangeId::okx())
+                .unwrap()
+                .0
+        })
+        .await
+        .unwrap();
+    let starting = tokio::spawn(async move { supervisor.link().await.map(|_| ()) });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The install waits for that start to finish; its request gives up meanwhile.
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(300),
+        w.upload(package(&w.official, "9.9.9")),
+    )
+    .await;
+    assert!(
+        gave_up.is_err(),
+        "the install was still stopping the plugin"
+    );
+    gate.notify_one();
+    starting.await.unwrap().unwrap();
+
+    let mut installed = false;
+    for _ in 0..100 {
+        if w.list().await["installed"][0]["version"] == "9.9.9" {
+            installed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(installed, "the install finished without its request");
+    let (status, body) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!((status, body), (200, json!({ "ok": true })));
+    w.shutdown().await;
+}
+
+/// An approval refused because the official plugin came in meanwhile keeps the upload held, so
+/// it can be approved once that one is removed, without uploading it again.
+#[tokio::test]
+async fn a_refused_approval_keeps_the_upload() {
+    let w = world(false);
+    let publisher = TestKey::generate();
+    let (_, body) = w.upload(package(&publisher, "9.9.9")).await;
+    let token = body["pending"]["token"].clone();
+    let (status, _) = w.upload(package(&w.official, "9.9.8")).await;
+    assert_eq!(status, 200);
+    let phrase = format!("TRUST {}", publisher.key_id());
+    let (status, _) = w.approve(&token, &phrase).await;
+    assert_eq!(status, 409);
+
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    let (status, body) = w.approve(&token, &phrase).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["installed"]["official"], false);
+    // Installed, it is no longer held.
+    let (status, _) = w.approve(&token, &phrase).await;
+    assert_eq!(status, 404);
+    w.shutdown().await;
+}

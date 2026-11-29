@@ -466,6 +466,19 @@ impl Runtime {
                 account.name
             )));
         }
+        if let Some((exchange, _)) = exchange_of(&account.venue) {
+            if self
+                .plugin_changed_at
+                .get(&exchange)
+                .is_some_and(|&at| at > epoch)
+            {
+                return Err(ApiError::bad_request(format!(
+                    "{} was not connected: the {} plugin was changed while connecting. Connect it again.",
+                    account.name,
+                    display_name(&exchange)
+                )));
+            }
+        }
         if reconnect && self.exchanges.contains_key(&account.id) {
             return Err(ApiError::bad_request(format!(
                 "{} is already connected.",

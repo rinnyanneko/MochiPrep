@@ -79,8 +79,9 @@ fn write_plugin(conn: &Connection, record: &PluginRecord) -> Result<(), StoreErr
 }
 
 /// The key line of a minisign public key text (the line after the comment), or the whole text
-/// when it has no second line.
-fn key_line(key_text: &str) -> &str {
+/// when it has no second line. What the owner is shown as the key, and what "the same key"
+/// compares.
+pub fn key_line(key_text: &str) -> &str {
     key_text.lines().nth(1).unwrap_or(key_text).trim()
 }
 

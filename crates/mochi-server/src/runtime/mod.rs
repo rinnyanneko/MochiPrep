@@ -442,6 +442,9 @@ pub struct Runtime {
     pending_plugins: PendingPlugins,
     /// Exchanges whose plugin is being installed or removed right now.
     plugins_changing: std::collections::HashSet<ExchangeId>,
+    /// The `session_seq` of each exchange's last plugin change, so a connect that began on the
+    /// old plugin is refused at registration.
+    plugin_changed_at: std::collections::HashMap<ExchangeId, u64>,
     /// Timestamps exchange engine decisions.
     exchange_clock: Now,
     /// The task's own handle, weak so that work it owns never keeps it alive. Set by `start`.
@@ -575,6 +578,7 @@ impl Runtime {
             live_switch: exchanges.live_switch,
             pending_plugins: Default::default(),
             plugins_changing: Default::default(),
+            plugin_changed_at: Default::default(),
             exchange_clock: exchanges.clock,
             handle: None,
             tasks: Default::default(),
