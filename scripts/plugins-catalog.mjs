@@ -19,6 +19,7 @@ import { officialKeyText } from './plugin-package.mjs';
 import { verify } from './minisign.mjs';
 import { KNOWN_TRIPLES } from './triples.mjs';
 import { RELEASES_URL, versionOfTag } from './updater-manifest.mjs';
+import { cliPath, oneLine } from './cli-paths.mjs';
 
 export const CATALOG_FORMAT = 1;
 
@@ -110,22 +111,23 @@ if (isMain(import.meta.url)) {
       if (!values.catalog || !values['tauri-sig'] || values.tag || values.packages) {
         throw new Error('--catalog and --tauri-sig go together, without --tag and --packages');
       }
-      const catalog = readFileSync(values.catalog);
-      writeFileSync(values.out, catalogSignature(catalog, readFileSync(values['tauri-sig'], 'utf8'), officialKeyText()));
+      const catalog = readFileSync(cliPath('catalog', values.catalog));
+      writeFileSync(cliPath('out', values.out), catalogSignature(catalog, readFileSync(cliPath('tauri-sig', values['tauri-sig']), 'utf8'), officialKeyText()));
     } else {
       if (!values.tag || !values.packages) throw new Error('--tag and --packages are required');
+      const packagesDir = cliPath('packages', values.packages);
       const packages = {};
       for (const triple of KNOWN_TRIPLES) {
         try {
-          packages[triple] = readFileSync(path.join(values.packages, packageAssetName(triple)));
+          packages[triple] = readFileSync(path.join(packagesDir, packageAssetName(triple)));
         } catch {
           // Reported with every other missing target by buildCatalog.
         }
       }
-      writeFileSync(values.out, buildCatalog({ tag: values.tag, packages, officialKey: officialKeyText() }));
+      writeFileSync(cliPath('out', values.out), buildCatalog({ tag: values.tag, packages, officialKey: officialKeyText() }));
     }
   } catch (error) {
-    console.error(`plugins-catalog: ${error.message}`);
+    console.error(`plugins-catalog: ${oneLine(error.message)}`);
     process.exit(1);
   }
 }

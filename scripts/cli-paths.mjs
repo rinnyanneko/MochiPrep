@@ -1,0 +1,38 @@
+// Paths given on the command line of the packaging scripts. These scripts read signing keys and
+// write packages, so a path argument must resolve inside a place a build or a developer works in:
+// the repository, the current directory, the system temp directory, or CI's $RUNNER_TEMP. A path
+// anywhere else (`../../etc/...`, another user's home) is refused instead of read or written.
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The directories a CLI path may resolve into. */
+export function allowedRoots(env = process.env, cwd = process.cwd()) {
+  const roots = [REPO_ROOT, cwd, tmpdir()];
+  if (env.RUNNER_TEMP) roots.push(env.RUNNER_TEMP);
+  return roots.map((root) => path.resolve(root));
+}
+
+function inside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * `value` resolved to an absolute path, or an error naming the option when it falls outside every
+ * allowed root.
+ */
+export function cliPath(option, value, roots = allowedRoots()) {
+  const resolved = path.resolve(value);
+  if (!roots.some((root) => inside(root, resolved))) {
+    throw new Error(`--${option} must be inside the repository, the current directory or a temp directory`);
+  }
+  return resolved;
+}
+
+/** One line, so text from elsewhere (a server answer, an error) cannot forge extra log lines. */
+export function oneLine(text) {
+  return String(text).replace(new RegExp('[\r\n\u2028\u2029]+', 'g'), ' ');
+}

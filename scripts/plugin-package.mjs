@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { workspaceVersion } from './check-version.mjs';
+import { cliPath, oneLine } from './cli-paths.mjs';
 import { isMain } from './is-main.mjs';
 import { parseSecretKey, publicKeyText, sign, verify } from './minisign.mjs';
 
@@ -114,6 +115,27 @@ export function resignPackage(text, secret) {
   });
 }
 
+/**
+ * The secret key in `file`. Any failure is one fixed text, so nothing read from the key file can
+ * reach a log; the minisign parser's own reasons are only shown for the two the owner can act on.
+ */
+function readSecretKey(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    throw new Error('the --sign-key file could not be read');
+  }
+  try {
+    return parseSecretKey(text);
+  } catch (error) {
+    if (/encrypted/.test(error.message)) {
+      throw new Error('encrypted minisign secret keys are not supported; make an unencrypted one (minisign -G -W)');
+    }
+    throw new Error('the --sign-key file is not a usable unencrypted minisign Ed25519 secret key');
+  }
+}
+
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({
     options: {
@@ -131,8 +153,8 @@ if (isMain(import.meta.url)) {
     if (!values.exe || !values.manifest || !values.target) {
       throw new Error('--exe, --manifest and --target are required');
     }
-    const exe = readFileSync(values.exe);
-    const staticManifest = readFileSync(values.manifest, 'utf8');
+    const exe = readFileSync(cliPath('exe', values.exe));
+    const staticManifest = readFileSync(cliPath('manifest', values.manifest), 'utf8');
     const problem = versionProblem(staticManifest, workspaceVersion(readFileSync(CARGO_TOML, 'utf8')));
     if (problem) throw new Error(problem);
     if (values['write-manifest']) {
@@ -141,7 +163,7 @@ if (isMain(import.meta.url)) {
       if (values.out || values['sign-key'] || values['tauri-sig'] || values.unsigned) {
         throw new Error('--write-manifest only writes the manifest to sign; run it without --out, --sign-key, --tauri-sig and --unsigned');
       }
-      writeFileSync(values['write-manifest'], signedManifestText(staticManifest, exe, values.target));
+      writeFileSync(cliPath('write-manifest', values['write-manifest']), signedManifestText(staticManifest, exe, values.target));
     } else {
       if (!values.out) throw new Error('--out is required');
       if ([values['sign-key'], values['tauri-sig'], values.unsigned].filter(Boolean).length !== 1) {
@@ -151,15 +173,15 @@ if (isMain(import.meta.url)) {
         exe,
         staticManifest,
         target: values.target,
-        secret: values['sign-key'] ? parseSecretKey(readFileSync(values['sign-key'], 'utf8')) : undefined,
-        tauriSig: values['tauri-sig'] ? readFileSync(values['tauri-sig'], 'utf8') : undefined,
+        secret: values['sign-key'] ? readSecretKey(cliPath('sign-key', values['sign-key'])) : undefined,
+        tauriSig: values['tauri-sig'] ? readFileSync(cliPath('tauri-sig', values['tauri-sig']), 'utf8') : undefined,
         officialKey: values['tauri-sig'] ? officialKeyText() : undefined,
         unsigned: values.unsigned,
       });
-      writeFileSync(values.out, text);
+      writeFileSync(cliPath('out', values.out), text);
     }
   } catch (error) {
-    console.error(`plugin-package: ${error.message}`);
+    console.error(`plugin-package: ${oneLine(error.message)}`);
     process.exit(1);
   }
 }

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { generateKey, parseSecretKey, secretKeyText } from './minisign.mjs';
 import { installThirdParty, sessionToken } from './plugin-install.mjs';
 import { buildPackage } from './plugin-package.mjs';
+import { oneLine } from './cli-paths.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = join(root, 'apps', 'web');
@@ -103,7 +104,7 @@ async function installDevPlugin(server, text) {
     const installed = await installThirdParty(backendPort, text);
     console.log(`pnpm dev: installed the OKX plugin ${installed.version} under the dev key ${installed.keyId}`);
   } catch (error) {
-    console.error(`pnpm dev: could not install the OKX plugin (${error.message}); the live feed stays off`);
+    console.error(`pnpm dev: could not install the OKX plugin (${oneLine(error.message)}); the live feed stays off`);
   }
 }
 

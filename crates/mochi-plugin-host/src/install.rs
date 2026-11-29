@@ -356,7 +356,9 @@ fn remove_dir(path: &Path) -> Result<(), PackageError> {
 #[cfg(unix)]
 fn make_executable(path: &Path) -> Result<(), PackageError> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(files("chmod", path))
+    // Owner only: the server runs plugins as the same user, and nobody else needs to read or run
+    // a program that will be handed exchange keys.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(files("chmod", path))
 }
 
 #[cfg(not(unix))]

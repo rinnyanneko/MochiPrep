@@ -79,7 +79,7 @@ Only prehashed (`ED`) minisign signatures are accepted. That is what `minisign` 
        node scripts/plugin-package.mjs --exe path/to/plugin --manifest manifest.json \
          --target x86_64-pc-windows-msvc --sign-key publisher.key --out myexchange.mochiplugin
 
-   The script adds `executable_sha256` and `target`, signs that manifest text, and writes the package.
+   The script adds `executable_sha256` and `target`, signs that manifest text, and writes the package. Every path you pass must be inside the MochiPrep checkout, the current directory or a temp directory; copy files there first if they live elsewhere.
 
 3. Publish the public key and its key id where owners can find it, apart from where they download the plugin. The owner approves your plugin by typing `TRUST` and the key id: 16 upper-case hex digits, shown in the key's first line (`minisign public key: 0123456789ABCDEF`).
 
