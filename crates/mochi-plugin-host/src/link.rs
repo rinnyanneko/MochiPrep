@@ -56,9 +56,12 @@ const PIPE_CAPACITY: usize = 1 << 16;
 const CHILD_ENV: &[&str] = &["PATH", "SYSTEMROOT", "TEMP", "TMP"];
 #[cfg(not(windows))]
 const CHILD_ENV: &[&str] = &["PATH"];
-/// No console window flashes up for the plugin on Windows.
+/// The plugin gets no console at all on Windows, so no window flashes up. `CREATE_NO_WINDOW`
+/// still gives it a hidden console, and with it a `conhost.exe` of about 10 MiB working set that
+/// the memory gate counts. Its stdin, stdout and stderr are pipes passed explicitly, so they do
+/// not need a console.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 /// Where a plugin runs.
 #[derive(Clone)]
@@ -609,7 +612,7 @@ fn spawn(
         }
     }
     #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
+    command.creation_flags(DETACHED_PROCESS);
     let mut child = command
         .spawn()
         .map_err(|error| HostError::Spawn(shared.mask(&error.to_string())))?;

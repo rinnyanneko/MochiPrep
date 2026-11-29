@@ -5,7 +5,7 @@
 // checks both before every start (crates/mochi-plugin-host/src/package.rs).
 //
 //   node scripts/plugin-package.mjs --exe <path> --manifest <manifest.json> --target <triple>
-//     --out <file> (--sign-key <minisign secret file> | --tauri-sig <path>)
+//     --out <file> (--sign-key <minisign secret file> | --tauri-sig <path> | --unsigned)
 //   node scripts/plugin-package.mjs --exe <path> --manifest <manifest.json> --target <triple>
 //     --write-manifest <file>
 //
@@ -14,6 +14,10 @@
 // pack with --tauri-sig <that .sig>. The text is the same both times, since it depends only on
 // the executable, the manifest and the target, and the signature is checked against the updater
 // key from crates/mochi-launcher/tauri.conf.json before the package is written.
+//
+// --unsigned leaves the signature and publisher key empty: a build with no release key (CI on a
+// pull request) still has a package to keep, and no core ever starts it. The memory gate signs
+// such a package with a key of its own before it installs it (scripts/measure-memory.mjs).
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -40,17 +44,22 @@ export function officialKeyText() {
   return Buffer.from(conf.plugins.updater.pubkey, 'base64').toString('utf8');
 }
 
+/** The minisign signature of the manifest text `manifest` by `secret`. */
+function signWith(manifest, secret) {
+  return sign(Buffer.from(manifest), secret, `timestamp:${Math.floor(Date.now() / 1000)}\tfile:manifest.json`);
+}
+
 /**
  * The package's JSON text. Signed by `secret` (a parsed minisign secret key), or by the Tauri
  * `.sig` content `tauriSig` (base64 of the signature text), which must verify under `officialKey`.
  */
-export function buildPackage({ exe, staticManifest, target, secret, tauriSig, officialKey }) {
+export function buildPackage({ exe, staticManifest, target, secret, tauriSig, officialKey, unsigned }) {
   if (!target) throw new Error('a target triple is required');
   const manifest = signedManifestText(staticManifest, exe, target);
   let signature;
   let publisherKey;
   if (secret) {
-    signature = sign(Buffer.from(manifest), secret, `timestamp:${Math.floor(Date.now() / 1000)}\tfile:manifest.json`);
+    signature = signWith(manifest, secret);
     publisherKey = publicKeyText(secret.publicKey, secret.keyId);
   } else if (tauriSig) {
     signature = Buffer.from(tauriSig.trim(), 'base64').toString('utf8');
@@ -58,8 +67,11 @@ export function buildPackage({ exe, staticManifest, target, secret, tauriSig, of
     if (!verify(Buffer.from(manifest), signature, publisherKey)) {
       throw new Error('the Tauri signature does not verify against the manifest text and the official key');
     }
+  } else if (unsigned) {
+    signature = '';
+    publisherKey = '';
   } else {
-    throw new Error('sign with --sign-key or --tauri-sig');
+    throw new Error('sign with --sign-key or --tauri-sig, or pass --unsigned');
   }
   return JSON.stringify({
     format: PACKAGE_FORMAT,
@@ -67,6 +79,23 @@ export function buildPackage({ exe, staticManifest, target, secret, tauriSig, of
     signature,
     publisher_key: publisherKey,
     executable: exe.toString('base64'),
+  });
+}
+
+/**
+ * The package text `text` signed again by `secret` (a parsed minisign secret key): the same
+ * manifest and executable, the signature and publisher key replaced. The package is then
+ * third-party, whoever signed it before.
+ */
+export function resignPackage(text, secret) {
+  const pkg = JSON.parse(text);
+  if (pkg.format !== PACKAGE_FORMAT || typeof pkg.manifest !== 'string' || typeof pkg.executable !== 'string') {
+    throw new Error('not a .mochiplugin package');
+  }
+  return JSON.stringify({
+    ...pkg,
+    signature: signWith(pkg.manifest, secret),
+    publisher_key: publicKeyText(secret.publicKey, secret.keyId),
   });
 }
 
@@ -80,6 +109,7 @@ if (isMain(import.meta.url)) {
       'sign-key': { type: 'string' },
       'tauri-sig': { type: 'string' },
       'write-manifest': { type: 'string' },
+      unsigned: { type: 'boolean' },
     },
   });
   try {
@@ -91,14 +121,14 @@ if (isMain(import.meta.url)) {
     if (values['write-manifest']) {
       // Writing the text to sign and packing are separate steps; mixing them would leave it
       // unclear which one ran.
-      if (values.out || values['sign-key'] || values['tauri-sig']) {
-        throw new Error('--write-manifest only writes the manifest to sign; run it without --out, --sign-key and --tauri-sig');
+      if (values.out || values['sign-key'] || values['tauri-sig'] || values.unsigned) {
+        throw new Error('--write-manifest only writes the manifest to sign; run it without --out, --sign-key, --tauri-sig and --unsigned');
       }
       writeFileSync(values['write-manifest'], signedManifestText(staticManifest, exe, values.target));
     } else {
       if (!values.out) throw new Error('--out is required');
-      if (Boolean(values['sign-key']) === Boolean(values['tauri-sig'])) {
-        throw new Error('pass exactly one of --sign-key and --tauri-sig');
+      if ([values['sign-key'], values['tauri-sig'], values.unsigned].filter(Boolean).length !== 1) {
+        throw new Error('pass exactly one of --sign-key, --tauri-sig and --unsigned');
       }
       const text = buildPackage({
         exe,
@@ -107,6 +137,7 @@ if (isMain(import.meta.url)) {
         secret: values['sign-key'] ? parseSecretKey(readFileSync(values['sign-key'], 'utf8')) : undefined,
         tauriSig: values['tauri-sig'] ? readFileSync(values['tauri-sig'], 'utf8') : undefined,
         officialKey: values['tauri-sig'] ? officialKeyText() : undefined,
+        unsigned: values.unsigned,
       });
       writeFileSync(values.out, text);
     }

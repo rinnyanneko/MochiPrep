@@ -17,6 +17,7 @@ test('notes have a memory table row per target, sorted, with the method and cave
   assert.equal(rows[0], '| darwin-arm64 | footprint | 24 | degraded |');
   assert.equal(rows[1], '| win32-x64 | workingSet | 18.4 | connected |');
   assert.match(notes, /interface closed/);
+  assert.match(notes, /backend plus its plugin processes/);
   assert.match(notes, /12 s/);
   assert.match(notes, /83 MiB/);
   assert.match(notes, /bd11fbe/);

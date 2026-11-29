@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gateFailures, latestFeedState, liveFeedOf, parseArgs, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
+import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
 
 test('parseFootprint reads the phys_footprint line in KB and MB', () => {
   const kb = 'Footprint: 14 MB\n\n  Dirty  Clean\n\nmochi-server [123]: 64-bit    Footprint: 14 MB (16384 bytes per page)\n';
@@ -105,4 +105,36 @@ test('parseArgs refuses --binary with --pid and needs the launcher port with --p
   assert.equal(parseArgs(['--pid', '12', '--port', '8787']).port, 8787);
   assert.equal(parseArgs(['--binary', 'x']).port, 8987);
   assert.throws(() => parseArgs(['--binary', 'x', '--idle', 'abc']), /whole number/);
+});
+
+test('with plugins the total is the backend plus every plugin process', () => {
+  const MIB = 1024 * 1024;
+  const sizes = memoryParts(20 * MIB, [5 * MIB, 3 * MIB]);
+  assert.deepEqual(sizes.backend, { bytes: 20 * MIB, mib: 20 });
+  assert.deepEqual(sizes.plugins, { bytes: 8 * MIB, mib: 8, processes: 2 });
+  assert.deepEqual(sizes.total, { bytes: 28 * MIB, mib: 28 });
+  assert.deepEqual(memoryParts(MIB, []).total, { bytes: MIB, mib: 1 });
+});
+
+test('the gate is checked on the total when plugins are measured', () => {
+  const MIB = 1024 * 1024;
+  const win = { target: 'win32-x64', metric: 'workingSet', liveFeed: 'connected' };
+  // The backend alone is under the limit; with its plugin it is over.
+  const over = { ...win, ...memoryParts(25 * MIB, [10 * MIB]) };
+  const failures = gateFailures({ ...over, mib: over.total.mib });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /35 MiB is over the 32 MiB limit/);
+  // The total decides even if a report's top-level number were the backend's.
+  assert.equal(gateFailures({ ...over, mib: 25 }).length, 1);
+  const under = { ...win, ...memoryParts(20 * MIB, [10 * MIB]) };
+  assert.deepEqual(gateFailures({ ...under, mib: under.total.mib }), []);
+  // Measured with --plugin but nothing ran under the backend: the feed cannot be the plugin's.
+  const alone = { ...win, ...memoryParts(20 * MIB, []) };
+  assert.deepEqual(gateFailures({ ...alone, mib: alone.total.mib }), ['no plugin process was running']);
+});
+
+test('parseArgs takes --plugin only with --binary', () => {
+  assert.equal(parseArgs(['--binary', 'x', '--plugin', 'okx.mochiplugin']).plugin, 'okx.mochiplugin');
+  assert.equal(parseArgs(['--binary', 'x']).plugin, undefined);
+  assert.throws(() => parseArgs(['--pid', '12', '--port', '8787', '--plugin', 'p']), /--plugin needs --binary/);
 });

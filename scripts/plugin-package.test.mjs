@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { generateKey, publicKeyText, secretKeyText, sign, verify } from './minisign.mjs';
-import { buildPackage, signedManifestText } from './plugin-package.mjs';
+import { buildPackage, resignPackage, signedManifestText } from './plugin-package.mjs';
 
 const script = fileURLToPath(new URL('./plugin-package.mjs', import.meta.url));
 const okxManifest = fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url));
@@ -91,4 +91,38 @@ test('--write-manifest refuses packing options', (t) => {
   const run = spawnSync(process.execPath, base, { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(readFileSync(join(dir, 'm.json'), 'utf8'), signedManifestText(readFileSync(okxManifest, 'utf8'), Buffer.from('x'), TARGET));
+});
+
+test('--unsigned writes a package with no signature, and resignPackage signs it with a new key', (t) => {
+  const dir = tempDir(t);
+  const exe = Buffer.from('#!/bin/sh\necho plugin\n');
+  const exePath = join(dir, 'plugin');
+  writeFileSync(exePath, exe);
+  const out = join(dir, 'okx.mochiplugin');
+  const run = spawnSync(
+    process.execPath,
+    [script, '--exe', exePath, '--manifest', okxManifest, '--target', TARGET, '--out', out, '--unsigned'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const unsigned = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(Object.keys(unsigned), ['format', 'manifest', 'signature', 'publisher_key', 'executable']);
+  assert.equal(unsigned.signature, '');
+  assert.equal(unsigned.publisher_key, '');
+  assert.equal(unsigned.manifest, signedManifestText(readFileSync(okxManifest, 'utf8'), exe, TARGET));
+
+  const key = generateKey();
+  const resigned = JSON.parse(resignPackage(readFileSync(out, 'utf8'), key));
+  assert.equal(resigned.manifest, unsigned.manifest);
+  assert.equal(resigned.executable, unsigned.executable);
+  assert.equal(resigned.publisher_key, publicKeyText(key.publicKey, key.keyId));
+  assert.ok(verify(Buffer.from(resigned.manifest), resigned.signature, resigned.publisher_key));
+
+  const both = spawnSync(
+    process.execPath,
+    [script, '--exe', exePath, '--manifest', okxManifest, '--target', TARGET, '--out', out, '--unsigned', '--sign-key', exePath],
+    { encoding: 'utf8' },
+  );
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /exactly one of --sign-key, --tauri-sig and --unsigned/);
 });

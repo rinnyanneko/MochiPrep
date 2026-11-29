@@ -171,6 +171,63 @@ jobs:
             --data-binary @latest.json \
             "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json"
 
+  # The official plugin catalog. The core reads releases/latest/download/plugins.json and its
+  # `.minisig`, a minisign signature by the updater key, so both names must be exactly these. Its
+  # URLs name this tag, so a catalog never points at another release's packages.
+  plugins:
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm 12 support)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # For `tauri signer`, at the version the lockfile pins.
+      - run: pnpm install --frozen-lockfile
+      # The packages as the draft serves them, so each sha256 is of the bytes a download gets.
+      - name: Download the OKX plugin packages
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --paginate \
+            --jq '.[] | "\(.id)\t\(.name)"' > assets.tsv
+          mkdir packages
+          while IFS=$'\t' read -r asset_id name; do
+            case "$name" in
+              okx-*.mochiplugin)
+                curl -sSfL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+                  -o "packages/$name" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+                ;;
+              *)
+                # Only the plugin packages are listed; every other asset is ignored.
+                ;;
+            esac
+          done < assets.tsv
+      # Fails unless every target's package is there, signed by the official key.
+      - run: node scripts/plugins-catalog.mjs --tag "$GITHUB_REF_NAME" --packages packages --out plugins.json
+      - name: Sign the catalog
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pnpm tauri signer sign plugins.json
+          node scripts/plugins-catalog.mjs --catalog plugins.json --tauri-sig plugins.json.sig --out plugins.json.minisig
+      - name: Upload the catalog to the draft
+        run: |
+          # A re-run replaces the catalog and signature it uploaded before.
+          for name in plugins.json plugins.json.minisig; do
+            old=$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' assets.tsv)
+            if [ -n "$old" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"; fi
+            curl -sSf -o /dev/null -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$name" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name"
+          done
+
   notes:
     needs: [draft, build]
     runs-on: ubuntu-latest
