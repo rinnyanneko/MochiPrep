@@ -144,9 +144,12 @@ jobs:
               # build has other bytes. plugin-asset keeps the draft's package when its manifest
               # and executable are this build's, and fails when they are not.
               draft="$RUNNER_TEMP/draft-$name"
-              curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" \
+              if ! curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" \
                 -H "Accept: application/octet-stream" -o "$draft" \
-                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$id"
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$id"; then
+                echo "::error::Could not download the draft's $name (asset $id) to compare it with this build."
+                exit 1
+              fi
               if node scripts/plugin-asset.mjs --draft "$draft" --built "$ASSET"; then exit 0; fi
               echo "::error::The draft already has a different build of $name. Delete that asset from the draft to upload this one."
               exit 1

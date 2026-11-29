@@ -7,13 +7,14 @@
 // Exits 0 when both carry the same manifest text and the same executable: the draft's package is
 // kept. Their `signature` and `publisher_key` are not compared, because `tauri signer` puts the
 // signing time in the signature's trusted comment, so every signing of the same manifest differs.
-// The manifest names the executable's sha256 and the signature covers the manifest, so the kept
-// package is still the signed build. Exits 1, saying which part differs, when the build is not the
-// same: a different package is never replaced on a draft by a re-run.
+// The draft's signature must still verify over its manifest under the official key, the check
+// plugins-catalog makes, so only an officially signed package is kept. Exits 1, saying why, when
+// it does not or the build is not the same: a re-run never replaces a different package.
 import { parseArgs } from 'node:util';
 import { oneLine, readCliFile } from './cli-paths.mjs';
 import { isMain } from './is-main.mjs';
-import { PACKAGE_FORMAT } from './plugin-package.mjs';
+import { verify } from './minisign.mjs';
+import { officialKeyText, PACKAGE_FORMAT } from './plugin-package.mjs';
 
 function parts(text, which) {
   let pkg;
@@ -28,10 +29,16 @@ function parts(text, which) {
   return pkg;
 }
 
-/** Null when the two package texts are the same build, else which part differs. */
-export function buildDifference(draftText, builtText) {
+/**
+ * Null when the draft's package is signed by `officialKey` and is the same build as the built
+ * one, else why not.
+ */
+export function buildDifference(draftText, builtText, officialKey) {
   const draft = parts(draftText, 'draft');
   const built = parts(builtText, 'built');
+  if (typeof draft.signature !== 'string' || !draft.signature || !verify(Buffer.from(draft.manifest), draft.signature, officialKey)) {
+    return "the draft's package is not signed by the official key";
+  }
   // Fixed texts only: nothing read from either package reaches the log.
   if (draft.manifest !== built.manifest) return 'its manifest differs';
   if (draft.executable !== built.executable) return 'its executable differs';
@@ -42,7 +49,7 @@ if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: { draft: { type: 'string' }, built: { type: 'string' } } });
   try {
     if (!values.draft || !values.built) throw new Error('--draft and --built are required');
-    const difference = buildDifference(readCliFile('draft', values.draft, 'utf8'), readCliFile('built', values.built, 'utf8'));
+    const difference = buildDifference(readCliFile('draft', values.draft, 'utf8'), readCliFile('built', values.built, 'utf8'), officialKeyText());
     if (difference) throw new Error(`the draft already has a different build of this package: ${difference}`);
     console.log('plugin-asset: the draft already has this build; keeping it');
   } catch (error) {

@@ -18,11 +18,20 @@ static KEY_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     // without also folding a Kelvin sign into K. Rust's default \s and (?i) differ on both.
     let spaces =
         r"\t-\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
-    // OKX's three signed headers come after the Node patterns, which they extend: an OKX
-    // client error that quotes its request headers must not carry the key or its signature.
     Regex::new(&format!(
-        r#"((?i-u:authorization|x-api-key|x-goog-api-key|api[_-]?key|ok-access-key|ok-access-sign|ok-access-passphrase))(["':={spaces}]+)((?i-u:bearer)[{spaces}]+)?[^{spaces}"',}}]+"#,
+        r#"((?i-u:authorization|x-api-key|x-goog-api-key|api[_-]?key))(["':={spaces}]+)((?i-u:bearer)[{spaces}]+)?[^{spaces}"',}}]+"#,
     )).unwrap()
+});
+/// OKX's three signed headers with their value. Unlike the Node patterns this needs a `:` or
+/// `=`, since OKX's own texts name the headers in prose ("Request header OK-ACCESS-KEY cannot be
+/// empty."). The quotes around name and value may be JSON-escaped, as in a logged request body.
+static OKX_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    let spaces =
+        r"\t-\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
+    Regex::new(&format!(
+        r#"((?i-u:ok-access-(?:key|sign|passphrase)))((?:\\?["'])?[{spaces}]*[:=][{spaces}]*(?:\\?["'])?)[^{spaces}"'\\,}}]+"#,
+    ))
+    .unwrap()
 });
 
 /// Replaces every known secret, then anything shaped like an API key or an auth header value.
@@ -67,7 +76,8 @@ pub fn redact_secrets<'a>(text: &str, secrets: impl IntoIterator<Item = &'a str>
     out.push_str(&text[cursor..]);
     let out = PREFIXED_KEY.replace_all(&out, REDACTED);
     let out = GOOGLE_KEY.replace_all(&out, REDACTED);
-    KEY_HEADER
+    let out = KEY_HEADER.replace_all(&out, "${1}${2}[REDACTED]");
+    OKX_HEADER
         .replace_all(&out, "${1}${2}[REDACTED]")
         .into_owned()
 }
@@ -113,6 +123,36 @@ mod tests {
             ),
             r#"OK-ACCESS-KEY: [REDACTED] ok-access-sign=[REDACTED] "OK-Access-Passphrase":"[REDACTED]" OK-ACCESS-TIMESTAMP: 2026"#
         );
+        for (text, expected) in [
+            ("OK-ACCESS-SIGN: abc", "OK-ACCESS-SIGN: [REDACTED]"),
+            (
+                r#""OK-ACCESS-KEY":"abc""#,
+                r#""OK-ACCESS-KEY":"[REDACTED]""#,
+            ),
+            (
+                "OK-ACCESS-PASSPHRASE=abc",
+                "OK-ACCESS-PASSPHRASE=[REDACTED]",
+            ),
+            (
+                r#"{\"OK-ACCESS-KEY\":\"abc123\"}"#,
+                r#"{\"OK-ACCESS-KEY\":\"[REDACTED]\"}"#,
+            ),
+        ] {
+            assert_eq!(redact_secrets(text, none), expected, "{text}");
+        }
+    }
+
+    /// OKX's own texts name the headers in prose; nothing in them is a secret.
+    #[test]
+    fn keeps_okx_texts_that_only_name_a_header() {
+        let none: [&str; 0] = [];
+        for text in [
+            "OKX 50103: Request header OK-ACCESS-KEY cannot be empty.",
+            "OKX 50105: Request header OK-ACCESS-PASSPHRASE cannot be empty.",
+            "OKX 50106: Request header OK-ACCESS-SIGN cannot be empty.",
+        ] {
+            assert_eq!(redact_secrets(text, none), text);
+        }
     }
 }
 
