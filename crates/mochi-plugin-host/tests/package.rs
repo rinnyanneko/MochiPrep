@@ -288,7 +288,7 @@ fn install_replaces_older_version() {
 
 #[cfg(unix)]
 #[test]
-fn installed_executable_is_executable() {
+fn installed_executable_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let key = TestKey::generate();
@@ -303,7 +303,8 @@ fn installed_executable_is_executable() {
         .unwrap()
         .permissions()
         .mode();
-    assert_eq!(mode & 0o111, 0o111);
+    // Runnable by its owner, and nobody else may read or run a program handed exchange keys.
+    assert_eq!(mode & 0o777, 0o700);
 }
 
 #[test]
