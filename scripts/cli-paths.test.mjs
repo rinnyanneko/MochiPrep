@@ -26,3 +26,17 @@ test('RUNNER_TEMP is allowed only when set', () => {
 test('oneLine removes line breaks', () => {
   assert.equal(oneLine('bad\nINFO forged\r\nline'), 'bad INFO forged line');
 });
+
+test('readCliFile and writeCliFile refuse a path outside the roots before touching it', async () => {
+  const { mkdtempSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { readCliFile, writeCliFile } = await import('./cli-paths.mjs');
+  const dir = mkdtempSync(path.join(tmpdir(), 'cli-paths-'));
+  const inner = path.join(dir, 'inner');
+  const file = path.join(inner, '..', 'outside.txt');
+  assert.throws(() => writeCliFile('out', file, 'x', undefined, [inner]), /--out must be inside/);
+  assert.equal(existsSync(path.join(dir, 'outside.txt')), false);
+  writeCliFile('out', path.join(dir, 'ok.txt'), 'hello', undefined, [dir]);
+  assert.equal(readCliFile('in', path.join(dir, 'ok.txt'), 'utf8', [dir]), 'hello');
+  assert.throws(() => readCliFile('in', path.join(dir, 'ok.txt'), 'utf8', [inner]), /--in must be inside/);
+});

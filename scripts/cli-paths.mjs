@@ -2,6 +2,7 @@
 // write packages, so a path argument must resolve inside a place a build or a developer works in:
 // the repository, the current directory, the system temp directory, or CI's $RUNNER_TEMP. A path
 // anywhere else (`../../etc/...`, another user's home) is refused instead of read or written.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,10 +28,36 @@ function inside(root, candidate) {
  */
 export function cliPath(option, value, roots = allowedRoots()) {
   const resolved = path.resolve(value);
-  if (!roots.some((root) => inside(root, resolved))) {
-    throw new Error(`--${option} must be inside the repository, the current directory or a temp directory`);
-  }
+  if (rootOf(resolved, roots) === undefined) throw outside(option);
   return resolved;
+}
+
+/** The allowed root `file` (already resolved) lies in, or undefined. */
+function rootOf(file, roots) {
+  return roots.find((root) => inside(root, file));
+}
+
+function outside(option) {
+  return new Error(`--${option} must be inside the repository, the current directory or a temp directory`);
+}
+
+/**
+ * The file named by CLI option `option`, read only after its resolved path is checked against the
+ * allowed roots. The check sits next to the read, so no caller can read an unchecked path.
+ */
+export function readCliFile(option, value, encoding, roots = allowedRoots()) {
+  const file = path.resolve(value);
+  const root = rootOf(file, roots);
+  if (root === undefined || !file.startsWith(root)) throw outside(option);
+  return readFileSync(file, encoding);
+}
+
+/** `data` written to the file named by CLI option `option`, after the same check as `readCliFile`. */
+export function writeCliFile(option, value, data, options, roots = allowedRoots()) {
+  const file = path.resolve(value);
+  const root = rootOf(file, roots);
+  if (root === undefined || !file.startsWith(root)) throw outside(option);
+  writeFileSync(file, data, options);
 }
 
 /** One line, so text from elsewhere (a server answer, an error) cannot forge extra log lines. */

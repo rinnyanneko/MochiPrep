@@ -18,9 +18,8 @@ import {
   sign as edSign,
   verify as edVerify,
 } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { cliPath } from './cli-paths.mjs';
+import { writeCliFile } from './cli-paths.mjs';
 import { isMain } from './is-main.mjs';
 
 const KEY_ALG = Buffer.from('Ed');
@@ -210,11 +209,9 @@ if (isMain(import.meta.url)) {
     console.error('usage: node scripts/minisign.mjs keygen --secret <file> --public <file>');
     process.exit(2);
   }
-  const secretFile = cliPath('secret', values.secret);
-  const publicFile = cliPath('public', values.public);
   const key = generateKey();
   // flag wx: never overwrite an existing key.
-  writeFileSync(secretFile, secretKeyText(key), { mode: 0o600, flag: 'wx' });
-  writeFileSync(publicFile, publicKeyText(key.publicKey, key.keyId), { flag: 'wx' });
+  writeCliFile('secret', values.secret, secretKeyText(key), { mode: 0o600, flag: 'wx' });
+  writeCliFile('public', values.public, publicKeyText(key.publicKey, key.keyId), { flag: 'wx' });
   console.log(`key id ${keyIdHex(key.keyId)}`);
 }
