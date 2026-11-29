@@ -62,5 +62,5 @@ export function writeCliFile(option, value, data, options, roots = allowedRoots(
 
 /** One line, so text from elsewhere (a server answer, an error) cannot forge extra log lines. */
 export function oneLine(text) {
-  return String(text).replace(new RegExp('[\r\n\u2028\u2029]+', 'g'), ' ');
+  return String(text).replace(/[\r\n\u2028\u2029]+/g, ' ');
 }

@@ -138,7 +138,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
 }
 
 /** Whether closing is impossible matters only while positions are open, so it asks. */
-function MissingPluginRow({ status }: { status: ExchangeStatus }) {
+function MissingPluginRow({ status }: Readonly<{ status: ExchangeStatus }>) {
   const { data: positions } = useQuery(() => api.get<PositionView[]>(`/accounts/${status.accountId}/positions`), [status.accountId], ['positions']);
   return <MissingPluginNotice name="OKX" hasPositions={(positions ?? []).some((p) => p.status === 'OPEN')} />;
 }

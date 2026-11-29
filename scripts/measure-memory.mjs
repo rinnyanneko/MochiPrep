@@ -423,7 +423,7 @@ async function main() {
       idleSeconds: options.idle,
       measuredAt: new Date().toISOString(),
       commit: gitCommit(),
-      ...(parts ?? {}),
+      ...parts,
       ...(tree ? { launcherTree: tree } : {}),
     };
     if (options.out) writeFileSync(options.out, `${JSON.stringify(report, null, 2)}\n`);

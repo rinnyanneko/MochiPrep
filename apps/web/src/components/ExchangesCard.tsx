@@ -179,7 +179,10 @@ export function ExchangesCard() {
 
   const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
-    const result = await attempt(async () => (await action(), true));
+    const result = await attempt(async () => {
+      await action();
+      return true;
+    });
     setBusy(false);
     reload();
     return !!result;

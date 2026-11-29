@@ -44,7 +44,7 @@ function checkedManifest(bytes, triple, officialKey) {
     throw new Error(`${name} is not a .mochiplugin package`);
   }
   if (typeof pkg.manifest !== 'string' || typeof pkg.signature !== 'string' || typeof pkg.executable !== 'string') {
-    throw new Error(`${name} is not a .mochiplugin package`);
+    throw new TypeError(`${name} is not a .mochiplugin package`);
   }
   if (!verify(Buffer.from(pkg.manifest), pkg.signature, officialKey)) {
     throw new Error(`${name} is not signed by the official key`);

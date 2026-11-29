@@ -742,7 +742,7 @@ impl Callsite for StderrSite {
 
 impl StderrSite {
     fn for_plugin(id: &str) -> &'static StderrSite {
-        static SITES: LazyLock<StdMutex<HashMap<String, &'static StderrSite>>> =
+        static SITES: LazyLock<StdMutex<HashMap<String, &StderrSite>>> =
             LazyLock::new(Default::default);
         let mut sites = lock(&SITES);
         if let Some(site) = sites.get(id) {

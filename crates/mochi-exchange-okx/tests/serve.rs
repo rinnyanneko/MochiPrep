@@ -194,8 +194,7 @@ impl Plugin {
             .expect("serve returns once stdin ends")
             .unwrap();
         while self.next_line().await.is_some() {}
-        let seen = self.seen.lock().unwrap().clone();
-        seen
+        self.seen.lock().unwrap().clone()
     }
 }
 
