@@ -100,6 +100,10 @@ async fn run() -> ExitCode {
         RuntimeOptions::with_live_feed(db)
     };
     options.plugins_dir = Some(config.data_dir.join("plugins"));
+    // Offline, nothing is downloaded: no catalog, so no install of the OKX plugin on upgrade.
+    if !config.offline {
+        options.plugin_catalog = Some(mochi_server::runtime::catalog::Catalog::official());
+    }
     let mut operation_logs = None;
     let runtime = match RuntimeHandle::start_with_operation_log(options, || {
         operation_logs = log_directory.and_then(|directory| match directory.open(retention) {

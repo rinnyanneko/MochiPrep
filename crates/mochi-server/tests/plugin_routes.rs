@@ -18,6 +18,7 @@ use mochi_plugin_host::package::TARGET;
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
+use mochi_server::runtime::catalog::CATALOG_OFFLINE_TEXT;
 use mochi_server::runtime::live_feed::INSTALL_OKX_TEXT;
 use mochi_server::runtime::{NewsService, OfflineNews};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
@@ -191,7 +192,12 @@ async fn official_upload_installs() {
     assert_eq!(status, 200);
     assert_eq!(
         list,
-        json!({ "installed": [], "needed": [], "catalog": { "available": [] } })
+        json!({
+            "installed": [],
+            "needed": [],
+            // These runtimes have no catalog, as offline.
+            "catalog": { "available": [], "error": CATALOG_OFFLINE_TEXT },
+        })
     );
     // No plugin yet: the live feed says to install it.
     assert_eq!(w.live_detail().await.as_deref(), Some(INSTALL_OKX_TEXT));

@@ -23,7 +23,7 @@ mod ai;
 mod exchange;
 mod vault;
 pub use ai::{AgentInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
-pub use exchange::{ArmInput, OkxConnectInput, PluginApproveInput};
+pub use exchange::{ArmInput, OkxConnectInput, PluginApproveInput, PluginInstallInput};
 pub use vault::{VaultChangeInput, VaultCreateInput, VaultPasswordInput, VaultResetInput};
 
 /// Every message text, in one place so it can be audited against Zod and Fastify.
@@ -107,6 +107,8 @@ pub enum Schema {
     Arm,
     /// `POST /api/exchange-plugins/approve`. No Node counterpart.
     PluginApprove,
+    /// `POST /api/exchange-plugins/install`. No Node counterpart.
+    PluginInstall,
 }
 
 // ---- typed results ---------------------------------------------------------------------------
@@ -275,6 +277,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::OkxConnect => exchange::okx_connect(input),
         Schema::Arm => exchange::arm(input),
         Schema::PluginApprove => exchange::plugin_approve(input),
+        Schema::PluginInstall => exchange::plugin_install(input),
     };
     result.map_err(|issues| ApiError::bad_request(format_issues(&issues)))
 }

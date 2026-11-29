@@ -89,6 +89,16 @@ impl Installer {
         same_key(key_text, &self.official_key)
     }
 
+    /// Checks a minisign `signature_text` over `message` under this installer's official key:
+    /// how the official plugin catalog is checked before anything in it is read.
+    pub fn check_official_signature(
+        &self,
+        message: &[u8],
+        signature_text: &str,
+    ) -> Result<(), PackageError> {
+        check_signature(message, signature_text, &self.official_key).map(|_| ())
+    }
+
     /// [`Package::verify`], with `Official` meaning this installer's official key.
     pub fn verify(
         &self,

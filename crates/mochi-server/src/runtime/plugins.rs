@@ -144,7 +144,7 @@ pub struct InstalledPluginView {
 pub struct NeededPluginView {
     pub id: String,
     pub name: String,
-    /// Why it could not be installed on its own (the catalog's automatic install).
+    /// Why its install from the catalog failed, at startup or when the owner asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }
@@ -157,7 +157,8 @@ pub struct CatalogEntry {
     pub version: String,
 }
 
-/// The official catalog. Empty until the catalog is fetched.
+/// The official catalog (`runtime/catalog.rs`): what it offers this computer, or why it could not
+/// be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CatalogView {
     pub available: Vec<CatalogEntry>,
@@ -473,11 +474,11 @@ impl PendingPlugins {
 // ---- the owner's changes ---------------------------------------------------------------------
 
 /// The exchange a plugin id names; an id that names none is not installed.
-fn exchange_id(id: &str) -> Result<ExchangeId, ApiError> {
+pub(super) fn exchange_id(id: &str) -> Result<ExchangeId, ApiError> {
     ExchangeId::new(id).ok_or_else(|| ApiError::not_found(format!("No plugin is called {id:?}")))
 }
 
-fn no_plugins_folder() -> ApiError {
+pub(super) fn no_plugins_folder() -> ApiError {
     ApiError::bad_request("Plugins cannot be installed: there is no plugins folder")
 }
 
@@ -600,9 +601,9 @@ impl Runtime {
         Ok(self.installed_view(&record, &installed))
     }
 
-    /// `GET /api/exchange-plugins`: every recorded plugin, and the exchanges the owner has
-    /// accounts on but no plugin for.
-    pub fn plugin_list(&self) -> Result<PluginListView, ApiError> {
+    /// `GET /api/exchange-plugins`: every recorded plugin, the exchanges the owner has accounts
+    /// on but no plugin for, and `catalog` as fetched.
+    pub fn plugin_list(&self, catalog: CatalogView) -> Result<PluginListView, ApiError> {
         let records = mochi_store::plugins(self.connection()).map_err(|e| self.api_error(e))?;
         let installed_files = self
             .plugins
@@ -634,15 +635,15 @@ impl Runtime {
                 let exchange = ExchangeId::new(&id)?;
                 Some(NeededPluginView {
                     name: display_name(&exchange),
+                    problem: self.catalog_problems.get(&exchange).cloned(),
                     id,
-                    problem: None,
                 })
             })
             .collect();
         Ok(PluginListView {
             installed,
             needed,
-            catalog: CatalogView::default(),
+            catalog,
         })
     }
 
@@ -748,8 +749,14 @@ impl Runtime {
     ) -> Result<(), ApiError> {
         self.plugins_changing.remove(exchange);
         let written = match outcome {
-            Ok(Some(record)) => mochi_store::upsert_plugin(self.connection(), &record)
-                .map_err(|e| self.api_error(e)),
+            Ok(Some(record)) => {
+                let written = mochi_store::upsert_plugin(self.connection(), &record);
+                if written.is_ok() {
+                    // Installed, however: an earlier failed catalog install no longer applies.
+                    self.catalog_problems.remove(exchange);
+                }
+                written.map_err(|e| self.api_error(e))
+            }
             Ok(None) => mochi_store::delete_plugin(self.connection(), exchange.as_str())
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
@@ -867,7 +874,7 @@ impl Runtime {
 }
 
 /// A blocking task's result; a panic in it is an internal error.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(work)
@@ -923,7 +930,7 @@ impl RuntimeHandle {
     ///
     /// Runs as its own task: a change once begun always finishes, even when the client goes
     /// away, or the exchange would stay "being changed".
-    async fn install_plugin(
+    pub(super) async fn install_plugin(
         &self,
         verified: VerifiedPackage,
         bytes: Bytes,

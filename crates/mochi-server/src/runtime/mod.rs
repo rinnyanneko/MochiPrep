@@ -18,6 +18,7 @@ pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, Protect
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
+pub mod catalog;
 pub mod events;
 pub mod live_feed;
 pub mod news;
@@ -123,6 +124,9 @@ pub struct RuntimeOptions {
     pub kdf: KdfParams,
     /// The installed exchange plugins: `plugins/` in the data folder. `None`: none installed.
     pub plugins_dir: Option<std::path::PathBuf>,
+    /// The official plugin catalog ([`catalog::Catalog::official`]). `None` offline: nothing is
+    /// downloaded, and the OKX plugin is not installed on upgrade.
+    pub plugin_catalog: Option<catalog::Catalog>,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -153,6 +157,7 @@ impl RuntimeOptions {
             provider_factory: None,
             kdf: DEFAULT_KDF,
             plugins_dir: None,
+            plugin_catalog: None,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -276,6 +281,7 @@ impl RuntimeHandle {
                 plugins,
                 clock: options.exchange_clock,
                 live_switch,
+                catalog: options.plugin_catalog,
             },
         )?;
         runtime.replay_history = options.replay_history;
@@ -287,6 +293,18 @@ impl RuntimeHandle {
         // After the added pairs are tracked, so the first subscribe covers them (Node's
         // `runtime.start()` after the constructor).
         runtime.live.start();
+        // In the background, never holding up the start or the replay; its first call waits in
+        // the queue until the task below runs.
+        if runtime.catalog.is_some() {
+            let installer = handle.clone();
+            let task = tokio::spawn(async move { installer.install_okx_on_upgrade().await });
+            #[cfg(feature = "test-seams")]
+            {
+                runtime.startup_install = Some(task);
+            }
+            #[cfg(not(feature = "test-seams"))]
+            drop(task);
+        }
         tokio::spawn(run(runtime, inbox, live));
         Ok(handle)
     }
@@ -442,6 +460,15 @@ pub struct Runtime {
     pending_plugins: PendingPlugins,
     /// Exchanges whose plugin is being installed or removed right now.
     plugins_changing: std::collections::HashSet<ExchangeId>,
+    /// The official plugin catalog; `None` offline.
+    catalog: Option<catalog::Catalog>,
+    /// Exchanges whose plugin is being downloaded from the catalog and installed right now.
+    catalog_installs: std::collections::HashSet<ExchangeId>,
+    /// Why each exchange's last install from the catalog failed, until one succeeds.
+    catalog_problems: std::collections::HashMap<ExchangeId, String>,
+    /// The startup install of the OKX plugin, for tests to wait on.
+    #[cfg(feature = "test-seams")]
+    startup_install: Option<tokio::task::JoinHandle<()>>,
     /// The `session_seq` of each exchange's last plugin change, so a connect that began on the
     /// old plugin is refused at registration.
     plugin_changed_at: std::collections::HashMap<ExchangeId, u64>,
@@ -480,6 +507,7 @@ struct Exchanges {
     plugins: ExchangePlugins,
     clock: Now,
     live_switch: Option<LiveSwitch>,
+    catalog: Option<catalog::Catalog>,
 }
 
 /// The data behind a poisoned lock is still consistent here: nothing panics halfway through
@@ -578,6 +606,11 @@ impl Runtime {
             live_switch: exchanges.live_switch,
             pending_plugins: Default::default(),
             plugins_changing: Default::default(),
+            catalog: exchanges.catalog,
+            catalog_installs: Default::default(),
+            catalog_problems: Default::default(),
+            #[cfg(feature = "test-seams")]
+            startup_install: None,
             plugin_changed_at: Default::default(),
             exchange_clock: exchanges.clock,
             handle: None,

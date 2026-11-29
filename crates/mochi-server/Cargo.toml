@@ -29,12 +29,16 @@ mochi-store = { path = "../mochi-store" }
 mochi-vault = { path = "../mochi-vault" }
 rand = { workspace = true }
 regex = { workspace = true }
+# Downloads from the official plugin catalog, over the TLS set-up the news feeds use.
+reqwest = { workspace = true }
 # The same rusqlite as mochi-store; the runtime takes its open connection.
 rusqlite = "0.37"
 # The web build, embedded in the binary; MIME types for its files.
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The catalog's sha256 of each downloaded package.
+sha2 = { workspace = true }
 subtle = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }

@@ -30,8 +30,9 @@ use tokio::time::timeout;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// rustls with the ring provider and the Mozilla roots, the same set-up as the OKX feed's.
-fn tls_config() -> Arc<rustls::ClientConfig> {
+/// rustls with the ring provider and the Mozilla roots, the same set-up as the OKX feed's. Public
+/// so the server's plugin catalog downloads use the same set-up without a copy of its own.
+pub fn tls_config() -> Arc<rustls::ClientConfig> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
