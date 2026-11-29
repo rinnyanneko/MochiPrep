@@ -17,7 +17,7 @@ export const THIRD_PARTY_WARNING =
 
 /** What removing a plugin does to its accounts, and when their saved keys reconnect. */
 export const removeWarningText = (name: string): string =>
-  `Removing the ${name} plugin disarms and disconnects every ${name} account. Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, not armed; while locked, they reconnect at the next unlock. Positions on ${name} cannot be closed through MochiPrep meanwhile.`;
+  `Removing the ${name} plugin disarms and disconnects every ${name} account. Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, with real-money accounts disarmed; while locked, they reconnect at the next unlock. Positions on ${name} cannot be closed through MochiPrep meanwhile.`;
 
 /** The card's description. */
 export const EXCHANGES_DESCRIPTION =

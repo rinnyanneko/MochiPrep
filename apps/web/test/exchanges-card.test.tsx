@@ -84,7 +84,7 @@ describe('Exchanges card', () => {
       <RemoveForm plugin={list.installed[0]!} busy={false} onRemove={noop} onCancel={noop} />,
     );
     expect(html).toContain(
-      'Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, not armed; while locked, they reconnect at the next unlock.',
+      'Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, with real-money accounts disarmed; while locked, they reconnect at the next unlock.',
     );
     expect(EXCHANGES_DESCRIPTION).toContain('It installs automatically on upgrade when you have OKX accounts; otherwise press Install.');
     expect(EXCHANGES_DESCRIPTION).not.toContain('by itself');
