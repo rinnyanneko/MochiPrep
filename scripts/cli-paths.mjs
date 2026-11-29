@@ -38,7 +38,7 @@ function rootOf(file, roots) {
 }
 
 function outside(option) {
-  return new Error(`--${option} must be inside the repository, the current directory or a temp directory`);
+  return new Error(`--${option} must be inside the repository, the current directory, the system temp directory or $RUNNER_TEMP`);
 }
 
 /**

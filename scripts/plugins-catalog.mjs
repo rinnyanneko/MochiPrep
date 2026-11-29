@@ -118,8 +118,10 @@ if (isMain(import.meta.url)) {
       for (const triple of KNOWN_TRIPLES) {
         try {
           packages[triple] = readCliFile('packages', path.join(values.packages, packageAssetName(triple)));
-        } catch {
-          // Reported with every other missing target by buildCatalog.
+        } catch (error) {
+          // A missing file is reported with every other missing target by buildCatalog; anything
+          // else, such as a --packages outside the allowed places, is the real failure.
+          if (error.code !== 'ENOENT') throw error;
         }
       }
       writeCliFile('out', values.out, buildCatalog({ tag: values.tag, packages, officialKey: officialKeyText() }));

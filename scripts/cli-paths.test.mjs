@@ -11,7 +11,7 @@ test('a path inside an allowed root resolves to an absolute path', () => {
 });
 
 test('a path outside every allowed root is refused with the option name', () => {
-  assert.throws(() => cliPath('sign-key', path.join(root, '..', 'secret.key'), [root]), /--sign-key must be inside/);
+  assert.throws(() => cliPath('sign-key', path.join(root, '..', 'secret.key'), [root]), /--sign-key must be inside the repository, the current directory, the system temp directory or \$RUNNER_TEMP$/);
   assert.throws(() => cliPath('out', path.resolve('/etc/passwd'), [root]), /--out must be inside/);
   // A sibling directory that only shares a prefix is outside.
   assert.throws(() => cliPath('out', path.resolve('/work/repo-evil/x'), [root]), /--out must be inside/);

@@ -133,14 +133,22 @@ jobs:
           name=${ASSET##*/}
           assets=$(gh api "$release/assets?per_page=100" --paginate \
             --jq '.[] | [.name, .state, .id, .digest] | @tsv')
-          # A retry reuses a successful upload and refuses to replace an asset with different bytes.
+          # A retry reuses a successful upload and refuses to replace an asset with another build.
           read -r state id digest <<< "$(awk -F '\t' -v name="$name" '$1 == name { print $2, $3, $4 }' <<< "$assets")"
           case "$state" in
             uploaded)
               # node, not sha256sum: the macOS runners do not all have it.
               checksum=$(node -e "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$ASSET")
               if [[ "$digest" == "sha256:$checksum" ]]; then exit 0; fi
-              echo "::error::The draft already has a different $name."
+              # A re-run signs again, and the signature carries its signing time, so the same
+              # build has other bytes. plugin-asset keeps the draft's package when its manifest
+              # and executable are this build's, and fails when they are not.
+              draft="$RUNNER_TEMP/draft-$name"
+              curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/octet-stream" -o "$draft" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$id"
+              if node scripts/plugin-asset.mjs --draft "$draft" --built "$ASSET"; then exit 0; fi
+              echo "::error::The draft already has a different build of $name. Delete that asset from the draft to upload this one."
               exit 1
               ;;
             starter)

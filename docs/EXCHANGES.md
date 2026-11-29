@@ -31,7 +31,7 @@ Settings > Exchanges shows each plugin as stopped, starting, running, crashed or
 
 An account whose exchange has no installed plugin stays listed, disconnected. It shows: "Needs the {name} plugin. Install it in Settings > Exchanges."
 
-If the account has open positions, Settings also says: "Positions on {name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on {name} still work. Close positions on the {name} website if needed." The orders already on the exchange stay there. MochiPrep cannot place, change or cancel anything until the plugin is back, so close what you need to close on the exchange's website.
+Without its plugin MochiPrep cannot read the account's positions, so the account's row in Settings also says: "Positions on {name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on {name} still work. Close positions on the {name} website if needed." The orders already on the exchange stay there. MochiPrep cannot place, change or cancel anything until the plugin is back, so close what you need to close on the exchange's website.
 
 ## Removing a plugin
 
@@ -41,7 +41,7 @@ Keys you saved with your master password stay saved. When a plugin for that exch
 
 ## Updating a plugin
 
-An installed plugin is not updated automatically yet. To move to a newer version, remove the plugin and install it again.
+An installed plugin is not updated automatically yet, and Settings > Exchanges offers the catalog's Install only for a plugin that is not installed. To move to another version, upload its `.mochiplugin` file in Settings > Exchanges. A package signed by the key already installed (the official key for the official plugin, or the third-party key you approved) replaces the installed version at once: MochiPrep disarms and disconnects that exchange's accounts, swaps the files, and reconnects the accounts with saved keys if MochiPrep is unlocked, with real accounts disarmed. A third-party package signed by another key waits for `TRUST` and its key id, as a first install does. An official package never replaces a third-party plugin of the same id, or the other way round: remove the installed one first.
 
 ## What has not been verified
 

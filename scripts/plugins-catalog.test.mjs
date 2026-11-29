@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { generateKey, publicKeyText, sign } from './minisign.mjs';
@@ -85,4 +88,14 @@ test('the catalog signature is the decoded Tauri signature, checked against the 
   const foreign = Buffer.from(sign(catalog, other, 'timestamp:1\tfile:plugins.json')).toString('base64');
   assert.throws(() => catalogSignature(catalog, foreign, officialKey), /does not verify/);
   assert.throws(() => catalogSignature(Buffer.from('{}'), tauriSig, officialKey), /does not verify/);
+});
+
+test('a --packages outside the allowed places is reported as such, not as missing packages', () => {
+  const script = fileURLToPath(new URL('./plugins-catalog.mjs', import.meta.url));
+  const out = path.join(mkdtempSync(path.join(tmpdir(), 'plugins-catalog-')), 'plugins.json');
+  const outside = path.resolve('/mochiprep-outside-every-root');
+  assert.throws(
+    () => execFileSync(process.execPath, [script, '--tag', TAG, '--packages', outside, '--out', out], { stdio: 'pipe', encoding: 'utf8' }),
+    (error) => error.status === 1 && /--packages must be inside/.test(error.stderr) && !/missing/.test(error.stderr),
+  );
 });
