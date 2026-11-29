@@ -141,7 +141,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
  * One account. Without its plugin the account has no session, so the server cannot list its
  * positions on OKX; the notice says what that means for any open ones in every case.
  */
-export function StatusRow({ status, onReconnect, onArm }: { status: ExchangeStatus; onReconnect(): void; onArm(): void }) {
+export function StatusRow({ status, onReconnect, onArm }: Readonly<{ status: ExchangeStatus; onReconnect(): void; onArm(): void }>) {
   const dateTime = useDateTime();
   const real = status.venue === 'OKX_LIVE';
   const missing = status.plugin.state === 'missing';
