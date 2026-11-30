@@ -394,13 +394,24 @@ fn verify_package(
     Ok(verified)
 }
 
+/// A catalog install under way: the catalog, the installer, the exchange, and whether nothing of
+/// its plugin was installed when it began.
+type CatalogStart = (Catalog, Arc<Installer>, ExchangeId, bool);
+
 impl Runtime {
     /// Starts a catalog install of plugin `id`, refusing a second one of the same plugin. The
     /// flag says whether nothing of it was installed when it began.
+    ///
+    /// The startup install (`startup`) decides here, in the step that begins it, whether it is
+    /// still wanted: `None` when it is not, so a plugin installed just before is never replaced.
     fn begin_catalog_install(
         &mut self,
         id: &str,
-    ) -> Result<(Catalog, Arc<Installer>, ExchangeId, bool), ApiError> {
+        startup: bool,
+    ) -> Result<Option<CatalogStart>, ApiError> {
+        if startup && !self.wants_okx_from_catalog() {
+            return Ok(None);
+        }
         let catalog = self
             .catalog
             .clone()
@@ -414,7 +425,7 @@ impl Runtime {
                 display_name(&exchange)
             )));
         }
-        Ok((catalog, installer, exchange, absent))
+        Ok(Some((catalog, installer, exchange, absent)))
     }
 
     /// Ends a catalog install, keeping why it failed for the list to show.
@@ -488,11 +499,26 @@ impl RuntimeHandle {
 
     /// `POST /api/exchange-plugins/install {id}`: downloads plugin `id` for this computer from
     /// the catalog and installs it as an official upload. A failure is kept for the list.
+    pub async fn install_from_catalog(&self, id: String) -> Result<InstalledPluginView, ApiError> {
+        self.catalog_install(id, false)
+            .await?
+            .ok_or_else(internal_error)
+    }
+
+    /// A catalog install; `None` when it is the startup install and no longer wanted.
     ///
     /// Runs as its own task, as an upload's install does, so it always finishes.
-    pub async fn install_from_catalog(&self, id: String) -> Result<InstalledPluginView, ApiError> {
-        let (catalog, installer, exchange, absent) =
-            self.call(move |r| r.begin_catalog_install(&id)).await??;
+    async fn catalog_install(
+        &self,
+        id: String,
+        startup: bool,
+    ) -> Result<Option<InstalledPluginView>, ApiError> {
+        let Some((catalog, installer, exchange, absent)) = self
+            .call(move |r| r.begin_catalog_install(&id, startup))
+            .await??
+        else {
+            return Ok(None);
+        };
         let handle = self.clone();
         tokio::spawn(async move {
             let install = handle.catalog_install_now(catalog, installer, exchange.clone(), absent);
@@ -504,7 +530,7 @@ impl RuntimeHandle {
             let _ = handle
                 .call(move |r| r.finish_catalog_install(&exchange, problem))
                 .await;
-            result
+            result.map(Some)
         })
         .await
         .unwrap_or_else(|_| Err(internal_error()))
@@ -549,14 +575,18 @@ impl RuntimeHandle {
     /// from before plugins and none is installed. A failure is kept for the list, where
     /// installing from the catalog is the retry; this never retries on its own.
     pub(super) async fn install_okx_on_upgrade(&self) {
-        if !matches!(self.call(|r| r.wants_okx_from_catalog()).await, Ok(true)) {
-            return;
-        }
+        #[cfg(feature = "test-seams")]
+        self.pass_gate(|hooks| hooks.startup_gate.take()).await;
+        // Whether it is wanted is decided in the step that begins it: an owner's upload landing
+        // between a separate check and the begin would otherwise be replaced.
         match self
-            .install_from_catalog(ExchangeId::okx().as_str().to_string())
+            .catalog_install(ExchangeId::okx().as_str().to_string(), true)
             .await
         {
-            Ok(_) => tracing::info!("installed the official OKX plugin from the plugin catalog"),
+            Ok(Some(_)) => {
+                tracing::info!("installed the official OKX plugin from the plugin catalog")
+            }
+            Ok(None) => {}
             Err(error) => tracing::warn!(
                 error = %error.message(),
                 "could not install the official OKX plugin from the plugin catalog"

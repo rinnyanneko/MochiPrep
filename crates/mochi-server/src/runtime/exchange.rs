@@ -301,8 +301,7 @@ impl RuntimeHandle {
         let uid = config.uid.unwrap_or_default();
         #[cfg(feature = "test-seams")]
         if let Some(gate) = gate {
-            let _ = gate.reached.send(());
-            let _ = gate.release.await;
+            gate.pass().await;
         }
         #[cfg(not(feature = "test-seams"))]
         let () = gate;

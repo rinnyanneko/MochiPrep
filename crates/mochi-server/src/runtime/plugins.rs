@@ -576,12 +576,20 @@ pub enum PluginChangeStep {
     Finished(ExchangeId),
 }
 
-/// Holds the next connect once its checks on the exchange are done, before it writes the
-/// account: `reached` is told, then it waits for `release` (or for it to be dropped).
+/// Holds a step for a test: `reached` is told, then it waits for `release` (or for it to be
+/// dropped).
 #[cfg(feature = "test-seams")]
-pub(super) struct ConnectGate {
+pub(super) struct Gate {
     pub(super) reached: tokio::sync::oneshot::Sender<()>,
     pub(super) release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(feature = "test-seams")]
+impl Gate {
+    pub(super) async fn pass(self) {
+        let _ = self.reached.send(());
+        let _ = self.release.await;
+    }
 }
 
 /// Signals that let tests order their steps without sleeping.
@@ -589,7 +597,12 @@ pub(super) struct ConnectGate {
 #[derive(Default)]
 pub(super) struct TestHooks {
     pub(super) plugin_changes: Option<tokio::sync::mpsc::UnboundedSender<PluginChangeStep>>,
-    pub(super) connect_gate: Option<ConnectGate>,
+    /// The next connect, once its checks on the exchange are done, before it writes the account.
+    pub(super) connect_gate: Option<Gate>,
+    /// The next install of a checked package, before the step that begins it.
+    pub(super) install_gate: Option<Gate>,
+    /// The startup install of the OKX plugin, before the step that begins it.
+    pub(super) startup_gate: Option<Gate>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -597,6 +610,16 @@ impl Runtime {
     fn plugin_change_step(&self, step: PluginChangeStep) {
         if let Some(steps) = &self.test_hooks.plugin_changes {
             let _ = steps.send(step);
+        }
+    }
+}
+
+#[cfg(feature = "test-seams")]
+impl RuntimeHandle {
+    /// Waits at the gate `take` takes from the hooks, if a test set one.
+    pub(super) async fn pass_gate(&self, take: fn(&mut TestHooks) -> Option<Gate>) {
+        if let Ok(Some(gate)) = self.call(move |r| take(&mut r.test_hooks)).await {
+            gate.pass().await;
         }
     }
 }
@@ -1052,19 +1075,27 @@ impl RuntimeHandle {
         } = install;
         let id = verified.manifest().id.clone();
         let official = verified.official();
+        #[cfg(feature = "test-seams")]
+        self.pass_gate(|hooks| hooks.install_gate.take()).await;
         let (installer, exchange, old) = self
             .call({
                 let id = id.clone();
+                let held = held.clone();
                 move |r| {
-                    // Checked in the same step that disconnects the accounts, so a download
+                    // Both checked in the same step that disconnects the accounts. A download
                     // that ends late never replaces a plugin the owner installed meanwhile.
                     if only_if_absent && r.plugin_present(&id)? {
                         let name =
                             exchange_id(&id).map_or_else(|_| id.clone(), |e| display_name(&e));
                         return Err(ApiError::conflict(format!(
-                            "The {name} plugin was installed while the catalog's was downloading. \
-                             Nothing was changed."
+                            "The {name} plugin was installed while the catalog's plugin was \
+                             downloading. Nothing was changed."
                         )));
+                    }
+                    // An approval whose upload another approval installed meanwhile changes
+                    // nothing. The token is only forgotten once an install succeeds.
+                    if let Some(token) = &held {
+                        r.pending_plugins.get(token)?;
                     }
                     r.begin_plugin_change(&id, Some(official))
                 }
@@ -1147,6 +1178,9 @@ impl RuntimeHandle {
     /// `POST /api/exchange-plugins/{id}/retry`: clears a crash or a failed check and starts the
     /// plugin again, answering once it runs or [`RETRY_WAIT`] has passed.
     pub async fn retry_plugin(&self, id: String) -> Result<InstalledPluginView, ApiError> {
+        // Lowercased first, as records are named: `OKX` would otherwise start the plugin, then
+        // find no record of that name to answer with.
+        let id = plugin_id(&id)?;
         let supervisor = self
             .call({
                 let id = id.clone();
@@ -1212,7 +1246,27 @@ impl RuntimeHandle {
     > {
         let (reached, reached_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release) = tokio::sync::oneshot::channel();
-        self.call(move |r| r.test_hooks.connect_gate = Some(ConnectGate { reached, release }))
+        self.call(move |r| r.test_hooks.connect_gate = Some(Gate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
+    }
+
+    /// Holds the next install of a checked package (an upload, an approval or a catalog
+    /// download) before the step that begins it. The first receiver is told when it is held; it
+    /// goes on once the sender is used or dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_install_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.install_gate = Some(Gate { reached, release }))
             .await?;
         Ok((reached_rx, release_tx))
     }

@@ -95,6 +95,23 @@ fn key_line(key: &TestKey) -> String {
     key.public_key_text().lines().nth(1).unwrap().to_string()
 }
 
+/// `POST /api/exchange-plugins/approve`, on its own so a test can spawn it.
+async fn approve(state: AppState, token: &Value, confirmation: &str) -> (u16, Value) {
+    let body = json!({ "token": token, "confirmation": confirmation }).to_string();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/exchange-plugins/approve")
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {}", state.token))
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app(state).oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
 impl World {
     async fn send_bytes(
         &self,
@@ -141,12 +158,7 @@ impl World {
     }
 
     async fn approve(&self, token: &Value, confirmation: &str) -> (u16, Value) {
-        self.send(
-            "POST",
-            "/api/exchange-plugins/approve",
-            Some(json!({ "token": token, "confirmation": confirmation })),
-        )
-        .await
+        approve(self.state.clone(), token, confirmation).await
     }
 
     async fn list(&self) -> Value {
@@ -567,8 +579,9 @@ async fn crashed_then_retry() {
         .starts_with("The plugin kept stopping and was not restarted"));
 
     broken.store(false, Ordering::SeqCst);
+    // Ids are lowercased, as for a removal: `OKX` retries the `okx` plugin.
     let (status, body) = w
-        .send("POST", "/api/exchange-plugins/okx/retry", None)
+        .send("POST", "/api/exchange-plugins/OKX/retry", None)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["installed"]["state"], "running");
@@ -812,6 +825,44 @@ async fn a_refused_approval_keeps_the_upload() {
     // Installed, it is no longer held.
     let (status, _) = w.approve(&token, &phrase).await;
     assert_eq!(status, 404);
+    w.shutdown().await;
+}
+
+/// Two approvals of one upload install it once: one that begins after the other installed it
+/// finds the upload no longer held, and changes nothing.
+#[tokio::test]
+async fn an_upload_approved_twice_installs_once() {
+    let w = world(false);
+    let publisher = TestKey::generate();
+    let (_, body) = w.upload(package(&publisher, "9.9.9")).await;
+    let token = body["pending"]["token"].clone();
+    let phrase = format!("TRUST {}", publisher.key_id());
+    let mut steps = w.state.runtime.plugin_changes_for_test().await.unwrap();
+
+    // The first approval passes its check, then waits before its install begins.
+    let (reached, release) = w.state.runtime.hold_next_install_for_test().await.unwrap();
+    let first = tokio::spawn({
+        let (state, token, phrase) = (w.state.clone(), token.clone(), phrase.clone());
+        async move { approve(state, &token, &phrase).await }
+    });
+    reached.await.unwrap();
+    let (status, body) = w.approve(&token, &phrase).await;
+    assert_eq!(status, 200, "{body}");
+    release.send(()).unwrap();
+
+    assert_eq!(
+        first.await.unwrap(),
+        (
+            404,
+            json!({ "error": "That upload is no longer waiting for approval. Upload the plugin again." })
+        )
+    );
+    let okx = mochi_domain::ExchangeId::okx();
+    use mochi_server::runtime::plugins::PluginChangeStep::{Begun, Finished};
+    assert_eq!(steps.recv().await, Some(Begun(okx.clone())));
+    assert_eq!(steps.recv().await, Some(Finished(okx)));
+    assert!(steps.try_recv().is_err(), "the install ran once");
+    assert_eq!(w.records().await.len(), 1);
     w.shutdown().await;
 }
 

@@ -641,6 +641,49 @@ async fn a_plugin_that_stops_reading_is_stopped() {
     assert!(link.is_stopped());
 }
 
+/// A call given up while it waits for another call's write has sent nothing, so the plugin
+/// keeps running; only giving up part way through its own line stops it.
+#[tokio::test]
+async fn a_call_given_up_while_queued_leaves_the_plugin_running() {
+    // Answers the handshake, then reads nothing more, so a long line fills the pipe.
+    let source = PluginSource::InProcess(Arc::new(|input, mut output| {
+        Box::pin(async move {
+            let mut lines = BufReader::new(input).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let hello: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({ "id": hello["id"], "outcome": { "ok": fake_manifest(1) } });
+            output
+                .write_all(
+                    format!(
+                        "{reply}
+"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _keep = lines;
+            std::future::pending::<()>().await;
+        })
+    }));
+    let (link, _) = PluginLink::connect(source, redact()).await.unwrap();
+    let track = |symbol: String| Request::Track { symbol };
+    // Longer than the pipe holds: its write stays part way through, holding the writer.
+    let mut long = Box::pin(link.call(track("A".repeat(1 << 20)), TIMEOUT));
+    let mut queued = Box::pin(link.call(track("BTCUSDT".into()), TIMEOUT));
+    for call in [long.as_mut(), queued.as_mut()] {
+        tokio::select! {
+            biased;
+            _ = call => panic!("nothing can answer"),
+            () = std::future::ready(()) => {}
+        }
+    }
+    drop(queued);
+    assert!(!link.is_stopped(), "the queued call had sent nothing");
+    drop(long);
+    assert!(link.is_stopped(), "a half-written line broke the stream");
+}
+
 fn running(pid: u32) -> bool {
     #[cfg(windows)]
     {
@@ -787,12 +830,18 @@ async fn installed_source_is_checked_before_every_start() {
         ))
     );
 
-    let supervisor = Supervisor::new(source.clone(), redact(), RestartPolicy::default());
+    // One supervisor throughout, so the check is seen to run again at a restart, not only at a
+    // supervisor's first start.
+    let policy = RestartPolicy {
+        backoff: vec![Duration::ZERO],
+        ..RestartPolicy::default()
+    };
+    let supervisor = Supervisor::new(source, redact(), policy);
     let link = supervisor.link().await.unwrap();
     assert!(link.pid().is_some());
     assert_eq!(supervisor.state(), PluginState::Running);
+    link.stop().await;
     drop(link);
-    drop(supervisor);
 
     // A running executable cannot be written on Windows, so wait for the killed child to go.
     let path = installed.dir.join(if cfg!(windows) {
@@ -811,7 +860,6 @@ async fn installed_source_is_checked_before_every_start() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
     let text = "The plugin file does not match its signature".to_string();
     assert_eq!(
         supervisor.link().await.err(),

@@ -65,7 +65,7 @@ describe('Exchanges card', () => {
   it('shows the warning, the key id and the whole key before the phrase input', () => {
     const html = renderToStaticMarkup(<ApprovalForm pending={pending} phrase="" busy={false} onPhrase={noop} onApprove={noop} onCancel={noop} />);
     expect(html.replaceAll('&#x27;', "'")).toContain(THIRD_PARTY_WARNING);
-    expect(html.indexOf('This plugin is not made by MochiPrep')).toBeLessThan(html.indexOf('Plugin approval'));
+    expect(html.indexOf('This plugin is not made by MochiPrep')).toBeLessThan(html.indexOf('Plugin approval phrase'));
     expect(html).toContain('BBBB444455556666');
     expect(html).toContain('RWRfullpublisherkeyline');
     expect(html).toContain('api.acme.example');

@@ -151,6 +151,8 @@ struct Shared {
 struct InFlight<'a> {
     shared: &'a Shared,
     id: u64,
+    /// Set once the call holds the writer. While it only waits for another call's write, none of
+    /// its line is out, so giving up then leaves a healthy plugin running.
     writing: bool,
 }
 
@@ -476,16 +478,20 @@ impl PluginLink {
         let mut in_flight = InFlight {
             shared: &self.shared,
             id,
-            writing: true,
+            writing: false,
         };
 
         let mut deadline = Instant::now() + timeout;
-        match tokio::time::timeout_at(deadline, self.write(&line)).await {
+        let written = tokio::time::timeout_at(deadline, self.write(&line, &mut in_flight)).await;
+        match written {
             Ok(true) => in_flight.writing = false,
             Ok(false) => {
                 in_flight.writing = false;
                 return Err(CallError::Stopped);
             }
+            // Still queued behind another call's write: none of this line went out, and that
+            // call's own deadline stops a plugin that no longer reads.
+            Err(_) if !in_flight.writing => return Err(CallError::TimedOut),
             // A plugin that stopped reading is hung, and a half-written line has broken the
             // stream, so the plugin is stopped; its calls in flight resolve as `Stopped`.
             Err(_) => {
@@ -527,8 +533,9 @@ impl PluginLink {
 
     /// `false` once the plugin's stdin is gone. A plugin that no longer reads can answer nothing
     /// more, so it is stopped then: the supervisor starts a new one, and sessions reopen on it.
-    async fn write(&self, line: &[u8]) -> bool {
+    async fn write(&self, line: &[u8], in_flight: &mut InFlight<'_>) -> bool {
         let mut writer = self.writer.lock().await;
+        in_flight.writing = true;
         let Some(sink) = writer.as_mut() else {
             return false;
         };

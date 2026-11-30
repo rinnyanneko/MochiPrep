@@ -143,7 +143,7 @@ export function ApprovalForm({ pending, phrase, busy, onPhrase, onApprove, onCan
         <p className="text-[11px] text-ink-3">A key id is chosen by whoever made the key. Compare the whole publisher key with the one the publisher gave you.</p>
       </div>
       <Field label={`Type ${expected} to confirm`}>
-        <Input autoComplete="off" value={phrase} onChange={(e) => onPhrase(e.target.value)} aria-label="Plugin approval" />
+        <Input autoComplete="off" value={phrase} onChange={(e) => onPhrase(e.target.value)} aria-label="Plugin approval phrase" />
       </Field>
       <div className="mt-4 flex justify-end gap-2">
         <Button disabled={busy} onClick={onCancel}>Cancel</Button>

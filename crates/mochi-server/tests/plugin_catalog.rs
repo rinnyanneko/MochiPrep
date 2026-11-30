@@ -222,6 +222,13 @@ const UPGRADE: Setup = Setup {
 /// Starts the runtime over a database that already holds what `setup` says, as after an
 /// upgrade, and waits for its startup install to be done or skipped.
 async fn world(setup: Setup) -> World {
+    let w = start(setup, None).await;
+    w.state.runtime.startup_install_for_test().await;
+    w
+}
+
+/// [`world`] without the wait, its startup install held at `gate` when one is given.
+async fn start(setup: Setup, gate: Option<Hold>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let official = TestKey::generate();
     let files = Files::default();
@@ -241,8 +248,8 @@ async fn world(setup: Setup) -> World {
     if setup.online {
         options.plugin_catalog = Some(Catalog::for_test(format!("http://{addr}{CATALOG}")));
     }
+    options.startup_install_gate = gate;
     let runtime = RuntimeHandle::start(options).unwrap();
-    runtime.startup_install_for_test().await;
     World {
         state: AppState::new(Arc::new(config()), runtime),
         files,
@@ -635,7 +642,7 @@ async fn a_late_download_never_replaces_a_plugin_installed_meanwhile() {
         installing.await.unwrap(),
         (
             409,
-            json!({ "error": "The OKX plugin was installed while the catalog's was downloading. Nothing was changed." })
+            json!({ "error": "The OKX plugin was installed while the catalog's plugin was downloading. Nothing was changed." })
         )
     );
     let records = w.records().await;
@@ -643,6 +650,29 @@ async fn a_late_download_never_replaces_a_plugin_installed_meanwhile() {
     assert_eq!(records[0].version, "9.9.8");
     assert!(w._dir.path().join("plugins/okx/9.9.8").is_dir());
     assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
+    w.shutdown().await;
+}
+
+/// The startup install decides to run and begins in one step: an official plugin uploaded just
+/// before that step is never replaced, and nothing is downloaded.
+#[tokio::test]
+async fn the_startup_install_never_replaces_a_plugin_uploaded_before_it_begins() {
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    let w = start(UPGRADE, Some((reached_tx, release_rx))).await;
+    reached.await.unwrap();
+    let (status, body) = w.upload(package_at(&w.official, "9.9.8")).await;
+    assert_eq!(status, 200, "{body}");
+    release.send(()).unwrap();
+    w.state.runtime.startup_install_for_test().await;
+
+    assert_eq!(w.files.asked_for(PACKAGE), 0);
+    let records = w.records().await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].version, "9.9.8");
+    assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
+    let list = w.list().await;
+    assert_eq!(list["needed"], json!([]), "{list}");
     w.shutdown().await;
 }
 

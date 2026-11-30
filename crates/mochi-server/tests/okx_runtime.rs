@@ -3021,6 +3021,54 @@ fn dies_on_first_order(okx: &Arc<FakeOkx>) -> PluginSource {
     }))
 }
 
+/// What the engine is told when the plugin dies with an order OKX applied: `Unknown`, never
+/// `Invalid` or a rejection, which is what makes it look the order up instead of resending it.
+#[tokio::test]
+async fn an_order_lost_in_a_plugin_crash_is_unknown() {
+    use mochi_exchange::venue::{
+        VenueAdapter, VenueError, VenueMarginMode, VenueOrderType, VenuePlaceOrder,
+    };
+    use mochi_plugin_host::{PluginVenue, RestartPolicy, Supervisor};
+
+    let okx = FakeOkx::new();
+    let supervisor = Arc::new(Supervisor::new(
+        dies_on_first_order(&okx),
+        Arc::new(|text: &str| text.to_string()),
+        RestartPolicy::default(),
+    ));
+    let credentials = [
+        ("api_key", API_KEY),
+        ("secret_key", SECRET_KEY),
+        ("passphrase", PASSPHRASE),
+    ]
+    .map(|(name, value)| (name.to_string(), zeroize::Zeroizing::new(value.to_string())))
+    .into();
+    let venue = PluginVenue::open(
+        supervisor,
+        mochi_exchange_okx::manifest(),
+        mochi_domain::Environment::Demo,
+        credentials,
+    )
+    .await
+    .unwrap();
+    let order = VenuePlaceOrder {
+        symbol: "BTCUSDT".into(),
+        margin_mode: VenueMarginMode::Isolated,
+        side: mochi_domain::OrderSide::Buy,
+        order_type: VenueOrderType::Market,
+        size: "1".into(),
+        client_order_id: venue.client_order_id("ord_1"),
+        price: None,
+        reduce_only: None,
+        attached_algos: None,
+    };
+    assert_eq!(
+        venue.place_order(order).await,
+        Err(VenueError::Unknown("The OKX plugin stopped".into()))
+    );
+    assert_eq!(okx.state().placed.len(), 1);
+}
+
 #[tokio::test]
 async fn plugin_restart_resolves_unknown_order_by_lookup() {
     let w = World::with_plugin(|okx| Some(dies_on_first_order(okx))).await;

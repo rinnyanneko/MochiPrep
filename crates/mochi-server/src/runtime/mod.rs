@@ -143,6 +143,13 @@ pub struct RuntimeOptions {
     /// check.
     #[cfg(feature = "test-seams")]
     pub installed_sources: std::collections::HashMap<String, mochi_plugin_host::PluginSource>,
+    /// Holds the startup install of the OKX plugin before the step that begins it: the sender
+    /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
+    #[cfg(feature = "test-seams")]
+    pub startup_install_gate: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 impl RuntimeOptions {
@@ -171,6 +178,8 @@ impl RuntimeOptions {
             official_key: None,
             #[cfg(feature = "test-seams")]
             installed_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            startup_install_gate: None,
         }
     }
 
@@ -236,6 +245,10 @@ impl RuntimeHandle {
     ) -> Result<Self, StartError> {
         #[cfg(feature = "test-seams")]
         let official_key = options.official_key;
+        #[cfg(feature = "test-seams")]
+        let startup_gate = options
+            .startup_install_gate
+            .map(|(reached, release)| plugins::Gate { reached, release });
         let installer = options.plugins_dir.map(|dir| {
             #[cfg(feature = "test-seams")]
             if let Some(key) = official_key {
@@ -304,6 +317,10 @@ impl RuntimeHandle {
             },
         )?;
         runtime.replay_history = options.replay_history;
+        #[cfg(feature = "test-seams")]
+        {
+            runtime.test_hooks.startup_gate = startup_gate;
+        }
         runtime.operation_logs = options.operation_logs.or_else(open_log);
         let events = runtime.events.sender();
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
