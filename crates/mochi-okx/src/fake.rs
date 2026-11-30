@@ -24,6 +24,21 @@ pub fn credentials() -> Credentials {
     Credentials::new(API_KEY, SECRET_KEY, PASSPHRASE)
 }
 
+/// The OKX plugin's credential fields (its manifest's `credential_fields`), for tests that open
+/// a session through the plugin rather than with a client of their own.
+impl From<Credentials> for std::collections::BTreeMap<String, zeroize::Zeroizing<String>> {
+    fn from(credentials: Credentials) -> Self {
+        [
+            ("api_key", credentials.api_key()),
+            ("secret_key", credentials.secret_key()),
+            ("passphrase", credentials.passphrase()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), zeroize::Zeroizing::new(value.to_string())))
+        .collect()
+    }
+}
+
 /// An OKX refusal for the `reject_*` knobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {

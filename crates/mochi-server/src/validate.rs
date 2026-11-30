@@ -23,7 +23,7 @@ mod ai;
 mod exchange;
 mod vault;
 pub use ai::{AgentInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
-pub use exchange::{ArmInput, OkxConnectInput};
+pub use exchange::{ArmInput, OkxConnectInput, PluginApproveInput, PluginInstallInput};
 pub use vault::{VaultChangeInput, VaultCreateInput, VaultPasswordInput, VaultResetInput};
 
 /// Every message text, in one place so it can be audited against Zod and Fastify.
@@ -105,6 +105,10 @@ pub enum Schema {
     VaultReset,
     OkxConnect,
     Arm,
+    /// `POST /api/exchange-plugins/approve`. No Node counterpart.
+    PluginApprove,
+    /// `POST /api/exchange-plugins/install`. No Node counterpart.
+    PluginInstall,
 }
 
 // ---- typed results ---------------------------------------------------------------------------
@@ -272,6 +276,8 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::VaultReset => vault::vault_reset(input),
         Schema::OkxConnect => exchange::okx_connect(input),
         Schema::Arm => exchange::arm(input),
+        Schema::PluginApprove => exchange::plugin_approve(input),
+        Schema::PluginInstall => exchange::plugin_install(input),
     };
     result.map_err(|issues| ApiError::bad_request(format_issues(&issues)))
 }
@@ -1033,6 +1039,20 @@ pub fn read_body(headers: &HeaderMap, bytes: &[u8]) -> Result<Option<Value>, Api
 /// is too large.
 pub fn check_media_type(headers: &HeaderMap) -> Result<(), ApiError> {
     body_kind(headers).map(|_| ())
+}
+
+/// A plugin upload's body is the package itself: `application/octet-stream`, or the same 415.
+pub fn check_package_type(headers: &HeaderMap) -> Result<(), ApiError> {
+    let media = headers
+        .get(CONTENT_TYPE)
+        .and_then(|content_type| media_type(content_type.as_bytes()));
+    match media.as_deref() {
+        Some("application/octet-stream") => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            msg::UNSUPPORTED_MEDIA_TYPE,
+        )),
+    }
 }
 
 /// Which of Fastify's parsers a request's headers select.

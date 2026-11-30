@@ -1,11 +1,17 @@
 //! Exchange-account bodies: `OkxConnectSchema` and `ArmSchema` in
-//! `packages/shared/src/schemas.ts`.
+//! `packages/shared/src/schemas.ts`, and the plugin approval and catalog install, which Node
+//! never had.
 use super::*;
 use mochi_domain::{default_live_limits, AccountVenue, RiskSettings};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// `secret`: `z.string().trim().min(1).max(200)`.
 const SECRET: StringRule = StringRule::trimmed(200);
+/// A plugin id is at most 64 characters (`mochi-plugin-host`'s `safe_id`).
+const PLUGIN_ID: StringRule = StringRule {
+    max: Some(64),
+    ..StringRule::PLAIN
+};
 const CONFIRMATION: StringRule = StringRule {
     max: Some(100),
     ..StringRule::PLAIN
@@ -55,5 +61,31 @@ pub(super) fn okx_connect(input: Input) -> Checked {
 pub(super) fn arm(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
     fields.required("confirmation", |v| check_string(v, &CONFIRMATION));
+    fields.strict()
+}
+
+/// The token a third-party upload was held under, and the typed `TRUST <KEYID>`.
+#[derive(Debug, Deserialize)]
+pub struct PluginApproveInput {
+    pub token: String,
+    pub confirmation: String,
+}
+
+pub(super) fn plugin_approve(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("token", |v| check_string(v, &CONFIRMATION));
+    fields.required("confirmation", |v| check_string(v, &CONFIRMATION));
+    fields.strict()
+}
+
+/// The plugin to install from the official catalog.
+#[derive(Debug, Deserialize)]
+pub struct PluginInstallInput {
+    pub id: String,
+}
+
+pub(super) fn plugin_install(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("id", |v| check_string(v, &PLUGIN_ID));
     fields.strict()
 }

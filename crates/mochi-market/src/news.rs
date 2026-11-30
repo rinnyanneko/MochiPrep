@@ -14,8 +14,10 @@
 //! `Date.parse` is ported from V8's date parser. One part is not: a date without a zone is local
 //! time in Node, and this port reads it as UTC (see [`JsDate::local`]).
 
+use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +28,23 @@ use regex::Regex;
 use serde::Serialize;
 use tokio::time::timeout;
 
-use crate::okx_public::{tls_config, BoxFuture};
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// rustls with the ring provider and the Mozilla roots, the same set-up as the OKX feed's. Public
+/// so the server's plugin catalog downloads use the same set-up without a copy of its own.
+pub fn tls_config() -> Arc<rustls::ClientConfig> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default TLS versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Arc::new(config)
+}
 
 /// A cached set of headlines is this old before a read fetches the feeds again.
 pub const REFRESH_MS: i64 = 5 * 60_000;

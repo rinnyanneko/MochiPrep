@@ -117,6 +117,7 @@ export function ArenaPage() {
                           <Badge tone="warn">Shared pair</Badge>
                         </span>
                       )}
+                      {r.historyUnavailable && <Badge tone="warn">{r.historyUnavailable}</Badge>}
                     </span>
                     <span className="block truncate text-xs text-ink-3" title={r.symbols.join(', ')}>{r.symbols.join(', ')}</span>
                   </td>

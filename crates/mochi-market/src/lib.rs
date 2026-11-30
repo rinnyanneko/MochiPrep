@@ -1,8 +1,6 @@
-//! Market data for MochiPrep: the deterministic replay tape, OKX's public market data, and news
-//! headlines from RSS and Atom feeds.
+//! Market data for MochiPrep: the deterministic replay tape and news headlines from RSS and Atom
+//! feeds. OKX's public market data lives in `mochi-okx` (`mochi_okx::public`).
 
-pub mod instrument_parse;
 pub mod news;
-pub mod okx_public;
 pub mod replay;
 pub mod tape;

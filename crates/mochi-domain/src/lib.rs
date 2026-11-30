@@ -7,6 +7,7 @@ pub mod jsnum;
 mod market;
 pub mod registry;
 mod server;
+pub mod time;
 
 pub use accounting::{
     default_account_config, default_live_limits, default_risk_settings, AccountBalance,

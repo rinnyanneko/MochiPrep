@@ -1,14 +1,22 @@
 //! The live market feed as the runtime sees it. Node's runtime holds an `OkxMarketData`; here
-//! that is [`OkxPublicFeed`] from `mochi-market`. [`OfflineFeed`] never connects: tests use it,
-//! and so does the server with `MOCHIPREP_OFFLINE=1`.
+//! that is the OKX plugin's feed ([`super::plugin_feed::PluginFeed`]). [`OfflineFeed`] never
+//! connects: tests use it, and so does the server with `MOCHIPREP_OFFLINE=1`. [`NeedsPluginFeed`]
+//! stands in while the OKX plugin is not installed.
+
+use std::sync::{Arc, PoisonError, RwLock};
 
 use futures_util::future::BoxFuture;
 use mochi_domain::{
-    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
+    Candle, DataSource, ExchangeId, FeedState, FeedStatus, InstrumentSpecification, Quote,
+    Timeframe,
 };
-use mochi_market::okx_public::OkxPublicFeed;
 
-pub use mochi_market::okx_public::PROVIDER as OKX_PUBLIC;
+use super::plugins::needs_plugin;
+
+/// The OKX public feed's provider name, as its status reports it.
+pub const OKX_PUBLIC: &str = "OKX public";
+/// The feed status detail while the OKX plugin is missing.
+pub const INSTALL_OKX_TEXT: &str = "Install the OKX plugin for live market data";
 
 /// Node's text for a feed that has no instrument list.
 const CANNOT_LIST: &str = "This feed cannot list instruments";
@@ -20,12 +28,12 @@ pub const OFFLINE_TEXT: &str = "Live OKX market data is turned off (MOCHIPREP_OF
 /// A failed feed request: the text a route answers with (a 400, as in Node).
 pub type FeedResult<'a, T> = BoxFuture<'a, Result<T, String>>;
 
-/// The calls the runtime makes on a live feed. Quotes and status changes the feed receives
-/// reach the runtime through the `live_quotes` and `live_statuses` channels in `RuntimeOptions`,
-/// not through this trait.
 /// Why an offline feed has no replay history.
 const NO_HISTORY: &str = "Replay history needs the OKX connection";
 
+/// The calls the runtime makes on a live feed. Quotes and status changes the feed receives
+/// reach the runtime through the `live_quotes` and `live_statuses` channels in `RuntimeOptions`,
+/// not through this trait.
 pub trait LiveFeed: Send + Sync {
     /// Node's `live.start()`, called once the runtime is built.
     fn start(&self) {}
@@ -60,6 +68,11 @@ pub trait LiveFeed: Send + Sync {
         _progress: &'a (dyn Fn(usize) + Send + Sync),
     ) -> FeedResult<'a, Vec<Candle>> {
         Box::pin(async { Err(NO_HISTORY.to_string()) })
+    }
+    /// Minutes of history one `history_bars` request fetches, for the replay's estimate. `None`:
+    /// this feed has no history.
+    fn history_page(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -100,29 +113,124 @@ impl LiveFeed for OfflineFeed {
     }
 }
 
-impl LiveFeed for OkxPublicFeed {
-    fn start(&self) {
-        OkxPublicFeed::start(self);
+/// The live feed while the OKX plugin cannot run: no quotes, and every request says why.
+pub struct NeedsPluginFeed {
+    detail: String,
+    refusal: String,
+}
+
+impl NeedsPluginFeed {
+    /// Not installed: install it.
+    pub fn missing() -> Self {
+        NeedsPluginFeed {
+            detail: INSTALL_OKX_TEXT.to_string(),
+            refusal: needs_plugin(&ExchangeId::okx()),
+        }
     }
 
-    fn stop(&self) {
-        OkxPublicFeed::stop(self);
+    /// Installed, but it cannot start, for this reason.
+    pub fn cannot_start(text: String) -> Self {
+        NeedsPluginFeed {
+            detail: text.clone(),
+            refusal: text,
+        }
     }
+}
 
-    fn track(&self, symbol: &str) {
-        OkxPublicFeed::track(self, symbol);
-    }
+impl LiveFeed for NeedsPluginFeed {
+    fn track(&self, _symbol: &str) {}
 
-    fn untrack(&self, symbol: &str) {
-        OkxPublicFeed::untrack(self, symbol);
-    }
+    fn untrack(&self, _symbol: &str) {}
 
-    fn get_quote(&self, symbol: &str) -> Option<Quote> {
-        OkxPublicFeed::get_quote(self, symbol)
+    fn get_quote(&self, _symbol: &str) -> Option<Quote> {
+        None
     }
 
     fn status(&self) -> FeedStatus {
-        OkxPublicFeed::status(self)
+        FeedStatus {
+            source: DataSource::Live,
+            provider: OKX_PUBLIC.to_string(),
+            state: FeedState::Disconnected,
+            last_message_at: None,
+            detail: Some(self.detail.clone()),
+        }
+    }
+
+    fn candles<'a>(
+        &'a self,
+        _symbol: &'a str,
+        _timeframe: Timeframe,
+        _limit: usize,
+    ) -> FeedResult<'a, Vec<Candle>> {
+        Box::pin(async { Err(self.refusal.clone()) })
+    }
+
+    fn list_instruments(&self, _fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        Box::pin(async { Err(self.refusal.clone()) })
+    }
+
+    fn history_bars<'a>(
+        &'a self,
+        _symbol: &'a str,
+        _start: i64,
+        _minutes: usize,
+        _progress: &'a (dyn Fn(usize) + Send + Sync),
+    ) -> FeedResult<'a, Vec<Candle>> {
+        Box::pin(async { Err(self.refusal.clone()) })
+    }
+}
+
+/// The live feed the runtime holds while it takes market data from the OKX plugin: whichever
+/// feed is current, replaced when the owner installs, retries or removes the plugin. The engine
+/// and every exchange session keep this one, so they follow the replacement without a restart.
+pub struct SwitchFeed {
+    current: RwLock<Arc<dyn LiveFeed>>,
+}
+
+impl SwitchFeed {
+    pub fn new(feed: Arc<dyn LiveFeed>) -> Self {
+        SwitchFeed {
+            current: RwLock::new(feed),
+        }
+    }
+
+    fn current(&self) -> Arc<dyn LiveFeed> {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Makes `feed` current and returns the one it replaced. Neither is started or stopped.
+    pub fn replace(&self, feed: Arc<dyn LiveFeed>) -> Arc<dyn LiveFeed> {
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *current, feed)
+    }
+}
+
+impl LiveFeed for SwitchFeed {
+    fn start(&self) {
+        self.current().start();
+    }
+
+    fn stop(&self) {
+        self.current().stop();
+    }
+
+    fn track(&self, symbol: &str) {
+        self.current().track(symbol);
+    }
+
+    fn untrack(&self, symbol: &str) {
+        self.current().untrack(symbol);
+    }
+
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        self.current().get_quote(symbol)
+    }
+
+    fn status(&self) -> FeedStatus {
+        self.current().status()
     }
 
     fn candles<'a>(
@@ -131,11 +239,13 @@ impl LiveFeed for OkxPublicFeed {
         timeframe: Timeframe,
         limit: usize,
     ) -> FeedResult<'a, Vec<Candle>> {
-        Box::pin(self.get_candles(symbol, timeframe, limit))
+        let feed = self.current();
+        Box::pin(async move { feed.candles(symbol, timeframe, limit).await })
     }
 
     fn list_instruments(&self, fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
-        Box::pin(OkxPublicFeed::list_instruments(self, fresh))
+        let feed = self.current();
+        Box::pin(async move { feed.list_instruments(fresh).await })
     }
 
     fn history_bars<'a>(
@@ -145,8 +255,11 @@ impl LiveFeed for OkxPublicFeed {
         minutes: usize,
         progress: &'a (dyn Fn(usize) + Send + Sync),
     ) -> FeedResult<'a, Vec<Candle>> {
-        Box::pin(OkxPublicFeed::history_bars(
-            self, symbol, start, minutes, progress,
-        ))
+        let feed = self.current();
+        Box::pin(async move { feed.history_bars(symbol, start, minutes, progress).await })
+    }
+
+    fn history_page(&self) -> Option<usize> {
+        self.current().history_page()
     }
 }

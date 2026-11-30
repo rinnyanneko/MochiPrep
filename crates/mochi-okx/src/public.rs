@@ -11,9 +11,7 @@
 //! fake OKX under tokio's paused clock without waiting on a real socket.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::io;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -238,7 +236,7 @@ fn unix_ms() -> i64 {
 
 // ---- transport ------------------------------------------------------------------------------
 
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::client::BoxFuture;
 
 /// A byte stream the WebSocket runs over: a TCP connection, or an in-memory pipe in tests.
 pub trait Connection: AsyncRead + AsyncWrite + Unpin + Send {}

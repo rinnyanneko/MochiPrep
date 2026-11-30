@@ -4,7 +4,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mochi_market::okx_public::{OkxPublicFeed, REST_BASE, WS_URL};
 use mochi_server::{
     app, load_config, operation_log, AppState, RuntimeHandle, RuntimeOptions, EXIT_PORT_IN_USE,
     READY_PREFIX,
@@ -92,12 +91,19 @@ async fn run() -> ExitCode {
             None
         }
     };
-    // Public market data only: the feed never holds or sends a credential.
-    let options = if config.offline {
+    // Online, the live feed is the OKX plugin's public market data (or, without the plugin, a
+    // feed that says it is needed); offline, a feed that never connects. Trading reaches the
+    // installed plugins either way.
+    let mut options = if config.offline {
         RuntimeOptions::new(db)
     } else {
-        RuntimeOptions::with_live_feed(db, OkxPublicFeed::new(REST_BASE, WS_URL))
+        RuntimeOptions::with_live_feed(db)
     };
+    options.plugins_dir = Some(config.data_dir.join("plugins"));
+    // Offline, nothing is downloaded: no catalog, so no install of the OKX plugin on upgrade.
+    if !config.offline {
+        options.plugin_catalog = Some(mochi_server::runtime::catalog::Catalog::official());
+    }
     let mut operation_logs = None;
     let runtime = match RuntimeHandle::start_with_operation_log(options, || {
         operation_logs = log_directory.and_then(|directory| match directory.open(retention) {

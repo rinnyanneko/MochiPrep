@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use mochi_domain::{Candle, FeedStatus, Quote};
 use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{LiveFeed, OfflineFeed, ReplayRange, NOT_LOADED};
+use mochi_server::runtime::{LiveFeed, NeedsPluginFeed, OfflineFeed, ReplayRange, NOT_LOADED};
 use mochi_server::{RuntimeHandle, RuntimeOptions};
 
 const PAIRS: [&str; 2] = ["BTCUSDT", "ETHUSDT"];
@@ -75,6 +75,10 @@ impl LiveFeed for History {
             progress(minutes);
             Ok(bars)
         })
+    }
+    /// OKX's history page.
+    fn history_page(&self) -> Option<usize> {
+        Some(100)
     }
 }
 
@@ -548,5 +552,56 @@ async fn the_routes_estimate_load_list_and_delete() {
     let (status, refused) = post(&state, "/api/replay/data/delete", part).await;
     assert_eq!(status, 400);
     assert!(refused["error"].as_str().unwrap().contains("whole minutes"));
+    rt.shutdown().await;
+}
+
+/// Dates saved whole need no plugin: their estimate and their load read the database. Only dates
+/// that still need a download ask for the OKX plugin.
+#[tokio::test]
+async fn saved_dates_estimate_and_load_without_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mochiprep.db");
+    let saved = range(3, 1);
+    let rt = start(&path, Arc::new(History::default()));
+    rt.call(move |r| r.load_replay(Some(saved)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(settle(&rt).await.loaded);
+    rt.shutdown().await;
+
+    let mut options = RuntimeOptions::new(mochi_store::open_database(&path).unwrap());
+    options.builtin_symbols = PAIRS.to_vec();
+    options.replay_history = true;
+    options.live = Arc::new(NeedsPluginFeed::missing());
+    let rt = RuntimeHandle::start(options).unwrap();
+    let plan = rt
+        .call(move |r| r.plan_replay(saved))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (plan.missing_minutes, plan.requests, plan.seconds),
+        (0, 0, 0)
+    );
+    assert!(plan.saved_bytes > 0);
+    rt.call(move |r| r.load_replay(Some(saved)))
+        .await
+        .unwrap()
+        .unwrap();
+    let state = rt.replay_state().await.unwrap();
+    assert!(state.loaded, "{:?}", state.load_error);
+    assert_eq!(state.end_time, Some(saved.to));
+
+    let unsaved = range(10, 1);
+    let refused = rt
+        .call(move |r| r.plan_replay(unsaved))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        refused.message(),
+        "Needs the OKX plugin. Install it in Settings > Exchanges."
+    );
     rt.shutdown().await;
 }

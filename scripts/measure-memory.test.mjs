@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gateFailures, latestFeedState, liveFeedOf, parseArgs, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
+import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, PLUGIN_GATE_MIB, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
 
 test('parseFootprint reads the phys_footprint line in KB and MB', () => {
   const kb = 'Footprint: 14 MB\n\n  Dirty  Clean\n\nmochi-server [123]: 64-bit    Footprint: 14 MB (16384 bytes per page)\n';
@@ -105,4 +105,50 @@ test('parseArgs refuses --binary with --pid and needs the launcher port with --p
   assert.equal(parseArgs(['--pid', '12', '--port', '8787']).port, 8787);
   assert.equal(parseArgs(['--binary', 'x']).port, 8987);
   assert.throws(() => parseArgs(['--binary', 'x', '--idle', 'abc']), /whole number/);
+});
+
+const MIB = 1024 * 1024;
+const win = { target: 'win32-x64', metric: 'workingSet', liveFeed: 'connected' };
+const plugin = (mib) => ({ name: 'plugin', bytes: mib * MIB });
+/** A --plugin report as main() writes it: `mib` is the backend's. */
+const pluginReport = (backendMib, ...pluginMibs) => {
+  const parts = memoryParts(backendMib * MIB, pluginMibs.map(plugin));
+  return { ...win, mib: parts.backend.mib, ...parts };
+};
+
+test('with plugins the report has the backend, each plugin process and the total', () => {
+  const sizes = memoryParts(20 * MIB, [plugin(5), { name: 'other', bytes: 3 * MIB }]);
+  assert.deepEqual(sizes.backend, { bytes: 20 * MIB, mib: 20 });
+  assert.deepEqual(sizes.plugins, [
+    { name: 'plugin', bytes: 5 * MIB, mib: 5 },
+    { name: 'other', bytes: 3 * MIB, mib: 3 },
+  ]);
+  assert.deepEqual(sizes.total, { bytes: 28 * MIB, mib: 28 });
+  assert.deepEqual(memoryParts(MIB, []).total, { bytes: MIB, mib: 1 });
+});
+
+test('the backend over its 32 MiB budget fails the gate', () => {
+  const failures = gateFailures(pluginReport(33, 15));
+  assert.deepEqual(failures, ['backend working set 33 MiB is over the 32 MiB limit']);
+  assert.equal(PLUGIN_GATE_MIB, 20);
+});
+
+test('one plugin process over its 20 MiB budget fails the gate', () => {
+  assert.deepEqual(gateFailures(pluginReport(15, 12, 21)), ['plugin process "plugin" working set 21 MiB is over the 20 MiB limit']);
+});
+
+test('a total over 32 MiB passes while the backend and every plugin are under their budgets', () => {
+  const report = pluginReport(16, 18);
+  assert.equal(report.total.mib, 34);
+  assert.deepEqual(gateFailures(report), []);
+});
+
+test('measured with --plugin but nothing ran under the backend fails the gate', () => {
+  assert.deepEqual(gateFailures(pluginReport(15)), ['no plugin process was running']);
+});
+
+test('parseArgs takes --plugin only with --binary', () => {
+  assert.equal(parseArgs(['--binary', 'x', '--plugin', 'okx.mochiplugin']).plugin, 'okx.mochiplugin');
+  assert.equal(parseArgs(['--binary', 'x']).plugin, undefined);
+  assert.throws(() => parseArgs(['--pid', '12', '--port', '8787', '--plugin', 'p']), /--plugin needs --binary/);
 });

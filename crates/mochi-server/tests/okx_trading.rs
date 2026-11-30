@@ -15,14 +15,18 @@ use mochi_domain::{
     default_account_config, default_live_limits, default_risk_settings, AccountVenue, Candle,
     DataSource, FeedState, FeedStatus, InstrumentSpecification, PaperAccount, Quote, Timeframe,
 };
+use mochi_exchange_okx::mochi_okx;
 use mochi_okx::fake::{self, FakeOkx};
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::agents::CycleTrigger;
-use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, OkxOptions, ProtectionMeta};
+use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, ProtectionMeta};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::{open_in_memory, rows};
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 const ACCOUNT: &str = "acct_okx";
@@ -134,11 +138,8 @@ async fn world(armed: bool) -> World {
         clock: now.clone(),
         prices: Mutex::new(("74999".into(), "75001".into(), "75000".into())),
     });
-    options.okx = OkxOptions {
-        transport: Some(okx.transport()),
-        base_url: Some("https://okx.invalid".into()),
-        now,
-    };
+    options.exchange_clock = now;
+    okx_plugin::install_trading(&mut options, &okx);
     let runtime = RuntimeHandle::start(options).unwrap();
     runtime
         .call(|r| r.engine().store().insert_account(&okx_account()).unwrap())
@@ -818,7 +819,7 @@ impl AiProvider for Tiny {
 }
 
 fn pepe() -> InstrumentSpecification {
-    mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",

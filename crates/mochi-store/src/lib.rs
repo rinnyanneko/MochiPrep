@@ -3,6 +3,7 @@
 
 mod ai;
 mod paper;
+mod plugins;
 mod replay_bars;
 pub mod rows;
 mod settings;
@@ -10,6 +11,7 @@ pub mod templates;
 mod vault;
 
 pub use paper::SqlitePaperStore;
+pub use plugins::{delete_plugin, key_line, plugins, upsert_plugin, PluginRecord};
 pub use replay_bars::{
     count_replay_bars, delete_replay_span, load_replay_bars, replay_bar_before, replay_coverage,
     replay_coverage_of, save_replay_bars, Span,
@@ -105,6 +107,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "018_replay_coverage.sql",
         include_str!("../migrations/018_replay_coverage.sql"),
+    ),
+    (
+        "019_exchange_plugins.sql",
+        include_str!("../migrations/019_exchange_plugins.sql"),
     ),
 ];
 

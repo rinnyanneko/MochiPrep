@@ -1,0 +1,1305 @@
+//! The exchange plugins the runtime reaches exchanges through: one [`Supervisor`] per installed
+//! and approved plugin, started the first time something needs it. Trading sessions and the OKX
+//! market feed of one exchange share its plugin process.
+//!
+//! Which plugins run comes from the owner's records (`exchange_plugins`) and the files under the
+//! plugins folder, read when the runtime starts and again for the exchange the owner installs,
+//! approves, removes or retries a plugin of. A plugin's key comes from its record, never from
+//! the files, and its files are checked again before every start.
+//!
+//! Installing over a plugin or removing it first disarms and disconnects every account of its
+//! exchange and stops its process, then changes the files: Windows cannot replace or delete a
+//! running executable. A third-party package waits in memory, for at most ten minutes, until the
+//! owner types `TRUST <KEYID>`; an official one, or an update signed by the key the owner already
+//! approved, installs at once.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use mochi_core::paper::PaperStore;
+use mochi_domain::{ExchangeId, Topic};
+use mochi_plugin_host::package::{
+    key_id, safe_id, same_key, Package, PackageError, Trust, VerifiedPackage,
+};
+use mochi_plugin_host::{
+    InstalledPlugin, InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy,
+    Supervisor,
+};
+use mochi_plugin_protocol::manifest::Manifest;
+use mochi_store::{key_line, PluginRecord};
+use serde::Serialize;
+use tokio::time::Instant;
+
+use super::execution::exchange_of;
+use super::live_feed::{LiveFeed, NeedsPluginFeed, SwitchFeed};
+use super::plugin_feed::{FeedSenders, PluginFeed};
+use super::redact::redact_secrets;
+use super::{internal_error, unix_ms, Runtime, RuntimeHandle};
+use crate::error::ApiError;
+
+/// How long a third-party upload waits for the owner's approval.
+const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
+/// Uploads waiting at once; another one drops the oldest. Each can be 64 MiB.
+const MAX_PENDING: usize = 3;
+/// How long a retry waits for the plugin to start before it answers with the state it is in:
+/// longer than the plugin's handshake.
+const RETRY_WAIT: Duration = Duration::from_secs(15);
+
+/// How texts name an exchange: OKX is spelled as its owner does, any other by its id.
+pub fn display_name(exchange: &ExchangeId) -> String {
+    if *exchange == ExchangeId::okx() {
+        "OKX".to_string()
+    } else {
+        exchange.as_str().to_ascii_uppercase()
+    }
+}
+
+/// What an exchange without its plugin says.
+pub fn needs_plugin(exchange: &ExchangeId) -> String {
+    format!(
+        "Needs the {} plugin. Install it in Settings > Exchanges.",
+        display_name(exchange)
+    )
+}
+
+/// One exchange's plugin, as the owner would be shown it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    /// No installed and approved plugin for this exchange.
+    NotInstalled,
+    /// Installed, but its files did not pass their check.
+    Invalid {
+        problem: String,
+    },
+    Stopped,
+    Starting,
+    Running,
+    /// Stopped too often; not restarted until the owner retries.
+    Crashed {
+        problem: String,
+    },
+}
+
+impl From<PluginState> for PluginStatus {
+    fn from(state: PluginState) -> Self {
+        match state {
+            PluginState::Stopped => PluginStatus::Stopped,
+            PluginState::Starting => PluginStatus::Starting,
+            PluginState::Running => PluginStatus::Running,
+            PluginState::Crashed { text } => PluginStatus::Crashed { problem: text },
+            PluginState::Invalid { text } => PluginStatus::Invalid { problem: text },
+        }
+    }
+}
+
+impl PluginStatus {
+    /// The state as the API names it.
+    fn name(&self) -> &'static str {
+        match self {
+            PluginStatus::NotInstalled => "missing",
+            PluginStatus::Invalid { .. } => "invalid",
+            PluginStatus::Stopped => "stopped",
+            PluginStatus::Starting => "starting",
+            PluginStatus::Running => "running",
+            PluginStatus::Crashed { .. } => "crashed",
+        }
+    }
+
+    fn problem(&self) -> Option<&str> {
+        match self {
+            PluginStatus::Invalid { problem } | PluginStatus::Crashed { problem } => Some(problem),
+            _ => None,
+        }
+    }
+}
+
+/// An exchange's plugin state in `ExchangeStatus`: `missing`, `invalid`, `stopped`, `starting`,
+/// `running` or `crashed`, with why when it cannot run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginStateView {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// One installed plugin in `GET /api/exchange-plugins`. `publisherKey` is the key line itself:
+/// a minisign key id is whatever its publisher chose, so only the whole key identifies it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPluginView {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub official: bool,
+    pub key_id: String,
+    pub publisher_key: String,
+    /// `stopped`, `starting`, `running`, `crashed` or `invalid`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// An exchange the owner has accounts on but no plugin for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NeededPluginView {
+    pub id: String,
+    pub name: String,
+    /// Why its install from the catalog failed, at startup or when the owner asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// A plugin the official catalog offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// The official catalog (`runtime/catalog.rs`): what it offers this computer, or why it could not
+/// be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CatalogView {
+    pub available: Vec<CatalogEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `GET /api/exchange-plugins`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginListView {
+    pub installed: Vec<InstalledPluginView>,
+    pub needed: Vec<NeededPluginView>,
+    pub catalog: CatalogView,
+}
+
+/// A third-party upload waiting for the owner's `TRUST <KEYID>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPluginView {
+    pub token: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub key_id: String,
+    pub publisher_key: String,
+    /// The hosts the plugin says it talks to.
+    pub domains: Vec<String>,
+}
+
+/// What an upload led to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginUpload {
+    Installed(InstalledPluginView),
+    Pending(PendingPluginView),
+}
+
+/// One recorded plugin, read from its files under the record's trust. `None` when the record
+/// does not let it run (turned off, or a key the owner has not approved) or it has no files.
+/// The files of the record's own version are used; another version alone is invalid.
+fn load(
+    installer: &Arc<Installer>,
+    record: &PluginRecord,
+    installed: &[InstalledPlugin],
+) -> Option<Slot> {
+    if !record.enabled || record.needs_approval() {
+        return None;
+    }
+    let mut same_id = installed.iter().filter(|plugin| plugin.id == record.id);
+    let files = match same_id
+        .clone()
+        .find(|plugin| plugin.version == record.version)
+    {
+        Some(files) => files,
+        None => {
+            let other = same_id.next_back()?;
+            return Some(Slot::Invalid(format!(
+                "Version {} is installed, but {} was approved",
+                other.version, record.version
+            )));
+        }
+    };
+    let trust = if record.official {
+        InstalledTrust::Official
+    } else {
+        InstalledTrust::Publisher(record.publisher_key.clone())
+    };
+    Some(match installer.verified_manifest(files, trust.as_trust()) {
+        Ok(manifest) => Slot::Ready(Box::new(Plugin {
+            source: PluginSource::Installed {
+                installer: installer.clone(),
+                id: record.id.clone(),
+                version: record.version.clone(),
+                trust,
+                manifest: Box::new(manifest.clone()),
+            },
+            manifest,
+            supervisor: OnceLock::new(),
+        })),
+        Err(error) => Slot::Invalid(error.to_string()),
+    })
+}
+
+struct Plugin {
+    /// The signed manifest, checked when the plugin was loaded; a start whose files carry
+    /// another is refused.
+    manifest: Manifest,
+    source: PluginSource,
+    supervisor: OnceLock<Arc<Supervisor>>,
+}
+
+enum Slot {
+    Ready(Box<Plugin>),
+    /// Its files failed their check when it was loaded, for this reason.
+    Invalid(String),
+}
+
+pub struct ExchangePlugins {
+    plugins: HashMap<ExchangeId, Slot>,
+    /// `None`: no plugins folder, so nothing can be installed.
+    installer: Option<Arc<Installer>>,
+    redact: Redact,
+    /// Tests' in-process plugins, run in place of an installed plugin's executable once its
+    /// record and files have passed their check.
+    #[cfg(feature = "test-seams")]
+    installed_sources: HashMap<ExchangeId, PluginSource>,
+}
+
+impl ExchangePlugins {
+    /// The plugins the owner installed and approved under `installer`. Each manifest's
+    /// signature is checked under the record's key now; the executable is hashed only before
+    /// each start, off the async workers. One that fails is kept as invalid, with the reason,
+    /// and never started.
+    pub fn new(installer: Option<Arc<Installer>>, records: &[PluginRecord]) -> Self {
+        let mut plugins = ExchangePlugins {
+            plugins: HashMap::new(),
+            installer,
+            // The link masks each session's credentials itself; this catches key shapes.
+            redact: Arc::new(|text: &str| redact_secrets(text, std::iter::empty::<&str>())),
+            #[cfg(feature = "test-seams")]
+            installed_sources: HashMap::new(),
+        };
+        if let Some(installer) = plugins.installer.clone() {
+            let installed = installer.installed();
+            for record in records {
+                plugins.load_record(&installer, record, &installed);
+            }
+        }
+        plugins
+    }
+
+    fn load_record(
+        &mut self,
+        installer: &Arc<Installer>,
+        record: &PluginRecord,
+        installed: &[InstalledPlugin],
+    ) {
+        let Some(exchange) = ExchangeId::new(&record.id) else {
+            return;
+        };
+        #[allow(unused_mut)]
+        let mut slot = load(installer, record, installed);
+        #[cfg(feature = "test-seams")]
+        if let (Some(Slot::Ready(plugin)), Some(source)) =
+            (&mut slot, self.installed_sources.get(&exchange))
+        {
+            plugin.source = source.clone();
+        }
+        match slot {
+            Some(slot) => self.plugins.insert(exchange, slot),
+            None => self.plugins.remove(&exchange),
+        };
+    }
+
+    /// Reads `record`'s plugin from its files again, in place of what its exchange had. The
+    /// plugin it replaces must have been taken out and shut down first ([`Self::take`]).
+    pub fn reload(&mut self, record: &PluginRecord) {
+        if let Some(installer) = self.installer.clone() {
+            let installed = installer.installed();
+            self.load_record(&installer, record, &installed);
+        }
+    }
+
+    /// Takes `exchange`'s plugin out, so nothing new trades or feeds through it. Returns its
+    /// supervisor when it was ever started, to be shut down.
+    pub fn take(&mut self, exchange: &ExchangeId) -> Option<Arc<Supervisor>> {
+        match self.plugins.remove(exchange)? {
+            Slot::Ready(plugin) => plugin.supervisor.into_inner(),
+            Slot::Invalid(_) => None,
+        }
+    }
+
+    /// The folder plugins are installed into, when there is one.
+    pub fn installer(&self) -> Option<Arc<Installer>> {
+        self.installer.clone()
+    }
+
+    /// Whether `exchange` has a plugin that passed its check when it was loaded.
+    fn is_ready(&self, exchange: &ExchangeId) -> bool {
+        matches!(self.plugins.get(exchange), Some(Slot::Ready(_)))
+    }
+
+    /// A test's plugin for `exchange`, run in this process with `manifest` as its signed one.
+    #[cfg(feature = "test-seams")]
+    pub fn set_override(&mut self, exchange: ExchangeId, source: PluginSource, manifest: Manifest) {
+        let plugin = Plugin {
+            manifest,
+            source,
+            supervisor: OnceLock::new(),
+        };
+        self.plugins.insert(exchange, Slot::Ready(Box::new(plugin)));
+    }
+
+    /// A test's plugin for `exchange`, run in this process whenever an installed plugin of it
+    /// is loaded, with the installed plugin's manifest.
+    #[cfg(feature = "test-seams")]
+    pub fn set_installed_source(&mut self, exchange: ExchangeId, source: PluginSource) {
+        self.installed_sources.insert(exchange, source);
+    }
+
+    /// The plugin to trade `exchange` through, with its manifest. Nothing is started yet.
+    pub fn venue(&self, exchange: &ExchangeId) -> Result<(Arc<Supervisor>, Manifest), ApiError> {
+        match self.plugins.get(exchange) {
+            None => Err(ApiError::bad_request(needs_plugin(exchange))),
+            Some(Slot::Invalid(problem)) => Err(ApiError::bad_request(format!(
+                "The {} plugin cannot start: {problem}",
+                display_name(exchange)
+            ))),
+            Some(Slot::Ready(plugin)) => {
+                let supervisor = plugin.supervisor.get_or_init(|| {
+                    Arc::new(Supervisor::new(
+                        plugin.source.clone(),
+                        self.redact.clone(),
+                        RestartPolicy::default(),
+                    ))
+                });
+                Ok((supervisor.clone(), plugin.manifest.clone()))
+            }
+        }
+    }
+
+    /// The manifest of `exchange`'s plugin, when one can run.
+    pub fn manifest(&self, exchange: &ExchangeId) -> Option<&Manifest> {
+        match self.plugins.get(exchange)? {
+            Slot::Ready(plugin) => Some(&plugin.manifest),
+            Slot::Invalid(_) => None,
+        }
+    }
+
+    pub fn state(&self, exchange: &ExchangeId) -> PluginStatus {
+        match self.plugins.get(exchange) {
+            None => PluginStatus::NotInstalled,
+            Some(Slot::Invalid(problem)) => PluginStatus::Invalid {
+                problem: problem.clone(),
+            },
+            Some(Slot::Ready(plugin)) => plugin
+                .supervisor
+                .get()
+                .map_or(PluginStatus::Stopped, |supervisor| {
+                    supervisor.state().into()
+                }),
+        }
+    }
+}
+
+// ---- the live feed ---------------------------------------------------------------------------
+
+/// The live feed while it comes from the OKX plugin: replaced when the plugin is installed,
+/// retried or removed, so no restart is needed.
+pub(super) struct LiveSwitch {
+    pub feed: Arc<SwitchFeed>,
+    pub senders: FeedSenders,
+    /// The plugin the current feed runs on; `None` while it says why there is none.
+    pub serving: Option<Arc<Supervisor>>,
+}
+
+/// OKX's live feed as its plugin stands: the plugin's own, with the supervisor it runs on, or one
+/// that says why there is none.
+pub(super) fn okx_feed(
+    plugins: &ExchangePlugins,
+    senders: &FeedSenders,
+) -> (Arc<dyn LiveFeed>, Option<Arc<Supervisor>>) {
+    let okx = ExchangeId::okx();
+    match plugins.venue(&okx) {
+        Ok((supervisor, manifest)) => match PluginFeed::new(supervisor.clone(), &manifest, senders)
+        {
+            Some(feed) => (Arc::new(feed), Some(supervisor)),
+            None => (Arc::new(NeedsPluginFeed::missing()), None),
+        },
+        // Installed but broken: say why, not that it is missing.
+        Err(error) if plugins.state(&okx) != PluginStatus::NotInstalled => (
+            Arc::new(NeedsPluginFeed::cannot_start(error.message().to_string())),
+            None,
+        ),
+        Err(_) => (Arc::new(NeedsPluginFeed::missing()), None),
+    }
+}
+
+// ---- pending uploads -------------------------------------------------------------------------
+
+struct PendingPlugin {
+    verified: VerifiedPackage,
+    bytes: Bytes,
+    at: Instant,
+}
+
+/// Third-party uploads waiting for approval, by a random token. Memory only.
+#[derive(Default)]
+pub(super) struct PendingPlugins(HashMap<String, PendingPlugin>);
+
+impl PendingPlugins {
+    fn forget_expired(&mut self) {
+        let now = Instant::now();
+        self.0
+            .retain(|_, pending| now.duration_since(pending.at) < PENDING_FOR);
+    }
+
+    /// Holds `verified` and returns its token.
+    fn hold(&mut self, verified: VerifiedPackage, bytes: Bytes) -> String {
+        self.forget_expired();
+        while self.0.len() >= MAX_PENDING {
+            let oldest = self
+                .0
+                .iter()
+                .min_by_key(|(_, pending)| pending.at)
+                .map(|(token, _)| token.clone());
+            match oldest {
+                Some(token) => self.0.remove(&token),
+                None => break,
+            };
+        }
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        self.0.insert(
+            token.clone(),
+            PendingPlugin {
+                verified,
+                bytes,
+                at: Instant::now(),
+            },
+        );
+        token
+    }
+
+    fn get(&mut self, token: &str) -> Result<&PendingPlugin, ApiError> {
+        self.forget_expired();
+        self.0.get(token).ok_or_else(|| {
+            ApiError::not_found(
+                "That upload is no longer waiting for approval. Upload the plugin again.",
+            )
+        })
+    }
+}
+
+// ---- the owner's changes ---------------------------------------------------------------------
+
+/// The exchange a plugin id names; an id that names none is not installed.
+pub(super) fn exchange_id(id: &str) -> Result<ExchangeId, ApiError> {
+    ExchangeId::new(id).ok_or_else(|| ApiError::not_found(format!("No plugin is called {id:?}")))
+}
+
+pub(super) fn no_plugins_folder() -> ApiError {
+    ApiError::bad_request("Plugins cannot be installed: there is no plugins folder")
+}
+
+/// Official and third-party plugins of one id never replace each other silently: the owner
+/// removes the installed one first.
+fn mix_refusal(record: Option<&PluginRecord>, official: bool, name: &str) -> Result<(), ApiError> {
+    match record {
+        Some(record) if record.official && !official => Err(ApiError::conflict(format!(
+            "The official {name} plugin is installed. Remove it first to install another \
+             publisher's."
+        ))),
+        Some(record) if !record.official && official => Err(ApiError::conflict(format!(
+            "A third-party {name} plugin is installed. Remove it first to install the official \
+             one."
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A package's signature, hash, target and protocol: under the official key when it names
+/// that key, else under the key it names, which the owner still has to approve.
+fn check_package(installer: &Installer, bytes: &[u8]) -> Result<VerifiedPackage, PackageError> {
+    let package = Package::parse(bytes)?;
+    let trust = if installer.is_official_key(package.publisher_key()) {
+        Trust::Official
+    } else {
+        Trust::Publisher(package.publisher_key())
+    };
+    installer.verify(&package, trust)
+}
+
+/// What to do with a checked upload.
+enum Upload {
+    Install(Box<VerifiedPackage>, Bytes),
+    Pending(PendingPluginView),
+}
+
+/// How a checked package is installed.
+#[derive(Debug, Default)]
+pub(super) struct InstallAs {
+    /// The owner's approval of a third-party key; `None` keeps an earlier approval of the same
+    /// key.
+    pub(super) approved_at: Option<i64>,
+    /// The held upload's token, forgotten once it is installed.
+    pub(super) held: Option<String>,
+    /// Only when nothing of the plugin is installed by the time the install begins: a catalog
+    /// download that started with none.
+    pub(super) only_if_absent: bool,
+}
+
+/// A change under way: the installer, the exchange, and its plugin to shut down first.
+type Change = (Arc<Installer>, ExchangeId, Option<Arc<Supervisor>>);
+
+/// A plugin id from a caller, as installed plugins are named: lowercase, and safe as a folder
+/// name. Checked before anything is changed, so an id that could never be removed does not
+/// disconnect the exchange's accounts first.
+fn plugin_id(id: &str) -> Result<String, ApiError> {
+    let exchange = exchange_id(id)?;
+    if !safe_id(exchange.as_str()) {
+        return Err(ApiError::not_found(format!("No plugin is called {id:?}")));
+    }
+    Ok(exchange.as_str().to_string())
+}
+
+/// A step of a plugin change, as tests are told it.
+#[cfg(feature = "test-seams")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginChangeStep {
+    /// The exchange's accounts are disconnected and its plugin taken out.
+    Begun(ExchangeId),
+    /// The outcome is recorded and the plugin loaded again.
+    Finished(ExchangeId),
+}
+
+/// Holds a step for a test: `reached` is told, then it waits for `release` (or for it to be
+/// dropped).
+#[cfg(feature = "test-seams")]
+pub(super) struct Gate {
+    pub(super) reached: tokio::sync::oneshot::Sender<()>,
+    pub(super) release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(feature = "test-seams")]
+impl Gate {
+    pub(super) async fn pass(self) {
+        let _ = self.reached.send(());
+        let _ = self.release.await;
+    }
+}
+
+/// Signals that let tests order their steps without sleeping.
+#[cfg(feature = "test-seams")]
+#[derive(Default)]
+pub(super) struct TestHooks {
+    pub(super) plugin_changes: Option<tokio::sync::mpsc::UnboundedSender<PluginChangeStep>>,
+    /// The next connect, once its checks on the exchange are done, before it writes the account.
+    pub(super) connect_gate: Option<Gate>,
+    /// The next install of a checked package, before the step that begins it.
+    pub(super) install_gate: Option<Gate>,
+    /// The startup install of the OKX plugin, before the step that begins it.
+    pub(super) startup_gate: Option<Gate>,
+}
+
+#[cfg(feature = "test-seams")]
+impl Runtime {
+    fn plugin_change_step(&self, step: PluginChangeStep) {
+        if let Some(steps) = &self.test_hooks.plugin_changes {
+            let _ = steps.send(step);
+        }
+    }
+}
+
+#[cfg(feature = "test-seams")]
+impl RuntimeHandle {
+    /// Waits at the gate `take` takes from the hooks, if a test set one.
+    pub(super) async fn pass_gate(&self, take: fn(&mut TestHooks) -> Option<Gate>) {
+        if let Ok(Some(gate)) = self.call(move |r| take(&mut r.test_hooks)).await {
+            gate.pass().await;
+        }
+    }
+}
+
+impl Runtime {
+    fn plugin_record(&self, id: &str) -> Result<Option<PluginRecord>, ApiError> {
+        let records = mochi_store::plugins(self.connection()).map_err(|e| self.api_error(e))?;
+        Ok(records.into_iter().find(|record| record.id == id))
+    }
+
+    /// The plugin state shown with each exchange account.
+    pub(super) fn plugin_state_view(&self, exchange: &ExchangeId) -> PluginStateView {
+        let status = self.plugins.state(exchange);
+        let problem = match &status {
+            PluginStatus::NotInstalled => Some(needs_plugin(exchange)),
+            status => status.problem().map(|problem| self.redact(problem)),
+        };
+        PluginStateView {
+            state: status.name(),
+            problem,
+        }
+    }
+
+    fn installed_view(
+        &self,
+        record: &PluginRecord,
+        installed: &[InstalledPlugin],
+    ) -> InstalledPluginView {
+        let exchange = ExchangeId::new(&record.id);
+        let files = installed
+            .iter()
+            .find(|plugin| plugin.id == record.id && plugin.version == record.version);
+        let name = files
+            .map(|files| files.manifest.name.clone())
+            .or_else(|| {
+                let manifest = self.plugins.manifest(exchange.as_ref()?)?;
+                Some(manifest.name.clone())
+            })
+            .unwrap_or_else(|| exchange.as_ref().map_or(record.id.clone(), display_name));
+        let status = exchange
+            .as_ref()
+            .map_or(PluginStatus::NotInstalled, |exchange| {
+                self.plugins.state(exchange)
+            });
+        let (state, problem) = match status {
+            // Recorded, yet not loaded: say why.
+            PluginStatus::NotInstalled => {
+                let why = if !record.enabled {
+                    "It is turned off"
+                } else if record.needs_approval() {
+                    "Its publisher key changed. Upload it again to approve the new key."
+                } else {
+                    "Its files are missing. Install it again."
+                };
+                ("invalid", Some(why.to_string()))
+            }
+            status => (
+                status.name(),
+                status.problem().map(|problem| self.redact(problem)),
+            ),
+        };
+        InstalledPluginView {
+            id: record.id.clone(),
+            name,
+            version: record.version.clone(),
+            official: record.official,
+            key_id: key_id(&record.publisher_key).unwrap_or_default(),
+            publisher_key: key_line(&record.publisher_key).to_string(),
+            state,
+            problem,
+        }
+    }
+
+    /// The installed plugin `id` as the list shows it.
+    fn installed_view_of(&self, id: &str) -> Result<InstalledPluginView, ApiError> {
+        let record = self
+            .plugin_record(id)?
+            .ok_or_else(|| ApiError::not_found(format!("No plugin is called {id:?}")))?;
+        let installed = self
+            .plugins
+            .installer()
+            .map(|installer| installer.installed())
+            .unwrap_or_default();
+        Ok(self.installed_view(&record, &installed))
+    }
+
+    /// `GET /api/exchange-plugins`: every recorded plugin, the exchanges the owner has accounts
+    /// on but no plugin for, and `catalog` as fetched.
+    pub fn plugin_list(&self, catalog: CatalogView) -> Result<PluginListView, ApiError> {
+        let records = mochi_store::plugins(self.connection()).map_err(|e| self.api_error(e))?;
+        let installed_files = self
+            .plugins
+            .installer()
+            .map(|installer| installer.installed())
+            .unwrap_or_default();
+        let installed = records
+            .iter()
+            .map(|record| self.installed_view(record, &installed_files))
+            .collect();
+        let accounts = self
+            .engine()
+            .store()
+            .list_accounts()
+            .map_err(|e| self.api_error(e))?;
+        let needed: BTreeSet<String> = accounts
+            .iter()
+            .filter_map(|account| exchange_of(&account.venue))
+            .map(|(exchange, _)| exchange)
+            .filter(|exchange| {
+                self.plugins.state(exchange) == PluginStatus::NotInstalled
+                    && !records.iter().any(|record| record.id == exchange.as_str())
+            })
+            .map(|exchange| exchange.as_str().to_string())
+            .collect();
+        let needed = needed
+            .into_iter()
+            .filter_map(|id| {
+                let exchange = ExchangeId::new(&id)?;
+                Some(NeededPluginView {
+                    name: display_name(&exchange),
+                    problem: self.catalog_problems.get(&exchange).cloned(),
+                    id,
+                })
+            })
+            .collect();
+        Ok(PluginListView {
+            installed,
+            needed,
+            catalog,
+        })
+    }
+
+    /// Makes the live feed follow the OKX plugin as it now stands. Nothing changes while the
+    /// feed already runs on the same plugin.
+    pub(super) fn refresh_live_feed(&mut self) {
+        let Some(switch) = &self.live_switch else {
+            return;
+        };
+        let (feed, serving) = okx_feed(&self.plugins, &switch.senders);
+        let same = match (&switch.serving, &serving) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => switch.feed.status() == feed.status(),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let old = switch.feed.replace(feed.clone());
+        // The old feed's driver ends here, so it never starts a plugin that is going away.
+        old.stop();
+        for spec in &self.instruments {
+            if !self.builtin.contains(&spec.symbol.as_str()) {
+                feed.track(&spec.symbol);
+            }
+        }
+        feed.start();
+        // After the old feed's last status, so the web app ends on the new one.
+        switch.senders.send_status(feed.status());
+        if let Some(switch) = &mut self.live_switch {
+            switch.serving = serving;
+        }
+    }
+
+    /// Disarms and ends the session of every connected account on `exchange`. Their saved keys
+    /// stay: they reconnect when a plugin is installed again while unlocked, else on the next
+    /// unlock.
+    ///
+    /// Every account on the exchange, connected or not, and the exchange itself count as
+    /// changed: a connect or unlock reconnect still out on the old plugin is refused when it
+    /// comes back to register, even one for an account it has yet to create.
+    fn end_sessions_on(&mut self, exchange: &ExchangeId) -> Result<(), ApiError> {
+        let accounts = self
+            .engine()
+            .store()
+            .list_accounts()
+            .map_err(|e| self.api_error(e))?;
+        self.session_seq += 1;
+        self.plugin_changed_at
+            .insert(exchange.clone(), self.session_seq);
+        let reason = format!("{} disconnected", display_name(exchange));
+        for account in accounts {
+            if !exchange_of(&account.venue).is_some_and(|(e, _)| e == *exchange) {
+                continue;
+            }
+            self.bump_session(&account.id);
+            if !self.exchanges.contains_key(&account.id) {
+                continue;
+            }
+            self.disarm(Some(&account.id));
+            // The session is gone even when a later step failed, and the plugin stops anyway.
+            // Agents not paused stay unscheduled until a pause succeeds (`pause_owed`).
+            if let Err(error) = self.end_exchange_session(&account.id, false, &reason) {
+                tracing::warn!(account = %account.id, error = %error.message(), "could not fully disconnect an account for a plugin change");
+                self.pause_owed.insert(account.id.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// The first half of an install or a remove: refuses a mix of official and third-party
+    /// (`official`, for an install) and a change already under way, then disconnects the
+    /// exchange's accounts and takes its plugin out. The caller shuts the returned supervisor
+    /// down before it touches the files, and always calls [`Self::finish_plugin_change`].
+    fn begin_plugin_change(
+        &mut self,
+        id: &str,
+        official: Option<bool>,
+    ) -> Result<Change, ApiError> {
+        let installer = self.plugins.installer().ok_or_else(no_plugins_folder)?;
+        let exchange = exchange_id(id)?;
+        let name = display_name(&exchange);
+        if let Some(official) = official {
+            mix_refusal(self.plugin_record(id)?.as_ref(), official, &name)?;
+        }
+        if self.plugins_changing.contains(&exchange) {
+            return Err(ApiError::conflict(format!(
+                "The {name} plugin is being changed. Try again when that is done."
+            )));
+        }
+        self.end_sessions_on(&exchange)?;
+        self.plugins_changing.insert(exchange.clone());
+        let old = self.plugins.take(&exchange);
+        self.refresh_live_feed();
+        #[cfg(feature = "test-seams")]
+        self.plugin_change_step(PluginChangeStep::Begun(exchange.clone()));
+        Ok((installer, exchange, old))
+    }
+
+    /// Whether anything of plugin `id` is installed: a record, or a loaded plugin.
+    pub(super) fn plugin_present(&self, id: &str) -> Result<bool, ApiError> {
+        let exchange = exchange_id(id)?;
+        Ok(self.plugin_record(exchange.as_str())?.is_some()
+            || self.plugins.state(&exchange) != PluginStatus::NotInstalled)
+    }
+
+    /// The second half: records the outcome, then loads whatever the record and the files now
+    /// say, so a failed change leaves the earlier plugin running when its files are intact.
+    fn finish_plugin_change(
+        &mut self,
+        exchange: &ExchangeId,
+        outcome: Result<Option<PluginRecord>, String>,
+    ) -> Result<(), ApiError> {
+        self.plugins_changing.remove(exchange);
+        let written = match outcome {
+            Ok(Some(record)) => mochi_store::upsert_plugin(self.connection(), &record)
+                .map_err(|e| self.api_error(e)),
+            Ok(None) => mochi_store::delete_plugin(self.connection(), exchange.as_str())
+                .map_err(|e| self.api_error(e)),
+            Err(text) => Err(ApiError::bad_request(self.redact(&text))),
+        };
+        if written.is_ok() {
+            // Installed or removed, however: why an earlier catalog install failed (a
+            // third-party plugin in the way, say) no longer applies.
+            self.catalog_problems.remove(exchange);
+        }
+        match self.plugin_record(exchange.as_str()) {
+            Ok(Some(record)) => self.plugins.reload(&record),
+            _ => {
+                self.plugins.take(exchange);
+            }
+        }
+        self.refresh_live_feed();
+        self.invalidate(&[Topic::Exchange]);
+        #[cfg(feature = "test-seams")]
+        self.plugin_change_step(PluginChangeStep::Finished(exchange.clone()));
+        written
+    }
+
+    fn upload_decision(
+        &mut self,
+        verified: VerifiedPackage,
+        bytes: Bytes,
+    ) -> Result<Upload, ApiError> {
+        let manifest = verified.manifest();
+        let exchange = ExchangeId::new(&manifest.id).ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "The plugin id {:?} cannot name an exchange",
+                manifest.id
+            ))
+        })?;
+        let record = self.plugin_record(&manifest.id)?;
+        mix_refusal(
+            record.as_ref(),
+            verified.official(),
+            &display_name(&exchange),
+        )?;
+        let approved_key = record.as_ref().is_some_and(|record| {
+            !record.needs_approval() && same_key(&record.publisher_key, verified.trusted_key())
+        });
+        if verified.official() || approved_key {
+            return Ok(Upload::Install(Box::new(verified), bytes));
+        }
+        let view = PendingPluginView {
+            token: String::new(),
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            key_id: verified.key_id().to_string(),
+            publisher_key: key_line(verified.trusted_key()).to_string(),
+            domains: manifest.domains.clone(),
+        };
+        let token = self.pending_plugins.hold(verified, bytes);
+        Ok(Upload::Pending(PendingPluginView { token, ..view }))
+    }
+
+    /// The held upload `token` names, once `confirmation` is exactly `TRUST <KEYID>`. It stays
+    /// held until it is installed, so a refused install does not need another upload.
+    fn approved_upload(
+        &mut self,
+        token: &str,
+        confirmation: &str,
+    ) -> Result<(VerifiedPackage, Bytes), ApiError> {
+        let pending = self.pending_plugins.get(token)?;
+        let phrase = format!("TRUST {}", pending.verified.key_id());
+        if confirmation != phrase {
+            return Err(ApiError::bad_request(format!("Type exactly: {phrase}")));
+        }
+        // The official plugin may have been installed since the upload; the upload stays held.
+        let id = pending.verified.manifest().id.clone();
+        let name = ExchangeId::new(&id).map_or_else(|| id.clone(), |e| display_name(&e));
+        mix_refusal(self.plugin_record(&id)?.as_ref(), false, &name)?;
+        let pending = self.pending_plugins.get(token)?;
+        Ok((pending.verified.clone(), pending.bytes.clone()))
+    }
+
+    /// Whether anything of plugin `id` is there to remove.
+    fn require_plugin(&self, id: &str) -> Result<(), ApiError> {
+        let exchange = exchange_id(id)?;
+        let has_files = self
+            .plugins
+            .installer()
+            .is_some_and(|installer| installer.installed().iter().any(|p| p.id == id));
+        if self.plugin_record(id)?.is_some()
+            || self.plugins.state(&exchange) != PluginStatus::NotInstalled
+            || has_files
+        {
+            return Ok(());
+        }
+        Err(ApiError::not_found(format!(
+            "The {} plugin is not installed",
+            display_name(&exchange)
+        )))
+    }
+
+    /// The plugin a retry starts: one that failed its check when loaded is read from its files
+    /// again first, and the live feed follows it.
+    fn prepare_retry(&mut self, id: &str) -> Result<Arc<Supervisor>, ApiError> {
+        let exchange = exchange_id(id)?;
+        if self.plugins_changing.contains(&exchange) {
+            return Err(ApiError::conflict(format!(
+                "The {} plugin is being changed. Try again when that is done.",
+                display_name(&exchange)
+            )));
+        }
+        if !self.plugins.is_ready(&exchange) {
+            let record = self.plugin_record(id)?.ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "The {} plugin is not installed",
+                    display_name(&exchange)
+                ))
+            })?;
+            self.plugins.reload(&record);
+        }
+        self.refresh_live_feed();
+        let (supervisor, _) = self.plugins.venue(&exchange)?;
+        Ok(supervisor)
+    }
+}
+
+/// A blocking task's result; a panic in it is an internal error.
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| internal_error())
+}
+
+impl RuntimeHandle {
+    /// `POST /api/exchange-plugins/upload`: checks the package, then installs it at once or
+    /// holds it for approval.
+    pub async fn upload_plugin(&self, bytes: Bytes) -> Result<PluginUpload, ApiError> {
+        let installer = self
+            .call(|r| r.plugins.installer())
+            .await?
+            .ok_or_else(no_plugins_folder)?;
+        let checked = blocking({
+            let bytes = bytes.clone();
+            move || check_package(&installer, &bytes)
+        })
+        .await?;
+        let verified = checked.map_err(|error| ApiError::bad_request(error.to_string()))?;
+        match self
+            .call(move |r| r.upload_decision(verified, bytes))
+            .await??
+        {
+            Upload::Pending(view) => Ok(PluginUpload::Pending(view)),
+            Upload::Install(verified, bytes) => Ok(PluginUpload::Installed(
+                self.install_plugin(*verified, bytes, InstallAs::default())
+                    .await?,
+            )),
+        }
+    }
+
+    /// `POST /api/exchange-plugins/approve`: installs a held upload, recording the owner's
+    /// approval of its key.
+    pub async fn approve_plugin(
+        &self,
+        token: String,
+        confirmation: String,
+    ) -> Result<InstalledPluginView, ApiError> {
+        let (verified, bytes) = self
+            .call({
+                let token = token.clone();
+                move |r| r.approved_upload(&token, &confirmation)
+            })
+            .await??;
+        let install = InstallAs {
+            approved_at: Some(unix_ms()),
+            held: Some(token),
+            only_if_absent: false,
+        };
+        self.install_plugin(verified, bytes, install).await
+    }
+
+    /// Stops the exchange's plugin, writes the package's files and records it, then, while
+    /// unlocked, reconnects the exchange's accounts that have a saved key.
+    ///
+    /// Runs as its own task: a change once begun always finishes, even when the client goes
+    /// away, or the exchange would stay "being changed".
+    pub(super) async fn install_plugin(
+        &self,
+        verified: VerifiedPackage,
+        bytes: Bytes,
+        install: InstallAs,
+    ) -> Result<InstalledPluginView, ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.install_now(verified, bytes, install).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn install_now(
+        &self,
+        verified: VerifiedPackage,
+        bytes: Bytes,
+        install: InstallAs,
+    ) -> Result<InstalledPluginView, ApiError> {
+        let InstallAs {
+            approved_at,
+            held,
+            only_if_absent,
+        } = install;
+        let id = verified.manifest().id.clone();
+        let official = verified.official();
+        #[cfg(feature = "test-seams")]
+        self.pass_gate(|hooks| hooks.install_gate.take()).await;
+        let (installer, exchange, old) = self
+            .call({
+                let id = id.clone();
+                let held = held.clone();
+                move |r| {
+                    // Both checked in the same step that disconnects the accounts. A download
+                    // that ends late never replaces a plugin the owner installed meanwhile.
+                    if only_if_absent && r.plugin_present(&id)? {
+                        let name =
+                            exchange_id(&id).map_or_else(|_| id.clone(), |e| display_name(&e));
+                        return Err(ApiError::conflict(format!(
+                            "The {name} plugin was installed while the catalog's plugin was \
+                             downloading. Nothing was changed."
+                        )));
+                    }
+                    // An approval whose upload another approval installed meanwhile changes
+                    // nothing. The token is only forgotten once an install succeeds.
+                    if let Some(token) = &held {
+                        r.pending_plugins.get(token)?;
+                    }
+                    r.begin_plugin_change(&id, Some(official))
+                }
+            })
+            .await??;
+        if let Some(old) = old {
+            old.shut_down().await;
+        }
+        let installed = blocking(move || installer.install(&verified, &bytes))
+            .await
+            .and_then(|installed| {
+                installed.map_err(|error| ApiError::bad_request(error.to_string()))
+            })
+            .map_err(|error| error.message().to_string());
+        let outcome = installed.map(|plugin| {
+            Some(PluginRecord {
+                id: plugin.id,
+                version: plugin.version,
+                publisher_key: plugin.publisher_key,
+                official,
+                enabled: true,
+                approved_at,
+            })
+        });
+        let (view, data_key) = self
+            .call({
+                let exchange = exchange.clone();
+                move |r| {
+                    r.finish_plugin_change(&exchange, outcome)?;
+                    if let Some(token) = held {
+                        r.pending_plugins.0.remove(&token);
+                    }
+                    Ok::<_, ApiError>((r.installed_view_of(&id)?, r.data_key().cloned()))
+                }
+            })
+            .await??;
+        // The keys the owner saved reconnect now, as on unlock: every connect check, and never
+        // armed. Locked, they reconnect on the next unlock instead.
+        if let Some(data_key) = data_key {
+            if let Err(error) = self.reconnect_saved(&data_key, Some(&exchange)).await {
+                tracing::warn!(error = %error.message(), "could not reconnect saved keys after a plugin install");
+            }
+        }
+        Ok(view)
+    }
+
+    /// `DELETE /api/exchange-plugins/{id}`: disarms and disconnects every account of the
+    /// exchange, stops its plugin, then deletes the files and the record. Accounts and their
+    /// history stay. Runs as its own task, as an install does.
+    pub async fn remove_plugin(&self, id: String) -> Result<(), ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.remove_now(id).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn remove_now(&self, id: String) -> Result<(), ApiError> {
+        let id = plugin_id(&id)?;
+        let (installer, exchange, old) = self
+            .call({
+                let id = id.clone();
+                move |r| {
+                    r.require_plugin(&id)?;
+                    r.begin_plugin_change(&id, None)
+                }
+            })
+            .await??;
+        if let Some(old) = old {
+            old.shut_down().await;
+        }
+        let removed = blocking(move || installer.remove(&id))
+            .await
+            .and_then(|removed| removed.map_err(|error| ApiError::bad_request(error.to_string())))
+            .map(|()| None)
+            .map_err(|error| error.message().to_string());
+        self.call(move |r| r.finish_plugin_change(&exchange, removed))
+            .await?
+    }
+
+    /// `POST /api/exchange-plugins/{id}/retry`: clears a crash or a failed check and starts the
+    /// plugin again, answering once it runs or [`RETRY_WAIT`] has passed.
+    pub async fn retry_plugin(&self, id: String) -> Result<InstalledPluginView, ApiError> {
+        // Lowercased first, as records are named: `OKX` would otherwise start the plugin, then
+        // find no record of that name to answer with.
+        let id = plugin_id(&id)?;
+        let supervisor = self
+            .call({
+                let id = id.clone();
+                move |r| r.prepare_retry(&id)
+            })
+            .await??;
+        supervisor.retry().await;
+        // The start goes on even if this request stops waiting for it.
+        let start = tokio::spawn(async move {
+            let _ = supervisor.link().await;
+        });
+        let _ = tokio::time::timeout(RETRY_WAIT, start).await;
+        self.call(move |r| {
+            r.invalidate(&[Topic::Exchange]);
+            r.installed_view_of(&id)
+        })
+        .await?
+    }
+}
+
+#[cfg(feature = "test-seams")]
+impl RuntimeHandle {
+    /// A test's plugin for exchange `id`, run in this process, as if the owner had installed it
+    /// now: the live feed follows it.
+    #[doc(hidden)]
+    pub async fn set_plugin_for_test(
+        &self,
+        id: &str,
+        source: PluginSource,
+        manifest: Manifest,
+    ) -> Result<(), ApiError> {
+        let exchange = exchange_id(id)?;
+        self.call(move |r| {
+            r.plugins.set_override(exchange, source, manifest);
+            r.refresh_live_feed();
+        })
+        .await
+    }
+
+    /// Each step of every plugin change from now on, as it happens.
+    #[doc(hidden)]
+    pub async fn plugin_changes_for_test(
+        &self,
+    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<PluginChangeStep>, ApiError> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.call(move |r| r.test_hooks.plugin_changes = Some(sender))
+            .await?;
+        Ok(receiver)
+    }
+
+    /// Holds the next connect once its checks on the exchange are done, before it writes the
+    /// account. The first receiver is told when it is held; it goes on once the sender is used
+    /// or dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_connect_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.connect_gate = Some(Gate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
+    }
+
+    /// Holds the next install of a checked package (an upload, an approval or a catalog
+    /// download) before the step that begins it. The first receiver is told when it is held; it
+    /// goes on once the sender is used or dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_install_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.install_gate = Some(Gate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needs_plugin_names_okx_and_others() {
+        assert_eq!(
+            needs_plugin(&ExchangeId::okx()),
+            "Needs the OKX plugin. Install it in Settings > Exchanges."
+        );
+        assert_eq!(
+            needs_plugin(&ExchangeId::new("bybit").unwrap()),
+            "Needs the BYBIT plugin. Install it in Settings > Exchanges."
+        );
+    }
+
+    #[test]
+    fn nothing_installed_is_not_installed() {
+        let plugins = ExchangePlugins::new(None, &[]);
+        assert_eq!(
+            plugins.state(&ExchangeId::okx()),
+            PluginStatus::NotInstalled
+        );
+        let error = plugins.venue(&ExchangeId::okx()).err().unwrap();
+        assert_eq!(
+            error.message(),
+            "Needs the OKX plugin. Install it in Settings > Exchanges."
+        );
+        assert!(plugins.manifest(&ExchangeId::okx()).is_none());
+    }
+}

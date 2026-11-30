@@ -157,7 +157,7 @@ impl RuntimeHandle {
             let loaded = data_key.clone();
             handle.call(move |r| r.apply_unlock(loaded)).await??;
             // Reconnecting runs every check a manual connect does, one account at a time.
-            let failed = handle.reconnect_saved_okx(&data_key).await?;
+            let failed = handle.reconnect_saved(&data_key, None).await?;
             let status = handle.call(|r| r.vault_status()).await??;
             drop(guard);
             Ok(UnlockOutcome { status, failed })

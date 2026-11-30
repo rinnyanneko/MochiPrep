@@ -1,0 +1,1255 @@
+{
+  "envelope": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Envelope",
+    "description": "One request from the core. `id` pairs it with the plugin's [`Reply`].",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "hello"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "protocol_version": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "protocol_version"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "open_session"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "credentials": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "environment",
+              "credentials"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "close_session"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "session": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "session"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "venue"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "session": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "call": {
+                "$ref": "#/$defs/VenueCall"
+              }
+            },
+            "required": [
+              "session",
+              "call"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "feed_start"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "feed_stop"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "track"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbol"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "untrack"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbol"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "candles"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string"
+              },
+              "timeframe": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "symbol",
+              "timeframe",
+              "limit"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "list_instruments"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "fresh": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "fresh"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "history_bars"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string"
+              },
+              "start": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "minutes": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "symbol",
+              "start",
+              "minutes"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      }
+    ],
+    "$defs": {
+      "VenueCall": {
+        "description": "One call per async `VenueAdapter` method, with the same parameter names. The sync methods\n(name, client ids, instrument id, page sizes) are answered from the manifest.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "account_config"
+              }
+            },
+            "required": [
+              "call"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "contract"
+              },
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "call",
+              "symbol"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "balance"
+              }
+            },
+            "required": [
+              "call"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "positions"
+              }
+            },
+            "required": [
+              "call"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "positions_history"
+              },
+              "after": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              }
+            },
+            "required": [
+              "call"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "execution_history"
+              },
+              "after": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "call"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "recent_fills"
+              },
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "call",
+              "symbol"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "set_leverage"
+              },
+              "symbol": {
+                "type": "string"
+              },
+              "leverage": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "call",
+              "symbol",
+              "leverage"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "place_order"
+              },
+              "order": {
+                "$ref": "#/$defs/VenuePlaceOrder"
+              }
+            },
+            "required": [
+              "call",
+              "order"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "get_order"
+              },
+              "symbol": {
+                "type": "string"
+              },
+              "client_order_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "call",
+              "symbol",
+              "client_order_id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "cancel_order"
+              },
+              "symbol": {
+                "type": "string"
+              },
+              "client_order_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "call",
+              "symbol",
+              "client_order_id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "place_algo"
+              },
+              "algo": {
+                "$ref": "#/$defs/VenuePlaceAlgo"
+              }
+            },
+            "required": [
+              "call",
+              "algo"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "pending_algos"
+              },
+              "kind": {
+                "$ref": "#/$defs/AlgoKind"
+              }
+            },
+            "required": [
+              "call",
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "get_algo"
+              },
+              "client_algo_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "call",
+              "client_algo_id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "call": {
+                "type": "string",
+                "const": "cancel_algos"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/VenueCancelAlgo"
+                }
+              }
+            },
+            "required": [
+              "call",
+              "items"
+            ]
+          }
+        ]
+      },
+      "VenuePlaceOrder": {
+        "description": "An order to place. Sizes and prices are decimal strings; the size is contracts.",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "margin_mode": {
+            "$ref": "#/$defs/VenueMarginMode"
+          },
+          "side": {
+            "type": "string"
+          },
+          "order_type": {
+            "$ref": "#/$defs/VenueOrderType"
+          },
+          "size": {
+            "type": "string"
+          },
+          "client_order_id": {
+            "description": "Already in the exchange's form (`VenueAdapter::client_order_id`).",
+            "type": "string"
+          },
+          "price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reduce_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "attached_algos": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/VenueAttachedAlgo"
+            }
+          }
+        },
+        "required": [
+          "symbol",
+          "margin_mode",
+          "side",
+          "order_type",
+          "size",
+          "client_order_id"
+        ]
+      },
+      "VenueMarginMode": {
+        "type": "string",
+        "enum": [
+          "isolated"
+        ]
+      },
+      "VenueOrderType": {
+        "type": "string",
+        "enum": [
+          "market",
+          "limit"
+        ]
+      },
+      "VenueAttachedAlgo": {
+        "description": "One protective leg attached to an entry order. Fields are in the order the engine writes them.",
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_algo_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sl_trigger_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sl_order_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tp_trigger_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tp_order_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callback_ratio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callback_spread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activation_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "VenuePlaceAlgo": {
+        "description": "A protective algo order to place. One-way mode is required at connect, so there is no\nposition side.",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "margin_mode": {
+            "$ref": "#/$defs/VenueMarginMode"
+          },
+          "side": {
+            "type": "string"
+          },
+          "client_algo_id": {
+            "description": "Already in the exchange's form (`VenueAdapter::client_algo_id`).",
+            "type": "string"
+          },
+          "size": {
+            "type": "string"
+          },
+          "reduce_only": {
+            "description": "Always true: a protective algo only ever closes.",
+            "type": "boolean"
+          },
+          "order_type": {
+            "$ref": "#/$defs/VenueAlgoOrderType"
+          },
+          "sl_trigger_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sl_order_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tp_trigger_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tp_order_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callback_ratio": {
+            "description": "Exactly one of `callback_ratio` / `callback_spread` for a trailing stop.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "callback_spread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "activation_price": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "symbol",
+          "margin_mode",
+          "side",
+          "client_algo_id",
+          "size",
+          "reduce_only",
+          "order_type"
+        ]
+      },
+      "VenueAlgoOrderType": {
+        "description": "The algo kinds the engine places. It never places an OCO, so there is none here.",
+        "type": "string",
+        "enum": [
+          "conditional",
+          "trailing"
+        ]
+      },
+      "AlgoKind": {
+        "description": "The pending-algo lists the engine reads: OKX's `conditional`, `oco` and `move_order_stop`.",
+        "type": "string",
+        "enum": [
+          "conditional",
+          "oco",
+          "trailing"
+        ]
+      },
+      "VenueCancelAlgo": {
+        "description": "One algo order to cancel.",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "exchange_algo_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "exchange_algo_id"
+        ]
+      }
+    }
+  },
+  "line": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Line",
+    "description": "Everything a plugin writes. An object with an `event` key is an [`Event`], any other a\n[`Reply`] (a `history_progress` event has an `id` too, so `event` decides).",
+    "anyOf": [
+      {
+        "$ref": "#/$defs/Reply"
+      },
+      {
+        "$ref": "#/$defs/Event"
+      }
+    ],
+    "$defs": {
+      "Reply": {
+        "description": "The plugin's answer to the [`Envelope`] with the same `id`.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "outcome": {
+            "$ref": "#/$defs/Outcome"
+          }
+        },
+        "required": [
+          "id",
+          "outcome"
+        ]
+      },
+      "Outcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ok": true
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "err": {
+                "$ref": "#/$defs/WireError"
+              }
+            },
+            "required": [
+              "err"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "WireError": {
+        "description": "A plugin's failure. It converts to and from [`VenueError`], and carries a feed failure's\nexact text, so the core shows what the exchange said.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "rejection"
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "display": {
+                "type": "string"
+              },
+              "reject_kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RejectKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "code",
+              "message",
+              "display"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "unknown"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "invalid"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "feed"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "description": "The plugin has no open session `session`: it was never opened, was closed, or its worker\nstopped. Nothing was done; the core opens a new session for its next call.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "no_session"
+              },
+              "session": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "kind",
+              "session"
+            ]
+          }
+        ]
+      },
+      "RejectKind": {
+        "description": "Refusals the engine treats apart from the rest.",
+        "oneOf": [
+          {
+            "description": "The trigger price is already on the wrong side of the market, so the algo would fire at\nonce. The engine waits for a fresh quote instead of rejecting the leg.",
+            "type": "string",
+            "const": "trigger_would_fire_now"
+          },
+          {
+            "description": "The exchange says the order or algo looked up does not exist.",
+            "type": "string",
+            "const": "not_found"
+          }
+        ]
+      },
+      "Event": {
+        "description": "A line the plugin sends without being asked.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "quote"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "feed_status"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          {
+            "description": "Progress of the `history_bars` request `id`, so its timeout counts from the last one.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "history_progress"
+              },
+              "id": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "minutes": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "event",
+              "id",
+              "minutes"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "manifest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Manifest",
+    "type": "object",
+    "properties": {
+      "id": {
+        "description": "Lowercase, e.g. `okx`.",
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string"
+      },
+      "protocol_version": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "environments": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "credential_fields": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/CredentialField"
+        }
+      },
+      "capabilities": {
+        "$ref": "#/$defs/Capabilities"
+      },
+      "domains": {
+        "description": "The hosts the plugin talks to, shown to the owner before they trust it.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "instrument_ids": {
+        "$ref": "#/$defs/InstrumentIdRule"
+      },
+      "pages": {
+        "$ref": "#/$defs/Pages"
+      },
+      "feed": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FeedInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "executable_sha256": {
+        "description": "Filled in by the package; the plugin's own `hello` answer leaves it out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "target": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "version",
+      "protocol_version",
+      "environments",
+      "credential_fields",
+      "capabilities",
+      "domains",
+      "instrument_ids",
+      "pages"
+    ],
+    "$defs": {
+      "CredentialField": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secret": {
+            "description": "Never shown again once typed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "secret"
+        ]
+      },
+      "Capabilities": {
+        "type": "object",
+        "properties": {
+          "native_protection": {
+            "$ref": "#/$defs/NativeProtection"
+          },
+          "key_permissions": {
+            "description": "The plugin can report whether the key may withdraw or trade.",
+            "type": "boolean"
+          },
+          "demo": {
+            "type": "boolean"
+          },
+          "client_order_lookup_window_secs": {
+            "description": "How far back a lookup by client order id can see, when the exchange limits it.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "native_protection",
+          "key_permissions",
+          "demo"
+        ]
+      },
+      "NativeProtection": {
+        "description": "Which protective orders the exchange holds itself.",
+        "type": "object",
+        "properties": {
+          "stop_loss": {
+            "type": "boolean"
+          },
+          "take_profit": {
+            "type": "boolean"
+          },
+          "trailing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stop_loss",
+          "take_profit",
+          "trailing"
+        ]
+      },
+      "InstrumentIdRule": {
+        "description": "How the exchange's own instrument id follows from a symbol. The engine asks synchronously, so\nthe rule is data: OKX is `{ quote_suffix: \"USDT\", template: \"{base}-USDT-SWAP\",\nkeep_if_contains: \"-\" }`.",
+        "type": "object",
+        "properties": {
+          "quote_suffix": {
+            "description": "Dropped once from the end of a symbol to leave the base.",
+            "type": "string"
+          },
+          "template": {
+            "description": "The id, with `{base}` replaced.",
+            "type": "string"
+          },
+          "keep_if_contains": {
+            "description": "A symbol containing this is already an exchange id and stays as it is.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_suffix",
+          "template",
+          "keep_if_contains"
+        ]
+      },
+      "Pages": {
+        "description": "The most rows each paged call returns; a shorter page is the last.",
+        "type": "object",
+        "properties": {
+          "recent_fills": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "execution_history": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "positions_history": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "recent_fills",
+          "execution_history",
+          "positions_history"
+        ]
+      },
+      "FeedInfo": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "history_page": {
+            "description": "Minutes of history one `history_bars` page holds.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "provider",
+          "history_page"
+        ]
+      }
+    }
+  }
+}

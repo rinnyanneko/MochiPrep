@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::Request;
 use axum::Router;
-use mochi_market::okx_public::{BoxFuture, Connection, HttpReply, Transport};
+use mochi_okx::public::{BoxFuture, Connection, HttpReply, Transport};
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio::time::Instant;

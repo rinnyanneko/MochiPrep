@@ -715,3 +715,54 @@ async fn set_playing_emits_on_change_and_set_speed_always() {
     );
     rt.shutdown().await;
 }
+
+/// The pairs in registry order, the paper engine's registry and OKX's contract registry change
+/// together: an added pair, a replaced built-in, and removing both.
+#[tokio::test]
+async fn instrument_registries_stay_in_step() {
+    let rt = start(open_in_memory().unwrap(), Some(WARMUP_MINUTES + 10));
+    rt.call(|r| {
+        let okx = mochi_domain::ExchangeId::okx();
+        let in_step = |r: &mochi_server::runtime::Runtime| {
+            assert_eq!(r.contract_specs(&okx), r.instruments());
+            // Nothing left behind in OKX's registry that the list no longer has.
+            let registry = r.contract_registry(&okx).unwrap();
+            assert_eq!(registry.specs().count(), r.instruments().len());
+            for spec in r.instruments() {
+                assert_eq!(r.engine().instruments().get(&spec.symbol), Some(spec));
+            }
+        };
+        in_step(r);
+
+        let mut ada = default_instrument("SOLUSDT").unwrap();
+        ada.symbol = "ADAUSDT".into();
+        ada.base_currency = "ADA".into();
+        r.register_instrument(ada.clone());
+        assert_eq!(r.instruments().last(), Some(&ada));
+        in_step(r);
+
+        let mut btc = default_instrument("BTCUSDT").unwrap();
+        btc.max_leverage = 20;
+        r.register_instrument(btc.clone());
+        assert_eq!(r.instruments()[0], btc, "a replaced pair keeps its place");
+        assert_eq!(r.instruments().len(), DEFAULT_SYMBOLS.len() + 1);
+        in_step(r);
+
+        r.unregister_instrument("ADAUSDT");
+        assert!(r.engine().instruments().get("ADAUSDT").is_none());
+        let registry = r.contract_registry(&okx).unwrap();
+        assert!(registry.get("ADAUSDT").is_none());
+        assert_eq!(registry.specs().count(), DEFAULT_SYMBOLS.len());
+        assert!(!r.has_instrument("ADAUSDT"));
+        in_step(r);
+
+        // A built-in stays everywhere, as last registered.
+        r.unregister_instrument("BTCUSDT");
+        assert_eq!(r.instruments()[0], btc);
+        assert_eq!(r.instruments().len(), DEFAULT_SYMBOLS.len());
+        in_step(r);
+    })
+    .await
+    .unwrap();
+    rt.shutdown().await;
+}

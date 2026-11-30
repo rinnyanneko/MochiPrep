@@ -1,0 +1,99 @@
+//! What a plugin declares about itself in its `hello` answer, and what its package signs.
+
+use mochi_domain::Environment;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Manifest {
+    /// Lowercase, e.g. `okx`.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub protocol_version: u32,
+    #[schemars(with = "Vec<String>")]
+    pub environments: Vec<Environment>,
+    pub credential_fields: Vec<CredentialField>,
+    pub capabilities: Capabilities,
+    /// The hosts the plugin talks to, shown to the owner before they trust it.
+    pub domains: Vec<String>,
+    pub instrument_ids: InstrumentIdRule,
+    pub pages: Pages,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<FeedInfo>,
+    /// Filled in by the package; the plugin's own `hello` answer leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CredentialField {
+    pub name: String,
+    pub label: String,
+    /// Never shown again once typed.
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Capabilities {
+    pub native_protection: NativeProtection,
+    /// The plugin can report whether the key may withdraw or trade.
+    pub key_permissions: bool,
+    pub demo: bool,
+    /// How far back a lookup by client order id can see, when the exchange limits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_order_lookup_window_secs: Option<u64>,
+}
+
+/// Which protective orders the exchange holds itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NativeProtection {
+    pub stop_loss: bool,
+    pub take_profit: bool,
+    pub trailing: bool,
+}
+
+/// The most rows each paged call returns; a shorter page is the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pages {
+    pub recent_fills: usize,
+    pub execution_history: usize,
+    pub positions_history: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedInfo {
+    pub provider: String,
+    /// Minutes of history one `history_bars` page holds.
+    pub history_page: usize,
+}
+
+/// How the exchange's own instrument id follows from a symbol. The engine asks synchronously, so
+/// the rule is data: OKX is `{ quote_suffix: "USDT", template: "{base}-USDT-SWAP",
+/// keep_if_contains: "-" }`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InstrumentIdRule {
+    /// Dropped once from the end of a symbol to leave the base.
+    pub quote_suffix: String,
+    /// The id, with `{base}` replaced.
+    pub template: String,
+    /// A symbol containing this is already an exchange id and stays as it is.
+    pub keep_if_contains: String,
+}
+
+impl InstrumentIdRule {
+    /// The empty symbol stays empty.
+    pub fn apply(&self, symbol: &str) -> String {
+        if symbol.is_empty()
+            || (!self.keep_if_contains.is_empty() && symbol.contains(&self.keep_if_contains))
+        {
+            return symbol.to_string();
+        }
+        let base = symbol
+            .strip_suffix(self.quote_suffix.as_str())
+            .unwrap_or(symbol);
+        self.template.replace("{base}", base)
+    }
+}

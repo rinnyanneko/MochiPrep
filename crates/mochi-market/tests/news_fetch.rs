@@ -15,11 +15,11 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::StreamExt;
 use mochi_domain::NewsSource;
+use mochi_market::news::BoxFuture;
 use mochi_market::news::{
     fetch_following, fetch_source, FeedReply, FeedTransport, HostLookup, NetFeedTransport,
     NewsService, ACCEPT, MAX_BODY_BYTES, MAX_FEED_CHARS, REFRESH_MS, USER_AGENT,
 };
-use mochi_market::okx_public::BoxFuture;
 use tokio::net::TcpListener;
 use tokio::time::Instant;
 

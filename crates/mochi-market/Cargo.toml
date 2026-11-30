@@ -7,23 +7,19 @@ license.workspace = true
 
 [dependencies]
 futures-util = { workspace = true }
-mochi-decimal = { path = "../mochi-decimal" }
 mochi-domain = { path = "../mochi-domain" }
 regex = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
-# A local OKX: REST routes served in-process or over loopback, and a WebSocket server.
+# Local news feeds served over loopback.
 axum = { workspace = true }
-serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
-tokio = { workspace = true, features = ["test-util", "io-util"] }
-tower = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

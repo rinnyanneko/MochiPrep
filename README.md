@@ -6,7 +6,7 @@ MochiPrep is a local AI trading terminal for USDT-margined crypto perpetuals. Yo
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades. Simulated results are not predictions of future performance.
 
-> **Real money:** OKX trading has only been tested against a simulated exchange, not OKX Demo Trading and not with real funds. Read [Trading on OKX](docs/OKX_TRADING.md) before connecting a real account.
+> **Real money:** OKX trading has only been tested against a simulated exchange, not OKX Demo Trading and not with real funds. Read [Exchanges and OKX](docs/EXCHANGES.md) before connecting a real account.
 
 ## Install
 
@@ -145,7 +145,7 @@ On Live OKX, an agent can read recent headlines from RSS feeds. Turn this on per
 
 ## Trading on OKX
 
-Connect an account in **Settings**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Trading on OKX](docs/OKX_TRADING.md).
+Connect an account in **Settings**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md).
 
 ## Your data
 
@@ -158,11 +158,20 @@ Connect an account in **Settings**, using Demo Trading or a real account. Your O
 ## Current limits
 
 - OKX is the only supported exchange. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
-- OKX order handling has only been tested against a simulated exchange, not OKX Demo Trading and not a real account. See [Trading on OKX](docs/OKX_TRADING.md) for what is still unverified.
+- OKX order handling has only been tested against a simulated exchange, not OKX Demo Trading and not a real account. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one 0.5% maintenance rate for every pair, while OKX uses tiers. Simulated liquidation is less accurate on small coins.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
 - Other exchanges are planned but not available.
+
+## Memory
+
+Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The release notes list the numbers. The budgets are split:
+
+- the backend (`mochi-server`) must stay at or under 32 MiB of working set;
+- each exchange plugin process must stay at or under 20 MiB. The OKX plugin, which delivers the live feed, is one such process.
+
+The total of the backend and its plugins is reported but not gated. Each plugin is its own process, and a working set counts the shared libraries a process maps (TLS, HTTP, the async runtime) in every process that maps them, so the sum counts that shared code more than once. Measure it yourself with `node scripts/measure-memory.mjs --binary <mochi-server> --plugin <okx .mochiplugin> --gate` after a release build.
 
 ## License
 
@@ -173,7 +182,8 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 ## Documentation
 
 - [How to get API keys](docs/API_KEYS.md)
-- [Trading on OKX](docs/OKX_TRADING.md)
+- [Exchanges and OKX](docs/EXCHANGES.md)
+- [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)
 - [The desktop launcher](docs/LAUNCHER.md)
 - [Self-hosting with Docker](docs/SELF_HOSTING.md)

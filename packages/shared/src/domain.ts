@@ -686,6 +686,8 @@ export interface ArenaRow {
   curve: { ts: number; equity: number }[];
   /** An exchange agent's own P&L over time, from 0 when it was made. Empty on paper and shared rows. */
   pnlCurve: { ts: number; pnl: number }[];
+  /** Why an exchange row has no results, e.g. "Needs the OKX plugin". Absent when it has them. */
+  historyUnavailable?: string;
 }
 
 export interface ExchangeStatus {
@@ -703,7 +705,72 @@ export interface ExchangeStatus {
   lastSyncAt: number | null;
   error: string | null;
   limits: RiskSettings;
+  /** The exchange's plugin. `missing` means none is installed and approved, so nothing can connect or close. */
+  plugin: ExchangePluginState;
 }
+
+/** A plugin's state in `ExchangeStatus`. `missing` appears only there, never in the plugin list. */
+export interface ExchangePluginState {
+  state: 'missing' | 'invalid' | 'stopped' | 'starting' | 'running' | 'crashed';
+  problem?: string;
+}
+
+export type ExchangePluginRunState = Exclude<ExchangePluginState['state'], 'missing'>;
+
+/** One installed exchange plugin. `publisherKey` is the whole key line: a key id is whatever its publisher chose. */
+export interface InstalledExchangePlugin {
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  state: ExchangePluginRunState;
+  problem?: string;
+}
+
+/** An exchange the owner has accounts on but no plugin for. `problem` is why its install failed. */
+export interface NeededExchangePlugin {
+  id: string;
+  name: string;
+  problem?: string;
+}
+
+/** `GET /api/exchange-plugins`. */
+export interface ExchangePluginList {
+  installed: InstalledExchangePlugin[];
+  needed: NeededExchangePlugin[];
+  catalog: { available: { id: string; name: string; version: string }[]; error?: string };
+}
+
+/** A third-party upload waiting for the owner to type `TRUST <KEYID>`. */
+export interface PendingExchangePlugin {
+  token: string;
+  id: string;
+  name: string;
+  version: string;
+  keyId: string;
+  publisherKey: string;
+  /** The hosts the plugin says it talks to. */
+  domains: string[];
+}
+
+/** The answer to an upload: installed at once (official key or already trusted), or waiting for approval. */
+export type ExchangePluginUpload = { installed: InstalledExchangePlugin } | { pending: PendingExchangePlugin };
+
+/** `POST /api/exchange-plugins/install`: installs from the official catalog, and retries a failed auto-install. */
+export interface ExchangePluginInstallRequest {
+  id: string;
+}
+
+/** `POST /api/exchange-plugins/approve`. `confirmation` must be exactly `TRUST <KEYID>`. */
+export interface ExchangePluginApproveRequest {
+  token: string;
+  confirmation: string;
+}
+
+/** The phrase that approves a third-party plugin. */
+export const pluginTrustPhrase = (keyId: string): string => `TRUST ${keyId}`;
 
 /** Typed by the user to arm real-money orders. */
 export const ARM_PHRASE = 'TRADE REAL MONEY';
