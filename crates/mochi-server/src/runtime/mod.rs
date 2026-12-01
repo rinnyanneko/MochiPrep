@@ -1049,6 +1049,7 @@ impl Runtime {
     }
 
     /// `exchange`'s live feed as [`Self::exchange_feed`] gives it, without starting one.
+    #[cfg(feature = "test-seams")]
     pub(super) fn exchange_feed_if_running(
         &self,
         exchange: &ExchangeId,

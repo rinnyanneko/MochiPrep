@@ -117,11 +117,11 @@ type LegCandidate = (usize, String, String);
 /// An attached leg row: its index, its symbol, its entry's own client order id, and its leg.
 type AttachedLeg = (usize, String, String, &'static str);
 
-/// The candidates that are attached legs of an entry sent with them. Runs in a store read.
 /// An attached leg as an exchange that names such legs itself lists it: (instrument id, parent
 /// entry's client id, leg).
 type ParentKey = (String, String, String);
 
+/// The candidates that are attached legs of an entry sent with them. Runs in a store read.
 fn attached_parents(
     rows: &dyn LiveRows,
     candidates: &[LegCandidate],
