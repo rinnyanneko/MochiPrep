@@ -2,7 +2,7 @@
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
 
-An exchange is a plugin: a separate program that MochiPrep starts and talks to over a small protocol ([plugin protocol](PLUGIN_PROTOCOL.md)). OKX is the only exchange today, and its plugin is the OKX program in this repository. What is specific to OKX is in the [OKX appendix](#appendix-okx) at the end of this page.
+An exchange is a plugin: a separate program that MochiPrep starts and talks to over a small protocol ([plugin protocol](PLUGIN_PROTOCOL.md)). OKX and Bybit are the exchanges today, and each has its own plugin program in this repository. What is specific to OKX is in the [OKX appendix](#appendix-okx), and what is specific to Bybit is in the [Bybit appendix](#appendix-bybit), both at the end of this page.
 
 ## What a plugin does, and what it does not
 
@@ -45,7 +45,7 @@ An installed plugin is not updated automatically yet, and Settings > Exchanges o
 
 ## What has not been verified
 
-This applies to every exchange plugin, and the OKX plugin in particular: it has only been run against the in-process fake OKX. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx).
+This applies to every exchange plugin, and the OKX and Bybit plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), and the Bybit-specific list is in the [Bybit appendix](#appendix-bybit).
 
 ---
 
@@ -169,3 +169,91 @@ These were added when OKX became a plugin. They have the same status as the OKX 
 1. **The OKX plugin on a real account.** Like OKX before it, the plugin has only been run against the in-process fake OKX, never OKX Demo Trading or a real account.
 2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.
 3. **Release signing and upload.** The release workflow's plugin signing and upload have not run in CI.
+
+---
+
+## Appendix: Bybit
+
+> **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
+
+> **Status: never run against Bybit Demo Trading or a real Bybit account.** The Bybit plugin has only been run against a simulated Bybit that MochiPrep's own tests provide. No order has ever reached Bybit. Real money can be lost, including through a bug in this software, and AI decisions can be wrong. You are responsible for every order.
+
+Bybit works like OKX in MochiPrep: the same account limits, arming, stop-loss requirement, sync, unknown-outcome rule and Stop All apply, as listed in [How orders are protected](#how-orders-are-protected). Only the differences are described here.
+
+### Before your first real order
+
+Go through these steps in order, and stop at the first surprise.
+
+1. In Settings > Exchanges, press **Install** for the Bybit plugin. It is not installed automatically.
+2. In Bybit, make sure the account is a **Unified Trading Account (UTA)**. A Classic account is refused. Bybit offers the upgrade in its own account settings; read Bybit's notes first, because an upgrade cannot always be undone.
+3. Set the account's margin mode to **Isolated Margin** in Bybit's trading settings. MochiPrep cannot choose it per order, because Bybit sets it for the whole account. Cross Margin and Portfolio Margin are refused.
+4. Set USDT perpetuals to **one-way** position mode. Bybit changes the position mode in the position settings of the trading page, and it cannot be changed while a position or order is open on that contract. Hedge mode is refused.
+5. Create a **Demo Trading** API key (Bybit's demo account is made from its Demo Trading page) with **Contract Trade: Orders and Positions** only, and no Withdraw permission. Bind it to your IP address if you can. See [How to get API keys](API_KEYS.md) for the general steps.
+6. In **Settings**, connect the account with the Demo environment. Then follow steps 4 to 6 of the [OKX list](#before-your-first-real-order) on Bybit: a market order with a stop loss, closing it, a limit order and a cancel, one agent run, and stopping MochiPrep while a position is open.
+7. Only then create a real key, again with Contract Trade only, and start with small limits.
+
+A key that can withdraw is always refused. A key that is read-only, or that lacks Contract Trade orders, counts as a key that cannot trade and is refused.
+
+### What differs from OKX
+
+- **No trailing stops.** Bybit's trailing stop is a setting on the position, with no order id of its own, so MochiPrep could not look it up after an unknown outcome. A trailing stop on a Bybit account is refused, whether you enter it or an agent proposes it, and agents on a Bybit account are told it is unavailable. MochiPrep does not substitute a trailing stop of its own. Stop loss and take profit work.
+- **The transfer warning.** A key with a transfer permission (`AccountTransfer`, `SubMemberTransfer` or `SubMemberTransferList`) can still connect, but the connect answer and the account row say: "This key can transfer funds out of this account." Create a key without these permissions if you can. A key with the Withdraw permission is refused. OKX has no such transfer permission, so it never shows this warning.
+- **Account requirements.** A Unified Trading Account, Isolated Margin and one-way mode are all required. If one is missing, connecting stops with a text that says which setting to change, as in steps 2 to 4 above.
+- **Attached stops have their own ids.** The stop loss and take profit sent with an entry get ids from Bybit, linked to the entry by `parentOrderLinkId`. MochiPrep matches them to the entry that way. Stops that MochiPrep replaces or edits later are Bybit conditional orders that carry MochiPrep's own client ids.
+- **Quantities are in the coin.** Bybit orders are sized in the base coin (for example 0.001 BTC), not in contracts. Specifications are read from Bybit's instrument list, and the contract size in MochiPrep's records for Bybit is 1.
+- **The Arena shows open positions only.** Bybit's closed-PnL records describe one closing order each, with no position id or open time, so MochiPrep cannot rebuild a closed position's lifetime from them. A Bybit agent's result in the Trading Arena therefore counts only what is on its open position, and the realized profit of a position that has fully closed drops out of it. Read closed results on Bybit itself.
+- **Realized PnL per order** comes from Bybit's closed-PnL records, matched by order id and added up with the fees. It is empty until Bybit has written that record.
+- **Replay and paper trading stay on OKX prices.** The replay plays recorded OKX bars, and a paper account uses the OKX feed. A Bybit account trades live only. Its quotes, candles and instruments come from Bybit's public feed, which needs no key and is the same for Demo and real accounts.
+- **The plugin runs only while needed.** The Bybit plugin starts when a Bybit account connects (or reconnects after you unlock, or when you install the plugin while such an account exists), and stops one minute after its last account session closes and no Bybit quote is in use. The OKX plugin keeps running as before.
+- **Pairs.** A pair Bybit does not list cannot be chosen for a Bybit agent. An existing agent skips it, with the reason recorded.
+
+### Limits
+
+- Balances and positions come from Bybit and refresh every 5 seconds, as on OKX.
+- Bybit keeps a cancelled or rejected order that never filled for only 24 hours. A lookup of an older one reads "does not exist". That is safe, because such an order never filled, but the record cannot then be told apart from an order that was never sent.
+- Closing and reducing positions, protection changes, restarts and saved keys behave as in the OKX appendix, apart from the differences above.
+
+### Not yet confirmed against Bybit
+
+**Never run against Bybit Demo or a real account.** The owner's recommended check before trusting real money is to go through each item below on a Demo account. Wherever Bybit answers differently, the plugin's translation is wrong and an order could be misread. Every value in the simulated Bybit that is not in Bybit's documentation was chosen by us, and is listed here.
+
+**Orders and stops**
+
+1. **Attached stop loss and take profit.** An entry's stop is sent with the order (`tpslMode=Partial`, market orders, triggered by the last price), and MochiPrep expects Bybit to create stop legs that point at the entry through `parentOrderLinkId`. Check on Demo that the legs appear, that they carry that link, and that their trigger type matches. We assume one leg per entry and kind, though with several partial fills Bybit may create one per fill. We also assume the legs read as partial stop loss or take profit (`PartialStopLoss`, `PartialTakeProfit`), or as plain stop loss or take profit with a parent.
+2. **Where stops are listed.** It is undocumented whether partial stop legs are listed under the stop-order filter or the TP/SL filter, and whether order history accepts a filter at all or what its default is. The plugin reads each, with and without the filter. Check that the reads find every leg and that none shows twice.
+3. **Open orders and recent closed ones.** We read that an open-orders request returns open orders plus the 500 most recent closed ones. If it returns only open orders, a recently closed order is found only in the history read, which is still correct but slower. A plain order's trigger price of `0` or empty is read as "not a conditional order".
+4. **A stop whose trigger already passed.** If a conditional order is created after its trigger price was passed, real Bybit most likely refuses it (probably with `110092` or `110093`). MochiPrep does not translate those codes into its "would fire now" refusal, so it shows Bybit's own message. The simulated Bybit fires such an order at once instead, so this case is untested.
+5. **Order states.** `New` and `Untriggered` count as live, `PartiallyFilled` as partly filled, `Filled` as filled, and `Cancelled`, `Rejected` and `Deactivated` as cancelled, with the filled amount kept. On top of that we assume `Triggered` on an ordinary order is live, `PartiallyFilledCanceled` is cancelled, and a conditional order that is `Triggered`, `New`, `Filled` or `PartiallyFilled` is in force. A state not on this list passes through unchanged, and MochiPrep then reads the order as open or no longer alive. Check which words Bybit uses at each stage of a market, a limit and a stop order.
+6. **Cancelling an attached stop.** We assume cancelling a stop leg by its order id works like cancelling by client id.
+7. **Duplicate client id.** A repeated client order id (`110072`) is treated as a refusal. MochiPrep never resends, so it can appear only if Bybit already holds the order, and the next sync then finds it by lookup.
+8. **Leverage.** A leverage change that changes nothing (`110043`) is read as success. The simulated Bybit also uses `110013` for leverage out of range and `110017` for a reduce-only order with no position. Those two codes are our invention. Check what Bybit answers.
+9. **Lookup by client id.** A lookup reads open orders first, then up to 7 days of order history, and answers "none" only when both are empty. Bybit keeps cancelled or rejected orders without fills for only 24 hours. Check how long each kind of order stays visible, and whether the 7-day window really runs from the start time you give.
+10. **Unknown outcomes.** A timeout after the request was written, an HTTP 5xx, `retCode` 10000 (server timeout) or 10016 (server error), or an unreadable answer is treated as unknown, and the order is looked up, never resent. On a write, 10002 (time window) and 10006 (rate limit) are treated the same way. Check that Bybit has no other code for "accepted, result unclear".
+
+**Fills, ids and history**
+
+11. **Ids that MochiPrep reads as numbers.** MochiPrep orders fills by a number and pages history by another. Bybit has an execution id that is a UUID, and a sequence number per symbol. We use: trade id = the sequence number; for forced closes (`BustTrade`) and auto-deleveraging (`AdlTrade`) the negative of it, because MochiPrep reads negative ids as system fills, as on OKX; history id = execution time in milliseconds times 1000, plus the sequence number modulo 1000. Two executions of different pairs in the same millisecond whose sequence numbers agree modulo 1000 get the same history id, and one of them may be skipped by the next page. Check that the sequence number really increases per symbol, that a position's `seq` is the same counter as its fills', that a position's update time equals the time of the fill that last changed it, and what Bybit does with `seq` on a forced close.
+12. **History windows.** We assume the end time of an executions request is inclusive, that with only an end time the window is the 7 days before it (and with only a start time the 7 days from it), that the symbol is optional on the account-wide history, and that funding rows are listed (and are left out of fills). Check each.
+13. **Closed PnL.** We assume the end time is inclusive, that a closed-PnL row carries the order id of the closing order, and that a row appears within 7 days of the order's creation time. We assume `closedPnl` is net of fees, and it is unknown whether it includes funding. Realized PnL per order is built as `closedPnl` plus the open fee plus the close fee, which assumes OKX's gross meaning of order PnL. Check against a closed trade on Bybit's own page.
+14. **Fees.** We assume the fee detail for USDT is a positive string and take its absolute value. The simulated Bybit charges a fee rate of 0.00055, which we chose and which may not be your account's rate.
+15. **Fill type.** MochiPrep classifies a fill from its side and whether it closed size: opening buy, opening sell, closing sell, closing buy. A fill whose closed size is missing or unreadable has no type, and the position is then read as changed. A fill that flips a position has no type either. Check that Bybit's closed size is filled in as assumed.
+
+**Account**
+
+16. **Available balance.** We compute it from the USDT coin as wallet balance minus position margin, order margin and locked amount. Bybit's own total available balance is not used, because it is in dollars across coins and may be empty under isolated margin. Check that the number matches what Bybit shows as available.
+17. **Account checks.** A Unified Trading Account is recognized by `unifiedMarginStatus` 3, 4, 5 or 6. One-way mode is recognized by every position row of the registered pairs showing position index 0, which Bybit returns even at size 0. A pair that Bybit does not list is skipped in that check when its position read answers with `retCode` 10001, and we assume 10001 is the code for that. Every other refusal stops connecting. Check each against a real account.
+18. **Maintenance margin.** The risk checks use a maintenance margin rate of 0.005 for liquidation estimates, as for OKX, though Bybit uses tiers. The simulated Bybit also invents a liquidation price. Treat both as rough.
+19. **Instruments.** We read the quantity step as the lot size and take the instrument list's own minimum, tick size and maximum leverage, with a contract size of 1. Check that a small order on a new pair is accepted at the minimum.
+20. **Paging.** The cursor of the instrument list is assumed to need URL encoding, which the plugin does, and the funding interval field is assumed to be called `fundingInterval` (in minutes).
+
+**Hosts, time and the public feed**
+
+21. **Demo endpoints.** The plugin uses `https://api-demo.bybit.com` for Demo Trading and `https://api.bybit.com` for a real account. Bybit says demo public market data is the real exchange's, so for both the plugin reads `wss://stream.bybit.com/v5/public/linear` and `https://api.bybit.com`. Check that Demo accepts its key at the demo host, and that Demo prices match the live market closely enough for the stale-price check.
+22. **Time.** The plugin reads Bybit's server time when a session opens and corrects its own timestamps by the measured offset, with a 5-second receive window. Check that no request is refused for its time.
+23. **Quote time.** The public feed takes the ticker message's own timestamp (`ts`, in milliseconds) as the quote time, and while polling it uses the time in the answer's envelope. We assume the ticker's data is a single object, not a list. The feed counts any message as a sign of life, so the exact shape of Bybit's reply to a ping is not relied on.
+24. **Candles.** Candle volume (the sixth value) is assumed to be in the base coin. The last candle is marked closed or still forming from the clock, not from anything Bybit sends.
+
+**The plugin**
+
+25. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
+26. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
