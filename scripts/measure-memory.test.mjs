@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, PLUGIN_GATE_MIB, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
+import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, pluginsNotRunning, PLUGIN_GATE_MIB, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
 
 test('parseFootprint reads the phys_footprint line in KB and MB', () => {
   const kb = 'Footprint: 14 MB\n\n  Dirty  Clean\n\nmochi-server [123]: 64-bit    Footprint: 14 MB (16384 bytes per page)\n';
@@ -151,4 +151,22 @@ test('parseArgs takes --plugin only with --binary', () => {
   assert.equal(parseArgs(['--binary', 'x', '--plugin', 'okx.mochiplugin']).plugin, 'okx.mochiplugin');
   assert.equal(parseArgs(['--binary', 'x']).plugin, undefined);
   assert.throws(() => parseArgs(['--pid', '12', '--port', '8787', '--plugin', 'p']), /--plugin needs --binary/);
+});
+
+test('a plugin that is not running is named, and a running Bybit plugin is measured and gated like OKX', () => {
+  const okx = { name: 'mochi-exchange-okx', bytes: 15 * MIB };
+  const bybit = { name: 'mochi-exchange-bybit', bytes: 12 * MIB };
+  assert.deepEqual(pluginsNotRunning([okx]), ['bybit']);
+  assert.deepEqual(pluginsNotRunning([okx, bybit]), []);
+  assert.deepEqual(pluginsNotRunning([]), ['okx', 'bybit']);
+  // The Windows process name has no .exe, and nothing else matches by prefix.
+  assert.deepEqual(pluginsNotRunning([{ name: 'mochi-exchange-okx2', bytes: 1 }]), ['okx', 'bybit']);
+  const running = memoryParts(20 * MIB, [okx, bybit]);
+  assert.deepEqual(running.notRunning, []);
+  assert.deepEqual(running.total, { bytes: 47 * MIB, mib: 47 });
+  assert.deepEqual(gateFailures({ ...win, mib: 20, ...running }), []);
+  const heavy = memoryParts(20 * MIB, [okx, { ...bybit, bytes: 21 * MIB }]);
+  assert.deepEqual(gateFailures({ ...win, mib: 20, ...heavy }), ['plugin process "mochi-exchange-bybit" working set 21 MiB is over the 20 MiB limit']);
+  // Not running is not a failure.
+  assert.deepEqual(gateFailures({ ...win, mib: 20, ...memoryParts(20 * MIB, [okx]) }), []);
 });

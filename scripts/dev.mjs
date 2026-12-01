@@ -4,10 +4,10 @@
 // MOCHIPREP_WEB_PORT the vite port (default 5173). vite's proxy reads MOCHIPREP_PORT too, so
 // /api on the vite port reaches the backend.
 //
-// The live OKX feed comes from the OKX plugin, a program of its own. Before the server starts,
-// the plugin is built and packed, signed with a dev key kept in target/dev-plugin-key (made on
-// first use; target/ is never committed). Once the server answers, the package is uploaded and
-// its key approved through the API, as a third-party plugin, the same calls the owner makes in
+// OKX and Bybit trading, and the live OKX feed, come from the exchange plugins, each a program of
+// its own. Before the server starts, each plugin is built and packed, signed with a dev key kept in target/dev-plugin-key (made on
+// first use; target/ is never committed). Once the server answers, the packages are uploaded and
+// their key approved through the API, as a third-party plugin, the same calls the owner makes in
 // Settings. With MOCHIPREP_OFFLINE=1 there is no live feed, so none of this runs.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -50,16 +50,23 @@ function devKey() {
   return key;
 }
 
+// The plugins pnpm dev installs, by the id in crates/mochi-exchange-<id>.
+const PLUGINS = [
+  { id: 'okx', name: 'OKX', offWhenFailed: 'the live feed stays off' },
+  { id: 'bybit', name: 'Bybit', offWhenFailed: 'Bybit accounts cannot connect' },
+];
+
 /**
- * The OKX plugin built and packed for this computer, or undefined after saying why not. In
+ * The plugin `id` built and packed for this computer, or undefined after saying why not. In
  * release: a debug build is far larger, and base64 in the package makes it larger still.
  */
-function devPluginPackage() {
+function devPluginPackage({ id, name, offWhenFailed }) {
+  const crate = `mochi-exchange-${id}`;
   // cargo and rustc are the developer's own toolchain, found on PATH by design.
   const host = /^host: (\S+)$/m.exec(spawnSync('rustc', ['-vV'], { encoding: 'utf8' }).stdout ?? '')?.[1]; // NOSONAR
   const build = spawnSync(
     'cargo', // NOSONAR
-    ['build', '--release', '-p', 'mochi-exchange-okx', '--message-format=json-render-diagnostics'],
+    ['build', '--release', '-p', crate, '--message-format=json-render-diagnostics'],
     { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] },
   );
   // The artifact message names the executable wherever CARGO_TARGET_DIR puts it.
@@ -72,22 +79,22 @@ function devPluginPackage() {
         return undefined;
       }
     })
-    .find((message) => message?.reason === 'compiler-artifact' && message.target?.name === 'mochi-exchange-okx' && message.executable)
+    .find((message) => message?.reason === 'compiler-artifact' && message.target?.name === crate && message.executable)
     ?.executable;
   if (build.status !== 0 || !exe || !host) {
-    console.error('pnpm dev: could not build the OKX plugin; the live feed stays off');
+    console.error(`pnpm dev: could not build the ${name} plugin; ${offWhenFailed}`);
     return undefined;
   }
   return buildPackage({
     exe: readFileSync(exe),
-    staticManifest: readFileSync(join(root, 'crates', 'mochi-exchange-okx', 'manifest.json'), 'utf8'),
+    staticManifest: readFileSync(join(root, 'crates', crate, 'manifest.json'), 'utf8'),
     target: host,
     secret: devKey(),
   });
 }
 
-/** Waits until the backend answers, then installs `text`; a failure only leaves the feed off. */
-async function installDevPlugin(server, text) {
+/** Waits until the backend answers, then installs each package; a failure only leaves that plugin out. */
+async function installDevPlugins(server, packages) {
   const deadline = Date.now() + 15 * 60_000;
   while (server.exitCode === null && server.signalCode === null) {
     try {
@@ -100,16 +107,20 @@ async function installDevPlugin(server, text) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   if (server.exitCode !== null || server.signalCode !== null) return;
-  try {
-    const installed = await installThirdParty(backendPort, text);
-    console.log(`pnpm dev: installed the OKX plugin ${installed.version} under the dev key ${installed.keyId}`);
-  } catch (error) {
-    console.error(`pnpm dev: could not install the OKX plugin (${oneLine(error.message)}); the live feed stays off`);
+  for (const { plugin, text } of packages) {
+    try {
+      const installed = await installThirdParty(backendPort, text);
+      console.log(`pnpm dev: installed the ${plugin.name} plugin ${installed.version} under the dev key ${installed.keyId}`);
+    } catch (error) {
+      console.error(`pnpm dev: could not install the ${plugin.name} plugin (${oneLine(error.message)}); ${plugin.offWhenFailed}`);
+    }
   }
 }
 
-const pluginPackage = offline ? undefined : devPluginPackage();
-if (offline) console.log('pnpm dev: MOCHIPREP_OFFLINE=1, so the OKX plugin is not installed');
+const pluginPackages = offline
+  ? []
+  : PLUGINS.map((plugin) => ({ plugin, text: devPluginPackage(plugin) })).filter((entry) => entry.text);
+if (offline) console.log('pnpm dev: MOCHIPREP_OFFLINE=1, so no plugin is installed');
 
 const children = [
   // cargo is the developer's own toolchain, found on PATH by design.
@@ -151,7 +162,7 @@ for (const child of children) {
   });
 }
 
-if (pluginPackage) void installDevPlugin(children[0], pluginPackage);
+if (pluginPackages.length > 0) void installDevPlugins(children[0], pluginPackages);
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
