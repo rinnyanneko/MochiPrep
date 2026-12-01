@@ -752,11 +752,13 @@ fn push(params: &mut Vec<(&'static str, String)>, name: &'static str, value: &Op
     }
 }
 
-/// One order of a `cancel-batch`.
+/// One order of a `cancel-batch`, by Bybit's `orderId` when set (an attached leg has no link id
+/// of ours), otherwise by `orderLinkId`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancelItem {
     pub symbol: String,
     pub order_link_id: String,
+    pub order_id: Option<String>,
 }
 
 /// One requested order's answer in a `cancel-batch`. `code` is `None` when Bybit's answer held no
@@ -1022,6 +1024,19 @@ impl BybitClient {
         Ok(page(&answer.result, Instrument::parse))
     }
 
+    /// One linear instrument by symbol; `None` when Bybit does not list it.
+    pub async fn instrument(&self, symbol: &str) -> Result<Option<Instrument>, BybitError> {
+        let params = [
+            ("category", CATEGORY.to_string()),
+            ("symbol", symbol.to_string()),
+        ];
+        let answer = self.get("/v5/market/instruments-info", &params).await?;
+        Ok(page(&answer.result, Instrument::parse)
+            .list
+            .into_iter()
+            .find(|instrument| instrument.symbol == symbol))
+    }
+
     /// Every linear instrument: pages until `nextPageCursor` is empty.
     pub async fn all_instruments(&self) -> Result<Vec<Instrument>, BybitError> {
         let mut all = Vec::new();
@@ -1125,7 +1140,10 @@ impl BybitClient {
         }
         let request: Vec<Value> = items
             .iter()
-            .map(|item| json!({ "symbol": item.symbol, "orderLinkId": item.order_link_id }))
+            .map(|item| match &item.order_id {
+                Some(order_id) => json!({ "symbol": item.symbol, "orderId": order_id }),
+                None => json!({ "symbol": item.symbol, "orderLinkId": item.order_link_id }),
+            })
             .collect();
         let body = json!({ "category": CATEGORY, "request": request });
         let answer = self.post("/v5/order/cancel-batch", body).await?;
@@ -1154,9 +1172,13 @@ impl BybitClient {
                     Some(Value::String(text)) => text.trim().parse().ok(),
                     _ => None,
                 };
+                let answered_id = txt(&row, "orderId");
                 CancelResult {
                     symbol: item.symbol.clone(),
-                    order_id: txt(&row, "orderId"),
+                    order_id: match (&item.order_id, answered_id.is_empty()) {
+                        (Some(asked), true) => asked.clone(),
+                        _ => answered_id,
+                    },
                     order_link_id: item.order_link_id.clone(),
                     code,
                     msg: txt(&status, "msg"),

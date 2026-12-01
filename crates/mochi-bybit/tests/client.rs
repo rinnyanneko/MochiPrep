@@ -446,6 +446,7 @@ async fn a_missing_cancel_status_is_unknown_not_cancelled() {
         .map(|id| CancelItem {
             symbol: "BTCUSDT".into(),
             order_link_id: (*id).into(),
+            order_id: None,
         })
         .collect();
     // Bybit answers for one order only, and that one's status has no code.
@@ -525,6 +526,7 @@ async fn invalid_requests_are_refused_before_sending() {
         .map(|n| CancelItem {
             symbol: "BTCUSDT".into(),
             order_link_id: format!("mp-{n}"),
+            order_id: None,
         })
         .collect();
     assert!(matches!(
@@ -783,10 +785,12 @@ async fn conditional_orders_trigger_on_the_price_set_in_the_fake() {
             CancelItem {
                 symbol: "BTCUSDT".into(),
                 order_link_id: "mp-late".into(),
+                order_id: None,
             },
             CancelItem {
                 symbol: "BTCUSDT".into(),
                 order_link_id: "mp-missing".into(),
+                order_id: None,
             },
         ])
         .await

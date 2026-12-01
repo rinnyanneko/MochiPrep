@@ -2527,6 +2527,7 @@ dependencies = [
  "hmac",
  "mochi-bybit",
  "mochi-decimal",
+ "mochi-domain",
  "mochi-exchange",
  "serde",
  "serde_json",

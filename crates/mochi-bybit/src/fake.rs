@@ -191,6 +191,12 @@ pub struct FakeState {
     pub can_trade: bool,
     pub withdraw: bool,
     pub transfer: bool,
+    /// `parentUid` in `query-api`: "0" for a main account, the main account's uid for a
+    /// sub-account's key.
+    pub parent_uid: String,
+    /// How many closed orders `order/realtime` still lists (Bybit: 500). A test lowers it to reach
+    /// `order/history`.
+    pub realtime_closed_kept: usize,
     /// Every request fails as an unreachable host does.
     pub down: bool,
     pub next_write_fault: Option<Fault>,
@@ -260,6 +266,8 @@ impl FakeState {
             can_trade: true,
             withdraw: false,
             transfer: false,
+            parent_uid: "0".into(),
+            realtime_closed_kept: REALTIME_CLOSED_KEPT,
             down: false,
             next_write_fault: None,
             next_read_fault: None,
@@ -867,8 +875,8 @@ impl FakeState {
             "mktMakerLevel": "0",
             "affiliateID": 0,
             "rsaPublicKey": "",
-            "isMaster": true,
-            "parentUid": "0",
+            "isMaster": self.parent_uid == "0",
+            "parentUid": self.parent_uid,
             "uta": i32::from(self.uta_status > 1),
             "kycLevel": "LEVEL_DEFAULT",
             "expiredAt": "1970-01-01T00:00:00Z",
@@ -1300,7 +1308,7 @@ impl FakeState {
             let mut list: Vec<&Order> =
                 self.orders.iter().filter(|order| order.is_open()).collect();
             if !open_only {
-                list.extend(closed.into_iter().take(REALTIME_CLOSED_KEPT));
+                list.extend(closed.into_iter().take(self.realtime_closed_kept));
             }
             list
         } else {
