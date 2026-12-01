@@ -2530,8 +2530,7 @@ dependencies = [
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
- "reqwest",
- "rustls",
+ "mochi-plugin-sdk",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2691,9 +2690,8 @@ dependencies = [
  "mochi-domain",
  "mochi-exchange",
  "mochi-okx",
+ "mochi-plugin-sdk",
  "mochi-store",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2702,7 +2700,6 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "url",
- "webpki-roots 1.0.11",
  "zeroize",
 ]
 
@@ -2739,6 +2736,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mochi-plugin-sdk"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-protocol",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,0 +1,9 @@
+//! The exchange-neutral side of an exchange plugin: what every plugin program does the same way,
+//! so each exchange crate keeps only what is its own (URLs, message shapes, parsing, credential
+//! fields).
+//!
+//! - [`feed`]: the public market-data driver (connection lifecycle, reconnect with backoff,
+//!   status, tracking, REST polling while the socket is down), generic over a
+//!   [`feed::FeedProtocol`] that knows one exchange's messages.
+
+pub mod feed;
