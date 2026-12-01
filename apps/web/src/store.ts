@@ -422,7 +422,7 @@ export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | n
  */
 export const usePriceTicks = (): ((accountId: string | undefined, symbol: SymbolId) => string | undefined) => {
   const accounts = useApp((s) => s.accounts);
-  const key = [...new Set(accounts.map((a) => marketExchangeOf(a.venue)).filter((e): e is string => !!e))].sort().join(',');
+  const key = [...new Set(accounts.map((a) => marketExchangeOf(a.venue)).filter((e): e is string => !!e))].sort((a, b) => a.localeCompare(b)).join(',');
   const { data } = useQuery(
     () =>
       Promise.all(
