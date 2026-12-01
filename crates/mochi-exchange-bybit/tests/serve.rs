@@ -232,7 +232,6 @@ fn manifest_declares_bybit() {
         (manifest.id.as_str(), manifest.name.as_str()),
         ("bybit", "Bybit")
     );
-    assert_eq!(manifest.version, "0.1.0");
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.protocol_version, PROTOCOL_VERSION);
     assert_eq!(
