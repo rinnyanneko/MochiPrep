@@ -5,22 +5,31 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
+use mochi_ai::{AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderKind};
 use mochi_bybit::fake::{FakeBybit, API_KEY, SECRET_KEY};
 use mochi_bybit::public::{self, BoxFuture, Connection};
 use mochi_bybit::{HttpReply, HttpRequest, Transport};
-use mochi_domain::{ServerEvent, ToastLevel, VaultStatus};
+use mochi_core::paper::CreateAccountArgs;
+use mochi_domain::{
+    default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedState,
+    FeedStatus, InstrumentSpecification, Quote, ServerEvent, Timeframe, ToastLevel, VaultStatus,
+};
 use mochi_exchange_bybit::mochi_bybit;
 use mochi_exchange_bybit::{manifest, serve, BybitPluginOptions};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
+use mochi_server::runtime::agents::CycleTrigger;
+use mochi_server::runtime::live_feed::FeedResult;
+use mochi_server::runtime::{LiveFeed, PluginStatus};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
+use mochi_store::rows;
 use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -53,6 +62,12 @@ fn wall_clock() -> i64 {
 /// prices, stamped now. The WebSocket never connects, so the feed polls REST.
 struct PublicBybit {
     bybit: Arc<FakeBybit>,
+    /// Whether tickers are answered at all; off, Bybit has no quotes.
+    tickers: AtomicBool,
+    /// How old every answer is stamped, in ms.
+    age_ms: AtomicI64,
+    /// Every URL asked for, in order.
+    urls: Mutex<Vec<String>>,
 }
 
 fn price_of(symbol: &str) -> &'static str {
@@ -64,23 +79,58 @@ fn price_of(symbol: &str) -> &'static str {
     }
 }
 
+/// The close of every Bybit candle: neither Bybit's quote nor OKX's price, so a prompt shows
+/// which feed its candles came from.
+const BYBIT_CLOSE: &str = "74321";
+/// The OKX feed's price and candle close in these tests.
+const OKX_PRICE: &str = "70000";
+const FIFTEEN_MINUTES: i64 = 15 * 60_000;
+
+/// 60 closed 15-minute bars up to now, newest first, as Bybit's kline sends them.
+fn bybit_klines() -> Value {
+    let last = wall_clock() / FIFTEEN_MINUTES * FIFTEEN_MINUTES;
+    let rows: Vec<Value> = (1..=60)
+        .map(|n| {
+            let start = (last - n * FIFTEEN_MINUTES).to_string();
+            json!([
+                start,
+                BYBIT_CLOSE,
+                "74400",
+                "74300",
+                BYBIT_CLOSE,
+                "5",
+                "100"
+            ])
+        })
+        .collect();
+    json!({ "category": "linear", "list": rows })
+}
+
 impl public::Transport for PublicBybit {
     fn get(&self, url: String) -> BoxFuture<'static, Result<public::HttpReply, String>> {
+        self.urls.lock().unwrap().push(url.clone());
         let result = if url.contains("/v5/market/instruments-info") {
             let list = self.bybit.state().instruments.clone();
             json!({ "category": "linear", "list": list, "nextPageCursor": "" })
+        } else if url.contains("/v5/market/kline") {
+            bybit_klines()
         } else if let Some((_, symbol)) = url.split_once("symbol=") {
             let symbol = symbol.split('&').next().unwrap_or_default().to_string();
             let price = price_of(&symbol);
-            json!({ "category": "linear", "list": [{
-                "symbol": symbol, "bid1Price": price, "ask1Price": price, "lastPrice": price,
-                "markPrice": price, "fundingRate": "0.0001", "nextFundingTime": "0",
-            }] })
+            if self.tickers.load(Ordering::SeqCst) {
+                json!({ "category": "linear", "list": [{
+                    "symbol": symbol, "bid1Price": price, "ask1Price": price, "lastPrice": price,
+                    "markPrice": price, "fundingRate": "0.0001", "nextFundingTime": "0",
+                }] })
+            } else {
+                json!({ "category": "linear", "list": [] })
+            }
         } else {
             json!({ "list": [] })
         };
-        let body = json!({ "retCode": 0, "retMsg": "OK", "result": result, "time": wall_clock() })
-            .to_string();
+        let time = wall_clock() - self.age_ms.load(Ordering::SeqCst);
+        let body =
+            json!({ "retCode": 0, "retMsg": "OK", "result": result, "time": time }).to_string();
         Box::pin(async move {
             Ok(public::HttpReply {
                 status: 200,
@@ -122,20 +172,107 @@ fn config() -> Config {
     config
 }
 
-fn plugin(bybit: &Arc<FakeBybit>, trading: &Arc<Trading>) -> PluginSource {
-    let (bybit, trading) = (bybit.clone(), trading.clone());
+fn plugin(trading: &Arc<Trading>, public: &Arc<PublicBybit>) -> PluginSource {
+    let (trading, public) = (trading.clone(), public.clone());
     PluginSource::InProcess(Arc::new(move |input, output| {
         let options = BybitPluginOptions {
             rest_base: REST.into(),
             ws_url: WS.into(),
             trade_base: Some(REST.into()),
             trade_transport: Some(trading.clone() as Arc<dyn Transport>),
-            feed_transport: Some(Arc::new(PublicBybit {
-                bybit: bybit.clone(),
-            })),
+            feed_transport: Some(public.clone()),
         };
         Box::pin(serve(BufReader::new(input), output, options))
     }))
+}
+
+// ---- OKX market data, for the tests that need both exchanges' ------------------------------
+
+/// OKX's live feed in these tests: a fresh quote at [`OKX_PRICE`] for any pair, and 60 closed
+/// 15-minute candles closing there. It lists AVAXUSDT, so that pair can be added.
+struct OkxFeed;
+
+fn okx_quote(symbol: &str) -> Quote {
+    Quote {
+        source: DataSource::Live,
+        symbol: symbol.into(),
+        bid: OKX_PRICE.into(),
+        ask: OKX_PRICE.into(),
+        last: OKX_PRICE.into(),
+        mark: OKX_PRICE.into(),
+        mark_estimated: false,
+        funding_rate: None,
+        next_funding_time: None,
+        ts: wall_clock(),
+    }
+}
+
+impl LiveFeed for OkxFeed {
+    fn track(&self, _: &str) {}
+    fn untrack(&self, _: &str) {}
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        Some(okx_quote(symbol))
+    }
+    fn status(&self) -> FeedStatus {
+        FeedStatus {
+            source: DataSource::Live,
+            provider: "OKX public".into(),
+            state: FeedState::Connected,
+            last_message_at: None,
+            detail: None,
+        }
+    }
+    fn candles<'a>(&'a self, _: &'a str, _: Timeframe, _: usize) -> FeedResult<'a, Vec<Candle>> {
+        let last = wall_clock() / FIFTEEN_MINUTES * FIFTEEN_MINUTES;
+        let close: f64 = OKX_PRICE.parse().unwrap();
+        let candles = (1..=60)
+            .rev()
+            .map(|n| Candle {
+                time: last - n * FIFTEEN_MINUTES,
+                open: close,
+                high: close,
+                low: close,
+                close,
+                volume: 1.,
+                closed: true,
+            })
+            .collect();
+        Box::pin(async move { Ok(candles) })
+    }
+    fn list_instruments(&self, _fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        let mut spec = default_instrument("SOLUSDT").unwrap();
+        spec.symbol = "AVAXUSDT".into();
+        spec.base_currency = "AVAX".into();
+        Box::pin(async move { Ok(vec![spec]) })
+    }
+}
+
+/// The model the agents ask: answers `answer`, and keeps every request.
+struct Model {
+    answer: Mutex<String>,
+    requests: Mutex<Vec<AiRequest>>,
+}
+
+impl AiProvider for Model {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Openai
+    }
+    fn complete<'a>(&'a self, request: &'a AiRequest) -> CompletionFuture<'a> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push(request.clone());
+            Ok(AiResponse {
+                text: self.answer.lock().unwrap().clone(),
+                input_tokens: None,
+                output_tokens: None,
+            })
+        })
+    }
+}
+
+/// What the OKX side of a world is: none at all (no OKX plugin, as most tests here), or the
+/// fixed feed above with its quote channel, and a model for agents.
+struct Okx {
+    quotes: tokio::sync::mpsc::Sender<Quote>,
 }
 
 struct World {
@@ -143,28 +280,45 @@ struct World {
     path: PathBuf,
     bybit: Arc<FakeBybit>,
     trading: Arc<Trading>,
+    public: Arc<PublicBybit>,
+    model: Arc<Model>,
+    okx: Option<Okx>,
     rt: RuntimeHandle,
     state: AppState,
 }
 
-/// A runtime on a database file, with the Bybit plugin when `with_plugin`, and no OKX plugin.
+/// A runtime on a database file, with the Bybit plugin when `with_plugin`. Without `okx_feed`
+/// there is no OKX plugin; with it OKX's quotes and candles come from [`OkxFeed`].
 fn boot(
     path: &Path,
-    bybit: &Arc<FakeBybit>,
-    trading: &Arc<Trading>,
+    plugin_source: PluginSource,
     with_plugin: bool,
-) -> RuntimeHandle {
+    model: &Arc<Model>,
+    okx_feed: bool,
+) -> (RuntimeHandle, Option<Okx>) {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
     options.kdf = FAST;
-    // Market data from the exchanges' plugins, as online.
-    options.plugin_feed = true;
+    let mut okx = None;
+    if okx_feed {
+        // OKX's market data from this test's feed, and every other exchange's from its plugin.
+        let (quotes, receiver) = tokio::sync::mpsc::channel(16);
+        options.live = Arc::new(OkxFeed);
+        options.live_quotes = Some(receiver);
+        options.exchange_feeds_without_okx_plugin = true;
+        okx = Some(Okx { quotes });
+    } else {
+        // Market data from the exchanges' plugins, as online.
+        options.plugin_feed = true;
+    }
+    let model = model.clone();
+    options.provider_factory = Some(Arc::new(move |_, _| Ok(model.clone())));
     if with_plugin {
         options
             .plugin_sources
-            .insert("bybit".into(), (plugin(bybit, trading), manifest()));
+            .insert("bybit".into(), (plugin_source, manifest()));
     }
-    RuntimeHandle::start(options).unwrap()
+    (RuntimeHandle::start(options).unwrap(), okx)
 }
 
 impl World {
@@ -174,6 +328,15 @@ impl World {
 
     /// A world whose fake Bybit is first changed by `patch`.
     async fn with(patch: impl FnOnce(&mut mochi_bybit::fake::FakeState)) -> Self {
+        Self::build(patch, false).await
+    }
+
+    /// A world with OKX market data too (see [`OkxFeed`]).
+    async fn with_okx() -> Self {
+        Self::build(|_| {}, true).await
+    }
+
+    async fn build(patch: impl FnOnce(&mut mochi_bybit::fake::FakeState), okx_feed: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         let bybit = FakeBybit::new();
@@ -182,13 +345,26 @@ impl World {
             inner: bybit.transport(),
             lose_next_order: AtomicBool::new(false),
         });
-        let rt = boot(&path, &bybit, &trading, true);
+        let public = Arc::new(PublicBybit {
+            bybit: bybit.clone(),
+            tickers: AtomicBool::new(true),
+            age_ms: AtomicI64::new(0),
+            urls: Mutex::new(Vec::new()),
+        });
+        let model = Arc::new(Model {
+            answer: Mutex::new(hold()),
+            requests: Mutex::new(Vec::new()),
+        });
+        let (rt, okx) = boot(&path, plugin(&trading, &public), true, &model, okx_feed);
         let state = AppState::new(Arc::new(config()), rt.clone());
         World {
             _dir: dir,
             path,
             bybit,
             trading,
+            public,
+            model,
+            okx,
             rt,
             state,
         }
@@ -196,7 +372,10 @@ impl World {
 
     async fn restart(&mut self, with_plugin: bool) {
         self.rt.shutdown().await;
-        self.rt = boot(&self.path, &self.bybit, &self.trading, with_plugin);
+        let source = plugin(&self.trading, &self.public);
+        let (rt, okx) = boot(&self.path, source, with_plugin, &self.model, false);
+        self.rt = rt;
+        self.okx = okx;
         self.state = AppState::new(Arc::new(config()), self.rt.clone());
     }
 
@@ -241,9 +420,153 @@ impl World {
         body.as_array().unwrap().clone()
     }
 
+    /// Connects a demo account, which arms by default, and returns its id.
+    async fn connect_demo(&self) -> String {
+        let (status, account) = self.connect("BYBIT_DEMO", false).await;
+        assert_eq!(status, 200, "{account}");
+        account["id"].as_str().unwrap().to_string()
+    }
+
+    /// A paper account on live data.
+    async fn paper_account(&self) -> String {
+        self.rt
+            .call(|r| {
+                r.engine_mut()
+                    .create_account(CreateAccountArgs {
+                        name: "paper".into(),
+                        source: DataSource::Live,
+                        initial_balance: None,
+                        is_demo: None,
+                        config: None,
+                    })
+                    .unwrap()
+                    .id
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Agent `agent` on `account`, trading `symbols`, with its provider and key.
+    async fn add_agent(&self, account: &str, symbols: &[&str], mode: &str) {
+        let account = account.to_string();
+        let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
+        let mode = mode.to_string();
+        self.rt
+            .call(move |r| {
+                let provider = json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1});
+                rows::insert_provider(r.connection(), &serde_json::from_value(provider).unwrap())
+                    .unwrap();
+                r.set_key("provider", "agent-provider-key").unwrap();
+                rows::insert_agent(
+                    r.connection(),
+                    &rows::Agent {
+                        id: "agent".into(),
+                        name: "agent".into(),
+                        provider_id: "provider".into(),
+                        model: "test".into(),
+                        symbol: symbols[0].clone(),
+                        symbols,
+                        timeframe: "15m".into(),
+                        strategy: "test".into(),
+                        account_id: account,
+                        risk: serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),
+                        interval_sec: 900,
+                        execution_mode: mode,
+                        use_news: false,
+                        allow_trailing_stop: false,
+                        status: "IDLE".into(),
+                        running: false,
+                        next_run_at: None,
+                        last_run_at: None,
+                        status_detail: None,
+                        consecutive_errors: 0,
+                        is_demo: false,
+                        created_at: 1,
+                    },
+                )
+                .unwrap();
+            })
+            .await
+            .unwrap();
+    }
+
+    fn answer(&self, text: String) {
+        *self.model.answer.lock().unwrap() = text;
+    }
+
+    /// One cycle of agent `agent`: its first record.
+    async fn cycle(&self) -> Value {
+        self.rt
+            .run_cycle("agent", CycleTrigger::RunOnce)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Agent `agent`'s records, newest first.
+    async fn decisions(&self) -> Vec<Value> {
+        self.rt
+            .call(|r| {
+                rows::list_decisions(r.connection(), Some("agent"), 50)
+                    .unwrap()
+                    .into_iter()
+                    .map(|raw| serde_json::from_str(raw.get()).unwrap())
+                    .collect()
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The user prompts the model was sent, in order.
+    fn prompts(&self) -> Vec<String> {
+        let requests = self.model.requests.lock().unwrap();
+        requests.iter().map(|r| r.user.clone()).collect()
+    }
+
+    /// How many Bybit candle requests were made.
+    fn kline_requests(&self) -> usize {
+        let urls = self.public.urls.lock().unwrap();
+        urls.iter()
+            .filter(|u| u.contains("/v5/market/kline"))
+            .count()
+    }
+
+    /// Whether `symbol` is in the Bybit registry.
+    async fn bybit_registers(&self, symbol: &str) -> bool {
+        let symbol = symbol.to_string();
+        self.rt
+            .call(move |r| {
+                r.contract_registry(&ExchangeId::new("bybit").unwrap())
+                    .is_some_and(|registry| registry.get(&symbol).is_some())
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn plugin_state(&self) -> PluginStatus {
+        self.rt
+            .call(|r| r.plugins().state(&ExchangeId::new("bybit").unwrap()))
+            .await
+            .unwrap()
+    }
+
+    /// Waits until the Bybit plugin is in `state`.
+    async fn wait_for_plugin(&self, state: PluginStatus) {
+        for _ in 0..400 {
+            if self.plugin_state().await == state {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "the Bybit plugin is {:?}, not {state:?}",
+            self.plugin_state().await
+        );
+    }
+
     /// Waits for the Bybit feed's first quote of `symbol`.
     async fn bybit_quote(&self, symbol: &str) -> Value {
-        for _ in 0..200 {
+        for _ in 0..600 {
             if let Some(quote) = self
                 .rt
                 .exchange_quote_for_test("bybit", symbol)
@@ -669,5 +992,324 @@ async fn okx_routes_unchanged() {
         body["error"].as_str().unwrap().starts_with("environment: "),
         "{body}"
     );
+    w.rt.shutdown().await;
+}
+
+// ---- market data per exchange -----------------------------------------------------------------
+
+fn decision(symbol: &str, action: &str, stop: Option<f64>, take: Option<f64>) -> Value {
+    json!({
+        "symbol": symbol, "action": action, "orderType": "MARKET", "entryPrice": null,
+        "stopLoss": stop, "takeProfit": take, "reason": "test", "confidence": 0.8,
+        "expiresAt": null,
+    })
+}
+
+fn hold() -> String {
+    decision("BTCUSDT", "HOLD", None, None).to_string()
+}
+
+/// The risk check `id` of a record.
+fn risk_check(record: &Value, id: &str) -> Value {
+    record["risk"]["checks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no risk checks: {record}"))
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("no {id} check: {record}"))
+        .clone()
+}
+
+/// An agent on a Bybit account is risk-checked against Bybit's quotes, never OKX's, though OKX's
+/// are fresh: a stop between the two prices passes against Bybit's 75000 ask (OKX's 70000 would
+/// refuse it), and a take profit between them is refused (OKX's would pass it).
+#[tokio::test]
+async fn bybit_refusal_uses_bybit_quotes() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+
+    w.answer(decision("BTCUSDT", "LONG", Some(72000.), None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["snapshot"]["ask"], "75000", "{record}");
+    let stop = risk_check(&record, "stop-loss");
+    assert_eq!(stop["passed"], true, "{stop}");
+    assert_eq!(stop["detail"], "stop 72000 vs entry 75000 for LONG");
+    // Sized by Bybit's contract: the account's 100 USDT notional limit buys 0.00133 BTC, which
+    // Bybit's 0.001 BTC step takes down to 0.001 (OKX's 0.0001 BTC step would give 0.0013).
+    assert_eq!(record["risk"]["sized"]["quantity"], "0.001", "{record}");
+
+    w.answer(decision("BTCUSDT", "LONG", Some(60000.), Some(72000.)).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    let take = risk_check(&record, "take-profit");
+    assert_eq!(take["passed"], false, "{take}");
+    assert_eq!(take["detail"], "target 72000 vs entry 75000 for LONG");
+    w.rt.shutdown().await;
+}
+
+/// Without a Bybit quote, or with a stale one, a Bybit agent goes no further than its data
+/// check, though OKX's quote of the same pair is fresh: the model is never asked.
+#[tokio::test]
+async fn bybit_agent_stops_on_missing_or_stale_bybit_quotes() {
+    let w = World::with_okx().await;
+    w.public.tickers.store(false, Ordering::SeqCst);
+    let id = w.connect_demo().await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "DATA_ERROR", "{record}");
+    assert_eq!(record["outcomeDetail"], "No quote available yet");
+
+    // Ten minutes old: past the agent's 30 s limit.
+    w.public.age_ms.store(600_000, Ordering::SeqCst);
+    w.public.tickers.store(true, Ordering::SeqCst);
+    w.bybit_quote("BTCUSDT").await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "DATA_ERROR", "{record}");
+    let detail = record["outcomeDetail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Quote is ") && detail.ends_with("s old, limit 30s"),
+        "{detail}"
+    );
+    assert!(w.prompts().is_empty(), "the model was never asked");
+    w.rt.shutdown().await;
+}
+
+/// A Bybit agent's prompt is built from Bybit's candles.
+#[tokio::test]
+async fn bybit_agent_reads_bybit_candles() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "HOLD", "{record}");
+    let prompt = w.prompts().pop().unwrap();
+    assert!(prompt.contains(BYBIT_CLOSE), "{prompt}");
+    assert!(!prompt.contains(OKX_PRICE), "{prompt}");
+    let urls = w.public.urls.lock().unwrap().clone();
+    assert!(
+        urls.iter()
+            .any(|u| u.contains("/v5/market/kline") && u.contains("symbol=BTCUSDT")),
+        "{urls:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+const XRP_SKIPPED: &str = "Bybit does not list XRPUSDT, so this agent skips it";
+
+/// A pair Bybit does not list is skipped with its reason: alone, the model is not asked; with
+/// other pairs, they carry on without it. Such a pair cannot be chosen for a Bybit agent.
+#[tokio::test]
+async fn unknown_symbol_skipped_with_reason() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["XRPUSDT"], "SIGNAL").await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "DATA_ERROR", "{record}");
+    assert_eq!(record["outcomeDetail"], XRP_SKIPPED);
+    assert!(w.prompts().is_empty());
+
+    w.rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.symbols = vec!["BTCUSDT".into(), "XRPUSDT".into()];
+        agent.symbol = "BTCUSDT".into();
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    w.answer(json!({ "decisions": [decision("BTCUSDT", "HOLD", None, None)] }).to_string());
+    w.cycle().await;
+    let records = w.decisions().await;
+    let latest = |symbol: &str| {
+        records
+            .iter()
+            .find(|r| r["symbol"] == symbol)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(latest("BTCUSDT")["outcome"], "HOLD");
+    assert_eq!(latest("XRPUSDT")["outcome"], "DATA_ERROR");
+    assert_eq!(latest("XRPUSDT")["outcomeDetail"], XRP_SKIPPED);
+    let prompt = w.prompts().pop().unwrap();
+    assert!(!prompt.contains("XRPUSDT"), "{prompt}");
+
+    let refused =
+        w.rt.call(move |r| r.assert_agent_refs("provider", &id, &["XRPUSDT".into()]))
+            .await
+            .unwrap()
+            .unwrap_err();
+    assert_eq!(refused.message(), "Bybit does not list XRPUSDT");
+    w.rt.shutdown().await;
+}
+
+/// Paper trading keeps OKX's market data while Bybit's feed runs beside it: its agent sees OKX's
+/// quote and candles, and asks Bybit for nothing. Live quotes reach the web as before for OKX,
+/// and with their exchange for Bybit; the Bybit chart reads Bybit's quotes and candles.
+#[tokio::test]
+async fn paper_still_uses_okx() {
+    let w = World::with_okx().await;
+    w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    let paper = w.paper_account().await;
+    w.add_agent(&paper, &["BTCUSDT"], "SIGNAL").await;
+    let klines = w.kline_requests();
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "HOLD", "{record}");
+    assert_eq!(record["snapshot"]["ask"], OKX_PRICE);
+    let prompt = w.prompts().pop().unwrap();
+    assert!(!prompt.contains(BYBIT_CLOSE), "{prompt}");
+    assert_eq!(w.kline_requests(), klines, "nothing was asked of Bybit");
+
+    // The paper quotes are OKX's.
+    let (_, quotes) = w.send("GET", "/api/market/quotes?source=LIVE", None).await;
+    let btc = quotes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["symbol"] == "BTCUSDT")
+        .unwrap()
+        .clone();
+    assert_eq!(btc["ask"], OKX_PRICE);
+    // Bybit's, for a Bybit account's chart.
+    let (status, quotes) = w
+        .send("GET", "/api/market/quotes?source=LIVE&exchange=bybit", None)
+        .await;
+    assert_eq!(status, 200, "{quotes}");
+    let btc = quotes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["symbol"] == "BTCUSDT")
+        .unwrap()
+        .clone();
+    assert_eq!(btc["ask"], "75000");
+    let (status, candles) = w
+        .send(
+            "GET",
+            "/api/market/candles?source=LIVE&symbol=BTCUSDT&timeframe=15m&limit=60&exchange=bybit",
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{candles}");
+    assert_eq!(
+        candles.as_array().unwrap().last().unwrap()["close"],
+        74321.0
+    );
+    let (_, candles) = w
+        .send(
+            "GET",
+            "/api/market/candles?source=LIVE&symbol=BTCUSDT&timeframe=15m&limit=60",
+            None,
+        )
+        .await;
+    assert_eq!(
+        candles.as_array().unwrap().last().unwrap()["close"],
+        70000.0
+    );
+
+    // Quote events: OKX's exactly as before, Bybit's naming Bybit.
+    let mut events = w.rt.subscribe();
+    let okx = w.okx.as_ref().unwrap();
+    okx.quotes.send(okx_quote("ETHUSDT")).await.unwrap();
+    let (mut okx_event, mut bybit_event) = (None, None);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while okx_event.is_none() || bybit_event.is_none() {
+            if let Ok(event @ ServerEvent::Quote { .. }) = events.recv().await {
+                let json = serde_json::to_value(&event).unwrap();
+                if json.get("exchange").is_some() {
+                    bybit_event.get_or_insert(json);
+                } else {
+                    okx_event.get_or_insert(json);
+                }
+            }
+        }
+    })
+    .await
+    .expect("an OKX and a Bybit quote event");
+    // Exactly today's event: its type and the quote, nothing more.
+    let okx_event = okx_event.unwrap();
+    let mut keys: Vec<&String> = okx_event.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["quote", "type"], "{okx_event}");
+    assert_eq!(okx_event["quote"]["ask"], OKX_PRICE);
+    let bybit_event = bybit_event.unwrap();
+    assert_eq!(bybit_event["exchange"], "bybit");
+    assert_eq!(bybit_event["type"], "quote");
+    assert_eq!(bybit_event["quote"]["source"], "LIVE");
+    w.rt.shutdown().await;
+}
+
+/// The Bybit plugin runs only while something uses it: a refused connect leaves it idle and it
+/// stops; a connected account keeps it; once that disconnects it stops again, and the next
+/// connect starts it anew.
+#[tokio::test]
+async fn bybit_plugin_stops_when_idle() {
+    let w = World::with(|s| s.withdraw = true).await;
+    w.rt.set_idle_shutdown_for_test(Duration::from_millis(300))
+        .await
+        .unwrap();
+    let (status, _) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 400);
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.wait_for_plugin(PluginStatus::Stopped).await;
+    assert!(w
+        .rt
+        .exchange_quote_for_test("bybit", "BTCUSDT")
+        .await
+        .unwrap()
+        .is_none());
+
+    w.bybit.state().withdraw = false;
+    let id = w.connect_demo().await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.bybit_quote("BTCUSDT").await;
+
+    let (status, body) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/bybit/{id}/disconnect"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.wait_for_plugin(PluginStatus::Stopped).await;
+
+    w.connect_demo().await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.bybit_quote("BTCUSDT").await;
+    w.rt.shutdown().await;
+}
+
+/// A pair added after the connect joins the Bybit registry and feed at once, when Bybit lists it;
+/// removed, it leaves them.
+#[tokio::test]
+async fn added_pair_reaches_the_bybit_registry_and_feed() {
+    let w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        true,
+    )
+    .await;
+    w.connect_demo().await;
+    assert!(!w.bybit_registers("AVAXUSDT").await);
+    let (status, body) = w
+        .send(
+            "POST",
+            "/api/instruments",
+            Some(json!({ "symbol": "AVAXUSDT" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(w.bybit_registers("AVAXUSDT").await);
+    let quote = w.bybit_quote("AVAXUSDT").await;
+    assert_eq!(quote["ask"], "100");
+
+    let (status, body) = w.send("DELETE", "/api/instruments/AVAXUSDT", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!w.bybit_registers("AVAXUSDT").await);
     w.rt.shutdown().await;
 }

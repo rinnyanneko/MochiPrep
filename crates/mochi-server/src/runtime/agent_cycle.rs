@@ -104,6 +104,11 @@ fn refused(record: &Value) -> bool {
 /// The reply text a second try quotes back: short, since the reasons matter more.
 const REFUSED_REPLY_MAX: usize = 2000;
 
+/// Why candles could not load when the account's exchange has no running feed. Its quote is
+/// read first and is missing then too, so a cycle reaching this is a race with its plugin
+/// stopping.
+const NO_FEED: &str = "This exchange's market data is not running";
+
 /// Moves a refused attempt's result into `attempts`, so the record shows both tries, and
 /// clears it for the second.
 fn keep_attempt(record: &mut Value) {
@@ -383,7 +388,14 @@ impl Runtime {
                 return Ok(());
             }
         }
-        let Some(quote) = self.market_quote(c.source, &c.agent.symbol) else {
+        // Market data comes from the account's own exchange only, and a pair that exchange does
+        // not list is skipped before anything is asked of it.
+        if let Some(reason) = self.unlisted(&account, &c.agent.symbol) {
+            settle(&mut c.record, "DATA_ERROR", Some(reason));
+            self.finish_cycle(c);
+            return Ok(());
+        }
+        let Some(quote) = self.market_quote(&account, &c.agent.symbol) else {
             settle(
                 &mut c.record,
                 "DATA_ERROR",
@@ -394,7 +406,7 @@ impl Runtime {
         };
         c.record["snapshot"] = json!(quote);
         c.quote = Some(quote);
-        let live = self.live.clone();
+        let live = self.market_feed(&account);
         let candles = if c.source == DataSource::Replay {
             Some(self.replay_candles(&c.agent.symbol, timeframe, 200))
         } else {
@@ -403,9 +415,10 @@ impl Runtime {
         self.agents.pending.push(Box::pin(async move {
             // Include future construction as well as every poll of external feed work.
             let result = std::panic::AssertUnwindSafe(async {
-                match candles {
-                    Some(c) => Ok(c),
-                    None => live.candles(&c.agent.symbol, c.timeframe, 200).await,
+                match (candles, live) {
+                    (Some(c), _) => Ok(c),
+                    (None, Some(live)) => live.candles(&c.agent.symbol, c.timeframe, 200).await,
+                    (None, None) => Err(NO_FEED.into()),
                 }
             })
             .catch_unwind()
@@ -753,7 +766,7 @@ impl Runtime {
         let quote = if c.stale {
             None
         } else {
-            self.market_quote(c.source, &c.agent.symbol)
+            self.market_quote(&a, &c.agent.symbol)
         };
         let (risk, checked) = self.assess(
             &c.agent,
@@ -1109,7 +1122,11 @@ impl Runtime {
             }
         }
         for i in 0..n {
-            match self.market_quote(b.legs[i].source, &b.legs[i].agent.symbol) {
+            if let Some(reason) = self.unlisted(&account, &b.legs[i].agent.symbol) {
+                b.settle(i, "DATA_ERROR", Some(reason));
+                continue;
+            }
+            match self.market_quote(&account, &b.legs[i].agent.symbol) {
                 Some(quote) => {
                     b.legs[i].record["snapshot"] = json!(quote);
                     b.legs[i].quote = Some(quote);
@@ -1135,13 +1152,14 @@ impl Runtime {
             self.batch_candles(b, candles);
             return Ok(());
         }
-        let live = self.live.clone();
+        let live = self.market_feed(&account);
         self.agents.pending.push(Box::pin(async move {
             let mut candles = Vec::new();
             for symbol in symbols {
-                candles.push(match symbol {
-                    None => None,
-                    Some(symbol) => Some(
+                candles.push(match (symbol, &live) {
+                    (None, _) => None,
+                    (Some(_), None) => Some(Err(NO_FEED.into())),
+                    (Some(symbol), Some(live)) => Some(
                         std::panic::AssertUnwindSafe(live.candles(&symbol, timeframe, 200))
                             .catch_unwind()
                             .await

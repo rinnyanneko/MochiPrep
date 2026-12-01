@@ -133,7 +133,10 @@ impl Runtime {
                 self.stop_replay_with(e.message());
             }
             for quote in batch.quotes {
-                self.emit(ServerEvent::Quote { quote });
+                self.emit(ServerEvent::Quote {
+                    quote,
+                    exchange: None,
+                });
             }
             if lock(&self.replay).at_end() {
                 self.set_playing(false);

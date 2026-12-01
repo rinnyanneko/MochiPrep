@@ -1,16 +1,17 @@
 //! Lifecycle and provider ownership. Slow work is owned by the actor, never by a self-handle.
-use super::{Runtime, RuntimeHandle};
+use super::{LiveFeed, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use mochi_ai::{
     AiProvider, ProviderConfig, ProviderError, ProviderErrorCode, ProviderKind, RemoteProvider,
 };
-use mochi_domain::{DataSource, Topic, VaultStatus};
+use mochi_domain::registry::Instruments;
+use mochi_domain::{DataSource, ExchangeId, PaperAccount, Topic, VaultStatus};
 use mochi_store::rows;
 use mochi_vault::{provider_context, seal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 
 pub type ProviderFactory =
@@ -299,14 +300,60 @@ impl Runtime {
             DataSource::Live => super::unix_ms(),
         }
     }
+    /// The exchange whose market data an account's agents read on live data: the one it trades
+    /// on, or OKX for a paper account, whose engine fills against OKX's quotes.
+    pub(super) fn market_exchange(account: &PaperAccount) -> ExchangeId {
+        super::execution::exchange_of(&account.venue)
+            .map_or_else(ExchangeId::okx, |(exchange, _)| exchange)
+    }
+
+    /// The live feed an account's agents read quotes and candles from: its exchange's, never
+    /// another's. `None` while that exchange's feed does not run.
+    pub(super) fn market_feed(&self, account: &PaperAccount) -> Option<Arc<dyn LiveFeed>> {
+        self.feeds.get(&Self::market_exchange(account))
+    }
+
+    /// The quote an account's agent decides and is risk-checked on: the replay's, or the live
+    /// one of the account's own exchange.
     pub(super) fn market_quote(
         &self,
-        source: DataSource,
+        account: &PaperAccount,
         symbol: &str,
     ) -> Option<mochi_domain::Quote> {
-        match source {
+        match account.source {
             DataSource::Replay => super::lock(&self.replay).get_quote(symbol),
-            DataSource::Live => self.live.get_quote(symbol),
+            DataSource::Live => self.market_feed(account)?.get_quote(symbol),
+        }
+    }
+
+    /// Why an agent on `account` skips `symbol`: its exchange does not list it (ruling 7). OKX's
+    /// pairs and paper accounts are as before: every registered pair is OKX's own.
+    pub(super) fn unlisted(&self, account: &PaperAccount, symbol: &str) -> Option<String> {
+        let exchange = Self::market_exchange(account);
+        if exchange == ExchangeId::okx() {
+            return None;
+        }
+        let listed = self
+            .contract_registry(&exchange)
+            .is_some_and(|registry| registry.get(symbol).is_some());
+        (!listed).then(|| {
+            format!(
+                "{} does not list {symbol}, so this agent skips it",
+                super::plugins::display_name(&exchange)
+            )
+        })
+    }
+
+    /// The contract specs an agent on `account` is risk-checked and sized by: its exchange's own.
+    /// Paper and OKX accounts keep the paper engine's registry, which is OKX's.
+    pub(super) fn risk_instruments(&self, account: &PaperAccount) -> Cow<'_, Instruments> {
+        let exchange = Self::market_exchange(account);
+        if exchange == ExchangeId::okx() {
+            return Cow::Borrowed(self.engine.instruments());
+        }
+        match self.contract_registry(&exchange) {
+            Some(registry) => Cow::Borrowed(registry),
+            None => Cow::Owned(Instruments::empty()),
         }
     }
     pub(super) fn tick_agents(&mut self, source: DataSource) -> Result<(), ApiError> {

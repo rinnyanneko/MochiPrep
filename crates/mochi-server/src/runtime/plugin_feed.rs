@@ -1,9 +1,11 @@
-//! The live feed from an exchange plugin's market data: today the OKX plugin's public feed.
+//! The live feed from an exchange plugin's market data: the OKX plugin's public feed, and each
+//! other exchange's while its plugin runs for its accounts (see `LiveFeeds`).
 //!
 //! The plugin sends quotes and connection changes as events. They land here, in the latest quote
 //! per pair and the latest status, and go on to the runtime through the `live_quotes` and
-//! `live_statuses` channels, as the feed's own channels did before it moved into the plugin. A
-//! restarted plugin is started on its feed again, with every pair the owner added.
+//! `live_statuses` channels, as the feed's own channels did before it moved into the plugin;
+//! another exchange's quotes go to the web app with their exchange, never to the paper engine. A
+//! restarted plugin is started on its feed again, with every pair it tracks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

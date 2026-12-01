@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::accounting::ExchangeId;
 use crate::jsnum::js_number_raw;
 use crate::market::{DataSource, Quote};
 
@@ -90,11 +91,26 @@ pub enum ToastLevel {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerEvent {
     Heartbeat,
-    Quote { quote: Quote },
-    Feed { status: FeedStatus },
-    Replay { state: ReplayState },
-    Invalidate { topics: Vec<Topic> },
-    Toast { level: ToastLevel, message: String },
+    /// `exchange` names the exchange of a live quote that is not OKX's. OKX's quotes and the
+    /// replay's leave it out, so their events read exactly as before there was another exchange.
+    Quote {
+        quote: Quote,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<ExchangeId>,
+    },
+    Feed {
+        status: FeedStatus,
+    },
+    Replay {
+        state: ReplayState,
+    },
+    Invalidate {
+        topics: Vec<Topic>,
+    },
+    Toast {
+        level: ToastLevel,
+        message: String,
+    },
 }
 
 /// OFF: no master password, AI keys are stored unencrypted. LOCKED: secrets are sealed and not

@@ -2,7 +2,7 @@
 use super::{unix_ms, Runtime};
 use crate::{error::ApiError, validate::AgentInput};
 use mochi_core::paper::PaperStore;
-use mochi_domain::Topic;
+use mochi_domain::{ExchangeId, Topic};
 use mochi_store::{delete_setting, rows};
 use serde_json::{value::to_raw_value, Value};
 
@@ -27,6 +27,21 @@ impl Runtime {
             .ok_or_else(|| ApiError::bad_request("Unknown paper account"))?;
         for symbol in symbols {
             self.assert_tradable(symbol, account.source)?;
+            // Ruling 7: on another exchange, only a pair it lists. Its registry is known once
+            // an account of it has connected; before that no agent of it can run anyway.
+            let exchange = Self::market_exchange(&account);
+            if exchange == ExchangeId::okx() {
+                continue;
+            }
+            if self
+                .contract_registry(&exchange)
+                .is_some_and(|registry| registry.get(symbol).is_none())
+            {
+                return Err(ApiError::bad_request(format!(
+                    "{} does not list {symbol}",
+                    super::plugins::display_name(&exchange)
+                )));
+            }
         }
         Ok(())
     }

@@ -261,6 +261,27 @@ impl Supervisor {
         }
     }
 
+    /// Stops a running plugin that nothing needs for now, without retiring it: the next use
+    /// starts it again, checked as every start is. A stop asked for is not a crash, so the
+    /// restart history is cleared and that start waits out no backoff. A plugin that is not
+    /// running (crashed, invalid, already stopped) is left as it is.
+    pub async fn stop(&self) {
+        let mut starts = self.starts.lock().await;
+        let link = {
+            let mut current = self.current();
+            if current.state != PluginState::Running {
+                return;
+            }
+            current.state = PluginState::Stopped;
+            current.link.take()
+        };
+        starts.tried = false;
+        starts.restarts.clear();
+        if let Some(link) = link {
+            link.stop().await;
+        }
+    }
+
     /// Counts each start that reached `Running`: the first is 1. A session opened before the
     /// latest one is gone.
     pub fn on_restart(&self) -> watch::Receiver<u64> {

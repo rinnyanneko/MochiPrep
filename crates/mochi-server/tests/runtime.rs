@@ -80,7 +80,10 @@ async fn replay_batch_steps_floor_of_credit() {
     let batch: Vec<&ServerEvent> = sent[1..pairs + 2].iter().collect();
     for (event, symbol) in batch.iter().zip(DEFAULT_SYMBOLS) {
         match event {
-            ServerEvent::Quote { quote } => {
+            ServerEvent::Quote {
+                quote,
+                exchange: None,
+            } => {
                 assert_eq!(quote.symbol, symbol);
                 assert_eq!(quote.ts, begin_now + 2 * MINUTE);
             }
@@ -511,7 +514,13 @@ async fn live_quotes_reach_the_engine_and_liquidation_toasts() {
     };
     // The toast comes first, then the quote goes out to subscribers.
     let at = |wanted: &ServerEvent| seen.iter().position(|e| e == wanted).unwrap();
-    assert!(at(&toast) < at(&ServerEvent::Quote { quote: crash }));
+    assert!(
+        at(&toast)
+            < at(&ServerEvent::Quote {
+                quote: crash,
+                exchange: None,
+            })
+    );
     assert_eq!(
         topics,
         vec![

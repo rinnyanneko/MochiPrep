@@ -433,7 +433,11 @@ async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     server.send(Message::text(tick.to_string())).await.unwrap();
     let quote = timeout(wait, async {
         loop {
-            if let ServerEvent::Quote { quote } = events.recv().await.unwrap() {
+            if let ServerEvent::Quote {
+                quote,
+                exchange: None,
+            } = events.recv().await.unwrap()
+            {
                 return quote;
             }
         }

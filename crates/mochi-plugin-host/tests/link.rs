@@ -1028,6 +1028,37 @@ async fn shut_down_stops_the_plugin_for_good() {
     );
 }
 
+/// An idle stop ends the process but not the plugin: the next use starts it again at once, with
+/// no backoff, however often it was stopped. A crashed plugin is left crashed.
+#[tokio::test(start_paused = true)]
+async fn stop_lets_the_next_use_start_it_again() {
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let supervisor = Supervisor::new(
+        breakable(broken.clone(), starts.clone()),
+        redact(),
+        RestartPolicy::default(),
+    );
+    for round in 1..=8 {
+        let link = supervisor.link().await.unwrap();
+        assert_eq!(supervisor.state(), PluginState::Running);
+        supervisor.stop().await;
+        assert!(link.is_stopped());
+        assert_eq!(supervisor.state(), PluginState::Stopped);
+        let began = Instant::now();
+        supervisor.link().await.unwrap();
+        assert_eq!(began.elapsed(), Duration::ZERO, "round {round}");
+        supervisor.stop().await;
+    }
+    assert_eq!(starts.load(Ordering::SeqCst), 16);
+
+    broken.store(true, Ordering::SeqCst);
+    assert!(supervisor.link().await.is_err());
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+    supervisor.stop().await;
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+}
+
 /// Answers `get_algo` with the call it was sent, as the algo's symbol text.
 fn echo_get_algo(request: &Value) -> Vec<Act> {
     let call = request["params"]["call"].to_string();

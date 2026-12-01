@@ -489,7 +489,8 @@ impl Runtime {
                 allow_trailing_stop: a.allow_trailing_stop,
                 protection: position_context.protection.cloned(),
             },
-            self.engine.instruments(),
+            // The account's own exchange's contracts, never another's.
+            &self.risk_instruments(account),
         );
         if let Some(c) = verdict.checks.iter().find(|c| c.id == "input" && !c.passed) {
             return Err(ApiError::bad_request(self.redact(&c.detail)));
@@ -745,7 +746,7 @@ impl Runtime {
             &a,
             &account,
             &d,
-            self.market_quote(account.source, &a.symbol),
+            self.market_quote(&account, &a.symbol),
             RiskPosition {
                 bound_id: position_id,
                 protection: protection.as_ref(),

@@ -46,6 +46,9 @@ const MAX_PENDING: usize = 3;
 /// How long a retry waits for the plugin to start before it answers with the state it is in:
 /// longer than the plugin's handshake.
 const RETRY_WAIT: Duration = Duration::from_secs(15);
+/// How long another exchange's plugin keeps running once nothing uses it (ruling 13). OKX's
+/// plugin is never stopped for this: its feed serves the paper engine whenever online.
+pub(super) const IDLE_SHUTDOWN: Duration = Duration::from_secs(60);
 
 /// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
 /// id. Fixed here rather than read from a manifest, since a missing plugin has none.
@@ -383,6 +386,20 @@ impl ExchangePlugins {
         }
     }
 
+    /// Every plugin that was ever started, by exchange, with its supervisor.
+    pub(super) fn started(&self) -> Vec<(ExchangeId, Arc<Supervisor>)> {
+        self.plugins
+            .iter()
+            .filter_map(|(exchange, slot)| match slot {
+                Slot::Ready(plugin) => plugin
+                    .supervisor
+                    .get()
+                    .map(|supervisor| (exchange.clone(), supervisor.clone())),
+                Slot::Invalid(_) => None,
+            })
+            .collect()
+    }
+
     /// The manifest of `exchange`'s plugin, when one can run.
     pub fn manifest(&self, exchange: &ExchangeId) -> Option<&Manifest> {
         match self.plugins.get(exchange)? {
@@ -418,13 +435,6 @@ pub(super) struct LiveSwitch {
     pub serving: Option<Arc<Supervisor>>,
 }
 
-/// Another exchange's live feed (see `Runtime::exchange_feed`), with the plugin it runs on: a
-/// replaced or removed plugin's feed is stopped, and the next connect starts one on the new.
-pub(super) struct ExchangeFeed {
-    pub feed: Arc<dyn LiveFeed>,
-    pub serving: Arc<Supervisor>,
-}
-
 /// OKX's live feed as its plugin stands: the plugin's own, with the supervisor it runs on, or one
 /// that says why there is none.
 pub(super) fn okx_feed(
@@ -444,6 +454,65 @@ pub(super) fn okx_feed(
             None,
         ),
         Err(_) => (Arc::new(NeedsPluginFeed::missing()), None),
+    }
+}
+
+// ---- idle shutdown ---------------------------------------------------------------------------
+
+impl Runtime {
+    /// Whether anything uses `exchange`'s plugin now: a session of one of its accounts, whose
+    /// engine trades through it and checks orders against its quotes, or a connect under way.
+    fn plugin_in_use(&self, exchange: &ExchangeId) -> bool {
+        self.exchanges
+            .values()
+            .any(|session| session.exchange == *exchange)
+            || self.connecting.get(exchange).is_some_and(|n| *n > 0)
+    }
+
+    /// A connect to `exchange` began (`true`) or ended. While one is under way its plugin is in
+    /// use; once the last ends, its idle time counts from then.
+    pub(super) fn note_connecting(&mut self, exchange: &ExchangeId, began: bool) {
+        let count = self.connecting.entry(exchange.clone()).or_default();
+        if began {
+            *count += 1;
+        } else {
+            *count = count.saturating_sub(1);
+        }
+        self.plugin_idle_since.remove(exchange);
+    }
+
+    /// Ruling 13, on every live tick: another exchange's plugin that has run unused for
+    /// `idle_shutdown` is stopped, its feed first so that feed never starts it again. The next
+    /// connect, unlock reconnect or install starts both anew. OKX's plugin keeps running.
+    pub(super) fn stop_idle_plugins(&mut self) {
+        let now = Instant::now();
+        for (exchange, supervisor) in self.plugins.started() {
+            if exchange == ExchangeId::okx() {
+                continue;
+            }
+            let running = matches!(
+                supervisor.state(),
+                PluginState::Running | PluginState::Starting
+            );
+            if !running
+                || self.plugins_changing.contains(&exchange)
+                || self.plugin_in_use(&exchange)
+            {
+                self.plugin_idle_since.remove(&exchange);
+                continue;
+            }
+            let since = *self
+                .plugin_idle_since
+                .entry(exchange.clone())
+                .or_insert(now);
+            if now.duration_since(since) < self.idle_shutdown {
+                continue;
+            }
+            self.plugin_idle_since.remove(&exchange);
+            self.stop_exchange_feed(&exchange);
+            tokio::spawn(async move { supervisor.stop().await });
+            self.invalidate(&[Topic::Exchange]);
+        }
     }
 }
 
@@ -851,6 +920,8 @@ impl Runtime {
         self.plugins_changing.insert(exchange.clone());
         // Before the plugin is taken out and shut down, so its feed never starts it again.
         self.stop_exchange_feed(&exchange);
+        // The plugin that comes back counts its idle time anew.
+        self.plugin_idle_since.remove(&exchange);
         let old = self.plugins.take(&exchange);
         self.refresh_live_feed();
         #[cfg(feature = "test-seams")]
@@ -1213,6 +1284,13 @@ impl RuntimeHandle {
 
 #[cfg(feature = "test-seams")]
 impl RuntimeHandle {
+    /// How long another exchange's plugin may run unused before it is stopped, in place of
+    /// [`IDLE_SHUTDOWN`].
+    #[doc(hidden)]
+    pub async fn set_idle_shutdown_for_test(&self, after: Duration) -> Result<(), ApiError> {
+        self.call(move |r| r.idle_shutdown = after).await
+    }
+
     /// A test's plugin for exchange `id`, run in this process, as if the owner had installed it
     /// now: the live feed follows it.
     #[doc(hidden)]
@@ -1286,6 +1364,12 @@ impl RuntimeHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ruling 13: another exchange's plugin stops a minute after it was last used.
+    #[test]
+    fn idle_plugins_stop_after_a_minute() {
+        assert_eq!(IDLE_SHUTDOWN, Duration::from_secs(60));
+    }
 
     #[test]
     fn needs_plugin_names_okx_and_others() {

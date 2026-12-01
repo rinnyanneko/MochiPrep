@@ -286,7 +286,8 @@ impl Runtime {
             0
         } else {
             let bars_per_request =
-                self.live
+                self.feeds
+                    .okx
                     .history_page()
                     .filter(|&page| page > 0)
                     .ok_or_else(|| bad(needs_plugin(&ExchangeId::okx())))? as u64;
@@ -365,7 +366,7 @@ impl Runtime {
         self.emit(ServerEvent::Replay {
             state: self.replay_state(),
         });
-        let live = self.live.clone();
+        let live = self.feeds.okx.clone();
         self.tasks.push(Box::pin(async move {
             let mut fetched = Vec::new();
             let mut error = None;

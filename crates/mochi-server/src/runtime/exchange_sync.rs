@@ -287,6 +287,8 @@ impl Runtime {
     /// Node's `liveTick`: every 5 s it syncs every exchange account first, then runs the agents.
     /// While a sync pass is out, later ticks are skipped, as Node's `liveTicking` guard does.
     pub(super) fn live_tick(&mut self) {
+        // Every tick, even one skipped while a sync is out: a plugin's idle time is wall time.
+        self.stop_idle_plugins();
         if self.live_ticking {
             return;
         }

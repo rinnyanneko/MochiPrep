@@ -26,7 +26,9 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::execution::{exchange_engine, exchange_of, ExchangeSession, SessionLink};
+use super::execution::{
+    exchange_engine, exchange_of, ExchangeSession, SessionLink, WeakRuntimeHandle,
+};
 use super::plugins::{display_name, PluginStateView};
 use super::redact::redact_secrets;
 use super::{internal_error, unix_ms, Runtime, RuntimeHandle};
@@ -283,6 +285,30 @@ impl RuntimeHandle {
         expected_account_id: Option<String>,
         epoch: Option<u64>,
     ) -> Result<Connected, ApiError> {
+        let (exchange, _) = exchange_of(&input.environment)
+            .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
+        // Another exchange's plugin is in use from the first step to the last, so it is never
+        // stopped as idle under a connect, and its idle time counts from when the last connect
+        // ended. OKX's plugin is never stopped, so its connects are as they were.
+        if exchange == ExchangeId::okx() {
+            return self.connect_steps(input, expected_account_id, epoch).await;
+        }
+        let id = exchange.clone();
+        self.call(move |r| r.note_connecting(&id, true)).await?;
+        // Ended however the connect ends, a dropped request's included.
+        let _connecting = Connecting {
+            runtime: self.downgrade(),
+            exchange,
+        };
+        self.connect_steps(input, expected_account_id, epoch).await
+    }
+
+    async fn connect_steps(
+        &self,
+        input: ExchangeConnect,
+        expected_account_id: Option<String>,
+        epoch: Option<u64>,
+    ) -> Result<Connected, ApiError> {
         let (exchange, environment) = exchange_of(&input.environment)
             .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
         let remember = input.remember;
@@ -466,6 +492,30 @@ impl RuntimeHandle {
         match self.call(move |r| r.api_error(text)).await {
             Ok(error) | Err(error) => error,
         }
+    }
+}
+
+/// A connect to another exchange under way: while it lives, that exchange's plugin is in use.
+struct Connecting {
+    runtime: WeakRuntimeHandle,
+    exchange: ExchangeId,
+}
+
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        // A stopped runtime, or none to run on, has nothing left to stop.
+        let (Some(runtime), Ok(tokio)) = (
+            self.runtime.upgrade(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let exchange = self.exchange.clone();
+        tokio.spawn(async move {
+            let _ = runtime
+                .call(move |r| r.note_connecting(&exchange, false))
+                .await;
+        });
     }
 }
 
