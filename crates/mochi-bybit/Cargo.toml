@@ -10,18 +10,23 @@ license.workspace = true
 fake = []
 
 [dependencies]
+futures-util = { workspace = true }
 hmac = { workspace = true }
 mochi-decimal = { path = "../mochi-decimal" }
 mochi-domain = { path = "../mochi-domain" }
 mochi-exchange = { path = "../mochi-exchange" }
+reqwest = { workspace = true }
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 mochi-bybit = { path = ".", features = ["fake"] }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+tokio-tungstenite = { workspace = true }

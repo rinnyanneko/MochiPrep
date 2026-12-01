@@ -2524,16 +2524,20 @@ dependencies = [
 name = "mochi-bybit"
 version = "0.1.1"
 dependencies = [
+ "futures-util",
  "hmac",
  "mochi-bybit",
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "url",
  "zeroize",
 ]
@@ -2584,6 +2588,23 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-exchange-bybit"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mochi-bybit",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-bybit",
+ "mochi-plugin-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
  "zeroize",
 ]
 
