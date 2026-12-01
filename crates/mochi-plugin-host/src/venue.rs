@@ -9,9 +9,9 @@ use std::time::Duration;
 use mochi_domain::Environment;
 use mochi_exchange::ids::{to_algo_cl_ord_id, to_cl_ord_id};
 use mochi_exchange::venue::{
-    AlgoKind, BoxFuture, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance, VenueBill,
-    VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError, VenueFill, VenueOrder,
-    VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
+    AlgoKind, AttachedRef, BoxFuture, Capabilities, VenueAccountConfig, VenueAdapter, VenueAlgo,
+    VenueBalance, VenueBill, VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError,
+    VenueFill, VenueOrder, VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
 };
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::{Request, VenueCall, WireError};
@@ -306,6 +306,24 @@ impl VenueAdapter for PluginVenue {
             client_algo_id: client_algo_id.to_string(),
             attached: None,
         }))
+    }
+
+    /// The `attached` hint goes only to a plugin whose manifest says its exchange names attached
+    /// legs itself: a plugin built before the field never receives it.
+    fn get_attached_algo(
+        &self,
+        client_algo_id: &str,
+        attached: AttachedRef,
+    ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>> {
+        let attached = (!self.manifest.capabilities.attached_algo_ids).then_some(attached);
+        Box::pin(self.call(VenueCall::GetAlgo {
+            client_algo_id: client_algo_id.to_string(),
+            attached,
+        }))
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.manifest.capabilities.clone()
     }
 
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {

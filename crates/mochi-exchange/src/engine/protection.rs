@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::venue::{
-    nullish, plain_number, strict, truthy, RejectKind, VenueAdapter, VenueAlgo, VenueAlgoOrderType,
-    VenueBalance, VenueCancelAlgo, VenueError, VenueField, VenueFill, VenueMarginMode,
-    VenuePlaceAlgo, VenuePosition,
+    nullish, plain_number, strict, truthy, AttachedRef, RejectKind, VenueAdapter, VenueAlgo,
+    VenueAlgoOrderType, VenueBalance, VenueCancelAlgo, VenueError, VenueField, VenueFill,
+    VenueMarginMode, VenuePlaceAlgo, VenuePosition,
 };
 use mochi_core::paper::{validate_trailing, ProtectionResult};
 use mochi_core::protection_change::{
@@ -84,6 +84,57 @@ fn deferred_parent_id(row: &Order, leg: Leg) -> Option<&str> {
     row.id
         .strip_suffix(PER_ENTRY_TARGET_SUFFIX)
         .or_else(|| row.id.strip_suffix(&format!(":{}", leg.tag())))
+}
+
+/// The entry an attached stop-loss or take-profit row hangs from, and the leg's tag: the rows
+/// `record_attached` writes, `{entry}:sl` and `{entry}:tp`. A deferred target
+/// (`{entry}:deferred:tp`) is a standalone algo with our id, so it is not one.
+fn attached_parent_id(row_id: &str) -> Option<(&str, &'static str)> {
+    if row_id.ends_with(PER_ENTRY_TARGET_SUFFIX) {
+        return None;
+    }
+    [Leg::Sl, Leg::Tp].into_iter().find_map(|leg| {
+        row_id
+            .strip_suffix(&format!(":{}", leg.tag()))
+            .map(|parent| (parent, leg.tag()))
+    })
+}
+
+/// Whether `entry` was sent with this leg attached, exactly as `to_body` builds it.
+fn sent_attached(entry: &Order, leg: &str) -> bool {
+    let set = |price: &Option<String>| price.as_deref().is_some_and(|p| !p.is_empty());
+    !entry.reduce_only
+        && !is_leg(entry)
+        && match leg {
+            "sl" => set(&entry.attached_stop_loss),
+            "tp" => set(&entry.attached_take_profit) && !defer_tp(entry),
+            _ => false,
+        }
+}
+
+/// A row that may be an attached leg: its index, id and symbol.
+type LegCandidate = (usize, String, String);
+/// An attached leg row: its index, its symbol, its entry's own client order id, and its leg.
+type AttachedLeg = (usize, String, String, &'static str);
+
+/// The candidates that are attached legs of an entry sent with them. Runs in a store read.
+fn attached_parents(
+    rows: &dyn LiveRows,
+    candidates: &[LegCandidate],
+) -> Result<Vec<AttachedLeg>, EngineError> {
+    let mut found = Vec::new();
+    for (index, id, symbol) in candidates {
+        let Some((parent_id, leg)) = attached_parent_id(id) else {
+            continue;
+        };
+        let Some(entry) = rows.get_order(parent_id)? else {
+            continue;
+        };
+        if entry.symbol == *symbol && sent_attached(&entry, leg) {
+            found.push((*index, symbol.clone(), entry.client_order_id, leg));
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn is_deferred(row: &Order) -> bool {
@@ -1642,6 +1693,23 @@ impl ExchangeEngine {
     ) -> Result<Option<String>, EngineError> {
         let symbol = &position.position.symbol;
         let side = position.position.side;
+        // Only a leg being placed needs the venue to hold it: removing one is always allowed.
+        // Read only for a venue that lacks a kind, so a venue holding all of them (OKX) meets
+        // every later check exactly as before.
+        let held = self.deps.venue.capabilities().native_protection;
+        if !(held.stop_loss && held.take_profit && held.trailing) {
+            let placing = |leg: Leg| -> Result<bool, EngineError> {
+                Ok(leg.is_set(target) && !same_leg(leg, before, target)?)
+            };
+            if let Some(refusal) = super::refusal::unsupported_protection(
+                self.deps.venue.as_ref(),
+                placing(Leg::Sl)?,
+                placing(Leg::Tp)?,
+                placing(Leg::Trail)?,
+            ) {
+                return Ok(Some(refusal));
+            }
+        }
         let unresolved = context.open_orders.iter().any(|o| {
             &o.symbol == symbol
                 && is_leg(o)
@@ -2613,12 +2681,19 @@ impl ExchangeEngine {
 
     /// A temporary refusal cannot establish whether the algo is still live.
     async fn lookup_algo(&self, id: &str) -> Result<Option<VenueAlgo>, EngineError> {
-        match self
-            .deps
-            .venue
-            .get_algo(&self.deps.venue.client_algo_id(id))
-            .await
-        {
+        let venue = self.deps.venue.as_ref();
+        let client_algo_id = venue.client_algo_id(id);
+        // An exchange that names attached legs itself knows them only by their entry.
+        let attached = if venue.capabilities().attached_algo_ids {
+            None
+        } else {
+            self.attached_ref(id).await?
+        };
+        let answer = match attached {
+            Some(attached) => venue.get_attached_algo(&client_algo_id, attached).await,
+            None => venue.get_algo(&client_algo_id).await,
+        };
+        match answer {
             Ok(found) => Ok(found),
             Err(VenueError::Rejection {
                 kind: Some(RejectKind::NotFound),
@@ -2626,6 +2701,57 @@ impl ExchangeEngine {
             }) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// How an exchange that names attached legs itself finds the leg behind row `id`: `None`
+    /// for any row that is not an attached leg of an entry sent with it.
+    async fn attached_ref(&self, id: &str) -> Result<Option<AttachedRef>, EngineError> {
+        let id = id.to_owned();
+        let found = self
+            .rows(move |rows| {
+                let Some(row) = rows.get_order(&id)? else {
+                    return Ok(Vec::new());
+                };
+                attached_parents(rows, &[(0, row.id, row.symbol)])
+            })
+            .await?;
+        Ok(found
+            .into_iter()
+            .next()
+            .map(|(_, symbol, parent, leg)| AttachedRef {
+                symbol,
+                parent_client_order_id: self.deps.venue.client_order_id(&parent),
+                leg: leg.to_owned(),
+            }))
+    }
+
+    /// The (parent client id, leg) key of every attached leg among `rows[from..]`, for matching
+    /// pending algos on an exchange that names attached legs itself. A key already taken keeps
+    /// its row.
+    async fn parent_keys(
+        &self,
+        rows: &[Order],
+        from: usize,
+        keys: &mut HashMap<(String, String), usize>,
+    ) -> Result<(), EngineError> {
+        let candidates: Vec<LegCandidate> = rows
+            .iter()
+            .enumerate()
+            .skip(from)
+            .filter(|(_, row)| attached_parent_id(&row.id).is_some())
+            .map(|(i, row)| (i, row.id.clone(), row.symbol.clone()))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let found = self
+            .rows(move |rows| attached_parents(rows, &candidates))
+            .await?;
+        for (index, _, parent, leg) in found {
+            keys.entry((self.deps.venue.client_order_id(&parent), leg.to_owned()))
+                .or_insert(index);
+        }
+        Ok(())
     }
 
     async fn checked_algo_matches(&self, leg: Leg, order: &Order) -> Result<bool, EngineError> {
@@ -2803,12 +2929,38 @@ impl ExchangeEngine {
             .enumerate()
             .map(|(i, row)| (self.deps.venue.client_algo_id(&row.id), i))
             .collect();
+        // An exchange that names attached legs itself lists them by their entry's client id and
+        // leg instead. Only such an exchange is matched this way; OKX keeps our ids on them.
+        let by_parent = !venue.capabilities().attached_algo_ids;
+        let mut parents: HashMap<(String, String), usize> = HashMap::new();
+        if by_parent {
+            self.parent_keys(&rows, 0, &mut parents).await?;
+        }
+        let parent_key = |algo: &VenueAlgo| -> Option<(String, String)> {
+            if !by_parent {
+                return None;
+            }
+            Some((
+                truthy(&algo.parent_client_order_id)?.to_owned(),
+                truthy(&algo.leg)?.to_owned(),
+            ))
+        };
         // A live algo with a client id but no row in that window may be ours from further back,
         // most often a cancel OKX refused and newer orders have since pushed out. It is looked up
-        // by algoId, so it is still cancelled rather than shown as someone else's.
+        // by algoId, so it is still cancelled rather than shown as someone else's. An attached
+        // leg named by its entry is looked up the same way.
         let unmatched: Vec<String> = algos
             .iter()
-            .filter(|algo| truthy(&algo.client_algo_id).is_some_and(|id| !ours.contains_key(id)))
+            .filter(|algo| {
+                let id = truthy(&algo.client_algo_id);
+                if id.is_some_and(|id| ours.contains_key(id)) {
+                    return false;
+                }
+                match parent_key(algo) {
+                    Some(key) => !parents.contains_key(&key),
+                    None => id.is_some(),
+                }
+            })
             .filter_map(|algo| truthy(&algo.exchange_algo_id).map(str::to_owned))
             .collect();
         if !unmatched.is_empty() {
@@ -2816,6 +2968,7 @@ impl ExchangeEngine {
             let older = self
                 .rows(move |rows| Ok(rows.find_orders_by_exchange_ids(&account_id, &unmatched)?))
                 .await?;
+            let first_older = rows.len();
             for row in older.into_iter().filter(is_leg) {
                 let key = self.deps.venue.client_algo_id(&row.id);
                 if let std::collections::hash_map::Entry::Vacant(slot) = ours.entry(key) {
@@ -2823,13 +2976,18 @@ impl ExchangeEngine {
                     rows.push(row);
                 }
             }
+            if by_parent {
+                self.parent_keys(&rows, first_older, &mut parents).await?;
+            }
         }
 
         let mut result = ProtectionMap::new();
         let mut alive: Vec<(usize, VenueAlgo)> = Vec::new();
         let mut strays: Vec<(usize, VenueAlgo)> = Vec::new();
         for algo in algos {
-            let index = truthy(&algo.client_algo_id).and_then(|id| ours.get(id).copied());
+            let index = truthy(&algo.client_algo_id)
+                .and_then(|id| ours.get(id).copied())
+                .or_else(|| parent_key(&algo).and_then(|key| parents.get(&key).copied()));
             match index {
                 None => {
                     let inst_id = nullish(&algo.symbol)

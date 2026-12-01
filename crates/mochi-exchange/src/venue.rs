@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+pub use mochi_plugin_protocol::manifest::{Capabilities, NativeProtection};
 pub use mochi_plugin_protocol::venue::*;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -53,7 +54,32 @@ pub trait VenueAdapter: Send + Sync {
         &self,
         client_algo_id: &str,
     ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>>;
+    /// Looks up an attached stop-loss or take-profit leg on an exchange that names such legs
+    /// itself ([`Capabilities::attached_algo_ids`] false): `attached` says which entry it hangs
+    /// from. The engine calls it only for such an exchange, so the default is the plain lookup.
+    fn get_attached_algo(
+        &self,
+        client_algo_id: &str,
+        _attached: AttachedRef,
+    ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>> {
+        self.get_algo(client_algo_id)
+    }
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>>;
+    /// What the exchange holds itself. The default is OKX's: every protection kind, and attached
+    /// legs that keep the client ids the engine gives them.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            native_protection: NativeProtection {
+                stop_loss: true,
+                take_profit: true,
+                trailing: true,
+            },
+            key_permissions: true,
+            demo: true,
+            client_order_lookup_window_secs: None,
+            attached_algo_ids: true,
+        }
+    }
     /// The exchange's client-id form of our order id (OKX: `to_cl_ord_id`).
     fn client_order_id(&self, order_id: &str) -> String;
     fn client_algo_id(&self, order_id: &str) -> String;

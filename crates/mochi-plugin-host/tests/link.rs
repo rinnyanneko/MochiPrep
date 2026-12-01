@@ -1027,3 +1027,61 @@ async fn shut_down_stops_the_plugin_for_good() {
         ))
     );
 }
+
+/// Answers `get_algo` with the call it was sent, as the algo's symbol text.
+fn echo_get_algo(request: &Value) -> Vec<Act> {
+    let call = request["params"]["call"].to_string();
+    vec![answer(request, json!({ "symbol": { "text": call } }))]
+}
+
+async fn echoed_call(venue: &PluginVenue, attached: bool) -> Value {
+    let reference = mochi_exchange::venue::AttachedRef {
+        symbol: "BTCUSDT".into(),
+        parent_client_order_id: "parent1".into(),
+        leg: "sl".into(),
+    };
+    let algo = match attached {
+        true => venue.get_attached_algo("leg1", reference).await,
+        false => venue.get_algo("leg1").await,
+    };
+    let algo = algo.unwrap().unwrap();
+    let Some(mochi_exchange::venue::VenueField::Text(call)) = algo.symbol else {
+        panic!("no echo");
+    };
+    serde_json::from_str(&call).unwrap()
+}
+
+/// The engine reads the manifest's capabilities, and the `attached` hint reaches only a plugin
+/// that declared it names attached legs itself.
+#[tokio::test(start_paused = true)]
+async fn plugin_venue_forwards_capabilities_and_the_attached_hint() {
+    // A manifest from before the field: OKX's behaviour, and no hint ever sent.
+    let (_supervisor, venue) = open_venue(venue_plugin(echo_get_algo)).await;
+    let capabilities = venue.capabilities();
+    assert!(capabilities.attached_algo_ids);
+    assert!(!capabilities.native_protection.trailing);
+    let sent = echoed_call(&venue, true).await;
+    assert_eq!(sent["client_algo_id"], "leg1");
+    assert!(sent.get("attached").is_none(), "{sent}");
+
+    let mut manifest = fake_manifest(1);
+    manifest["capabilities"]["attached_algo_ids"] = json!(false);
+    let manifest: Manifest = serde_json::from_value(manifest).unwrap();
+    let supervisor = Arc::new(Supervisor::new(
+        venue_plugin(echo_get_algo),
+        redact(),
+        RestartPolicy::default(),
+    ));
+    let venue = PluginVenue::open(supervisor, manifest, Environment::Demo, credentials())
+        .await
+        .unwrap();
+    assert!(!venue.capabilities().attached_algo_ids);
+    let sent = echoed_call(&venue, true).await;
+    assert_eq!(
+        sent["attached"],
+        json!({ "symbol": "BTCUSDT", "parent_client_order_id": "parent1", "leg": "sl" })
+    );
+    // A plain lookup still carries no hint.
+    let sent = echoed_call(&venue, false).await;
+    assert!(sent.get("attached").is_none(), "{sent}");
+}
