@@ -47,12 +47,13 @@ const MAX_PENDING: usize = 3;
 /// longer than the plugin's handshake.
 const RETRY_WAIT: Duration = Duration::from_secs(15);
 
-/// How texts name an exchange: OKX is spelled as its owner does, any other by its id.
+/// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
+/// id. Fixed here rather than read from a manifest, since a missing plugin has none.
 pub fn display_name(exchange: &ExchangeId) -> String {
-    if *exchange == ExchangeId::okx() {
-        "OKX".to_string()
-    } else {
-        exchange.as_str().to_ascii_uppercase()
+    match exchange.as_str() {
+        "okx" => "OKX".to_string(),
+        "bybit" => "Bybit".to_string(),
+        other => other.to_ascii_uppercase(),
     }
 }
 
@@ -415,6 +416,13 @@ pub(super) struct LiveSwitch {
     pub senders: FeedSenders,
     /// The plugin the current feed runs on; `None` while it says why there is none.
     pub serving: Option<Arc<Supervisor>>,
+}
+
+/// Another exchange's live feed (see `Runtime::exchange_feed`), with the plugin it runs on: a
+/// replaced or removed plugin's feed is stopped, and the next connect starts one on the new.
+pub(super) struct ExchangeFeed {
+    pub feed: Arc<dyn LiveFeed>,
+    pub serving: Arc<Supervisor>,
 }
 
 /// OKX's live feed as its plugin stands: the plugin's own, with the supervisor it runs on, or one
@@ -841,6 +849,8 @@ impl Runtime {
         }
         self.end_sessions_on(&exchange)?;
         self.plugins_changing.insert(exchange.clone());
+        // Before the plugin is taken out and shut down, so its feed never starts it again.
+        self.stop_exchange_feed(&exchange);
         let old = self.plugins.take(&exchange);
         self.refresh_live_feed();
         #[cfg(feature = "test-seams")]
@@ -1214,6 +1224,7 @@ impl RuntimeHandle {
     ) -> Result<(), ApiError> {
         let exchange = exchange_id(id)?;
         self.call(move |r| {
+            r.stop_exchange_feed(&exchange);
             r.plugins.set_override(exchange, source, manifest);
             r.refresh_live_feed();
         })
@@ -1284,7 +1295,11 @@ mod tests {
         );
         assert_eq!(
             needs_plugin(&ExchangeId::new("bybit").unwrap()),
-            "Needs the BYBIT plugin. Install it in Settings > Exchanges."
+            "Needs the Bybit plugin. Install it in Settings > Exchanges."
+        );
+        assert_eq!(
+            needs_plugin(&ExchangeId::new("acme").unwrap()),
+            "Needs the ACME plugin. Install it in Settings > Exchanges."
         );
     }
 

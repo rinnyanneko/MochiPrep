@@ -16,6 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::exchange::{saved_name, ExchangeConnect};
 use super::execution::{exchange_of, WeakRuntimeHandle};
+use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 
@@ -175,6 +176,10 @@ impl RuntimeHandle {
                 let name = account.name.clone();
                 let text = error.message().to_string();
                 let id = account_id.clone();
+                let exchange = exchange_of(&account.venue).map_or_else(
+                    || display_name(&ExchangeId::okx()),
+                    |(e, _)| display_name(&e),
+                );
                 // Disconnected, connected by hand or forgotten by the owner meanwhile: that is not
                 // a failure to report.
                 let reported = self
@@ -183,8 +188,10 @@ impl RuntimeHandle {
                         {
                             return false;
                         }
-                        let message =
-                            format!("{name}: could not reconnect to OKX. {}", r.redact(&text));
+                        let message = format!(
+                            "{name}: could not reconnect to {exchange}. {}",
+                            r.redact(&text)
+                        );
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -246,7 +253,8 @@ impl Runtime {
         }
         // The pause is retried while it is still owed (agents may keep trading otherwise); only
         // the change to unhealthy says so, so a retry never repeats the toast.
-        let paused = self.pause_account_agents(account_id, "Lost sync with OKX");
+        let exchange = self.exchange_name_of(account_id);
+        let paused = self.pause_account_agents(account_id, &format!("Lost sync with {exchange}"));
         if let Err(error) = &paused {
             tracing::warn!(error = %error.message(), "could not pause agents after a lost sync");
         }
@@ -265,7 +273,7 @@ impl Runtime {
                 .map(|a| a.name)
                 .unwrap_or_else(|| "undefined".to_string());
             let message = format!(
-                "{name}: lost sync with OKX. Agents paused. {}",
+                "{name}: lost sync with {exchange}. Agents paused. {}",
                 self.redact(&text)
             );
             self.emit(ServerEvent::Toast {

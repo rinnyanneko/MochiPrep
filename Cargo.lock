@@ -2754,6 +2754,7 @@ dependencies = [
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
+ "mochi-exchange-bybit",
  "mochi-exchange-okx",
  "mochi-launcher-core",
  "mochi-market",

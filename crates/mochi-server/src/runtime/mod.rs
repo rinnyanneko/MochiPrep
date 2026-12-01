@@ -13,7 +13,7 @@ mod exchange;
 mod exchange_sync;
 mod execution;
 mod position_watch;
-pub use exchange::{ExchangeConnect, ExchangeStatus, ARM_PHRASE};
+pub use exchange::{Connected, ExchangeConnect, ExchangeStatus, ARM_PHRASE, TRANSFER_WARNING};
 pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
@@ -31,6 +31,7 @@ mod scheduling;
 mod vault;
 pub use vault::{UnlockOutcome, VAULT_RESET_PHRASE};
 
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -110,7 +111,8 @@ pub struct RuntimeOptions {
     pub live: Arc<dyn LiveFeed>,
     /// Take the live feed from the OKX plugin instead of `live` and the two channels below: its
     /// [`plugin_feed::PluginFeed`], or [`NeedsPluginFeed`] while it cannot run. It follows the
-    /// owner installing, retrying and removing the plugin.
+    /// owner installing, retrying and removing the plugin. Another exchange's accounts take their
+    /// quotes from their own plugin's feed only when this is set; offline they have none.
     pub plugin_feed: bool,
     /// Quotes the live feed receives, in arrival order. `None` when it sends none.
     pub live_quotes: Option<mpsc::Receiver<Quote>>,
@@ -492,6 +494,9 @@ pub struct Runtime {
     plugins: ExchangePlugins,
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
     live_switch: Option<LiveSwitch>,
+    /// Each other exchange's live feed, from its own plugin, while its accounts trade: what
+    /// their engines check orders against. Never OKX's, which is `live`.
+    exchange_feeds: std::collections::HashMap<ExchangeId, plugins::ExchangeFeed>,
     /// Third-party plugin uploads waiting for the owner's approval.
     pending_plugins: PendingPlugins,
     /// Exchanges whose plugin is being installed or removed right now.
@@ -643,6 +648,7 @@ impl Runtime {
             pause_owed: Default::default(),
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,
+            exchange_feeds: Default::default(),
             pending_plugins: Default::default(),
             plugins_changing: Default::default(),
             catalog: exchanges.catalog,
@@ -788,6 +794,132 @@ impl Runtime {
     /// `exchange`'s own contract registry, when it has one.
     pub fn contract_registry(&self, exchange: &ExchangeId) -> Option<&Instruments> {
         self.exchange_instruments.for_exchange(exchange)
+    }
+
+    /// The specs an engine on `exchange` sizes and books orders by: OKX's are the registered
+    /// pairs, exactly as before there was another exchange; any other's its own registry.
+    pub(super) fn exchange_specs(
+        &self,
+        exchange: &ExchangeId,
+    ) -> Cow<'_, [InstrumentSpecification]> {
+        if *exchange == ExchangeId::okx() {
+            Cow::Borrowed(self.instruments.as_slice())
+        } else {
+            Cow::Owned(self.contract_specs(exchange))
+        }
+    }
+
+    /// [`Self::exchange_specs`] for the exchange `account_id` trades on. An account that cannot
+    /// be read, or a paper one, gets OKX's, as every account did before.
+    pub(super) fn account_specs(&self, account_id: &str) -> Cow<'_, [InstrumentSpecification]> {
+        let exchange = self
+            .engine
+            .store()
+            .get_account(account_id)
+            .ok()
+            .flatten()
+            .and_then(|account| execution::exchange_of(&account.venue))
+            .map_or_else(ExchangeId::okx, |(exchange, _)| exchange);
+        self.exchange_specs(&exchange)
+    }
+
+    /// Replaces `exchange`'s registry with the contracts its plugin lists that MochiPrep uses:
+    /// the built-in pairs and the pairs the owner added. A pair the exchange does not list is
+    /// left out, so nothing is sized for it.
+    pub(super) fn fill_exchange_registry(
+        &mut self,
+        exchange: &ExchangeId,
+        listed: Vec<InstrumentSpecification>,
+    ) {
+        let wanted: std::collections::HashSet<&str> = DEFAULT_SYMBOLS
+            .iter()
+            .copied()
+            .chain(self.instruments.iter().map(|spec| spec.symbol.as_str()))
+            .collect();
+        let mut registry = Instruments::empty();
+        for spec in listed {
+            if wanted.contains(spec.symbol.as_str()) {
+                registry.register(spec);
+            }
+        }
+        *self.exchange_instruments.for_exchange_mut(exchange) = registry;
+    }
+
+    /// The live feed whose quotes `exchange`'s engines check orders against. OKX's is `live`, as
+    /// always. Any other exchange's is its plugin's own feed, started here with the plugin and
+    /// kept while that plugin runs; offline, or without a plugin feed, one with no quotes, so its
+    /// orders are refused for want of market data and never checked against another exchange's.
+    pub(super) fn exchange_feed(&mut self, exchange: &ExchangeId) -> Arc<dyn LiveFeed> {
+        if *exchange == ExchangeId::okx() {
+            return self.live.clone();
+        }
+        let name = plugins::display_name(exchange);
+        if self.live_switch.is_none() {
+            return Arc::new(NeedsPluginFeed::cannot_start(format!(
+                "Live {name} market data is turned off (MOCHIPREP_OFFLINE=1)"
+            )));
+        }
+        let (supervisor, manifest) = match self.plugins.venue(exchange) {
+            Ok(plugin) => plugin,
+            Err(error) => return Arc::new(NeedsPluginFeed::cannot_start(error.message().into())),
+        };
+        if let Some(current) = self.exchange_feeds.get(exchange) {
+            if Arc::ptr_eq(&current.serving, &supervisor) {
+                return current.feed.clone();
+            }
+        }
+        self.stop_exchange_feed(exchange);
+        // Its quotes reach only its own engines for now: the receivers are dropped, so neither
+        // the paper engine nor the web app ever takes them for OKX's.
+        let (senders, _unread) = FeedSenders::new();
+        let Some(feed) = plugin_feed::PluginFeed::new(supervisor.clone(), &manifest, &senders)
+        else {
+            return Arc::new(NeedsPluginFeed::cannot_start(format!(
+                "The {name} plugin has no market data"
+            )));
+        };
+        let feed: Arc<dyn LiveFeed> = Arc::new(feed);
+        for spec in &self.instruments {
+            if !self.builtin.contains(&spec.symbol.as_str()) {
+                feed.track(&spec.symbol);
+            }
+        }
+        feed.start();
+        self.exchange_feeds.insert(
+            exchange.clone(),
+            plugins::ExchangeFeed {
+                feed: feed.clone(),
+                serving: supervisor,
+            },
+        );
+        feed
+    }
+
+    /// `exchange`'s live feed as [`Self::exchange_feed`] gives it, without starting one.
+    pub(super) fn exchange_feed_if_running(
+        &self,
+        exchange: &ExchangeId,
+    ) -> Option<Arc<dyn LiveFeed>> {
+        if *exchange == ExchangeId::okx() {
+            return Some(self.live.clone());
+        }
+        self.exchange_feeds
+            .get(exchange)
+            .map(|feed| feed.feed.clone())
+    }
+
+    /// Stops `exchange`'s feed, before its plugin is shut down, so it never starts that plugin
+    /// again.
+    pub(super) fn stop_exchange_feed(&mut self, exchange: &ExchangeId) {
+        if let Some(old) = self.exchange_feeds.remove(exchange) {
+            old.feed.stop();
+        }
+    }
+
+    fn stop_exchange_feeds(&mut self) {
+        for (_, feed) in self.exchange_feeds.drain() {
+            feed.feed.stop();
+        }
     }
 
     /// The exchange plugins: what is installed, and each one's state.
@@ -1312,6 +1444,7 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
             // runtime closes the database before `shutdown` returns.
             runtime.set_playing(false);
             runtime.live.stop();
+            runtime.stop_exchange_feeds();
             runtime.drain_unsent_orders_for_shutdown();
             // Mark shutdown before dropping pending reply senders.
             inbox.close();
@@ -1322,6 +1455,7 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
     }
     runtime.set_playing(false);
     runtime.live.stop();
+    runtime.stop_exchange_feeds();
 }
 
 /// Disable an optional select branch by waiting forever when no deadline exists.

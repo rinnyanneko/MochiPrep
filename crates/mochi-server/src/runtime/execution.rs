@@ -114,7 +114,8 @@ pub enum ExecutionTarget {
 /// A connected exchange account. Sessions live in memory only, so a restart forgets them.
 pub(super) struct ExchangeSession {
     pub engine: Arc<ExchangeEngine>,
-    /// Demo or live, from the account's venue; fixed for the session's life.
+    /// The exchange and environment, from the account's venue; fixed for the session's life.
+    pub exchange: ExchangeId,
     pub environment: Environment,
     pub armed: Arc<AtomicBool>,
     /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
@@ -124,6 +125,8 @@ pub(super) struct ExchangeSession {
     pub was_healthy: bool,
     /// What its engine's store writes are checked against.
     pub link: Arc<SessionLink>,
+    /// The key can move funds out of the account, as the connect found it.
+    pub can_transfer: bool,
 }
 
 /// Ties an engine's store writes to its session. Until the session registers, they are allowed
@@ -167,11 +170,14 @@ pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environme
     }
 }
 
-/// Node's `new OkxExecutionEngine({...})` for one account, trading through `venue`. Arming is
-/// read through `armed`.
+/// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
+/// `live` is that exchange's own feed, so every order is checked against its own quotes, and the
+/// store hands the engine that exchange's own contract specs. Arming is read through `armed`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn exchange_engine(
     runtime: WeakRuntimeHandle,
     account_id: &str,
+    exchange: ExchangeId,
     venue: Arc<dyn VenueAdapter>,
     now: Now,
     live: Arc<dyn LiveFeed>,
@@ -181,7 +187,11 @@ pub(super) fn exchange_engine(
     ExchangeEngine::new(EngineDeps {
         account_id: account_id.to_string(),
         venue,
-        store: Arc::new(ActorStore { runtime, link }),
+        store: Arc::new(ActorStore {
+            runtime,
+            link,
+            exchange,
+        }),
         get_quote: Arc::new(move |symbol: &str| live.get_quote(symbol)),
         now,
         is_armed: Arc::new(move || armed.load(Ordering::SeqCst)),
@@ -266,9 +276,10 @@ impl Runtime {
         let count = orders.len();
         let mut failure = None;
         {
+            let specs = self.account_specs(account_id);
             let rows = Rows {
                 store: self.engine().store(),
-                instruments: self.instruments(),
+                instruments: &specs,
             };
             let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
@@ -380,12 +391,15 @@ impl WeakRuntimeHandle {
 pub(super) struct ActorStore {
     pub runtime: WeakRuntimeHandle,
     pub link: Arc<SessionLink>,
+    /// The exchange whose contract specs the engine sizes and books by.
+    pub exchange: ExchangeId,
 }
 
 impl StoreAccess for ActorStore {
     fn run(&self, work: StoreWork) -> VenueFuture<'static, ()> {
         let runtime = self.runtime.upgrade();
         let link = self.link.clone();
+        let exchange = self.exchange.clone();
         Box::pin(async move {
             if let Some(runtime) = runtime {
                 // A runtime that stopped, or a session no longer current, drops the work unrun;
@@ -396,9 +410,10 @@ impl StoreAccess for ActorStore {
                             link.refused.store(true, Ordering::SeqCst);
                             return;
                         }
+                        let specs = runtime.exchange_specs(&exchange);
                         work(&Rows {
                             store: runtime.engine().store(),
-                            instruments: runtime.instruments(),
+                            instruments: &specs,
                         })
                     })
                     .await;
@@ -408,7 +423,10 @@ impl StoreAccess for ActorStore {
 
     fn refusal(&self) -> Option<String> {
         self.link.refused.load(Ordering::SeqCst).then(|| {
-            "This OKX session was replaced or disconnected, so its result was not recorded".into()
+            format!(
+                "This {} session was replaced or disconnected, so its result was not recorded",
+                display_name(&self.exchange)
+            )
         })
     }
 }
@@ -765,7 +783,7 @@ impl RuntimeHandle {
     ) -> Result<(), ApiError> {
         let credentials = credentials.into();
         let id = account_id.to_string();
-        let (environment, plugin, now, live, epoch) = self
+        let (exchange, environment, plugin, now, live, epoch) = self
             .call(move |r| {
                 let account = r.require_account(&id)?;
                 let (exchange, environment) = exchange_of(&account.venue)
@@ -774,10 +792,11 @@ impl RuntimeHandle {
                 r.restore_retired_order(&id)
                     .map_err(|error| r.api_error(error))?;
                 Ok((
+                    exchange.clone(),
                     environment,
                     plugin,
                     r.exchange_clock.clone(),
-                    r.live(),
+                    r.exchange_feed(&exchange),
                     r.session_seq,
                 ))
             })
@@ -792,6 +811,7 @@ impl RuntimeHandle {
         let engine = exchange_engine(
             self.downgrade(),
             account_id,
+            exchange.clone(),
             Arc::new(venue),
             now,
             live,
@@ -806,11 +826,13 @@ impl RuntimeHandle {
         self.call(move |r| {
             let session = ExchangeSession {
                 engine,
+                exchange,
                 environment,
                 armed: flag,
                 secrets,
                 was_healthy: true,
                 link: link.clone(),
+                can_transfer: false,
             };
             r.bump_session(&id);
             r.retire_exchange_session(&id)
@@ -820,6 +842,24 @@ impl RuntimeHandle {
             Ok(())
         })
         .await?
+    }
+
+    /// The latest quote of `symbol` in the live feed of exchange `id` (OKX's, or the one its
+    /// plugin runs for its accounts), as that exchange's engines see it.
+    #[doc(hidden)]
+    pub async fn exchange_quote_for_test(
+        &self,
+        id: &str,
+        symbol: &str,
+    ) -> Result<Option<mochi_domain::Quote>, ApiError> {
+        let exchange =
+            ExchangeId::new(id).ok_or_else(|| ApiError::bad_request("No such exchange"))?;
+        let symbol = symbol.to_string();
+        self.call(move |r| {
+            r.exchange_feed_if_running(&exchange)
+                .and_then(|feed| feed.get_quote(&symbol))
+        })
+        .await
     }
 
     /// An account's saved key in plain text, opened with the unlocked vault's data key.

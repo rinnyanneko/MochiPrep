@@ -600,7 +600,7 @@ async fn auto_install_failure_leaves_retry() {
         (status, body),
         (
             400,
-            json!({ "error": "The plugin catalog has no BYBIT plugin" })
+            json!({ "error": "The plugin catalog has no Bybit plugin" })
         )
     );
     w.shutdown().await;

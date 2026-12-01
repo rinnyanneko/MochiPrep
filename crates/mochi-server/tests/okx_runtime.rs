@@ -787,7 +787,7 @@ async fn an_exchange_account_without_a_session_says_it_is_not_connected() {
     w.rt.shutdown().await;
 }
 
-const NO_BYBIT: &str = "Needs the BYBIT plugin. Install it in Settings > Exchanges.";
+const NO_BYBIT: &str = "Needs the Bybit plugin. Install it in Settings > Exchanges.";
 
 /// An account row on an exchange this build has no support for, written straight to the store.
 async fn insert_bybit_account(w: &World) -> PaperAccount {
@@ -910,7 +910,7 @@ async fn unlock_skips_a_saved_key_whose_account_is_on_an_unknown_exchange() {
     assert_eq!(w.okx.state().calls.len(), calls, "nothing was sent to OKX");
     assert!(toasts(&mut events).contains(&(
         ToastLevel::Error,
-        format!("OKX: could not reconnect to OKX. {NO_BYBIT}")
+        format!("OKX: could not reconnect to Bybit. {NO_BYBIT}")
     )));
     assert_eq!(w.statuses().await[0]["connected"], false);
     w.rt.shutdown().await;
