@@ -139,6 +139,8 @@ jobs:
           fi
           # Each package on its own: one that is already there ends its turn, not the step.
           upload_plugin() {
+            # Local: the caller's loop variable is `id`, which `read` below would overwrite.
+            local ASSET name assets state id digest checksum draft
             ASSET=$1
             name=${ASSET##*/}
             assets=$(gh api "$release/assets?per_page=100" --paginate \
