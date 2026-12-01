@@ -1330,6 +1330,32 @@ async fn connect_waits_for_an_idle_stop_under_way() {
     w.rt.shutdown().await;
 }
 
+/// An idle stop that fails after reserving (its step panics, so its answer is lost) still ends
+/// its reservation: a later connect goes ahead at once instead of waiting it out and being
+/// refused.
+#[tokio::test]
+async fn failed_idle_stop_leaves_no_reservation() {
+    let w = World::with(|s| s.withdraw = true).await;
+    let failed = w.rt.fail_next_idle_stop_for_test().await.unwrap();
+    w.rt.set_idle_shutdown_for_test(Duration::from_millis(300))
+        .await
+        .unwrap();
+    let (status, _) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 400);
+    failed.await.unwrap();
+
+    w.bybit.state().withdraw = false;
+    // Well inside the 15 s a stranded reservation would make it wait before refusing.
+    let (status, account) =
+        tokio::time::timeout(Duration::from_secs(10), w.connect("BYBIT_DEMO", false))
+            .await
+            .expect("the connect waited on a reservation nobody ends");
+    assert_eq!(status, 200, "{account}");
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.bybit_quote("BTCUSDT").await;
+    w.rt.shutdown().await;
+}
+
 /// A pair added after the connect joins the Bybit registry and feed at once, when Bybit lists it;
 /// removed, it leaves them.
 #[tokio::test]

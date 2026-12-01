@@ -554,6 +554,16 @@ impl Runtime {
             // supervisor's plugin only to have it stopped; and the feed stops, before the plugin,
             // so it never starts the plugin again.
             tokio::spawn(async move {
+                // The reservation is this task's own channel. Its guard exists before the step
+                // that reserves, so however this task ends (the step's answer lost to a panic
+                // after the reservation, an error, a cancelled task) the reservation is cleared,
+                // and only if it is still this one.
+                let (reservation, token) = tokio::sync::watch::channel(());
+                let _stopping = Stopping {
+                    runtime: runtime.clone(),
+                    exchange: exchange.clone(),
+                    token,
+                };
                 let idle = runtime
                     .call({
                         let exchange = exchange.clone();
@@ -562,8 +572,12 @@ impl Runtime {
                                 && !r.plugins_changing.contains(&exchange)
                                 && !r.plugins_stopping.contains_key(&exchange);
                             if idle {
-                                r.plugins_stopping
-                                    .insert(exchange.clone(), tokio::sync::watch::channel(()).0);
+                                r.plugins_stopping.insert(exchange.clone(), reservation);
+                                #[cfg(feature = "test-seams")]
+                                if let Some(tell) = r.test_hooks.idle_stop_fails.take() {
+                                    let _ = tell.send(());
+                                    panic!("idle stop failed for a test");
+                                }
                                 r.stop_exchange_feed(&exchange);
                             }
                             idle
@@ -572,11 +586,6 @@ impl Runtime {
                     .await
                     .unwrap_or(false);
                 if idle {
-                    // Ends the reservation however this task ends.
-                    let _stopping = Stopping {
-                        runtime: runtime.clone(),
-                        exchange,
-                    };
                     #[cfg(feature = "test-seams")]
                     if let Some(runtime) = runtime.upgrade() {
                         runtime.pass_gate(|hooks| hooks.idle_stop_gate.take()).await;
@@ -593,6 +602,8 @@ impl Runtime {
 struct Stopping {
     runtime: WeakRuntimeHandle,
     exchange: ExchangeId,
+    /// A receiver of this stop's reservation, to tell it from a later stop's.
+    token: tokio::sync::watch::Receiver<()>,
 }
 
 impl Drop for Stopping {
@@ -604,11 +615,18 @@ impl Drop for Stopping {
             return;
         };
         let exchange = self.exchange.clone();
+        let token = self.token.clone();
         tokio.spawn(async move {
             let _ = runtime
                 .call(move |r| {
-                    r.plugins_stopping.remove(&exchange);
-                    r.invalidate(&[Topic::Exchange]);
+                    let ours = r
+                        .plugins_stopping
+                        .get(&exchange)
+                        .is_some_and(|stopping| stopping.subscribe().same_channel(&token));
+                    if ours {
+                        r.plugins_stopping.remove(&exchange);
+                        r.invalidate(&[Topic::Exchange]);
+                    }
                 })
                 .await;
         });
@@ -825,6 +843,8 @@ pub(super) struct TestHooks {
     pub(super) idle_stop_gate: Option<Gate>,
     /// Told when a step next waits for an idle stop to end.
     pub(super) stop_waiter: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The next idle stop panics right after it is reserved, once it has told this sender.
+    pub(super) idle_stop_fails: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -1462,6 +1482,18 @@ impl RuntimeHandle {
         self.call(move |r| r.test_hooks.idle_stop_gate = Some(Gate { reached, release }))
             .await?;
         Ok((reached_rx, release_tx))
+    }
+
+    /// Makes the next idle stop panic right after it is reserved; the returned receiver is told
+    /// just before.
+    #[doc(hidden)]
+    pub async fn fail_next_idle_stop_for_test(
+        &self,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, ApiError> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.idle_stop_fails = Some(tell))
+            .await?;
+        Ok(told)
     }
 
     /// Tells the returned receiver when a connect or retry next waits for an idle stop to end.
