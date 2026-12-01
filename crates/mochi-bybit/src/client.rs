@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
 use mochi_exchange::venue::{RejectKind, VenueError};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub use mochi_exchange::venue::BoxFuture;
 
@@ -23,7 +23,6 @@ pub const BYBIT_DEMO: &str = "https://api-demo.bybit.com";
 pub const PUBLIC_REST: &str = "https://api.bybit.com";
 pub const PUBLIC_WS_LINEAR: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW: &str = "5000";
-pub const TIMEOUT_MS: u64 = 8_000;
 pub const CATEGORY: &str = "linear";
 /// Bybit's `retCode` for "Order does not exist".
 pub const ORDER_NOT_FOUND: i64 = 110001;
@@ -31,7 +30,6 @@ pub const ORDER_NOT_FOUND: i64 = 110001;
 pub const LEVERAGE_NOT_MODIFIED: i64 = 110043;
 /// The most orders one `cancel-batch` takes for linear.
 pub const CANCEL_BATCH_MAX: usize = 20;
-const TIMEOUT_TEXT: &str = "The operation was aborted due to timeout";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BybitEnv {
@@ -95,7 +93,7 @@ pub enum BybitError {
     /// look it up.
     #[error("{0}")]
     Unknown(String),
-    /// Refused before sending, or an answer that could not be read at all.
+    /// Refused before sending: the request was never signed or sent.
     #[error("{0}")]
     Invalid(String),
 }
@@ -131,124 +129,9 @@ impl From<BybitError> for VenueError {
 
 // ---- transport ------------------------------------------------------------------------------
 
-/// A signed request. Header values (key, signature) are wiped on drop and never shown by `Debug`.
-pub struct HttpRequest {
-    pub method: &'static str,
-    /// The full URL, query string included.
-    pub url: String,
-    pub headers: Vec<(&'static str, String)>,
-    pub body: Option<String>,
-}
-
-impl HttpRequest {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-impl fmt::Debug for HttpRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.headers.iter().map(|(name, _)| *name).collect();
-        f.debug_struct("HttpRequest")
-            .field("method", &self.method)
-            .field("url", &self.url)
-            .field("headers", &names)
-            .field("body", &self.body)
-            .finish()
-    }
-}
-
-impl Drop for HttpRequest {
-    fn drop(&mut self) {
-        for (_, value) in &mut self.headers {
-            value.zeroize();
-        }
-    }
-}
-
-pub struct HttpReply {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
-
-/// How the client reaches Bybit. An error is a short text; it never carries a credential.
-pub trait Transport: Send + Sync {
-    fn send(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpReply, String>>;
-}
-
-/// The real network: rustls over the Mozilla roots, no proxy, no redirects (a redirect must not
-/// carry the `X-BAPI-*` headers to another host), 8 s per request.
-pub struct NetTransport {
-    client: reqwest::Client,
-    timeout: Duration,
-}
-
-impl NetTransport {
-    pub fn new() -> Self {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let client = reqwest::Client::builder()
-            .use_preconfigured_tls(tls)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("an HTTP client with a preconfigured TLS config always builds");
-        NetTransport {
-            client,
-            timeout: Duration::from_millis(TIMEOUT_MS),
-        }
-    }
-}
-
-impl Default for NetTransport {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Transport for NetTransport {
-    fn send(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpReply, String>> {
-        let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .expect("the client only sends GET and POST");
-        let mut builder = self.client.request(method, request.url.as_str());
-        for (name, value) in &request.headers {
-            builder = builder.header(*name, value.as_str());
-        }
-        if let Some(body) = &request.body {
-            builder = builder.body(body.clone());
-        }
-        drop(request);
-        let timeout = self.timeout;
-        Box::pin(async move {
-            let deadline = tokio::time::Instant::now() + timeout;
-            // The cause of a failed send can carry the URL or a header, so only a fixed text
-            // leaves here.
-            let response = match tokio::time::timeout_at(deadline, builder.send()).await {
-                Err(_) => return Err(TIMEOUT_TEXT.to_string()),
-                Ok(Err(_)) => return Err("fetch failed".to_string()),
-                Ok(Ok(response)) => response,
-            };
-            let status = response.status().as_u16();
-            // A body that fails or times out reads as an unreadable answer, which is `Unknown`.
-            let body = match tokio::time::timeout_at(deadline, response.bytes()).await {
-                Ok(Ok(bytes)) => bytes.to_vec(),
-                _ => Vec::new(),
-            };
-            Ok(HttpReply { status, body })
-        })
-    }
-}
+/// The signed-request transport is shared with every exchange client (`mochi_exchange::http`), so
+/// the TLS, proxy, redirect and deadline settings live in one place.
+pub use mochi_exchange::http::{HttpReply, HttpRequest, NetTransport, Transport, TIMEOUT_MS};
 
 // ---- signing --------------------------------------------------------------------------------
 
@@ -876,13 +759,14 @@ pub struct CancelItem {
     pub order_link_id: String,
 }
 
-/// One order's answer in a `cancel-batch`: `code` 0 is cancelled.
+/// One requested order's answer in a `cancel-batch`. `code` is `None` when Bybit's answer held no
+/// readable status for it: unknown, so look it up. `Some(0)` is cancelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancelResult {
     pub symbol: String,
     pub order_id: String,
     pub order_link_id: String,
-    pub code: i64,
+    pub code: Option<i64>,
     pub msg: String,
 }
 
@@ -902,7 +786,7 @@ struct Answer {
     result: Value,
     ext_info: Value,
     /// Bybit's own clock, in ms.
-    time: i64,
+    time: Option<i64>,
 }
 
 pub struct BybitClient {
@@ -967,9 +851,11 @@ impl BybitClient {
     /// Reads Bybit's clock and corrects every later timestamp by the measured offset (Bybit
     /// refuses a timestamp more than the receive window behind its own time).
     pub async fn sync_time(&self) -> Result<i64, BybitError> {
-        let local = (self.clock)();
+        // Bybit read its clock somewhere between our two readings: take the midpoint.
+        let before = (self.clock)();
         let server = self.server_time().await?;
-        let offset = server - local;
+        let after = (self.clock)();
+        let offset = server - (before + after) / 2;
         self.set_time_offset_ms(offset);
         Ok(offset)
     }
@@ -983,7 +869,10 @@ impl BybitClient {
             body: None,
         };
         let answer = self.exchange(request, false).await?;
-        Ok(answer.time)
+        // A clock reading of 0 would make every later timestamp wrong by decades.
+        answer
+            .time
+            .ok_or_else(|| BybitError::Unknown("Bybit's time answer carried no usable time".into()))
     }
 
     async fn exchange(&self, request: HttpRequest, write: bool) -> Result<Answer, BybitError> {
@@ -1252,16 +1141,24 @@ impl BybitClient {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Ok(results
+        // One result per requested order, in request order: an order Bybit did not answer for is
+        // not dropped, and a status that is missing or has no numeric code is not read as success.
+        Ok(items
             .iter()
             .enumerate()
-            .map(|(index, row)| {
+            .map(|(index, item)| {
+                let row = results.get(index).cloned().unwrap_or(Value::Null);
                 let status = statuses.get(index).cloned().unwrap_or(Value::Null);
+                let code = match status.get("code") {
+                    Some(Value::Number(number)) => number.as_i64(),
+                    Some(Value::String(text)) => text.trim().parse().ok(),
+                    _ => None,
+                };
                 CancelResult {
-                    symbol: txt(row, "symbol"),
-                    order_id: txt(row, "orderId"),
-                    order_link_id: txt(row, "orderLinkId"),
-                    code: int(&status, "code"),
+                    symbol: item.symbol.clone(),
+                    order_id: txt(&row, "orderId"),
+                    order_link_id: item.order_link_id.clone(),
+                    code,
                     msg: txt(&status, "msg"),
                 }
             })
@@ -1330,7 +1227,10 @@ fn read_answer(reply: HttpReply, write: bool) -> Result<Answer, BybitError> {
         return Ok(Answer {
             result: json.get("result").cloned().unwrap_or(Value::Null),
             ext_info: json.get("retExtInfo").cloned().unwrap_or(Value::Null),
-            time: json.get("time").and_then(Value::as_i64).unwrap_or(0),
+            time: json
+                .get("time")
+                .and_then(Value::as_i64)
+                .filter(|time| *time > 0),
         });
     }
     let msg = match json.get("retMsg") {

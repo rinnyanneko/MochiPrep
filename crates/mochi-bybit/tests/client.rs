@@ -440,6 +440,68 @@ async fn instruments_pages_until_cursor_empty() {
 }
 
 #[tokio::test]
+async fn a_missing_cancel_status_is_unknown_not_cancelled() {
+    let items: Vec<CancelItem> = ["mp-a", "mp-b", "mp-c"]
+        .iter()
+        .map(|id| CancelItem {
+            symbol: "BTCUSDT".into(),
+            order_link_id: (*id).into(),
+        })
+        .collect();
+    // Bybit answers for one order only, and that one's status has no code.
+    let reply = json_reply(
+        200,
+        r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"symbol":"BTCUSDT","orderId":"1","orderLinkId":"mp-a"}]},"retExtInfo":{"list":[{"msg":"OK"}]},"time":1700000000123}"#,
+    );
+    let (client, _) = canned_client(vec![reply]);
+    let results = client.cancel_batch(&items).await.unwrap();
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|result| result.code.is_none()));
+    assert_eq!(results[2].order_link_id, "mp-c");
+    assert_eq!(results[0].order_id, "1");
+}
+
+#[tokio::test]
+async fn a_time_answer_without_a_time_is_unknown_and_sync_uses_the_midpoint() {
+    let reply = json_reply(
+        200,
+        r#"{"retCode":0,"retMsg":"OK","result":{"timeSecond":"1"},"retExtInfo":{}}"#,
+    );
+    let (client, _) = canned_client(vec![reply]);
+    assert!(matches!(
+        client.server_time().await,
+        Err(BybitError::Unknown(_))
+    ));
+    // The clock reads ...000 before the call and ...200 after: the midpoint is ...100, Bybit
+    // said ...123, so the offset is 23.
+    let readings = Arc::new(Mutex::new(vec![1_700_000_000_200_i64, 1_700_000_000_000]));
+    let transport = Canned::new(vec![ok_reply("{}")]);
+    let client = BybitClient::new(BybitEnv::Live, Credentials::new("k", "s"), Some(transport))
+        .with_clock(move || readings.lock().unwrap().pop().unwrap());
+    assert_eq!(client.sync_time().await.unwrap(), 23);
+    assert_eq!(client.time_offset_ms(), 23);
+}
+
+#[tokio::test]
+async fn sequence_numbers_are_per_symbol() {
+    let fake = FakeBybit::new();
+    let client = fake.client();
+    client.create_order(&buy("mp-b1")).await.unwrap();
+    client
+        .create_order(&CreateOrder::market("ETHUSDT", Side::Buy, "0.1", "mp-e1"))
+        .await
+        .unwrap();
+    client.create_order(&buy("mp-b2")).await.unwrap();
+    let seqs = |rows: Vec<Execution>| -> Vec<String> {
+        rows.into_iter().rev().map(|row| row.seq).collect()
+    };
+    let btc = client.executions(&history("BTCUSDT")).await.unwrap().list;
+    let eth = client.executions(&history("ETHUSDT")).await.unwrap().list;
+    assert_eq!(seqs(btc), ["1", "2"]);
+    assert_eq!(seqs(eth), ["1"]);
+}
+
+#[tokio::test]
 async fn invalid_requests_are_refused_before_sending() {
     let fake = FakeBybit::new();
     let client = fake.client();
@@ -729,7 +791,7 @@ async fn conditional_orders_trigger_on_the_price_set_in_the_fake() {
         ])
         .await
         .unwrap();
-    assert_eq!((results[0].code, results[1].code), (0, 110001));
+    assert_eq!((results[0].code, results[1].code), (Some(0), Some(110001)));
     assert_eq!(results[1].msg, "Order does not exist");
     fake.set_price("BTCUSDT", "60000");
     assert_eq!(fake.order_status("mp-late").as_deref(), Some("Cancelled"));

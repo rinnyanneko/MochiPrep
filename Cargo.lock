@@ -2528,15 +2528,12 @@ dependencies = [
  "mochi-bybit",
  "mochi-decimal",
  "mochi-exchange",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "url",
- "webpki-roots 1.0.11",
  "zeroize",
 ]
 
@@ -2580,9 +2577,13 @@ dependencies = [
  "mochi-domain",
  "mochi-plugin-protocol",
  "mochi-store",
+ "reqwest",
+ "rustls",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "webpki-roots 1.0.11",
+ "zeroize",
 ]
 
 [[package]]
