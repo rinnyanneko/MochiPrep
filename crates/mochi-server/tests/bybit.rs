@@ -1285,6 +1285,51 @@ async fn bybit_plugin_stops_when_idle() {
     w.rt.shutdown().await;
 }
 
+/// A connect that arrives after the idle stop's last check, while the stop is still under way,
+/// waits for it to end and then starts the plugin anew: the stop never kills a plugin the
+/// connect started or a session it opened. Each step is ordered by the test's hooks.
+#[tokio::test]
+async fn connect_waits_for_an_idle_stop_under_way() {
+    let w = World::with(|s| s.withdraw = true).await;
+    let (held, release) = w.rt.hold_next_idle_stop_for_test().await.unwrap();
+    w.rt.set_idle_shutdown_for_test(Duration::from_millis(300))
+        .await
+        .unwrap();
+    // A refused connect starts the plugin and leaves it unused.
+    let (status, _) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 400);
+    // The stop is reserved and its feed gone; the plugin itself still runs.
+    held.await.unwrap();
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+
+    w.bybit.state().withdraw = false;
+    let waits = w.rt.tell_next_stop_wait_for_test().await.unwrap();
+    let connect = w.connect("BYBIT_DEMO", false);
+    tokio::pin!(connect);
+    tokio::select! {
+        answer = &mut connect => panic!("the connect went ahead of the stop: {answer:?}"),
+        told = waits => told.unwrap(),
+    }
+    // Nothing of the connect ran: no account, and the plugin was not started under the stop.
+    let (_, accounts) = w.send("GET", "/api/accounts", None).await;
+    assert!(!accounts.to_string().contains("BYBIT_DEMO"), "{accounts}");
+
+    release.send(()).unwrap();
+    let (status, account) = connect.await;
+    assert_eq!(status, 200, "{account}");
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    // The session keeps its plugin well past the idle time, and its feed runs.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.bybit_quote("BTCUSDT").await;
+    let id = account["id"].as_str().unwrap();
+    let (status, body) = w
+        .send("GET", &format!("/api/accounts/{id}/positions"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
 /// A pair added after the connect joins the Bybit registry and feed at once, when Bybit lists it;
 /// removed, it leaves them.
 #[tokio::test]

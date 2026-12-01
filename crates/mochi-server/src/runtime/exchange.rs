@@ -293,8 +293,11 @@ impl RuntimeHandle {
         if exchange == ExchangeId::okx() {
             return self.connect_steps(input, expected_account_id, epoch).await;
         }
+        // Counted in the step that finds no idle stop of the plugin under way: a connect that
+        // arrives while one is waits for it, then starts the plugin anew.
         let id = exchange.clone();
-        self.call(move |r| r.note_connecting(&id, true)).await?;
+        self.after_idle_stop(&exchange, move |r| r.note_connecting(&id, true))
+            .await?;
         // Ended however the connect ends, a dropped request's included.
         let _connecting = Connecting {
             runtime: self.downgrade(),

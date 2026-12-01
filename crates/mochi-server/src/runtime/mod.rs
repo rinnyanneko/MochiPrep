@@ -555,6 +555,10 @@ pub struct Runtime {
     plugin_idle_since: std::collections::HashMap<ExchangeId, Instant>,
     /// Connects under way, by exchange: each uses its exchange's plugin and feed.
     connecting: std::collections::HashMap<ExchangeId, usize>,
+    /// Other exchanges' plugins being stopped as idle, reserved in the step that last found them
+    /// unused. Until the stop is done nothing starts that plugin or its feed: connects and retries
+    /// wait (see `RuntimeHandle::after_idle_stop`). Dropping the sender wakes them.
+    plugins_stopping: std::collections::HashMap<ExchangeId, tokio::sync::watch::Sender<()>>,
     /// Everything each other exchange's plugin listed at its last connect, its registry's source.
     exchange_listings: std::collections::HashMap<ExchangeId, Vec<InstrumentSpecification>>,
     /// Where other exchanges' feeds send their quotes, for the web app.
@@ -702,6 +706,7 @@ impl Runtime {
             idle_shutdown: plugins::IDLE_SHUTDOWN,
             plugin_idle_since: Default::default(),
             connecting: Default::default(),
+            plugins_stopping: Default::default(),
             exchange_listings: Default::default(),
             exchange_quotes: exchanges.quotes,
         };

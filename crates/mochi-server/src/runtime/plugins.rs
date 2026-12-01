@@ -32,7 +32,7 @@ use mochi_store::{key_line, PluginRecord};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::execution::exchange_of;
+use super::execution::{exchange_of, WeakRuntimeHandle};
 use super::live_feed::{LiveFeed, NeedsPluginFeed, SwitchFeed};
 use super::plugin_feed::{FeedSenders, PluginFeed};
 use super::redact::redact_secrets;
@@ -49,6 +49,9 @@ const RETRY_WAIT: Duration = Duration::from_secs(15);
 /// How long another exchange's plugin keeps running once nothing uses it (ruling 13). OKX's
 /// plugin is never stopped for this: its feed serves the paper engine whenever online.
 pub(super) const IDLE_SHUTDOWN: Duration = Duration::from_secs(60);
+/// How long a connect or retry waits for an idle stop of its plugin to end before it is refused,
+/// to be tried again. A stop takes far less: it ends the plugin's link.
+const STOP_WAIT: Duration = Duration::from_secs(15);
 
 /// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
 /// id. Fixed here rather than read from a manifest, since a missing plugin has none.
@@ -528,6 +531,7 @@ impl Runtime {
             let running = supervisor.state() == PluginState::Running;
             if !running
                 || self.plugins_changing.contains(&exchange)
+                || self.plugins_stopping.contains_key(&exchange)
                 || self.plugin_in_use(&exchange)
             {
                 self.plugin_idle_since.remove(&exchange);
@@ -545,16 +549,21 @@ impl Runtime {
                 continue;
             };
             // Checked again on the task right before the stop, so a connect or install that began
-            // since this tick keeps the plugin. The feed stops in that same step, before the
-            // plugin, so it never starts the plugin again.
+            // since this tick keeps the plugin. In that same step the stop is reserved, so a
+            // connect or retry arriving before it is done waits for it instead of starting this
+            // supervisor's plugin only to have it stopped; and the feed stops, before the plugin,
+            // so it never starts the plugin again.
             tokio::spawn(async move {
                 let idle = runtime
                     .call({
                         let exchange = exchange.clone();
                         move |r| {
                             let idle = !r.plugin_in_use(&exchange)
-                                && !r.plugins_changing.contains(&exchange);
+                                && !r.plugins_changing.contains(&exchange)
+                                && !r.plugins_stopping.contains_key(&exchange);
                             if idle {
+                                r.plugins_stopping
+                                    .insert(exchange.clone(), tokio::sync::watch::channel(()).0);
                                 r.stop_exchange_feed(&exchange);
                             }
                             idle
@@ -563,10 +572,87 @@ impl Runtime {
                     .await
                     .unwrap_or(false);
                 if idle {
+                    // Ends the reservation however this task ends.
+                    let _stopping = Stopping {
+                        runtime: runtime.clone(),
+                        exchange,
+                    };
+                    #[cfg(feature = "test-seams")]
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.pass_gate(|hooks| hooks.idle_stop_gate.take()).await;
+                    }
                     supervisor.stop().await;
-                    let _ = runtime.call(|r| r.invalidate(&[Topic::Exchange])).await;
                 }
             });
+        }
+    }
+}
+
+/// An idle stop under way: once it ends, its reservation is cleared, which wakes whatever waits
+/// on it, and the web app reads the plugin's state anew.
+struct Stopping {
+    runtime: WeakRuntimeHandle,
+    exchange: ExchangeId,
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let (Some(runtime), Ok(tokio)) = (
+            self.runtime.upgrade(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let exchange = self.exchange.clone();
+        tokio.spawn(async move {
+            let _ = runtime
+                .call(move |r| {
+                    r.plugins_stopping.remove(&exchange);
+                    r.invalidate(&[Topic::Exchange]);
+                })
+                .await;
+        });
+    }
+}
+
+impl RuntimeHandle {
+    /// Runs `step` once no idle stop of `exchange`'s plugin is under way, in the same actor step
+    /// as that check, so no stop can be reserved between them. A step that starts the plugin or
+    /// its feed, or opens a session on it, thus never races the stop. Waiting longer than
+    /// [`STOP_WAIT`] is refused before anything was started or sent, so it can be tried again.
+    pub(super) async fn after_idle_stop<T: Send + 'static>(
+        &self,
+        exchange: &ExchangeId,
+        step: impl FnOnce(&mut Runtime) -> T + Clone + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let deadline = Instant::now() + STOP_WAIT;
+        loop {
+            let id = exchange.clone();
+            let run = step.clone();
+            let waiter = self
+                .call(move |r| match r.plugins_stopping.get(&id) {
+                    Some(stopping) => Err(stopping.subscribe()),
+                    None => Ok(run(r)),
+                })
+                .await?;
+            let mut waiter = match waiter {
+                Ok(value) => return Ok(value),
+                Err(waiter) => waiter,
+            };
+            #[cfg(feature = "test-seams")]
+            if let Ok(Some(tell)) = self.call(|r| r.test_hooks.stop_waiter.take()).await {
+                let _ = tell.send(());
+            }
+            // Wakes once the reservation is cleared, which drops its sender.
+            if tokio::time::timeout_at(deadline, waiter.changed())
+                .await
+                .is_err()
+            {
+                return Err(ApiError::conflict(format!(
+                    "The {} plugin is stopping. Try again in a moment.",
+                    display_name(exchange)
+                )));
+            }
         }
     }
 }
@@ -735,6 +821,10 @@ pub(super) struct TestHooks {
     pub(super) install_gate: Option<Gate>,
     /// The startup install of the OKX plugin, before the step that begins it.
     pub(super) startup_gate: Option<Gate>,
+    /// The next idle stop, once it is reserved and the feed stopped, before the plugin stops.
+    pub(super) idle_stop_gate: Option<Gate>,
+    /// Told when a step next waits for an idle stop to end.
+    pub(super) stop_waiter: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -1324,8 +1414,9 @@ impl RuntimeHandle {
         // Lowercased first, as records are named: `OKX` would otherwise start the plugin, then
         // find no record of that name to answer with.
         let id = plugin_id(&id)?;
+        // A plugin being stopped as idle is started again only once that stop is done.
         let supervisor = self
-            .call({
+            .after_idle_stop(&exchange_id(&id)?, {
                 let id = id.clone();
                 move |r| r.prepare_retry(&id)
             })
@@ -1351,6 +1442,37 @@ impl RuntimeHandle {
     #[doc(hidden)]
     pub async fn set_idle_shutdown_for_test(&self, after: Duration) -> Result<(), ApiError> {
         self.call(move |r| r.idle_shutdown = after).await
+    }
+
+    /// Holds the next idle stop once it is reserved and its feed stopped, before the plugin
+    /// stops. The first receiver is told when it is held; it goes on once the sender is used or
+    /// dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_idle_stop_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.idle_stop_gate = Some(Gate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
+    }
+
+    /// Tells the returned receiver when a connect or retry next waits for an idle stop to end.
+    #[doc(hidden)]
+    pub async fn tell_next_stop_wait_for_test(
+        &self,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, ApiError> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.stop_waiter = Some(tell))
+            .await?;
+        Ok(told)
     }
 
     /// A test's plugin for exchange `id`, run in this process, as if the owner had installed it
