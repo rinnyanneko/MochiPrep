@@ -43,6 +43,28 @@ fn require_account(r: &Runtime, id: &str) -> Result<(), ApiError> {
     r.require_account(id).map(|_| ())
 }
 
+/// The account, when it trades on `exchange`; `None` checks only that it exists, as OKX's own
+/// routes always have. An account on another exchange, or paper, answers as an unknown one, so
+/// `/api/exchange/bybit/{id}/arm` never arms an OKX account.
+fn require_account_on(
+    r: &Runtime,
+    id: &str,
+    exchange: Option<&ExchangeId>,
+) -> Result<(), ApiError> {
+    let account = r.require_account(id)?;
+    match exchange {
+        Some(exchange)
+            if !matches!(
+                &account.venue,
+                mochi_domain::AccountVenue::Exchange { exchange: own, .. } if own == exchange
+            ) =>
+        {
+            Err(ApiError::not_found("Unknown account"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The exchange a path names, as plugins are named: lowercase. `okx` has its own routes above.
 fn path_exchange(segment: &str) -> Result<ExchangeId, ApiError> {
     ExchangeId::new(segment)
@@ -141,9 +163,19 @@ async fn disconnect(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    disconnect_from(state, id, None, headers, bytes).await
+}
+
+async fn disconnect_from(
+    state: AppState,
+    id: String,
+    exchange: Option<ExchangeId>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Value>, ApiError> {
     body(&state, &headers, &bytes).await?;
     call(&state, move |r| {
-        require_account(r, &id)?;
+        require_account_on(r, &id, exchange.as_ref())?;
         r.disconnect_exchange(&id)
     })
     .await?;
@@ -156,9 +188,19 @@ async fn arm(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    arm_from(state, id, None, headers, bytes).await
+}
+
+async fn arm_from(
+    state: AppState,
+    id: String,
+    exchange: Option<ExchangeId>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Value>, ApiError> {
     let body = body(&state, &headers, &bytes).await?;
     call(&state, move |r| {
-        require_account(r, &id)?;
+        require_account_on(r, &id, exchange.as_ref())?;
         let input: ArmInput = validate::parse_input(Schema::Arm, body.as_ref())?;
         r.arm(&id, &input.confirmation)
     })
@@ -183,27 +225,27 @@ async fn disarm(
     Ok(Json(json!({ "ok": true })))
 }
 
-// The account id decides which session these act on, as on OKX's routes; the exchange in the
-// path only has to name one.
+// The account id decides which session these act on, as on OKX's routes. Arm and disconnect
+// also require the account to trade on the exchange the path names.
 
 async fn disconnect_on(
-    state: State<AppState>,
+    State(state): State<AppState>,
     Path((exchange, id)): Path<(String, String)>,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    path_exchange(&exchange)?;
-    disconnect(state, Path(id), headers, bytes).await
+    let exchange = path_exchange(&exchange)?;
+    disconnect_from(state, id, Some(exchange), headers, bytes).await
 }
 
 async fn arm_on(
-    state: State<AppState>,
+    State(state): State<AppState>,
     Path((exchange, id)): Path<(String, String)>,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    path_exchange(&exchange)?;
-    arm(state, Path(id), headers, bytes).await
+    let exchange = path_exchange(&exchange)?;
+    arm_from(state, id, Some(exchange), headers, bytes).await
 }
 
 async fn disarm_on(

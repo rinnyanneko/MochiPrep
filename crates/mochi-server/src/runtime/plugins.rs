@@ -60,6 +60,14 @@ pub fn display_name(exchange: &ExchangeId) -> String {
     }
 }
 
+/// "An" or "A" before an exchange's display name, by its first letter: "An OKX", "A Bybit".
+pub fn article(name: &str) -> &'static str {
+    match name.chars().next().map(|c| c.to_ascii_uppercase()) {
+        Some('A' | 'E' | 'I' | 'O' | 'U') => "An",
+        _ => "A",
+    }
+}
+
 /// What an exchange without its plugin says.
 pub fn needs_plugin(exchange: &ExchangeId) -> String {
     format!(
@@ -515,10 +523,9 @@ impl Runtime {
             if exchange == ExchangeId::okx() {
                 continue;
             }
-            let running = matches!(
-                supervisor.state(),
-                PluginState::Running | PluginState::Starting
-            );
+            // Only a running plugin can be stopped: `Supervisor::stop` leaves one that is still
+            // starting alone, so its idle time starts once it runs.
+            let running = supervisor.state() == PluginState::Running;
             if !running
                 || self.plugins_changing.contains(&exchange)
                 || self.plugin_in_use(&exchange)
@@ -534,9 +541,32 @@ impl Runtime {
                 continue;
             }
             self.plugin_idle_since.remove(&exchange);
-            self.stop_exchange_feed(&exchange);
-            tokio::spawn(async move { supervisor.stop().await });
-            self.invalidate(&[Topic::Exchange]);
+            let Some(runtime) = self.handle.clone() else {
+                continue;
+            };
+            // Checked again on the task right before the stop, so a connect or install that began
+            // since this tick keeps the plugin. The feed stops in that same step, before the
+            // plugin, so it never starts the plugin again.
+            tokio::spawn(async move {
+                let idle = runtime
+                    .call({
+                        let exchange = exchange.clone();
+                        move |r| {
+                            let idle = !r.plugin_in_use(&exchange)
+                                && !r.plugins_changing.contains(&exchange);
+                            if idle {
+                                r.stop_exchange_feed(&exchange);
+                            }
+                            idle
+                        }
+                    })
+                    .await
+                    .unwrap_or(false);
+                if idle {
+                    supervisor.stop().await;
+                    let _ = runtime.call(|r| r.invalidate(&[Topic::Exchange])).await;
+                }
+            });
         }
     }
 }
@@ -1401,6 +1431,12 @@ mod tests {
     #[test]
     fn idle_plugins_stop_after_a_minute() {
         assert_eq!(IDLE_SHUTDOWN, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn article_follows_the_name() {
+        assert_eq!(article("OKX"), "An");
+        assert_eq!(article("Bybit"), "A");
     }
 
     #[test]

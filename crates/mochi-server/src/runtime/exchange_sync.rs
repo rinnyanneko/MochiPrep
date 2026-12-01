@@ -152,6 +152,11 @@ impl RuntimeHandle {
                     .map(|saved| (saved, manifest))
                     .map_err(ApiError::bad_request)
             }) {
+                // The key goes only to the plugin of the account's own exchange and environment:
+                // a saved blob naming another is refused, never followed.
+                Ok((saved, _)) if saved.environment != account.venue => Err(ApiError::bad_request(
+                    "Its saved key is for a different exchange or environment. Connect it again in Settings.",
+                )),
                 Ok((mut saved, manifest)) => match saved.credentials(&manifest) {
                     Ok(fields) => {
                         let input = ExchangeConnect {

@@ -367,8 +367,14 @@ async fn auto_install_when_okx_accounts_exist() {
     assert_eq!(installed["official"], true);
     assert_eq!(installed["keyId"], w.official.key_id());
     assert_eq!(installed["connect"]["trailingStop"], true, "{list}");
-    assert_eq!(installed["connect"]["environments"], json!(["demo", "live"]));
-    assert_eq!(installed["connect"]["credentialFields"][2]["name"], "passphrase");
+    assert_eq!(
+        installed["connect"]["environments"],
+        json!(["demo", "live"])
+    );
+    assert_eq!(
+        installed["connect"]["credentialFields"][2]["name"],
+        "passphrase"
+    );
     assert_eq!(list["needed"], json!([]));
     assert_eq!(list["catalog"], json!({ "available": available() }));
     let records = w.records().await;

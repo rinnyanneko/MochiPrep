@@ -2,7 +2,7 @@
 use super::{unix_ms, Runtime};
 use crate::{error::ApiError, validate::AgentInput};
 use mochi_core::paper::PaperStore;
-use mochi_domain::{ExchangeId, Topic};
+use mochi_domain::Topic;
 use mochi_store::{delete_setting, rows};
 use serde_json::{value::to_raw_value, Value};
 
@@ -26,28 +26,32 @@ impl Runtime {
             .map_err(|e| self.api_error(e))?
             .ok_or_else(|| ApiError::bad_request("Unknown paper account"))?;
         for symbol in symbols {
-            self.assert_tradable(symbol, account.source)?;
-            // Ruling 7: on another exchange, only a pair it lists. Its registry is known once
-            // an account of it has connected; before that no agent of it can run anyway.
-            let exchange = Self::market_exchange(&account);
-            if exchange == ExchangeId::okx() {
-                continue;
-            }
-            if self
-                .contract_registry(&exchange)
-                .is_some_and(|registry| registry.get(symbol).is_none())
-            {
-                return Err(ApiError::bad_request(format!(
-                    "{} does not list {symbol}",
-                    super::plugins::display_name(&exchange)
-                )));
-            }
+            // Checked against the account's own exchange: a pair Bybit lists can be chosen for a
+            // Bybit agent though OKX has no such pair, and one it does not list cannot.
+            self.assert_tradable_on(&account, symbol)?;
         }
         Ok(())
+    }
+    /// Ruling 2: an agent on an exchange that cannot hold a trailing stop may neither send one
+    /// nor exit by one. The agent cycle ignores both there anyway; this says so when saving.
+    pub fn assert_agent_trailing(&self, input: &AgentInput) -> Result<(), ApiError> {
+        if !(input.allow_trailing_stop || input.risk.trail_instead_of_take_profit) {
+            return Ok(());
+        }
+        let account = self.require_account(&input.account_id)?;
+        if self.account_trails(&account) {
+            return Ok(());
+        }
+        let exchange = Self::market_exchange(&account);
+        Err(ApiError::bad_request(format!(
+            "Trailing stops are not available on {}. Turn them off for this agent.",
+            super::plugins::display_name(&exchange)
+        )))
     }
     pub fn create_agent(&mut self, input: AgentInput) -> Result<rows::Agent, ApiError> {
         let symbols = input.pairs();
         self.assert_agent_refs(&input.provider_id, &input.account_id, &symbols)?;
+        self.assert_agent_trailing(&input)?;
         let agent = rows::Agent {
             id: format!("agent_{}", uuid::Uuid::new_v4()),
             name: input.name,
@@ -82,6 +86,7 @@ impl Runtime {
     }
     pub fn update_agent(&mut self, id: &str, input: AgentInput) -> Result<rows::Agent, ApiError> {
         self.assert_agent_refs(&input.provider_id, &input.account_id, &input.pairs())?;
+        self.assert_agent_trailing(&input)?;
         let mut agent = self.api_agent(id)?;
         self.assert_agent_editable(id)?;
         if agent.running && agent.account_id != input.account_id {

@@ -375,7 +375,7 @@ impl WeakRuntimeHandle {
     }
 
     /// Runs `work` on the task, or answers 503 when the runtime has stopped.
-    async fn call<T: Send + 'static>(
+    pub(super) async fn call<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Runtime) -> T + Send + 'static,
     ) -> Result<T, ApiError> {
@@ -672,8 +672,13 @@ impl ExecutionEngine for ExchangeExecution {
         position_id: Option<String>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            let position_id = position_id
-                .ok_or_else(|| ApiError::bad_request("Select an OKX position to close."))?;
+            let position_id = position_id.ok_or_else(|| {
+                let name = self.engine.venue_name();
+                ApiError::bad_request(format!(
+                    "Select {} {name} position to close.",
+                    super::plugins::article(name).to_ascii_lowercase()
+                ))
+            })?;
             let result = self
                 .engine
                 .close_selected_position(

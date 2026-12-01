@@ -888,7 +888,15 @@ impl Runtime {
             .map(|symbol| symbol.to_string())
             .chain(self.instruments.iter().map(|spec| spec.symbol.clone()))
             .collect();
-        wanted.extend(self.symbols_in_use(exchange));
+        let (in_use, complete) = self.symbols_in_use(exchange);
+        wanted.extend(in_use);
+        // A store read that failed may have hidden a pair an open position needs to size its
+        // close. Exits stay possible: every pair already registered stays until a full read.
+        if !complete {
+            if let Some(old) = self.contract_registry(exchange) {
+                wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
+            }
+        }
         let mut registry = Instruments::empty();
         for spec in listed {
             if wanted.contains(&spec.symbol) {
@@ -922,37 +930,60 @@ impl Runtime {
         }
     }
 
-    /// The pairs the agents, positions and open orders of `exchange`'s accounts use.
-    fn symbols_in_use(&self, exchange: &ExchangeId) -> std::collections::HashSet<String> {
+    /// The pairs the agents, positions and open orders of `exchange`'s accounts use, and whether
+    /// every store read behind them succeeded. A failed read is logged and leaves the set
+    /// incomplete, never silently empty.
+    fn symbols_in_use(&self, exchange: &ExchangeId) -> (std::collections::HashSet<String>, bool) {
         let mut symbols = std::collections::HashSet::new();
+        let mut complete = true;
+        let mut read = |what: &str, error: &dyn std::fmt::Display| {
+            tracing::warn!(
+                exchange = exchange.as_str(),
+                "could not read {what} for the registry: {error}"
+            );
+            complete = false;
+        };
         let store = self.engine.store();
-        let accounts: Vec<PaperAccount> = store
-            .list_accounts()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|account| {
-                execution::exchange_of(&account.venue).is_some_and(|(x, _)| x == *exchange)
-            })
-            .collect();
-        for agent in rows::list_agents(self.connection()).unwrap_or_default() {
-            if accounts
-                .iter()
-                .any(|account| account.id == agent.account_id)
-            {
-                symbols.extend(agent.symbols);
+        let accounts: Vec<PaperAccount> = match store.list_accounts() {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                read("accounts", &error);
+                Vec::new()
             }
+        }
+        .into_iter()
+        .filter(|account| {
+            execution::exchange_of(&account.venue).is_some_and(|(x, _)| x == *exchange)
+        })
+        .collect();
+        match rows::list_agents(self.connection()) {
+            Ok(agents) => {
+                for agent in agents {
+                    if accounts
+                        .iter()
+                        .any(|account| account.id == agent.account_id)
+                    {
+                        symbols.extend(agent.symbols);
+                    }
+                }
+            }
+            Err(error) => read("agents", &error),
         }
         for account in &accounts {
             if let Some(session) = self.exchange_session(&account.id) {
                 let positions = session.engine.positions();
                 symbols.extend(positions.into_iter().map(|p| p.position.symbol));
             }
-            let positions = store.list_open_positions(&account.id).unwrap_or_default();
-            symbols.extend(positions.into_iter().map(|p| p.symbol));
-            let orders = store.list_open_orders(&account.id).unwrap_or_default();
-            symbols.extend(orders.into_iter().map(|o| o.symbol));
+            match store.list_open_positions(&account.id) {
+                Ok(positions) => symbols.extend(positions.into_iter().map(|p| p.symbol)),
+                Err(error) => read("open positions", &error),
+            }
+            match store.list_open_orders(&account.id) {
+                Ok(orders) => symbols.extend(orders.into_iter().map(|o| o.symbol)),
+                Err(error) => read("open orders", &error),
+            }
         }
-        symbols
+        (symbols, complete)
     }
 
     /// The live feed whose quotes `exchange`'s engines check orders against. OKX's is
@@ -1237,6 +1268,25 @@ impl Runtime {
             self.assert_replay_loaded()?;
         }
         Ok(())
+    }
+
+    /// [`Self::assert_tradable`] for a pair on `account`, checked against the account's own
+    /// exchange (ruling 7). A pair another exchange lists is tradable there even when it is not
+    /// an added OKX pair, and one it does not list is not. Before that exchange's registry is
+    /// known, the added OKX pairs are the rule, as before.
+    pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+        let exchange = Self::market_exchange(account);
+        if exchange == ExchangeId::okx() {
+            return self.assert_tradable(symbol, account.source);
+        }
+        match self.contract_registry(&exchange) {
+            Some(registry) if registry.get(symbol).is_some() => Ok(()),
+            Some(_) => Err(ApiError::bad_request(format!(
+                "{} does not list {symbol}",
+                plugins::display_name(&exchange)
+            ))),
+            None => self.assert_tradable(symbol, account.source),
+        }
     }
 
     /// The latest quote of every registered pair that has one, in registry order.

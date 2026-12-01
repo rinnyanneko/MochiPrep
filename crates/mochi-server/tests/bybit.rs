@@ -1313,3 +1313,186 @@ async fn added_pair_reaches_the_bybit_registry_and_feed() {
     assert!(!w.bybit_registers("AVAXUSDT").await);
     w.rt.shutdown().await;
 }
+
+// ---- final review fixes -----------------------------------------------------------------------
+
+/// Agent `agent` asks for trailing stops and exits by one, as a row saved before the ruling (or
+/// by hand) could.
+async fn trailing_agent(w: &World) {
+    w.rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        let mut risk = default_risk_settings();
+        risk.trail_instead_of_take_profit = true;
+        agent.risk = serde_json::value::to_raw_value(&risk).unwrap();
+        agent.allow_trailing_stop = true;
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Ruling 2 for agents: on Bybit, which cannot hold a trailing stop, an agent set to exit by
+/// trailing stop still opens positions with a take profit, its prompt says trailing stops are
+/// unavailable, and saving such an agent is refused.
+#[tokio::test]
+async fn bybit_agent_never_needs_a_trailing_stop() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    trailing_agent(&w).await;
+
+    w.answer(decision("BTCUSDT", "LONG", Some(70000.), Some(80000.)).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["risk"]["approved"], true, "{record}");
+    let system = w
+        .model
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .system
+        .clone();
+    assert!(
+        system.ends_with(
+            "\n- Trailing stops are unavailable on this exchange. Never send a trailingStop."
+        ),
+        "{system}"
+    );
+    assert!(!system.contains("exits by trailing stop"), "{system}");
+    assert!(!system.contains("trailingStop\":"), "{system}");
+
+    let input = json!({"name":"Agent","providerId":"provider","model":"m","symbols":["BTCUSDT"],"timeframe":"15m","strategy":"","accountId":id,"risk":default_risk_settings(),"intervalSec":900,"allowTrailingStop":true});
+    let (status, body) = w.send("POST", "/api/agents", Some(input.clone())).await;
+    assert_eq!(
+        (status, body),
+        (
+            400,
+            json!({ "error": "Trailing stops are not available on Bybit. Turn them off for this agent." })
+        )
+    );
+    let mut trails = input.clone();
+    trails["allowTrailingStop"] = json!(false);
+    trails["risk"]["trailInsteadOfTakeProfit"] = json!(true);
+    let (status, _) = w.send("POST", "/api/agents", Some(trails)).await;
+    assert_eq!(status, 400);
+    let mut plain = input;
+    plain["allowTrailingStop"] = json!(false);
+    let (status, body) = w.send("POST", "/api/agents", Some(plain)).await;
+    assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
+/// A Bybit pair in use stays in the registry when a store read fails while it is refreshed, so
+/// a position on it can still be sized for its close. Such a pair, listed by Bybit but not an
+/// added OKX pair, can be chosen for a Bybit agent (M8).
+#[tokio::test]
+async fn bybit_registry_keeps_pairs_when_a_read_fails() {
+    let w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        true,
+    )
+    .await;
+    let id = w.connect_demo().await;
+    w.add_agent(&id, &["AVAXUSDT"], "SIGNAL").await;
+    // Another connect reads Bybit's list again and refreshes the registry.
+    w.connect("BYBIT_DEMO", false).await;
+    assert!(w.bybit_registers("AVAXUSDT").await);
+
+    let rename = |from: &'static str, to: &'static str| {
+        w.rt.call(move |r| {
+            r.connection()
+                .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+                .unwrap()
+        })
+    };
+    rename("agents", "agents_away").await.unwrap();
+    w.connect("BYBIT_DEMO", false).await;
+    assert!(
+        w.bybit_registers("AVAXUSDT").await,
+        "a failed read keeps what was registered"
+    );
+    rename("agents_away", "agents").await.unwrap();
+
+    let input = json!({"name":"Avax","providerId":"provider","model":"m","symbols":["AVAXUSDT"],"timeframe":"15m","strategy":"","accountId":id,"risk":default_risk_settings(),"intervalSec":900});
+    let (status, body) = w.send("POST", "/api/agents", Some(input)).await;
+    assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The generic arm and disconnect routes act only on an account of the exchange their path
+/// names; any other answers as unknown. Disarm stays lenient.
+#[tokio::test]
+async fn generic_routes_check_the_exchange() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    let paper = w.paper_account().await;
+    let unknown = json!({ "error": "Unknown account" });
+    for account in [&id, &paper] {
+        for path in ["arm", "disconnect"] {
+            let (status, body) = w
+                .send(
+                    "POST",
+                    &format!("/api/exchange/okxlike/{account}/{path}"),
+                    Some(json!({ "confirmation": "TRADE ON DEMO" })),
+                )
+                .await;
+            assert_eq!((status, body), (404, unknown.clone()), "{path}");
+        }
+    }
+    let (status, body) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/bybit/{paper}/arm"),
+            Some(json!({ "confirmation": "TRADE ON DEMO" })),
+        )
+        .await;
+    assert_eq!((status, body), (404, unknown));
+    let (status, _) = w
+        .send("POST", &format!("/api/exchange/okxlike/{id}/disarm"), None)
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/bybit/{id}/disconnect"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
+/// On unlock, a saved key whose environment is not its account's is refused and reported: it is
+/// never sent to a plugin.
+#[tokio::test]
+async fn saved_key_for_another_environment_is_refused() {
+    let mut w = World::new().await;
+    w.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    let (status, account) = w.connect("BYBIT_LIVE", true).await;
+    assert_eq!(status, 200, "{account}");
+    let id = account["id"].as_str().unwrap().to_string();
+    w.restart(true).await;
+    w.rt.call(move |r| {
+        r.connection()
+            .execute(
+                "UPDATE accounts SET venue = 'BYBIT_DEMO' WHERE id = ?1",
+                [id.as_str()],
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let checks = w.requests("/v5/user/query-api").len();
+    let mut events = w.rt.subscribe();
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, vec!["Bybit".to_string()]);
+    assert!(toasts(&mut events).contains(&(
+        ToastLevel::Error,
+        "Bybit: could not reconnect to Bybit. Its saved key is for a different exchange or environment. Connect it again in Settings.".into()
+    )));
+    assert_eq!(w.requests("/v5/user/query-api").len(), checks, "never sent");
+    assert_eq!(w.statuses().await[0]["connected"], false);
+    w.rt.shutdown().await;
+}

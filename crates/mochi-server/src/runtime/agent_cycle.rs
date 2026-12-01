@@ -24,8 +24,8 @@ use crate::{
 use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
-    indicator_snapshot, redact_secrets, with_owner_message, with_refusal, with_trailing_exit,
-    AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
+    indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message, with_refusal,
+    with_trailing_exit, AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -589,10 +589,14 @@ impl Runtime {
             c.record["ownerMessage"] = json!(message);
         }
         let trail = self.trails_instead(&c.agent);
-        let trailing = c.agent.allow_trailing_stop || trail;
+        let venue_trails = self.venue_trails(&c.agent.account_id);
+        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails;
         let base = AiRequest {
             model: c.agent.model.clone(),
-            system: with_trailing_exit(build_system_prompt(trailing), trail),
+            system: with_no_venue_trailing(
+                with_trailing_exit(build_system_prompt(trailing), trail),
+                venue_trails,
+            ),
             user: build_user_prompt(&context, trailing),
             context: Some(context),
         };
@@ -1357,15 +1361,17 @@ impl Runtime {
             }
         }
         let trail = self.trails_instead(&agent);
+        let venue_trails = self.venue_trails(&agent.account_id);
+        let trailing = (agent.allow_trailing_stop || trail) && venue_trails;
         let prompt = BatchPrompt {
-            system: with_trailing_exit(
-                build_multi_system_prompt(agent.allow_trailing_stop || trail),
-                trail,
+            system: with_no_venue_trailing(
+                with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                venue_trails,
             ),
             contexts,
             news,
             message,
-            trailing: agent.allow_trailing_stop || trail,
+            trailing,
         };
         let request = batch_request(&agent, &prompt, &open);
         b.first_prompt = Some(prompt);

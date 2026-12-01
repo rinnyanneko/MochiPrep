@@ -66,7 +66,7 @@ async fn place(
         .runtime
         .call(move |runtime| {
             let account = runtime.require_account(&account_id)?;
-            runtime.assert_tradable(&symbol, account.source)?;
+            runtime.assert_tradable_on(&account, &symbol)?;
             runtime.execution(&account)
         })
         .await??;
