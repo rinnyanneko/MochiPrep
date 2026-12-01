@@ -2,34 +2,30 @@
 //! in-memory pipes, with private trading against `mochi_bybit::fake::FakeBybit` and the public
 //! feed against a small in-memory Bybit defined here. Nothing touches the network.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use mochi_bybit::fake::{credentials, FakeBybit, API_KEY, SECRET_KEY};
 use mochi_bybit::public::{self, BoxFuture, Connection, HttpReply};
 use mochi_bybit::{BybitAdapter, HttpReply as TradeReply, HttpRequest, Transport};
-use mochi_domain::{Environment, FeedState, OrderSide, Timeframe};
+use mochi_domain::{Environment, OrderSide, Timeframe};
 use mochi_exchange::venue::{
     AttachedRef, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueAttachedAlgo, VenueMarginMode,
     VenueOrderType, VenuePlaceOrder,
 };
 use mochi_exchange_bybit::{manifest, serve, BybitPluginOptions};
-use mochi_plugin_protocol::messages::{
-    Envelope, Event, Line, Outcome, Request, VenueCall, WireError,
-};
+use mochi_plugin_protocol::messages::{Outcome, Request, VenueCall, WireError};
 use mochi_plugin_protocol::PROTOCOL_VERSION;
+use mochi_plugin_sdk::test_support::{
+    assert_manifest_matches, assert_no_secret_written, dial_pipe, json_reply, venue, FakePlugin,
+    PluginPipe, WAIT,
+};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::io::DuplexStream;
 use tokio::sync::{mpsc, Notify};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::Message;
 
-const WAIT: Duration = Duration::from_secs(10);
 const REST: &str = "https://bybit.test";
 const WS: &str = "ws://bybit.test/v5/public/linear";
 const BTC: &str = "BTCUSDT";
@@ -47,19 +43,11 @@ impl public::Transport for PublicBybit {
         } else {
             json!({ "list": [] })
         };
-        let body = json!({ "retCode": 0, "retMsg": "OK", "result": result, "time": 1 }).to_string();
-        Box::pin(async move {
-            Ok(HttpReply {
-                status: 200,
-                body: body.into_bytes(),
-            })
-        })
+        json_reply(json!({ "retCode": 0, "retMsg": "OK", "result": result, "time": 1 }).to_string())
     }
 
     fn dial(&self, _url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>> {
-        let (client, server) = tokio::io::duplex(1 << 16);
-        let _ = self.sockets.send(server);
-        Box::pin(async move { Ok(Box::new(client) as Box<dyn Connection>) })
+        dial_pipe(&self.sockets)
     }
 }
 
@@ -90,125 +78,30 @@ impl Transport for Gate {
     }
 }
 
-/// `serve` on one end of two pipes; the test holds the other ends and every line read.
-struct Plugin {
-    input: Option<DuplexStream>,
-    output: Lines<BufReader<DuplexStream>>,
-    task: JoinHandle<()>,
-    seen: Arc<Mutex<Vec<String>>>,
-    bybit: Arc<FakeBybit>,
-    sockets: mpsc::UnboundedReceiver<DuplexStream>,
+/// `serve` on one end of two pipes, with the fake Bybit behind it.
+type Plugin = FakePlugin<FakeBybit>;
+
+const CREDENTIALS: &[(&str, &str)] = &[("api_key", API_KEY), ("secret_key", SECRET_KEY)];
+
+fn start() -> Plugin {
+    let bybit = FakeBybit::new();
+    let transport = bybit.transport();
+    start_with(bybit, transport)
 }
 
-impl Plugin {
-    fn start() -> Plugin {
-        let bybit = FakeBybit::new();
-        let transport = bybit.transport();
-        Plugin::start_with(bybit, transport)
-    }
-
-    fn start_with(bybit: Arc<FakeBybit>, transport: Arc<dyn Transport>) -> Plugin {
-        let (sockets_tx, sockets) = mpsc::unbounded_channel();
-        let options = BybitPluginOptions {
-            rest_base: REST.into(),
-            ws_url: WS.into(),
-            trade_base: Some(REST.into()),
-            trade_transport: Some(transport),
-            feed_transport: Some(Arc::new(PublicBybit {
-                sockets: sockets_tx,
-            })),
-        };
-        let (input, plugin_input) = tokio::io::duplex(1 << 16);
-        let (plugin_output, output) = tokio::io::duplex(1 << 16);
-        let task = tokio::spawn(serve(BufReader::new(plugin_input), plugin_output, options));
-        Plugin {
-            input: Some(input),
-            output: BufReader::new(output).lines(),
-            task,
-            seen: Arc::default(),
-            bybit,
-            sockets,
-        }
-    }
-
-    async fn send_raw(&mut self, line: &str) {
-        let input = self.input.as_mut().unwrap();
-        input.write_all(line.as_bytes()).await.unwrap();
-        input.write_all(b"\n").await.unwrap();
-    }
-
-    async fn send(&mut self, id: u64, request: Request) {
-        let line = serde_json::to_string(&Envelope { id, request }).unwrap();
-        self.send_raw(&line).await;
-    }
-
-    /// The next line the plugin writes, or `None` at its end of output.
-    async fn next_line(&mut self) -> Option<Line> {
-        let line = timeout(WAIT, self.output.next_line())
-            .await
-            .expect("the plugin writes within the wait")
-            .unwrap()?;
-        self.seen.lock().unwrap().push(line.clone());
-        Some(serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line}: {e}")))
-    }
-
-    /// The reply to `id`, skipping events.
-    async fn reply(&mut self, id: u64) -> Outcome {
-        loop {
-            match self.next_line().await.expect("a reply before the end") {
-                Line::Reply(reply) if reply.id == id => return reply.outcome,
-                Line::Reply(reply) => panic!("a reply to {} while waiting on {id}", reply.id),
-                Line::Event(_) => {}
-            }
-        }
-    }
-
-    async fn call(&mut self, id: u64, request: Request) -> Outcome {
-        self.send(id, request).await;
-        self.reply(id).await
-    }
-
-    async fn ok(&mut self, id: u64, request: Request) -> Value {
-        match self.call(id, request).await {
-            Outcome::Ok(value) => value,
-            Outcome::Err(error) => panic!("request {id} failed: {error:?}"),
-        }
-    }
-
-    async fn open_session(&mut self, id: u64) -> u64 {
-        let credentials = BTreeMap::from([
-            ("api_key".to_string(), API_KEY.to_string()),
-            ("secret_key".to_string(), SECRET_KEY.to_string()),
-        ]);
-        let opened = self
-            .ok(
-                id,
-                Request::OpenSession {
-                    environment: Environment::Demo,
-                    credentials,
-                },
-            )
-            .await;
-        opened["session"].as_u64().expect("a session number")
-    }
-
-    /// Closes stdin, then waits for `serve` to return and its output to end.
-    async fn finish(mut self) -> Vec<String> {
-        drop(self.input.take());
-        timeout(WAIT, &mut self.task)
-            .await
-            .expect("serve returns once stdin ends")
-            .unwrap();
-        while self.next_line().await.is_some() {}
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-fn venue(session: u64, call: VenueCall) -> Request {
-    Request::Venue {
-        session,
-        call: Box::new(call),
-    }
+fn start_with(bybit: Arc<FakeBybit>, transport: Arc<dyn Transport>) -> Plugin {
+    let (sockets_tx, sockets) = mpsc::unbounded_channel();
+    let options = BybitPluginOptions {
+        rest_base: REST.into(),
+        ws_url: WS.into(),
+        trade_base: Some(REST.into()),
+        trade_transport: Some(transport),
+        feed_transport: Some(Arc::new(PublicBybit {
+            sockets: sockets_tx,
+        })),
+    };
+    let pipe = PluginPipe::start(|input, output| serve(input, output, options));
+    FakePlugin::new(pipe, bybit, sockets, CREDENTIALS)
 }
 
 fn market_buy(local: &str) -> VenuePlaceOrder {
@@ -268,50 +161,27 @@ fn manifest_declares_bybit() {
 fn manifest_matches_the_adapter() {
     let manifest = manifest();
     let adapter = BybitAdapter::new(FakeBybit::new().client());
-    for symbol in ["BTCUSDT", "PEPEUSDT", ""] {
-        assert_eq!(
-            manifest.instrument_ids.apply(symbol),
-            adapter.instrument_id(symbol),
-            "{symbol}"
-        );
-    }
-    assert_eq!(manifest.pages.recent_fills, adapter.recent_fills_page());
-    assert_eq!(
-        manifest.pages.execution_history,
-        adapter.execution_history_page()
-    );
-    assert_eq!(
-        manifest.pages.positions_history,
-        adapter.positions_history_page()
-    );
+    assert_manifest_matches(&manifest, &adapter, &["BTCUSDT", "PEPEUSDT", ""]);
     assert_eq!(manifest.capabilities, adapter.capabilities());
 }
 
 #[tokio::test]
 async fn serve_answers_hello_with_manifest() {
-    let mut plugin = Plugin::start();
-    let hello = plugin
-        .ok(
-            1,
-            Request::Hello {
-                protocol_version: PROTOCOL_VERSION,
-            },
-        )
-        .await;
-    assert_eq!(hello, serde_json::to_value(manifest()).unwrap());
+    let mut plugin = start();
+    plugin.assert_hello(1, &manifest()).await;
     plugin.finish().await;
 }
 
 #[tokio::test]
 async fn open_session_then_account_config() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let session = plugin.open_session(1).await;
     let config = plugin.ok(2, venue(session, VenueCall::AccountConfig)).await;
     let config: VenueAccountConfig = serde_json::from_value(config).unwrap();
     assert!(config.can_trade && !config.can_withdraw);
     assert!(config.one_way_mode && config.account_mode_ok);
 
-    plugin.bybit.state().withdraw = true;
+    plugin.fake.state().withdraw = true;
     let config = plugin.ok(3, venue(session, VenueCall::AccountConfig)).await;
     assert_eq!(config["can_withdraw"], true);
     plugin.finish().await;
@@ -321,53 +191,38 @@ async fn open_session_then_account_config() {
 /// timestamp inside the receive window.
 #[tokio::test]
 async fn a_session_corrects_its_clock_before_the_first_call() {
-    let mut plugin = Plugin::start();
-    plugin.bybit.state().clock_skew_ms = 600_000;
+    let mut plugin = start();
+    plugin.fake.state().clock_skew_ms = 600_000;
     let session = plugin.open_session(1).await;
     plugin.ok(2, venue(session, VenueCall::AccountConfig)).await;
-    let first = plugin.bybit.state().requests[0].path.clone();
+    let first = plugin.fake.state().requests[0].path.clone();
     assert_eq!(first, "/v5/market/time");
     plugin.finish().await;
 }
 
 #[tokio::test]
 async fn missing_credential_is_invalid() {
-    let mut plugin = Plugin::start();
-    let credentials = BTreeMap::from([("api_key".to_string(), API_KEY.to_string())]);
-    let outcome = plugin
-        .call(
-            1,
-            Request::OpenSession {
-                environment: Environment::Live,
-                credentials,
-            },
-        )
+    let mut plugin = start();
+    plugin
+        .assert_missing_credential(&[("api_key", API_KEY)], "secret_key")
         .await;
-    assert_eq!(
-        outcome,
-        Outcome::Err(WireError::Invalid {
-            text: "The secret_key field is missing".into()
-        })
-    );
-    let outcome = plugin.call(2, venue(7, VenueCall::Balance)).await;
-    assert_eq!(outcome, Outcome::Err(WireError::NoSession { session: 7 }));
     plugin.finish().await;
 }
 
 /// A call on a closed session says so with `no_session`, so the core opens a new one.
 #[tokio::test]
 async fn a_closed_session_answers_no_session() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let session = plugin.open_session(1).await;
-    plugin.ok(2, Request::CloseSession { session }).await;
-    let outcome = plugin.call(3, venue(session, VenueCall::Balance)).await;
-    assert_eq!(outcome, Outcome::Err(WireError::NoSession { session }));
+    plugin
+        .assert_closed_session_answers_no_session(session)
+        .await;
     plugin.finish().await;
 }
 
 #[tokio::test]
 async fn place_order_goes_to_bybit_and_a_rejection_keeps_its_text() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let session = plugin.open_session(1).await;
     plugin
         .ok(
@@ -381,7 +236,7 @@ async fn place_order_goes_to_bybit_and_a_rejection_keeps_its_text() {
         )
         .await;
     assert_eq!(
-        plugin.bybit.position(BTC).map(|(side, _)| side),
+        plugin.fake.position(BTC).map(|(side, _)| side),
         Some("Buy".to_string())
     );
 
@@ -402,9 +257,9 @@ async fn place_order_goes_to_bybit_and_a_rejection_keeps_its_text() {
 /// `get_algo` with an `attached` reference asks by (parent, leg); without one it asks by id.
 #[tokio::test]
 async fn get_algo_with_attached_dispatches_to_get_attached_algo() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let session = plugin.open_session(1).await;
-    let adapter = BybitAdapter::new(plugin.bybit.client());
+    let adapter = BybitAdapter::new(plugin.fake.client());
     let mut entry = market_buy("e1");
     entry.attached_algos = Some(vec![
         VenueAttachedAlgo {
@@ -469,57 +324,20 @@ async fn get_algo_with_attached_dispatches_to_get_attached_algo() {
 
 #[tokio::test]
 async fn quotes_stream_as_events() {
-    let mut plugin = Plugin::start();
-    assert_eq!(plugin.ok(1, Request::FeedStart).await, Value::Null);
-    let track = Request::Track {
-        symbol: "PEPEUSDT".into(),
-    };
-    assert_eq!(plugin.ok(2, track).await, Value::Null);
-
-    let stream = timeout(WAIT, plugin.sockets.recv()).await.unwrap().unwrap();
-    let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
-    let subscribe = timeout(WAIT, server.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let subscribe = subscribe.to_text().unwrap();
-    assert!(subscribe.contains("tickers.PEPEUSDT"), "{subscribe}");
+    let mut plugin = start();
     let tick = json!({
         "topic": "tickers.PEPEUSDT", "type": "snapshot", "ts": 1_767_225_600_000i64,
         "data": { "symbol": "PEPEUSDT", "bid1Price": "0.1", "ask1Price": "0.3", "lastPrice": "0.2" }
     });
-    server.send(Message::text(tick.to_string())).await.unwrap();
-
-    let mut states = Vec::new();
-    let quote = loop {
-        match plugin.next_line().await.unwrap() {
-            Line::Event(Event::Quote(quote)) => break quote,
-            Line::Event(Event::FeedStatus(status)) => {
-                assert_eq!(status.provider, public::PROVIDER);
-                states.push(status.state);
-            }
-            other => panic!("{other:?}"),
-        }
-    };
-    assert_eq!(states.last(), Some(&FeedState::Connected), "{states:?}");
-    assert_eq!(
-        (
-            quote.symbol.as_str(),
-            quote.bid.as_str(),
-            quote.last.as_str()
-        ),
-        ("PEPEUSDT", "0.1", "0.2")
-    );
-    assert_eq!((quote.mark.as_str(), quote.mark_estimated), ("0.2", true));
-
-    assert_eq!(plugin.ok(3, Request::FeedStop).await, Value::Null);
+    plugin
+        .assert_quotes_stream_as_events(public::PROVIDER, "tickers.PEPEUSDT", tick)
+        .await;
     plugin.finish().await;
 }
 
 #[tokio::test]
 async fn candles_answer_oldest_first_through_the_feed() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let candles = plugin
         .ok(
             1,
@@ -537,7 +355,7 @@ async fn candles_answer_oldest_first_through_the_feed() {
 /// Replay stays on OKX's recorded bars: Bybit serves no history, and says so.
 #[tokio::test]
 async fn history_bars_is_invalid() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let outcome = plugin
         .call(
             9,
@@ -566,7 +384,7 @@ async fn serve_returns_on_stdin_eof() {
         release: Arc::default(),
         sent: Mutex::default(),
     });
-    let mut plugin = Plugin::start_with(bybit, gate.clone());
+    let mut plugin = start_with(bybit, gate.clone());
     let session = plugin.open_session(1).await;
     plugin.ok(2, Request::FeedStart).await;
     // A call still queued when stdin ends is dropped with its session, never sent.
@@ -584,7 +402,7 @@ async fn serve_returns_on_stdin_eof() {
             ),
         )
         .await;
-    let bybit = plugin.bybit.clone();
+    let bybit = plugin.fake.clone();
     plugin.finish().await;
     gate.release.notify_one();
     tokio::task::yield_now().await;
@@ -599,65 +417,32 @@ async fn serve_returns_on_stdin_eof() {
 
 #[tokio::test]
 async fn malformed_lines_are_skipped() {
-    let mut plugin = Plugin::start();
-    plugin.send_raw("not json").await;
-    plugin
-        .send_raw(r#"{"id":5,"method":"no_such_method"}"#)
-        .await;
-    assert_eq!(
-        plugin.reply(5).await,
-        Outcome::Err(WireError::Invalid {
-            text: "The plugin could not read this request".into()
-        })
-    );
-    plugin
-        .ok(
-            6,
-            Request::Hello {
-                protocol_version: PROTOCOL_VERSION,
-            },
-        )
-        .await;
+    let mut plugin = start();
+    plugin.assert_malformed_lines_are_skipped().await;
     plugin.finish().await;
 }
 
 #[tokio::test]
 async fn credentials_never_echoed() {
-    let mut plugin = Plugin::start();
+    let mut plugin = start();
     let session = plugin.open_session(1).await;
     plugin.ok(2, venue(session, VenueCall::AccountConfig)).await;
     // A bad key, a request that cannot be read, and an unknown field, each holding the secrets.
-    plugin.bybit.state().down = true;
-    plugin.call(3, venue(session, VenueCall::Balance)).await;
+    plugin.fake.state().down = true;
     let bad = format!(
         r#"{{"id":4,"method":"open_session","params":{{"environment":"demo","credentials":{{"api_key":"{API_KEY}","secret_key":{SECRET_KEY:?},"extra":7}}}}}}"#
     );
-    plugin.send_raw(&bad).await;
-    plugin.reply(4).await;
+    let unreadable = format!("{{\"id\":\"{SECRET_KEY}{API_KEY}\"}}");
+    let extra = [
+        ("api_key", API_KEY.to_string()),
+        ("secret_key", SECRET_KEY.to_string()),
+        ("other", format!("{SECRET_KEY}-{API_KEY}")),
+    ];
     plugin
-        .send_raw(&format!("{{\"id\":\"{SECRET_KEY}{API_KEY}\"}}"))
+        .send_secret_probes(session, &bad, &unreadable, &extra)
         .await;
-    let extra = BTreeMap::from([
-        ("api_key".to_string(), API_KEY.to_string()),
-        ("secret_key".to_string(), SECRET_KEY.to_string()),
-        ("other".to_string(), format!("{SECRET_KEY}-{API_KEY}")),
-    ]);
-    plugin
-        .call(
-            5,
-            Request::OpenSession {
-                environment: Environment::Live,
-                credentials: extra,
-            },
-        )
-        .await;
-    plugin.ok(6, Request::CloseSession { session }).await;
     let seen = plugin.finish().await;
-    assert!(seen.len() >= 6, "{seen:?}");
-    for line in seen {
-        assert!(!line.contains(SECRET_KEY), "{line}");
-        assert!(!line.contains(API_KEY), "{line}");
-    }
+    assert_no_secret_written(&seen, &[SECRET_KEY, API_KEY]);
     // The fake's own credentials are the ones the plugin used.
     let _ = credentials();
 }

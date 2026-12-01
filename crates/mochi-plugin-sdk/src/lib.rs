@@ -7,6 +7,9 @@
 //!   [`feed::FeedProtocol`] that knows one exchange's messages.
 //! - [`serve`]: the JSON Lines serve loop (`mochi-plugin-protocol`), with one worker per session,
 //!   generic over an [`serve::Exchange`] that opens sessions.
+//! - `test_support` (feature `test-support`): the in-memory harness the plugins' tests share.
 
 pub mod feed;
 pub mod serve;
+#[cfg(feature = "test-support")]
+pub mod test_support;

@@ -20,6 +20,7 @@ The backend is Rust. Node is only for the web UI and the scripts.
 - `crates/mochi-bybit`: signed Bybit V5 client and `BybitAdapter`, the Bybit public feed (`public`), plus a fake Bybit for tests behind the `fake` feature. Never run against Bybit Demo or a real account: see the Bybit appendix of docs/EXCHANGES.md.
 - `crates/mochi-plugin-protocol`: the JSON Lines wire format between the core and an exchange plugin (schema: `docs/plugin-protocol.schema.json`, guide: docs/PLUGIN_PROTOCOL.md).
 - `crates/mochi-plugin-host`: the core's side of a plugin: starts and supervises the process, checks the signed `.mochiplugin` package before every start, installs and removes plugins, and is the `VenueAdapter` the engine calls.
+- `crates/mochi-plugin-sdk`: the exchange-neutral plugin side: the `serve` loop over an `Exchange` trait, the public-feed driver over a `FeedProtocol` trait, and the shared test harness (`test-support` feature).
 - `crates/mochi-exchange-okx`: the OKX plugin program, which answers that protocol with `mochi-okx`.
 - `crates/mochi-exchange-bybit`: the Bybit plugin program, which answers that protocol with `mochi-bybit`. It runs only while a Bybit account is connected.
 - `crates/mochi-server`: HTTP routes (axum), SSE `/api/events`, the `Runtime` actor, agent cycle, embedded web UI.
