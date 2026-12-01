@@ -43,6 +43,29 @@ Money, prices and sizes in `venue` calls and answers are decimal strings, never 
 
 The `hello` answer is the plugin's manifest: `id` (lowercase), `name`, `version`, `protocol_version`, `environments`, `credential_fields` (each with `name`, `label` and `secret`), `capabilities`, `domains` (the sites the plugin says it connects to, shown to the owner), `instrument_ids` (a rule that turns a symbol into the exchange's own id, so MochiPrep needs no call to ask), `pages` (the page size of each paged call) and an optional `feed`. See `crates/mochi-exchange-okx/manifest.json`.
 
+Optional fields added after the first release, all safe to leave out: `capabilities.attached_algo_ids` (default `true`; `false` means attached stop-loss and take-profit legs get ids from the exchange, so the plugin reports each with `parent_client_order_id` and `leg` (`sl` or `tp`) and the core looks one up with `get_algo`'s `attached`), `can_transfer` and `account_mode_issue` (`not_unified` or `not_isolated_margin`) in the `account_config` answer.
+
+## Values the core reads
+
+The core compares some row fields with exact strings. An exchange that words them otherwise must translate, because the engine decides nothing from the exchange's own words. Each comparison is strict, so the field must be a JSON string (`{"text":"…"}`), never a number: `{"scalar":"3"}` is not `"3"`. This list is what `crates/mochi-exchange/src/engine` compares today.
+
+- **Sizes** are in contracts. `size` times the instrument's contract value (`contract_value`) gives base units, and the core multiplies and divides by it itself. A position's `size` is signed in one-way mode (negative is short).
+- **Order `state`** (`get_order`):
+  - `filled` marks the order filled;
+  - `canceled` and `mmp_canceled` mark it canceled;
+  - anything else, `live` and `partially_filled` included, leaves it open.
+  - Retiring a pending protection also treats `partially_filled`, `filled`, `canceled` and `mmp_canceled` as "the entry has been touched", and any `filled_size` above zero counts as filled.
+- **Algo `state`**: `live` and `partially_effective` are alive (still working). Any other state, `effective` and `canceled` included, is not.
+- **Algo `order_type`**: `move_order_stop` is a trailing stop, and the core shows it from its ratio, spread and activation price. Other values are read as ordinary conditional algos.
+- **`position_side`**: `net` is the only value that counts, on fills, bills and closed positions. Open positions are one-way (`one_way_mode`) and the core reads the side from the sign of `size`. A closed position's `direction` is `long` or `short`.
+- **`margin_mode`**: `isolated` is the only value the core accepts on a position or closed position. Anything else is not shown or counted.
+- **Fill `sub_type`**: `3` is an opening buy, `4` an opening sell, `5` a closing sell and `6` a closing buy. The core matches these to tell an entry fill from an exit fill. Other values are ignored.
+- **Bill `side`**: `buy` or `sell`, compared with the side of the order the bill belongs to.
+- **Trade ids** (`trade_id` on positions, orders, fills and bills): a decimal integer in a string. A positive id is an ordinary fill, ordered by size. A negative id is a liquidation or ADL (auto-deleverage) fill, which the core treats as a system fill that can change the position without advancing the ordinary trade id. A zero, a non-integer or a missing id is not an ordinary trade. A trade id and a fill time (`fill_ms`) must both be positive for the core to record an execution.
+- **Bill ids** (`bill_id`): a decimal integer in a string, required on every row of `execution_history`. A page is newest first. `after` asks for bills older than it, so every id on the next page must be below `after`; a page that does not move below it is an error. A page shorter than `pages.execution_history` in the manifest is the last.
+- **`positions_history(after)`**: pages by update time, newest first. `after` (ms) is exclusive: the page holds rows updated before it.
+- **Times** (`fill_ms`, `created_ms`, `updated_ms`): whole milliseconds, in a string. Ids and times that are not plain numbers are dropped.
+
 ## What the plugin may rely on
 
 - It is started with a cleared environment: only `PATH`, and on Windows `SYSTEMROOT` and `TEMP`/`TMP`.

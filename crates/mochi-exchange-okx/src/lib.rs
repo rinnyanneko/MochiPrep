@@ -439,7 +439,9 @@ async fn venue_call(adapter: &OkxAdapter, call: VenueCall) -> Result<Value, Wire
         } => answer(adapter.cancel_order(&symbol, &client_order_id).await),
         VenueCall::PlaceAlgo { algo } => answer(adapter.place_algo(algo).await),
         VenueCall::PendingAlgos { kind } => answer(adapter.pending_algos(kind).await),
-        VenueCall::GetAlgo { client_algo_id } => answer(adapter.get_algo(&client_algo_id).await),
+        VenueCall::GetAlgo { client_algo_id, .. } => {
+            answer(adapter.get_algo(&client_algo_id).await)
+        }
         VenueCall::CancelAlgos { items } => answer(adapter.cancel_algos(items).await),
     }
 }

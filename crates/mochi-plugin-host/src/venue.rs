@@ -304,6 +304,7 @@ impl VenueAdapter for PluginVenue {
     ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>> {
         Box::pin(self.call(VenueCall::GetAlgo {
             client_algo_id: client_algo_id.to_string(),
+            attached: None,
         }))
     }
 

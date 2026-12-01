@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::venue::{
-    AlgoKind, RejectKind, VenueCancelAlgo, VenueError, VenuePlaceAlgo, VenuePlaceOrder,
+    AlgoKind, AttachedRef, RejectKind, VenueCancelAlgo, VenueError, VenuePlaceAlgo, VenuePlaceOrder,
 };
 
 /// One request from the core. `id` pairs it with the plugin's [`Reply`].
@@ -107,6 +107,9 @@ pub enum VenueCall {
     },
     GetAlgo {
         client_algo_id: String,
+        /// Sent only for an exchange whose attached legs have no client id of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attached: Option<AttachedRef>,
     },
     CancelAlgos {
         items: Vec<VenueCancelAlgo>,

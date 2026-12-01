@@ -45,6 +45,15 @@ pub struct Capabilities {
     /// How far back a lookup by client order id can see, when the exchange limits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_order_lookup_window_secs: Option<u64>,
+    /// Attached stop-loss and take-profit legs carry client ids the core chose. False when the
+    /// exchange names them itself; the core then matches them by (parent client id, leg).
+    /// Manifests written before this field exist decode as true.
+    #[serde(default = "default_true")]
+    pub attached_algo_ids: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Which protective orders the exchange holds itself.
