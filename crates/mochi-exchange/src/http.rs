@@ -70,7 +70,8 @@ pub struct HttpReply {
     pub body: Vec<u8>,
 }
 
-/// How the client reaches OKX. An error is the text a failed `fetch` gives in Node.
+/// How an exchange client reaches its exchange. An error is the text a failed `fetch` gives in
+/// Node.
 pub trait Transport: Send + Sync {
     fn send(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpReply, String>>;
 }
@@ -92,8 +93,8 @@ impl NetTransport {
             .use_preconfigured_tls(tls_config())
             // Node's fetch ignores proxy variables; so does this.
             .no_proxy()
-            // The OKX API never redirects, and a redirect must not carry the OK-ACCESS-* headers
-            // to another host.
+            // No exchange API this transport serves redirects, and a redirect must not carry the
+            // signed headers (OK-ACCESS-*, X-BAPI-*) to another host.
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("an HTTP client with a preconfigured TLS config always builds");

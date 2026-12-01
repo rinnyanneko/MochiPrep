@@ -118,6 +118,10 @@ type LegCandidate = (usize, String, String);
 type AttachedLeg = (usize, String, String, &'static str);
 
 /// The candidates that are attached legs of an entry sent with them. Runs in a store read.
+/// An attached leg as an exchange that names such legs itself lists it: (instrument id, parent
+/// entry's client id, leg).
+type ParentKey = (String, String, String);
+
 fn attached_parents(
     rows: &dyn LiveRows,
     candidates: &[LegCandidate],
@@ -2725,14 +2729,14 @@ impl ExchangeEngine {
             }))
     }
 
-    /// The (parent client id, leg) key of every attached leg among `rows[from..]`, for matching
-    /// pending algos on an exchange that names attached legs itself. A key already taken keeps
-    /// its row.
+    /// The (instrument id, parent client id, leg) key of every attached leg among `rows[from..]`,
+    /// for matching pending algos on an exchange that names attached legs itself. A key already
+    /// taken keeps its row.
     async fn parent_keys(
         &self,
         rows: &[Order],
         from: usize,
-        keys: &mut HashMap<(String, String), usize>,
+        keys: &mut HashMap<ParentKey, usize>,
     ) -> Result<(), EngineError> {
         let candidates: Vec<LegCandidate> = rows
             .iter()
@@ -2747,9 +2751,14 @@ impl ExchangeEngine {
         let found = self
             .rows(move |rows| attached_parents(rows, &candidates))
             .await?;
-        for (index, _, parent, leg) in found {
-            keys.entry((self.deps.venue.client_order_id(&parent), leg.to_owned()))
-                .or_insert(index);
+        let venue = self.deps.venue.as_ref();
+        for (index, symbol, parent, leg) in found {
+            keys.entry((
+                venue.instrument_id(&symbol),
+                venue.client_order_id(&parent),
+                leg.to_owned(),
+            ))
+            .or_insert(index);
         }
         Ok(())
     }
@@ -2932,15 +2941,19 @@ impl ExchangeEngine {
         // An exchange that names attached legs itself lists them by their entry's client id and
         // leg instead. Only such an exchange is matched this way; OKX keeps our ids on them.
         let by_parent = !venue.capabilities().attached_algo_ids;
-        let mut parents: HashMap<(String, String), usize> = HashMap::new();
+        let mut parents: HashMap<ParentKey, usize> = HashMap::new();
         if by_parent {
             self.parent_keys(&rows, 0, &mut parents).await?;
         }
-        let parent_key = |algo: &VenueAlgo| -> Option<(String, String)> {
-            if !by_parent {
+        // The strict rule PLUGIN_PROTOCOL.md promises: only a leg with no client id of its own
+        // is matched by its entry, and only on the entry's own instrument. A leg that carries
+        // another client id is someone else's, whatever parent it names, and stays external.
+        let parent_key = |algo: &VenueAlgo| -> Option<ParentKey> {
+            if !by_parent || truthy(&algo.client_algo_id).is_some() {
                 return None;
             }
             Some((
+                venue.instrument_id(nullish(&algo.symbol)?),
                 truthy(&algo.parent_client_order_id)?.to_owned(),
                 truthy(&algo.leg)?.to_owned(),
             ))

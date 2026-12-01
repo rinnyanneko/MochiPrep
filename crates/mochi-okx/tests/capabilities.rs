@@ -61,6 +61,9 @@ struct Capped {
     attached_calls: Mutex<Vec<(String, AttachedRef)>>,
     /// Leaves the attached legs out of the next pending lists, so sync looks each one up.
     hide_attached: AtomicBool,
+    /// Algos listed with their own client id kept beside a parent and leg: (client id, parent,
+    /// leg). Someone else's, naming our entry.
+    named_parent: Mutex<Vec<(String, String, &'static str)>>,
 }
 
 impl Capped {
@@ -82,6 +85,18 @@ impl Capped {
             VenueField::Text(text) => Some(text.clone()),
             _ => None,
         });
+        if let Some((_, parent, leg)) = id.as_ref().and_then(|id| {
+            self.named_parent
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(client, _, _)| client == id)
+                .cloned()
+        }) {
+            algo.parent_client_order_id = Some(VenueField::Text(parent));
+            algo.leg = Some(VenueField::Text(leg.into()));
+            return algo;
+        }
         if let Some(found) = id.and_then(|id| self.attached_of(&id)) {
             algo.client_algo_id = None;
             algo.parent_client_order_id = Some(VenueField::Text(found.parent));
@@ -298,6 +313,7 @@ async fn connect(capabilities: Capabilities) -> Harness {
         get_algo_calls: Mutex::new(Vec::new()),
         attached_calls: Mutex::new(Vec::new()),
         hide_attached: AtomicBool::new(false),
+        named_parent: Mutex::new(Vec::new()),
     });
     let ids = Arc::new(AtomicU64::new(0));
     let engine = ExchangeEngine::new(EngineDeps {
@@ -593,5 +609,155 @@ async fn a_foreign_attached_leg_stays_external() {
         .map(|e| (e.trigger_price.clone(), e))
         .collect();
     assert!(external.contains_key(&Some("73000".into())), "{external:?}");
+    assert!(h.okx.state().canceled_algo_ids.is_empty());
+}
+
+/// The exchange's id of the algo it lists with stop trigger `trigger`.
+fn algo_id_at(h: &Harness, trigger: &str) -> String {
+    h.okx
+        .state()
+        .algos
+        .values()
+        .find(|algo| algo.get("slTriggerPx").and_then(|v| v.as_str()) == Some(trigger))
+        .and_then(|algo| {
+            algo.get("algoId")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no algo at {trigger}"))
+}
+
+/// Two entries, each with its own attached stop, on an exchange that names attached legs itself:
+/// each stop row is paired with its own entry's leg, never the other's.
+#[tokio::test]
+async fn two_attached_stops_pair_with_their_own_entries() {
+    let h = connect(capabilities(|c| c.attached_algo_ids = false)).await;
+    // Two entries resting on one pair, then filled together into one position.
+    h.okx.state().rest_limit_orders = true;
+    let entry = |stop: &str| {
+        let mut entry = order();
+        entry.order_type = EntryOrderType::Limit;
+        entry.price = Some("74990".into());
+        entry.stop_loss = Some(stop.into());
+        entry
+    };
+    let first = h.engine.place_order(entry("74000")).await.unwrap();
+    let second = h.engine.place_order(entry("73500")).await.unwrap();
+    assert_eq!(
+        first.order.status,
+        OrderStatus::Open,
+        "{:?}",
+        first.order.reject_reason
+    );
+    assert_eq!(
+        second.order.status,
+        OrderStatus::Open,
+        "{:?}",
+        second.order.reject_reason
+    );
+    h.okx.state().fill_resting();
+    h.engine.sync().await.unwrap();
+
+    let first_leg = h.order_row(&format!("{}:sl", first.order.id));
+    let second_leg = h.order_row(&format!("{}:sl", second.order.id));
+    assert_eq!(first_leg.status, OrderStatus::Open);
+    assert_eq!(second_leg.status, OrderStatus::Open);
+    assert_eq!(
+        first_leg.exchange_order_id.as_deref(),
+        Some(algo_id_at(&h, "74000").as_str())
+    );
+    assert_eq!(
+        second_leg.exchange_order_id.as_deref(),
+        Some(algo_id_at(&h, "73500").as_str())
+    );
+    assert!(h.view().external_protection.is_empty());
+    assert!(h.okx.state().canceled_algo_ids.is_empty());
+}
+
+/// Replacing an attached stop on such an exchange places the new stop, and only once it is
+/// accepted cancels the old leg, by the exchange's own id for it.
+#[tokio::test]
+async fn replacing_an_attached_stop_places_before_cancelling() {
+    let h = connect(capabilities(|c| c.attached_algo_ids = false)).await;
+    let mut entry = order();
+    entry.stop_loss = Some("74000".into());
+    let opened = h.engine.place_order(entry).await.unwrap();
+    h.engine.sync().await.unwrap();
+    let old = h
+        .order_row(&format!("{}:sl", opened.order.id))
+        .exchange_order_id
+        .unwrap();
+    h.okx.state().calls.clear();
+
+    h.engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                stop_loss: Some("74500".into()),
+                take_profit: None,
+                trailing_stop: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let posts = h.posts();
+    let placed = posts
+        .iter()
+        .position(|c| c.ends_with("/order-algo"))
+        .unwrap_or_else(|| panic!("{posts:?}"));
+    let cancelled = posts
+        .iter()
+        .position(|c| c.ends_with("/cancel-algos"))
+        .unwrap_or_else(|| panic!("{posts:?}"));
+    assert!(placed < cancelled, "{posts:?}");
+    assert_eq!(h.okx.state().canceled_algo_ids, vec![old]);
+    assert_eq!(
+        h.engine.protection_of("BTCUSDT").stop_loss.as_deref(),
+        Some("74500")
+    );
+}
+
+/// An algo that carries someone else's client id stays external though it names our entry as
+/// its parent, and is never cancelled.
+#[tokio::test]
+async fn a_foreign_client_id_naming_our_parent_stays_external() {
+    let h = connect(capabilities(|c| c.attached_algo_ids = false)).await;
+    let mut entry = order();
+    entry.stop_loss = Some("74000".into());
+    let opened = h.engine.place_order(entry).await.unwrap();
+    let parent = to_cl_ord_id(&opened.order.client_order_id);
+    h.engine.sync().await.unwrap();
+    h.venue
+        .named_parent
+        .lock()
+        .unwrap()
+        .push(("foreign".into(), parent, "sl"));
+    h.okx.add_algo(
+        serde_json::json!({
+            "instId": "BTC-USDT-SWAP", "algoId": "999", "algoClOrdId": "foreign",
+            "ordType": "conditional", "state": "live", "side": "sell", "sz": "0.1",
+            "slTriggerPx": "73000", "slOrdPx": "-1", "reduceOnly": "true",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    h.engine.sync().await.unwrap();
+    h.clock.fetch_add(120_000, Ordering::SeqCst);
+    h.engine.sync().await.unwrap();
+    let external: Vec<_> = h
+        .view()
+        .external_protection
+        .into_iter()
+        .filter_map(|e| e.trigger_price)
+        .collect();
+    assert!(external.contains(&"73000".to_string()), "{external:?}");
+    // Our own stop is still ours.
+    let row = h.order_row(&format!("{}:sl", opened.order.id));
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_ne!(row.exchange_order_id.as_deref(), Some("999"));
     assert!(h.okx.state().canceled_algo_ids.is_empty());
 }

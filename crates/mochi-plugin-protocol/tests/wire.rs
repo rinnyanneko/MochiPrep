@@ -200,7 +200,38 @@ fn a_line_must_be_an_object() {
 }
 
 /// The manifest the OKX plugin 0.1.1 shipped in phase 1b, before `attached_algo_ids` existed.
-const OKX_0_1_1_MANIFEST: &str = include_str!("../../mochi-exchange-okx/manifest.json");
+/// Frozen here as it was (`git show 5aefa0e:crates/mochi-exchange-okx/manifest.json`): an
+/// installed 0.1.1 plugin keeps this manifest whatever the live file becomes.
+const OKX_0_1_1_MANIFEST: &str = r#"{
+  "id": "okx",
+  "name": "OKX",
+  "version": "0.1.1",
+  "protocol_version": 1,
+  "environments": ["demo", "live"],
+  "credential_fields": [
+    { "name": "api_key", "label": "API key", "secret": true },
+    { "name": "secret_key", "label": "Secret key", "secret": true },
+    { "name": "passphrase", "label": "Passphrase", "secret": true }
+  ],
+  "capabilities": {
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+    "key_permissions": true,
+    "demo": true,
+    "client_order_lookup_window_secs": null
+  },
+  "domains": ["www.okx.com", "openapi.okx.com", "ws.okx.com"],
+  "instrument_ids": {
+    "quote_suffix": "USDT",
+    "template": "{base}-USDT-SWAP",
+    "keep_if_contains": "-"
+  },
+  "pages": {
+    "recent_fills": 100,
+    "execution_history": 100,
+    "positions_history": 100
+  },
+  "feed": { "provider": "OKX public", "history_page": 100 }
+}"#;
 
 #[test]
 fn okx_0_1_1_manifest_decodes() {
