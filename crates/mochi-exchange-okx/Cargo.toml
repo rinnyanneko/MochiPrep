@@ -19,18 +19,17 @@ path = "src/main.rs"
 fake = ["mochi-okx/fake"]
 
 [dependencies]
-# catch_unwind, so a failed session still answers its queued calls.
-futures-util = { workspace = true }
 mochi-domain = { path = "../mochi-domain" }
-mochi-exchange = { path = "../mochi-exchange" }
 mochi-okx = { path = "../mochi-okx" }
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
-serde = { workspace = true }
+# The serve loop and the public feed driver both plugins share.
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util"] }
-zeroize = { workspace = true }
 
 [dev-dependencies]
+futures-util = { workspace = true }
+mochi-exchange = { path = "../mochi-exchange" }
 mochi-exchange-okx = { path = ".", features = ["fake"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tokio-tungstenite = { workspace = true }

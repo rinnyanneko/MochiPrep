@@ -5,5 +5,8 @@
 //! - [`feed`]: the public market-data driver (connection lifecycle, reconnect with backoff,
 //!   status, tracking, REST polling while the socket is down), generic over a
 //!   [`feed::FeedProtocol`] that knows one exchange's messages.
+//! - [`serve`]: the JSON Lines serve loop (`mochi-plugin-protocol`), with one worker per session,
+//!   generic over an [`serve::Exchange`] that opens sessions.
 
 pub mod feed;
+pub mod serve;

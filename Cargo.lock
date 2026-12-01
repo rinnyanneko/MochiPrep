@@ -2600,11 +2600,10 @@ dependencies = [
  "mochi-exchange",
  "mochi-exchange-bybit",
  "mochi-plugin-protocol",
- "serde",
+ "mochi-plugin-sdk",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
- "zeroize",
 ]
 
 [[package]]
@@ -2617,11 +2616,10 @@ dependencies = [
  "mochi-exchange-okx",
  "mochi-okx",
  "mochi-plugin-protocol",
- "serde",
+ "mochi-plugin-sdk",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
- "zeroize",
 ]
 
 [[package]]
