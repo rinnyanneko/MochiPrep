@@ -5,7 +5,7 @@ import { EquityChart } from '@/components/charts';
 import { PageTitle } from '@/components/Shell';
 import { VenueBadge } from '@/components/trading';
 import { Badge, Button, Card, CardHeader, EmptyState, Segmented, Table } from '@/components/ui';
-import { ARENA_VIEWS, arenaView, compareArenaRows, type ArenaView } from '@/lib/arena';
+import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, type ArenaView } from '@/lib/arena';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { oneOf, useRemembered } from '@/lib/remembered';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,7 @@ const NOTES: Record<ArenaView, string> = {
   REPLAY: 'Replay results on recorded OKX bars. Every agent saw the same bars, so runs are comparable, but past results say nothing about what comes next.',
   LIVE: 'Live OKX prices, simulated paper accounts. Agents started at different times are not directly comparable.',
   OKX: "Agents trading on OKX accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L.",
+  BYBIT: "Agents trading on Bybit accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L.",
 };
 
 function chartNote(charted: number, okx: boolean): string {
@@ -32,10 +33,10 @@ export function ArenaPage() {
   const setPage = useApp((s) => s.setPage);
   const [view, setView] = useRemembered<ArenaView>('arena.view', globalSource, oneOf(ARENA_VIEWS));
   const rows = arena.filter((r) => arenaView(r) === view);
-  const okx = view === 'OKX';
+  const okx = isExchangeView(view);
   const recorded = useRecordedReplay();
 
-  // Paper rows chart their account's equity; OKX rows their own P&L, since deposits move equity.
+  // Paper rows chart their account's equity; exchange rows their own P&L, since deposits move equity.
   const charted = rows.filter((r) => (okx ? r.pnlCurve.length > 0 : r.attribution === 'ACCOUNT'));
   /** Color follows creation order among charted agents, so sorting never repaints one. */
   const colors = useMemo(() => new Map(charted.map((r, i) => [r.agentId, SERIES[i]])), [charted.map((r) => r.agentId).join()]);
@@ -56,7 +57,7 @@ export function ArenaPage() {
     <>
       <PageTitle
         title="Trading Arena"
-        description="Agents ranked side by side: on the replay, on live prices with paper money, or on OKX."
+        description="Agents ranked side by side: on the replay, on live prices with paper money, on OKX, or on Bybit."
         action={
           <Segmented
             label="Arena market"
@@ -66,6 +67,7 @@ export function ArenaPage() {
               { value: 'REPLAY', label: 'Historical replay' },
               { value: 'LIVE', label: 'Live paper' },
               { value: 'OKX', label: 'OKX' },
+              { value: 'BYBIT', label: 'Bybit' },
             ]}
           />
         }
@@ -82,7 +84,7 @@ export function ArenaPage() {
       </p>
       {rows.length === 0 ? (
         <EmptyState
-          title={okx ? 'No agents on OKX accounts yet' : 'No agents on this market yet'}
+          title={okx ? `No agents on ${view === 'BYBIT' ? 'Bybit' : 'OKX'} accounts yet` : 'No agents on this market yet'}
           action={<Button onClick={() => setPage('agents')}>Create an agent <ArrowRight /></Button>}
         />
       ) : (

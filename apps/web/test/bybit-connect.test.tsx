@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus } from '@mochiprep/shared';
+import { DEFAULT_LIVE_LIMITS, DEFAULT_RISK_SETTINGS, type ExchangePluginList, type ExchangeStatus } from '@mochiprep/shared';
 import { ConnectForm, StatusRow, TRANSFER_WARNING, connectTargets, type ConnectTarget } from '../src/components/ExchangeCard';
+import { AgentSettingsFields } from '../src/components/AgentTemplates';
 import { VenueBadge } from '../src/components/trading';
 import { demoLabel, exchangeIdOf, isLiveVenue, supportsTrailingStop, venueSuffix } from '../src/lib/venue';
 
@@ -135,5 +136,17 @@ describe('venue helpers', () => {
     // Before the list loads, only OKX is assumed to trail.
     expect(supportsTrailingStop('OKX_LIVE', null)).toBe(true);
     expect(supportsTrailingStop('BYBIT_LIVE', null)).toBe(false);
+  });
+});
+
+describe('Agent settings on a Bybit account', () => {
+  const value = { risk: DEFAULT_RISK_SETTINGS, allowTrailingStop: false } as Parameters<typeof AgentSettingsFields>[0]['value'];
+  it('leaves both trailing controls out when the exchange cannot trail, and keeps them otherwise', () => {
+    const off = renderToStaticMarkup(<AgentSettingsFields value={value} onChange={noop} trailing={false} />);
+    expect(off).not.toContain('Allow trailing stops');
+    expect(off).not.toContain('Trail instead of take profit');
+    const on = renderToStaticMarkup(<AgentSettingsFields value={value} onChange={noop} />);
+    expect(on).toContain('Allow trailing stops');
+    expect(on).toContain('Trail instead of take profit');
   });
 });

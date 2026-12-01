@@ -25,7 +25,8 @@ function trailingNote(trails: boolean, allowed: boolean): string {
   return 'Off: this agent cannot set, change or remove trailing stops.';
 }
 
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource }>) {
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
   const number = (label: string, key: keyof RiskSettings) => (
@@ -98,7 +99,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
         <input type="checkbox" checked={value.risk.requireStopLoss} onChange={(e) => setRisk({ requireStopLoss: e.target.checked })} className="accent-[var(--accent)]" />{' '}
         Require a stop loss on new positions
       </label>
-      <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+      {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
         <input
           type="checkbox"
           checked={value.allowTrailingStop || trails}
@@ -110,8 +111,8 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           Allow trailing stops{' '}
           <span className="block text-[11px] text-ink-3">{trailingNote(trails, value.allowTrailingStop)}</span>
         </span>
-      </label>
-      <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+      </label>}
+      {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
         <input
           type="checkbox"
           checked={trails}
@@ -126,7 +127,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
             New positions carry no take profit. Each needs a trailing stop with an activation price, so it only starts following the price once the trade is in profit. A stop loss stays required. Positions that already have a take profit keep it.
           </span>
         </span>
-      </label>
+      </label>}
     </>
   );
 }

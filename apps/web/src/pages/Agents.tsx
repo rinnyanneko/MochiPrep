@@ -1,6 +1,6 @@
 import { LayoutTemplate, Pause, Pencil, Play, Plus, ScanSearch, Square, StepForward, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type DecisionRecord, type SymbolId } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type DecisionRecord, type ExchangePluginList, type SymbolId } from '@mochiprep/shared';
 import { AgentSettingsFields, TemplatesDialog, useAgentTemplates } from '@/components/AgentTemplates';
 import { AgentMessage } from '@/components/AgentMessage';
 import { ArmDialog } from '@/components/ExchangeCard';
@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { cn } from '@/lib/utils';
-import { isLiveVenue, venueSuffix } from '@/lib/venue';
+import { exchangeName, isLiveVenue, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -72,15 +72,27 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
   const accountExchange = marketExchangeOf(selectedAccount?.venue);
   const exchangeSymbols = useExchangeSymbols(accountExchange);
   const symbols = accountExchange ? (exchangeSymbols ?? []) : sharedSymbols;
-  // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them.
+  // The core refuses trailing stops on an exchange whose plugin cannot hold one.
+  const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
+  const [dropped, setDropped] = useState<SymbolId[]>([]);
+  // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
   useEffect(() => {
     if (!exchangeSymbols) return;
+    const gone = form.symbols.filter((s) => !exchangeSymbols.includes(s));
+    if (gone.length === 0) return;
+    setDropped(gone);
     setForm((f) => {
       const kept = f.symbols.filter((s) => exchangeSymbols.includes(s));
-      if (kept.length === f.symbols.length) return f;
       return { ...f, symbols: kept.length > 0 ? kept : exchangeSymbols.slice(0, 1) };
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchangeSymbols]);
+  // Switching to such an account also turns trailing stops off, so the agent never asks for one.
+  useEffect(() => {
+    if (canTrail) return;
+    setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
+  }, [canTrail]);
 
   const save = async () => {
     const done = await attempt(async () => {
@@ -90,7 +102,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
         accountId = created.id;
       }
       const body = { ...form, accountId };
-      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: body.risk, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: body.allowTrailingStop };
+      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop };
       return agent ? api.put(`/agents/${agent.id}`, fields) : api.post('/agents', fields);
     });
     if (done) {
@@ -141,12 +153,19 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
           <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
           <span className="mt-1 block text-[11px] text-ink-3">
             One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.{' '}
-            {source === 'REPLAY' ? 'Added pairs need Live OKX: the replay has only these.' : 'Add more pairs in Settings.'}
+            {accountExchange
+              ? `Only pairs ${exchangeName(accountExchange)} lists can be picked.`
+              : source === 'REPLAY' ? 'Added pairs need Live OKX: the replay has only these.' : 'Add more pairs in Settings.'}
           </span>
+          {dropped.length > 0 && (
+            <span className="mt-1 block text-[11px] text-warn" role="status" data-testid="dropped-pairs">
+              Removed {dropped.join(', ')}: {accountExchange ? exchangeName(accountExchange) : 'the exchange'} does not list {dropped.length === 1 ? 'it' : 'them'}.
+            </span>
+          )}
         </div>
       </div>
       <div className="mt-3">
-        <AgentSettingsFields value={form} onChange={set} source={source} />
+        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} />
       </div>
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
