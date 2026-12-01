@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, pluginsNotRunning, PLUGIN_GATE_MIB, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
+import { gateFailures, latestFeedState, liveFeedOf, memoryParts, parseArgs, pluginId, pluginsNotRunning, PLUGIN_GATE_MIB, pickBackendPid, parseFootprint, parseProcStatus, parseWorkingSet, watchLiveFeed } from './measure-memory.mjs';
 
 test('parseFootprint reads the phys_footprint line in KB and MB', () => {
   const kb = 'Footprint: 14 MB\n\n  Dirty  Clean\n\nmochi-server [123]: 64-bit    Footprint: 14 MB (16384 bytes per page)\n';
@@ -169,4 +169,14 @@ test('a plugin that is not running is named, and a running Bybit plugin is measu
   assert.deepEqual(gateFailures({ ...win, mib: 20, ...heavy }), ['plugin process "mochi-exchange-bybit" working set 21 MiB is over the 20 MiB limit']);
   // Not running is not a failure.
   assert.deepEqual(gateFailures({ ...win, mib: 20, ...memoryParts(20 * MIB, [okx]) }), []);
+});
+
+test('an installed plugin runs as "plugin": its id comes from the plugins/<id>/ path segment', () => {
+  assert.equal(pluginId('plugin', String.raw`C:\Users\x\AppData\Roaming\mochi\plugins\okx\0.1.1\plugin.exe`), 'okx');
+  assert.equal(pluginId('plugin', '/home/x/.local/share/mochi/plugins/bybit/0.1.0/plugin'), 'bybit');
+  assert.equal(pluginId('mochi-exchange-okx', ''), 'okx');
+  assert.equal(pluginId('plugin', String.raw`C:\tools\plugin.exe`), undefined);
+  const installed = { id: 'okx', name: 'plugin', bytes: MIB };
+  assert.deepEqual(pluginsNotRunning([installed]), ['bybit']);
+  assert.equal(memoryParts(MIB, [installed]).plugins[0].id, 'okx');
 });
