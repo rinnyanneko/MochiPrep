@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { DEFAULT_SYMBOLS, registerInstrument } from '@mochiprep/shared';
 import type {
@@ -391,14 +391,24 @@ export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string
   return exchange ? own : shared;
 };
 
-/** The pairs another exchange lists, for agents and tickets on its accounts. Null until known; OKX and paper use `useSymbols`. */
-export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | null => {
+/**
+ * Another exchange's own contract specifications, by pair, for agents and tickets on its accounts.
+ * Kept apart from the shared registry, which holds OKX's: the same pair has a different step,
+ * minimum and tick on each exchange. Null until known; OKX and paper use `INSTRUMENTS`.
+ */
+export const useExchangeInstruments = (exchange: string | undefined): Readonly<Record<SymbolId, InstrumentSpecification>> | null => {
   const { data } = useQuery(
     () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`) : Promise.resolve(null)),
     [exchange],
     ['instruments', 'exchange'],
   );
-  return data ? data.map((spec) => spec.symbol) : null;
+  return useMemo(() => (data ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
+};
+
+/** The pairs another exchange lists. Null until known; OKX and paper use `useSymbols`. */
+export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | null => {
+  const specs = useExchangeInstruments(exchange);
+  return useMemo(() => (specs ? Object.keys(specs) : null), [specs]);
 };
 
 /** The lowercase exchange id whose own market data an account uses: undefined for paper and OKX. */

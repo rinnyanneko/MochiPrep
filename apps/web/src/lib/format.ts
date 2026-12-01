@@ -22,12 +22,13 @@ export function pct(v: Num, digits = 2): string {
   return `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(digits)}%`;
 }
 
-export function priceDigits(symbol: SymbolId): number {
-  return INSTRUMENTS[symbol]?.priceTick.split('.')[1]?.length ?? 2;
+/** `tick` is the account's own exchange's tick; without it, the shared registry's (OKX's). */
+export function priceDigits(symbol: SymbolId, tick?: string): number {
+  return (tick ?? INSTRUMENTS[symbol]?.priceTick)?.split('.')[1]?.length ?? 2;
 }
 
-export function price(v: Num, symbol: SymbolId): string {
-  return money(v, priceDigits(symbol));
+export function price(v: Num, symbol: SymbolId, tick?: string): string {
+  return money(v, priceDigits(symbol, tick));
 }
 
 export function qty(v: Num): string {

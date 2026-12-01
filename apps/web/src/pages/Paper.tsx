@@ -1,6 +1,6 @@
 import { Plus, RotateCcw, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { INSTRUMENTS, TIMEFRAMES, type Fill, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
+import { INSTRUMENTS, TIMEFRAMES, type Fill, type InstrumentSpecification, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
 import { ChartTradeSummary, MarketChart } from '@/components/charts';
 import { useTradeOverlay } from '@/components/useTradeOverlay';
 import { PageTitle } from '@/components/Shell';
@@ -11,7 +11,7 @@ import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, marketExchangeOf, useApp, useExchangeSymbols, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, marketExchangeOf, useApp, useExchangeInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
 
 function CreateAccount() {
@@ -190,8 +190,16 @@ function exitSide(side: PositionView['side']): 'BUY' | 'SELL' {
   return side === 'LONG' ? 'SELL' : 'BUY';
 }
 
-function reductionSummary(request: Readonly<OrderRequest>): [string, string][] {
-  const currency = INSTRUMENTS[request.symbol]?.baseCurrency;
+/** The largest multiple of the account's exchange's quantity step at or below `raw`. */
+export function roundDownToStep(raw: number, quantityStep: string): number {
+  const step = Number(quantityStep);
+  return Number((Math.floor(raw / step + 1e-9) * step).toFixed(8));
+}
+
+type Specifications = Readonly<Record<SymbolId, InstrumentSpecification>>;
+
+function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications): [string, string][] {
+  const currency = specs[request.symbol]?.baseCurrency;
   // A pending reduction is offered on any pair's ticket, so name its pair.
   const summary: [string, string][] = [
     ['Symbol', request.symbol],
@@ -203,7 +211,25 @@ function reductionSummary(request: Readonly<OrderRequest>): [string, string][] {
   return summary;
 }
 
-function OrderTicket({ account, symbol, positions }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[] }>) {
+/**
+ * The ticket for the pair in view. `specs` are the account's own exchange's contract
+ * specifications (the shared registry for paper and OKX), null while they load: a pair without
+ * one gets no ticket, since sizing it with another exchange's step and minimum would be wrong.
+ */
+export function TradeTicket({ account, symbol, positions, specs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null }>) {
+  const instrument = specs?.[symbol];
+  if (specs && instrument) return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={instrument} specs={specs} />;
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  return (
+    <Card className="p-4" data-testid="order-ticket-unlisted">
+      <p role="status" className="text-sm text-ink-2">
+        {specs ? `${symbol} is not listed on ${venueName}. Pick another pair to trade.` : `Loading ${venueName}'s contract specifications…`}
+      </p>
+    </Card>
+  );
+}
+
+function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; instrument: InstrumentSpecification; specs: Specifications }>) {
   const quote = useQuote(account.source, symbol, marketExchangeOf(account.venue));
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   const [side, setSide] = useRemembered<'BUY' | 'SELL'>(`ticket.${account.id}.side`, 'BUY', oneOf(['BUY', 'SELL'] as const));
@@ -253,13 +279,11 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     setReduceOnly(enabled);
     if (enabled && exchange) setPositionId(reducible.length === 1 ? reducible[0]!.id : '');
   };
-  const instrument = INSTRUMENTS[symbol]!;
   const limitPrice = reductionLimit ? normalizeDecimal(limit) : limit;
   const quoted = orderSide === 'BUY' ? quote?.ask : quote?.bid;
   const reference = type === 'LIMIT' ? Number(limitPrice) : Number(quoted);
-  const step = Number(instrument.quantityStep);
   const rawQty = mode === 'QTY' ? Number(amount) : (Number(amount) * leverage) / (reference || Infinity);
-  const quantity = boundReduction ? Number(reduceQuantity) : Number((Math.floor(rawQty / step + 1e-9) * step).toFixed(8));
+  const quantity = boundReduction ? Number(reduceQuantity) : roundDownToStep(rawQty, instrument.quantityStep);
   const notional = quantity * reference;
   const margin = notional / leverage;
   const feeRate = Number(type === 'LIMIT' ? account.config.makerFeeRate : account.config.takerFeeRate);
@@ -327,11 +351,11 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
           ['Type', `${type}${reduceOnly ? ' · reduce only' : ''}`],
           ['Quantity', `${displayedQuantity} ${instrument.baseCurrency}`],
           ...(boundReduction && selected ? [['Position', `${selected.side} · Isolated`] as [string, string]] : []),
-          [reductionLimit ? 'Limit price' : 'Reference price', reductionLimit ? limitPrice : price(reference, symbol)],
+          [reductionLimit ? 'Limit price' : 'Reference price', reductionLimit ? limitPrice : price(reference, symbol, instrument.priceTick)],
           ['Notional', `${money(notional)} USDT`],
           ['Margin', reduceOnly ? '–' : `${money(margin)} USDT at ${leverage}x`],
           ['Estimated fee', `${money(fee, 4)} USDT`],
-          ['Estimated liquidation', reduceOnly ? '–' : price(liq, symbol)],
+          ['Estimated liquidation', reduceOnly ? '–' : price(liq, symbol, instrument.priceTick)],
           ['Stop / Target', reduceOnly ? '–' : `${stop || '–'} / ${target || '–'}`],
         ],
       });
@@ -516,7 +540,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
           </Field>
         )}
         <dl className="num space-y-1 text-[13px]">
-          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request)).map(([k, v]) => (
+          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4"><dt className="text-ink-3">{k}</dt><dd>{v}</dd></div>
           ))}
         </dl>
@@ -539,10 +563,11 @@ export function PaperPage() {
   const account = useCurrentAccount();
   const source = useApp((s) => s.source);
   const marketExchange = marketExchangeOf(account?.venue);
-  // A Bybit account offers only what Bybit lists.
-  const exchangeSymbols = useExchangeSymbols(marketExchange);
+  // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
+  const exchangeSpecs = useExchangeInstruments(marketExchange);
   const sharedSymbols = useSymbols();
-  const symbols = marketExchange ? (exchangeSymbols ?? ['BTCUSDT']) : sharedSymbols;
+  const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
+  const symbols = marketExchange ? (exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']) : sharedSymbols;
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
@@ -583,6 +608,7 @@ export function PaperPage() {
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  const tick = specs?.[symbol]?.priceTick;
   // An exchange account has no ledger tab.
   const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
   return (
@@ -613,15 +639,15 @@ export function PaperPage() {
             <Select aria-label="Trading symbol" className="w-36" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
               {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
             </Select>
-            <span className="num text-lg font-semibold">{price(quote?.last, symbol)}</span>
-            <span className="num text-xs text-ink-3">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>
+            <span className="num text-lg font-semibold">{price(quote?.last, symbol, tick)}</span>
+            <span className="num text-xs text-ink-3">{price(quote?.bid, symbol, tick)} / {price(quote?.ask, symbol, tick)}</span>
             {source === 'REPLAY' ? <Badge tone="info">Synthetic</Badge> : exchange ? <VenueBadge venue={account.venue} /> : <Badge tone="accent">Live prices, paper fills</Badge>}
             <span className="ml-auto"><Segmented label="Timeframe" value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} /></span>
           </div>
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
           <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
         </Card>
-        <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions ?? []} />
+        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} />
       </div>
       <Card className="mt-3">
         <Tabs
