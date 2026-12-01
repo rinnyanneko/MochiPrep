@@ -4,6 +4,7 @@ import type { DecisionRecord } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { money, price, qty } from '@/lib/format';
 import { trailingText } from '@/lib/protection';
+import { isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, useDateTime, useSourceSignals } from '@/store';
 import { actionTone, VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog } from './ui';
@@ -79,14 +80,14 @@ export function SignalsCard() {
       <CardHeader title={`AI suggestions (${signals.length})`} description="Size and risk are checked again at current prices when you accept. AI output can be wrong. DYOR." />
       {signals.map((signal) => <SignalRow key={signal.id} signal={signal} onExecute={() => onExecute(signal)} />)}
       <Dialog open={confirming !== null} onOpenChange={() => setConfirming(null)} title={`${confirming?.decision?.action} ${confirming?.symbol}?`} description="The order is sized again at current prices, so it can differ from the suggestion.">
-        {confirming?.venue === 'OKX_LIVE' && (
+        {isLiveVenue(confirming?.venue) && (
           <p className="mb-3 flex items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" /> This places a real order with real money. It cannot be undone.
           </p>
         )}
         <div className="flex justify-end gap-2">
           <Button onClick={() => setConfirming(null)}>Cancel</Button>
-          <Button variant="danger" disabled={busy} onClick={() => confirming && run(confirming)}>{confirming?.venue === 'OKX_LIVE' ? 'Place real order' : 'Place order'}</Button>
+          <Button variant="danger" disabled={busy} onClick={() => confirming && run(confirming)}>{isLiveVenue(confirming?.venue) ? 'Place real order' : 'Place order'}</Button>
         </div>
       </Dialog>
     </Card>

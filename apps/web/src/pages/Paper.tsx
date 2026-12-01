@@ -9,8 +9,9 @@ import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTab
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Select, Stat, StatStrip, Tabs } from '@/components/ui';
 import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
+import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, useApp, useQuery, useSymbols, type AccountView } from '@/store';
+import { attempt, marketExchangeOf, useApp, useExchangeSymbols, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
 
 function CreateAccount() {
@@ -66,11 +67,11 @@ function ResetAccount({ account }: { account: AccountView }) {
 // The API's decimal rule needs a digit before the point, so `.5` is sent as `0.5`.
 // The engine's order_unconfirmed reason (crates/mochi-exchange/src/engine/mod.rs): OKX had no
 // record of the order yet, so the server keeps looking it up. A Rust test checks the two match.
-const UNCONFIRMED_EXPIRY = 'OKX has no record of this order yet; check its outcome in OKX';
+const unconfirmedExpiry = (name: string) => `${name} has no record of this order yet; check its outcome in ${name}`;
 
 // An order OKX acknowledged can also expire this way, so its exchange ID is not checked.
-function isUnconfirmedExpiry(order: Order): boolean {
-  return order.status === 'CANCELED' && order.rejectReason === UNCONFIRMED_EXPIRY;
+function isUnconfirmedExpiry(order: Order, name: string): boolean {
+  return order.status === 'CANCELED' && order.rejectReason === unconfirmedExpiry(name);
 }
 
 function normalizeDecimal(value: string): string {
@@ -203,11 +204,12 @@ function reductionSummary(request: Readonly<OrderRequest>): [string, string][] {
 }
 
 function OrderTicket({ account, symbol, positions }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[] }>) {
-  const quote = useApp((s) => s.quotes[account.source][symbol]);
+  const quote = useQuote(account.source, symbol, marketExchangeOf(account.venue));
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   const [side, setSide] = useRemembered<'BUY' | 'SELL'>(`ticket.${account.id}.side`, 'BUY', oneOf(['BUY', 'SELL'] as const));
   const [type, setType] = useRemembered<'MARKET' | 'LIMIT'>(`ticket.${account.id}.type`, 'MARKET', oneOf(['MARKET', 'LIMIT'] as const));
   const [mode, setMode] = useRemembered<'QTY' | 'MARGIN'>(`ticket.${account.id}.mode`, 'MARGIN', oneOf(['QTY', 'MARGIN'] as const));
-  const [amount, setAmount] = useState(() => mode === 'MARGIN' && account.venue !== 'OKX_LIVE' ? '500' : '');
+  const [amount, setAmount] = useState(() => mode === 'MARGIN' && !isLiveVenue(account.venue) ? '500' : '');
   const [limit, setLimit] = useState('');
   const [leverage, setLeverage] = useRemembered(`ticket.${account.id}.leverage`, 3, (v): v is number => isInteger(v) && v >= 1 && v <= 20);
   const [stop, setStop] = useState('');
@@ -290,7 +292,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     if (submitting) return 'Submitting…';
     if (confirmation?.lookupId) return 'Check order status';
     if (confirmation?.retry) return 'Retry reduction';
-    return account.venue === 'OKX_LIVE' ? 'Place real order' : 'Place order';
+    return isLiveVenue(account.venue) ? 'Place real order' : 'Place order';
   };
 
   const refreshPendingReductions = () => {
@@ -406,7 +408,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     }
     // An open order without an exchange ID may still have reached OKX, and a local expiry
     // is not an OKX cancellation: the server keeps looking it up.
-    if (selectedReduction && (!result || (result.status === 'OPEN' && !result.exchangeOrderId) || isUnconfirmedExpiry(result))) {
+    if (selectedReduction && (!result || (result.status === 'OPEN' && !result.exchangeOrderId) || isUnconfirmedExpiry(result, venueName))) {
       const pending = { request, lookupId: result?.id ?? lookupId };
       if (result) persistPendingReduction(pendingKey, pending);
       const saved = refreshPendingReductions()
@@ -482,16 +484,16 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
         open={dialogOpen}
         onOpenChange={(open) => !open && closeDialog()}
         title={`${confirmation?.retry ? 'Pending' : 'Confirm'} ${confirmationKind()} ${confirmation?.request.symbol ?? symbol}`}
-        description={account.venue === 'PAPER' ? 'Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.' : 'Sent to OKX. Estimates only: the exchange decides the fill.'}
+        description={account.venue === 'PAPER' ? 'Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.' : `Sent to ${venueName}. Estimates only: the exchange decides the fill.`}
       >
-        {account.venue === 'OKX_LIVE' && (
+        {isLiveVenue(account.venue) && (
           <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="real-order-warning">
             This is a real order with real money. It cannot be undone.
           </p>
         )}
         {confirmation?.retry && (
           <p role="status" className="mb-3 text-sm text-warn">{confirmation.lookupId
-            ? 'OKX has yet to confirm this order. Check its status or review Order history before discarding it.'
+            ? `${venueName} has yet to confirm this order. Check its status or review Order history before discarding it.`
             : 'The order outcome is unclear. Retry with the same order ID, or check Order history before discarding the retry.'}</p>
         )}
         {confirmation?.retry && pendingReductions.length > 1 && (
@@ -536,14 +538,18 @@ const TRADING_TABS = ['positions', 'orders', 'fills', 'closed', 'all', 'ledger']
 export function PaperPage() {
   const account = useCurrentAccount();
   const source = useApp((s) => s.source);
-  const symbols = useSymbols();
+  const marketExchange = marketExchangeOf(account?.venue);
+  // A Bybit account offers only what Bybit lists.
+  const exchangeSymbols = useExchangeSymbols(marketExchange);
+  const sharedSymbols = useSymbols();
+  const symbols = marketExchange ? (exchangeSymbols ?? ['BTCUSDT']) : sharedSymbols;
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
   const [timeframe, setTimeframe] = useRemembered<Timeframe>('trading.timeframe', '5m', oneOf(TIMEFRAMES));
   const [rememberedTab, setTab] = useRemembered('trading.tab', 'positions', oneOf(TRADING_TABS));
-  const quote = useApp((s) => s.quotes[source][symbol]);
-  const { data: candles } = useCandles(symbol, timeframe, 300);
+  const quote = useQuote(source, symbol, marketExchange);
+  const { data: candles } = useCandles(symbol, timeframe, 300, marketExchange);
   const id = account?.id;
   const overlay = useTradeOverlay(id, symbol, timeframe, quote);
 
@@ -576,19 +582,20 @@ export function PaperPage() {
 
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   // An exchange account has no ledger tab.
   const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
   return (
     <>
       <PageTitle
-        title={exchange ? 'OKX Trading' : 'Paper Trading'}
-        description={exchange ? 'Orders on this account go to OKX. Balances and positions come from the exchange.' : 'Everything here is simulated locally. No order on this account reaches an exchange.'}
+        title={exchange ? `${venueName} Trading` : 'Paper Trading'}
+        description={exchange ? `Orders on this account go to ${venueName}. Balances and positions come from the exchange.` : 'Everything here is simulated locally. No order on this account reaches an exchange.'}
         action={actions}
       />
-      {account.venue === 'OKX_LIVE' && (
+      {isLiveVenue(account.venue) && (
         <div className="mb-3 flex items-center gap-2 rounded-md bg-down-soft px-4 py-2.5 text-[13px] font-semibold text-down" data-testid="real-money-banner">
           <TriangleAlert className="size-4 shrink-0" />
-          Real money. Orders here, and from any agent on this account, are placed on your OKX account.
+          Real money. Orders here, and from any agent on this account, are placed on your {venueName} account.
         </div>
       )}
       <div className="mb-3 empty:hidden"><SignalsCard /></div>

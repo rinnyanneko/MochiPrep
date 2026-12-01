@@ -1,5 +1,5 @@
 import { LayoutTemplate, Pause, Pencil, Play, Plus, ScanSearch, Square, StepForward, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type DecisionRecord, type SymbolId } from '@mochiprep/shared';
 import { AgentSettingsFields, TemplatesDialog, useAgentTemplates } from '@/components/AgentTemplates';
 import { AgentMessage } from '@/components/AgentMessage';
@@ -13,7 +13,8 @@ import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { cn } from '@/lib/utils';
-import { attempt, useApp, useDateTime, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { isLiveVenue, venueSuffix } from '@/lib/venue';
+import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
   IDLE: { tone: 'neutral', mood: 'sleeping', label: 'Idle' },
@@ -36,7 +37,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
   const providers = useApp((s) => s.providers);
   const source = useApp((s) => s.source);
   const accounts = useSourceAccounts();
-  const symbols = useSymbols();
+  const sharedSymbols = useSymbols();
   const [form, setForm] = useState<Form>(
     agent ?? {
       name: '',
@@ -67,6 +68,19 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
   };
   const provider = providers.find((p) => p.id === form.providerId);
   const selectedAccount = accounts.find((a) => a.id === form.accountId);
+  // A Bybit account trades only what Bybit lists, from its own instruments route.
+  const accountExchange = marketExchangeOf(selectedAccount?.venue);
+  const exchangeSymbols = useExchangeSymbols(accountExchange);
+  const symbols = accountExchange ? (exchangeSymbols ?? []) : sharedSymbols;
+  // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them.
+  useEffect(() => {
+    if (!exchangeSymbols) return;
+    setForm((f) => {
+      const kept = f.symbols.filter((s) => exchangeSymbols.includes(s));
+      if (kept.length === f.symbols.length) return f;
+      return { ...f, symbols: kept.length > 0 ? kept : exchangeSymbols.slice(0, 1) };
+    });
+  }, [exchangeSymbols]);
 
   const save = async () => {
     const done = await attempt(async () => {
@@ -119,7 +133,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
         <Field label="Paper account">
           <Select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })}>
             {!agent && <option value="NEW">Create a new 10,000 USDT account</option>}
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}{a.venue === 'OKX_LIVE' ? ' (REAL MONEY)' : a.venue === 'OKX_DEMO' ? ' (OKX demo)' : ''}</option>)}
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>)}
           </Select>
         </Field>
         <div className="sm:col-span-2">
@@ -134,7 +148,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
       <div className="mt-3">
         <AgentSettingsFields value={form} onChange={set} source={source} />
       </div>
-      {selectedAccount?.venue === 'OKX_LIVE' && form.executionMode === 'AUTO' && (
+      {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
           This agent will place real orders on its own while running. The account's limits in Settings cap everything above.
         </p>
@@ -155,7 +169,7 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
   const [busy, setBusy] = useState(false);
   // An Auto agent on a real account trades only while it is armed, so starting one arms first.
   const [pendingArm, setPendingArm] = useState<{ reason: string; run(): void } | null>(null);
-  const needsArm = agent.executionMode === 'AUTO' && account?.venue === 'OKX_LIVE' && exchange?.connected === true && !exchange.armed;
+  const needsArm = agent.executionMode === 'AUTO' && isLiveVenue(account?.venue) && exchange?.connected === true && !exchange.armed;
   const armFirst = (reason: string, run: () => void) => (needsArm ? setPendingArm({ reason, run }) : run());
   const status = STATUS[agent.status];
   const initial = Number(account?.initialBalance ?? 0);

@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { DEFAULT_SYMBOLS, registerInstrument } from '@mochiprep/shared';
 import type {
   AccountBalance,
+  AccountVenue,
   Agent,
   ArenaRow,
   DataSource,
@@ -21,6 +22,7 @@ import type {
 } from '@mochiprep/shared';
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
+import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
 
@@ -39,6 +41,8 @@ interface State {
   replay: ReplayState | null;
   feeds: Partial<Record<DataSource, FeedStatus>>;
   quotes: Record<DataSource, Partial<Record<SymbolId, Quote>>>;
+  /** Live quotes of the exchanges other than OKX, by lowercase exchange id. They never mix with `quotes`. */
+  exchangeQuotes: Record<string, Partial<Record<SymbolId, Quote>>>;
   accounts: AccountView[];
   agents: Agent[];
   providers: ProviderView[];
@@ -105,6 +109,7 @@ export const useApp = create<State>((set, get) => ({
   replay: null,
   feeds: {},
   quotes: { REPLAY: {}, LIVE: {} },
+  exchangeQuotes: {},
   accounts: [],
   agents: [],
   providers: [],
@@ -220,13 +225,20 @@ function applyQuote(quote: Quote) {
   }));
 }
 
+function applyExchangeQuote(exchange: string, quote: Quote) {
+  useApp.setState((s) => ({
+    exchangeQuotes: { ...s.exchangeQuotes, [exchange]: { ...s.exchangeQuotes[exchange], [quote.symbol]: quote } },
+  }));
+}
+
 function onEvent(event: ServerEvent) {
   const app = useApp.getState();
   switch (event.type) {
     case 'heartbeat':
       break;
     case 'quote':
-      applyQuote(event.quote);
+      if (event.exchange && event.exchange !== 'okx') applyExchangeQuote(event.exchange, event.quote);
+      else applyQuote(event.quote);
       break;
     case 'feed':
       useApp.setState((s) => ({ feeds: { ...s.feeds, [event.status.source]: event.status } }));
@@ -357,6 +369,42 @@ export const useSymbols = (): SymbolId[] => {
   const symbols = useApp((s) => s.symbols);
   const source = useApp((s) => s.source);
   return source === 'REPLAY' ? [...DEFAULT_SYMBOLS] : symbols;
+};
+
+/**
+ * The quote of a pair: from `exchange`'s own feed when it is not OKX, otherwise from the data
+ * source in view. The first read of an exchange also fetches its current quotes, since the
+ * stream only sends changes.
+ */
+export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string): Quote | undefined => {
+  const own = useApp((s) => (exchange ? s.exchangeQuotes[exchange]?.[symbol] : undefined));
+  const shared = useApp((s) => s.quotes[source][symbol]);
+  useEffect(() => {
+    if (!exchange) return;
+    void api
+      .get<Quote[]>(`/market/quotes?source=LIVE&exchange=${exchange}`)
+      .then((quotes) => {
+        for (const quote of quotes) applyExchangeQuote(exchange, quote);
+      })
+      .catch(() => undefined);
+  }, [exchange]);
+  return exchange ? own : shared;
+};
+
+/** The pairs another exchange lists, for agents and tickets on its accounts. Null until known; OKX and paper use `useSymbols`. */
+export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | null => {
+  const { data } = useQuery(
+    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`) : Promise.resolve(null)),
+    [exchange],
+    ['instruments', 'exchange'],
+  );
+  return data ? data.map((spec) => spec.symbol) : null;
+};
+
+/** The lowercase exchange id whose own market data an account uses: undefined for paper and OKX. */
+export const marketExchangeOf = (venue: AccountVenue | undefined): string | undefined => {
+  const id = venue ? exchangeIdOf(venue) : null;
+  return id && id !== 'okx' ? id : undefined;
 };
 
 /** Pending suggestions on the data source in view. */

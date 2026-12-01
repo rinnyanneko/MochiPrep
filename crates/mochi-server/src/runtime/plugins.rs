@@ -143,6 +143,31 @@ pub struct InstalledPluginView {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// What the web UI builds its connect dialog and hides unsupported controls from. Absent
+    /// when the plugin's manifest cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect: Option<PluginConnectView>,
+}
+
+/// The parts of a plugin's manifest the web UI needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConnectView {
+    /// `demo` and `live`.
+    pub environments: Vec<mochi_domain::Environment>,
+    pub credential_fields: Vec<mochi_plugin_protocol::manifest::CredentialField>,
+    /// The exchange can hold a trailing stop for us (`native_protection.trailing`).
+    pub trailing_stop: bool,
+}
+
+impl PluginConnectView {
+    fn of(manifest: &Manifest) -> Self {
+        Self {
+            environments: manifest.environments.clone(),
+            credential_fields: manifest.credential_fields.clone(),
+            trailing_stop: manifest.capabilities.native_protection.trailing,
+        }
+    }
 }
 
 /// An exchange the owner has accounts on but no plugin for.
@@ -758,6 +783,12 @@ impl Runtime {
                 status.problem().map(|problem| self.redact(problem)),
             ),
         };
+        let connect = files
+            .map(|files| PluginConnectView::of(&files.manifest))
+            .or_else(|| {
+                let manifest = self.plugins.manifest(exchange.as_ref()?)?;
+                Some(PluginConnectView::of(manifest))
+            });
         InstalledPluginView {
             id: record.id.clone(),
             name,
@@ -767,6 +798,7 @@ impl Runtime {
             publisher_key: key_line(&record.publisher_key).to_string(),
             state,
             problem,
+            connect,
         }
     }
 

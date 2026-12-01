@@ -1,35 +1,93 @@
 import { Link2, ShieldAlert, ShieldOff, TriangleAlert, Unplug } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ARM_PHRASE, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type RiskSettings } from '@mochiprep/shared';
+import {
+  ARM_PHRASE,
+  DEFAULT_LIVE_LIMITS,
+  type AccountVenue,
+  type ExchangePluginConnect,
+  type ExchangePluginList,
+  type ExchangeStatus,
+  type RiskSettings,
+} from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { cancellable, type Cancellable } from '@/lib/cancellable';
 
 import { DYOR_NOTICE } from '@/lib/notices';
+import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, useDateTime, useQuery } from '@/store';
 import { MissingPluginNotice } from './ExchangesCard';
 import { VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
 
-type Environment = 'OKX_DEMO' | 'OKX_LIVE';
+/** The server's text (`TRANSFER_WARNING` in runtime/exchange.rs) for a key that can move funds out of the account. */
+export const TRANSFER_WARNING = 'This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.';
 
-function ConnectDialog({ preset, onClose }: { preset: ExchangeStatus | null; onClose(): void }) {
-  const [environment, setEnvironment] = useState<Environment>(preset?.venue === 'OKX_LIVE' ? 'OKX_LIVE' : 'OKX_DEMO');
+/** An exchange the owner can connect: its id (the route segment), its name, and what its manifest says. */
+export interface ConnectTarget {
+  id: string;
+  name: string;
+  connect?: ExchangePluginConnect;
+}
+
+/** OKX's credential inputs and request keys, as they always were. Its manifest is not read for them. */
+const OKX_FIELDS = [
+  { name: 'apiKey', label: 'API key', secret: true },
+  { name: 'secretKey', label: 'Secret key', secret: true },
+  { name: 'passphrase', label: 'Passphrase', secret: true },
+];
+
+/** What the owner must set up on the exchange's side, shown with the environment choice. */
+const SETUP_NOTES: Record<string, string> = {
+  okx: 'Try Demo Trading first: it needs a key created in OKX demo mode.',
+  bybit: 'Use a Unified Trading Account with Isolated Margin and one-way mode. Demo Trading needs a key created in Bybit Demo Trading.',
+};
+
+/** Every installed exchange that can be connected, OKX first; before the list loads, OKX alone. */
+export function connectTargets(plugins: ExchangePluginList | null): ConnectTarget[] {
+  if (!plugins) return [{ id: 'okx', name: 'OKX' }];
+  return plugins.installed
+    .filter((p) => p.state !== 'invalid')
+    .map((p) => ({ id: p.id, name: p.name, connect: p.connect }))
+    .sort((a, b) => Number(b.id === 'okx') - Number(a.id === 'okx'));
+}
+
+const venueOf = (target: ConnectTarget, environment: 'demo' | 'live'): AccountVenue =>
+  `${target.id.toUpperCase()}_${environment === 'live' ? 'LIVE' : 'DEMO'}` as AccountVenue;
+
+/** The environments and credential inputs the dialog offers: from the manifest, except OKX's fixed ones. */
+function connectShape(target: ConnectTarget) {
+  const okx = target.id === 'okx';
+  return {
+    fields: okx || !target.connect ? OKX_FIELDS : target.connect.credentialFields,
+    environments: target.connect?.environments ?? (['demo', 'live'] as const),
+    okx,
+  };
+}
+
+/** The dialog's inputs and texts, without the dialog around them. */
+export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget; preset: ExchangeStatus | null; onClose(): void }) {
+  const { fields, environments, okx } = connectShape(target);
+  const [environment, setEnvironment] = useState<'demo' | 'live'>(preset && isLiveVenue(preset.venue) ? 'live' : 'demo');
   const [name, setName] = useState(preset?.name ?? '');
-  const [apiKey, setApiKey] = useState('');
-  const [secretKey, setSecretKey] = useState('');
-  const [passphrase, setPassphrase] = useState('');
+  const [values, setValues] = useState<Record<string, string>>({});
   const [limits, setLimits] = useState<RiskSettings>(preset?.limits ?? DEFAULT_LIVE_LIMITS);
   const [busy, setBusy] = useState(false);
   const toast = useApp((s) => s.toast);
   const unlocked = useApp((s) => s.vault === 'UNLOCKED');
   const [remember, setRemember] = useState(preset?.saved ?? false);
+  const venue = venueOf(target, environment);
 
   const connect = async () => {
     setBusy(true);
-    const ok = await attempt(() => api.post('/exchange/okx/connect', { name, environment, apiKey, secretKey, passphrase, limits, remember: remember && unlocked }));
+    // OKX keeps the request it always sent. The others post the generic body.
+    const body = okx
+      ? { name, environment: venue, ...values, limits, remember: remember && unlocked }
+      : { name, environment: venue, fields: values, limits, remember: remember && unlocked };
+    const answer = await attempt(() => api.post<{ warnings?: string[] }>(`/exchange/${target.id}/connect`, body));
     setBusy(false);
-    if (ok) {
-      toast('info', 'Connected to OKX.');
+    if (answer) {
+      toast('info', `Connected to ${target.name}.`);
+      for (const warning of answer.warnings ?? []) toast('warn', warning);
       onClose();
     }
   };
@@ -41,18 +99,25 @@ function ConnectDialog({ preset, onClose }: { preset: ExchangeStatus | null; onC
   );
 
   return (
-    <Dialog open onOpenChange={onClose} title={preset ? `Reconnect ${preset.name}` : 'Connect OKX'} description="Credentials stay in backend memory unless you save them encrypted below. Unsaved, you enter them again after a restart." wide>
+    <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Environment" hint="Try Demo Trading first: it needs a key created in OKX demo mode.">
-          <Select value={environment} disabled={!!preset} onChange={(e) => setEnvironment(e.target.value as Environment)}>
-            <option value="OKX_DEMO">Demo Trading (virtual funds)</option>
-            <option value="OKX_LIVE">Live (REAL MONEY)</option>
+        <Field label="Environment" hint={SETUP_NOTES[target.id]}>
+          <Select value={environment} disabled={!!preset} onChange={(e) => setEnvironment(e.target.value as 'demo' | 'live')}>
+            {environments.includes('demo') && <option value="demo">Demo Trading (virtual funds)</option>}
+            {environments.includes('live') && <option value="live">Live (REAL MONEY)</option>}
           </Select>
         </Field>
-        <Field label="Account name"><Input value={name} disabled={!!preset} onChange={(e) => setName(e.target.value)} placeholder="My OKX" /></Field>
-        <Field label="API key"><Input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></Field>
-        <Field label="Secret key"><Input type="password" autoComplete="off" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} /></Field>
-        <Field label="Passphrase" className="sm:col-span-2"><Input type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></Field>
+        <Field label="Account name"><Input value={name} disabled={!!preset} onChange={(e) => setName(e.target.value)} placeholder={`My ${target.name}`} /></Field>
+        {fields.map((field, i) => (
+          <Field key={field.name} label={field.label} className={i === fields.length - 1 && fields.length % 2 === 1 ? 'sm:col-span-2' : undefined}>
+            <Input
+              type={field.secret ? 'password' : 'text'}
+              autoComplete="off"
+              value={values[field.name] ?? ''}
+              onChange={(e) => setValues({ ...values, [field.name]: e.target.value })}
+            />
+          </Field>
+        ))}
         <label className="flex items-start gap-2 text-xs text-ink-2 sm:col-span-2">
           <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" disabled={!unlocked} checked={remember && unlocked} onChange={(e) => setRemember(e.target.checked)} />
           <span>
@@ -73,20 +138,29 @@ function ConnectDialog({ preset, onClose }: { preset: ExchangeStatus | null; onC
         {limit('Max positions', 'maxOpenPositions')}
       </div>
       <p className="mt-3 text-xs text-ink-3">
-        Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused. The OKX account must use one-way position mode.
+        Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused.
+        {okx && ' The OKX account must use one-way position mode.'}
       </p>
-      {environment === 'OKX_LIVE' && (
+      {environment === 'live' && (
         <p className="mt-3 flex items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          This connects real funds. MochiPrep's OKX integration has only been tested against a simulated exchange, so use small limits, and try Demo Trading first.
+          This connects real funds. MochiPrep's {target.name} integration has only been tested against a simulated exchange, so use small limits, and try Demo Trading first.
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={busy || !name.trim() || !apiKey.trim() || !secretKey.trim() || !passphrase.trim()} onClick={connect}>
+        <Button variant="primary" disabled={busy || !name.trim() || fields.some((f) => !(values[f.name] ?? '').trim())} onClick={connect}>
           <Link2 /> {busy ? 'Verifying...' : 'Verify and connect'}
         </Button>
       </div>
+    </>
+  );
+}
+
+function ConnectDialog({ target, preset, onClose }: { target: ConnectTarget; preset: ExchangeStatus | null; onClose(): void }) {
+  return (
+    <Dialog open onOpenChange={onClose} title={preset ? `Reconnect ${preset.name}` : `Connect ${target.name}`} description="Credentials stay in backend memory unless you save them encrypted below. Unsaved, you enter them again after a restart." wide>
+      <ConnectForm target={target} preset={preset} onClose={onClose} />
     </Dialog>
   );
 }
@@ -109,7 +183,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
     const current = cancellable();
     request.current = current;
     setBusy(true);
-    const ok = await attempt(() => api.post(`/exchange/okx/${status.accountId}/arm`, { confirmation: phrase }));
+    const ok = await attempt(() => api.post(`/exchange/${exchangeIdOf(status.venue)}/${status.accountId}/arm`, { confirmation: phrase }));
     current.live(() => {
       setBusy(false);
       if (ok) {
@@ -143,7 +217,8 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
  */
 export function StatusRow({ status, onReconnect, onArm }: Readonly<{ status: ExchangeStatus; onReconnect(): void; onArm(): void }>) {
   const dateTime = useDateTime();
-  const real = status.venue === 'OKX_LIVE';
+  const real = isLiveVenue(status.venue);
+  const exchange = exchangeIdOf(status.venue) ?? 'okx';
   const missing = status.plugin.state === 'missing';
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="exchange-row">
@@ -158,41 +233,56 @@ export function StatusRow({ status, onReconnect, onArm }: Readonly<{ status: Exc
       )}
       {real && status.connected && (status.armed ? <Badge tone="down">Armed</Badge> : <Badge>Disarmed</Badge>)}
       {status.saved && <Badge tone="info" title="Encrypted with your master password">Key saved</Badge>}
+      {status.canTransfer === true && status.connected && <Badge tone="warn" title={TRANSFER_WARNING}>Can transfer funds</Badge>}
       <span className="num text-xs text-ink-3">{status.lastSyncAt ? dateTime(status.lastSyncAt) : ''}</span>
       <span className="ml-auto flex gap-1">
         {!status.connected && !missing && <Button size="sm" onClick={onReconnect}><Link2 /> Reconnect</Button>}
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> Arm</Button>}
         {status.connected && real && status.armed && (
-          <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/okx/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>
+          <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/${exchange}/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>
         )}
         {status.connected && (
-          <Button size="sm" variant="ghost" onClick={() => attempt(() => api.post(`/exchange/okx/${status.accountId}/disconnect`))}><Unplug /> Disconnect</Button>
+          <Button size="sm" variant="ghost" onClick={() => attempt(() => api.post(`/exchange/${exchange}/${status.accountId}/disconnect`))}><Unplug /> Disconnect</Button>
         )}
       </span>
-      {missing && <MissingPluginNotice name="OKX" hasPositions />}
+      {status.canTransfer === true && status.connected && (
+        <p className="w-full rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="transfer-warning">{TRANSFER_WARNING}</p>
+      )}
+      {missing && <MissingPluginNotice name={exchangeName(exchange)} hasPositions />}
     </div>
   );
 }
 
 export function ExchangeCard() {
   const exchange = useApp((s) => s.exchange);
-  const [connecting, setConnecting] = useState<ExchangeStatus | 'new' | null>(null);
+  const [connecting, setConnecting] = useState<{ target: ConnectTarget; preset: ExchangeStatus | null } | null>(null);
   const [arming, setArming] = useState<ExchangeStatus | null>(null);
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
-  // While the list loads the button stays; the server refuses a connect without a plugin anyway.
-  const canConnect = !plugins || plugins.installed.some((p) => p.id === 'okx' && p.state !== 'invalid');
+  // While the list loads OKX's button stays; the server refuses a connect without a plugin anyway.
+  const targets = connectTargets(plugins);
+  const okxMissing = !!plugins && !targets.some((t) => t.id === 'okx');
+  const targetOf = (status: ExchangeStatus): ConnectTarget => {
+    const id = exchangeIdOf(status.venue) ?? 'okx';
+    return targets.find((t) => t.id === id) ?? { id, name: exchangeName(id) };
+  };
   return (
     <Card>
       <CardHeader
-        title="OKX trading"
-        description="Lets you and your agents place orders on OKX. Exchange accounts appear under Live OKX."
-        action={canConnect && <Button variant="primary" onClick={() => setConnecting('new')}><Link2 /> Connect OKX</Button>}
+        title="Exchange trading"
+        description="Lets you and your agents place orders on your exchange accounts. Exchange accounts appear under the Live data source."
+        action={
+          <div className="flex flex-wrap gap-2">
+            {targets.map((target) => (
+              <Button key={target.id} variant="primary" onClick={() => setConnecting({ target, preset: null })}><Link2 /> Connect {target.name}</Button>
+            ))}
+          </div>
+        }
       />
-      {!canConnect && <div className="px-5 pb-3"><MissingPluginNotice name="OKX" hasPositions={false} /></div>}
+      {okxMissing && <div className="px-5 pb-3"><MissingPluginNotice name="OKX" hasPositions={false} /></div>}
       {exchange.map((status) => (
-        <StatusRow key={status.accountId} status={status} onReconnect={() => setConnecting(status)} onArm={() => setArming(status)} />
+        <StatusRow key={status.accountId} status={status} onReconnect={() => setConnecting({ target: targetOf(status), preset: status })} onArm={() => setArming(status)} />
       ))}
-      {connecting && <ConnectDialog preset={connecting === 'new' ? null : connecting} onClose={() => setConnecting(null)} />}
+      {connecting && <ConnectDialog target={connecting.target} preset={connecting.preset} onClose={() => setConnecting(null)} />}
       {arming && <ArmDialog status={arming} onClose={() => setArming(null)} />}
     </Card>
   );

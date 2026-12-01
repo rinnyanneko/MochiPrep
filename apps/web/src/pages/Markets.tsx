@@ -12,7 +12,8 @@ import { pct, pnlClass, price } from '@/lib/format';
 import { useApp, useDateTime, useQuery, useRecordedReplay, useSymbols } from '@/store';
 import { useEffect } from 'react';
 
-export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400) {
+/** `exchange` is another exchange than OKX, whose own candles are read. */
+export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400, exchange?: string) {
   const source = useApp((s) => s.source);
   const [tick, setTick] = useState(0);
   // Periodic reload brings in closed-bar volume and indicator values the quote stream lacks.
@@ -21,8 +22,8 @@ export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400) 
     return () => clearInterval(timer);
   }, [source]);
   return useQuery(
-    () => api.get<Candle[]>(`/market/candles?source=${source}&symbol=${symbol}&timeframe=${timeframe}&limit=${limit}`),
-    [source, symbol, timeframe, tick],
+    () => api.get<Candle[]>(`/market/candles?source=${source}&symbol=${symbol}&timeframe=${timeframe}&limit=${limit}${exchange ? `&exchange=${exchange}` : ''}`),
+    [source, symbol, timeframe, tick, exchange],
   );
 }
 

@@ -323,8 +323,8 @@ export const DEFAULT_ACCOUNT_CONFIG: PaperAccountConfig = {
   impactBpsPerMillion: '5',
 };
 
-/** PAPER is simulated locally. OKX_DEMO uses OKX virtual funds. OKX_LIVE is real money. */
-export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE';
+/** PAPER is simulated locally. `<EXCHANGE>_DEMO` uses that exchange's virtual funds. `<EXCHANGE>_LIVE` is real money. */
+export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE' | 'BYBIT_DEMO' | 'BYBIT_LIVE';
 
 export interface PaperAccount {
   id: string;
@@ -707,6 +707,8 @@ export interface ExchangeStatus {
   limits: RiskSettings;
   /** The exchange's plugin. `missing` means none is installed and approved, so nothing can connect or close. */
   plugin: ExchangePluginState;
+  /** The connected key can transfer funds out of the account. Absent when it cannot. */
+  canTransfer?: boolean;
 }
 
 /** A plugin's state in `ExchangeStatus`. `missing` appears only there, never in the plugin list. */
@@ -727,6 +729,16 @@ export interface InstalledExchangePlugin {
   publisherKey: string;
   state: ExchangePluginRunState;
   problem?: string;
+  /** What the connect dialog and the controls an exchange lacks are built from. Absent when the manifest cannot be read. */
+  connect?: ExchangePluginConnect;
+}
+
+/** The parts of a plugin's manifest the web UI uses. */
+export interface ExchangePluginConnect {
+  environments: ('demo' | 'live')[];
+  credentialFields: { name: string; label: string; secret: boolean }[];
+  /** The exchange can hold a trailing stop (`native_protection.trailing`). */
+  trailingStop: boolean;
 }
 
 /** An exchange the owner has accounts on but no plugin for. `problem` is why its install failed. */
@@ -851,7 +863,8 @@ export interface ReplayDataView {
 
 export type ServerEvent =
   | { type: 'heartbeat' }
-  | { type: 'quote'; quote: Quote }
+  /** `exchange` is set only for another exchange than OKX (`bybit`); OKX and replay quotes leave it out. */
+  | { type: 'quote'; quote: Quote; exchange?: string }
   | { type: 'feed'; status: FeedStatus }
   | { type: 'replay'; state: ReplayState }
   | { type: 'invalidate'; topics: Topic[] }

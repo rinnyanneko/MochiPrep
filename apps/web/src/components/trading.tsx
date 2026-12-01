@@ -4,6 +4,7 @@ import type {
   AccountVenue,
   DecisionOutcome,
   DecisionRecord,
+  ExchangePluginList,
   Fill,
   LedgerEvent,
   Order,
@@ -16,8 +17,9 @@ import type {
 import { api } from '@/lib/api';
 import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { cn } from '@/lib/utils';
-import { attempt, useApp, useDateTime, useSourceAccounts } from '@/store';
+import { attempt, useApp, useDateTime, useQuery, useSourceAccounts } from '@/store';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Table, type Tone } from './ui';
 
 export function AccountPicker({ allowAll, className }: { allowAll?: boolean; className?: string }) {
@@ -30,18 +32,18 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
       {allowAll && <option value="">All accounts</option>}
       {accounts.length === 0 && !allowAll && <option value="">No accounts yet</option>}
       {accounts.map((a) => (
-        <option key={a.id} value={a.id}>{a.name}{VENUE_SUFFIX[a.venue]}</option>
+        <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>
       ))}
     </Select>
   );
 }
 
-const VENUE_SUFFIX: Record<AccountVenue, string> = { PAPER: '', OKX_DEMO: ' (OKX demo)', OKX_LIVE: ' (REAL MONEY)' };
-
+/** OKX's live badge keeps its text; Bybit's are named for the exchange, with the live one in the real-money colour. */
 export function VenueBadge({ venue }: { venue: AccountVenue }) {
   if (venue === 'OKX_LIVE') return <Badge tone="down">Real money</Badge>;
-  if (venue === 'OKX_DEMO') return <Badge tone="info">OKX demo</Badge>;
-  return <Badge>Paper</Badge>;
+  if (venue === 'BYBIT_LIVE') return <Badge tone="down">Bybit</Badge>;
+  if (venue === 'PAPER') return <Badge>Paper</Badge>;
+  return <Badge tone="info">{demoLabel(venue)}</Badge>;
 }
 
 /** The account in view: the picked one if it belongs to this source, else the first. */
@@ -92,6 +94,10 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const [activation, setActivation] = useState(current?.activationPrice ?? '');
   const [saving, setSaving] = useState(false);
   const toast = useApp((s) => s.toast);
+  const venue = useApp((s) => s.accounts.find((a) => a.id === position.accountId)?.venue ?? 'PAPER');
+  const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  // The core refuses a trailing stop on an exchange whose plugin cannot hold one, so it is not offered.
+  const canTrail = supportsTrailingStop(venue, plugins);
   const save = async () => {
     if (kind !== 'NONE' && !isDecimal(callback)) return toast('error', 'Enter the callback as a positive number');
     const trailingStop: TrailingStopSpec | null =
@@ -108,7 +114,10 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
     setSaving(false);
     if (!result) return;
     // On OKX an unanswered placement is resolved later; the dialog must not claim it is in force.
-    if (result.pending) toast('warn', 'Sent to OKX, awaiting confirmation. The old protection stays until OKX confirms.');
+    if (result.pending) {
+      const name = exchangeName(exchangeIdOf(venue) ?? 'okx');
+      toast('warn', `Sent to ${name}, awaiting confirmation. The old protection stays until ${name} confirms.`);
+    }
     onClose();
   };
   return (
@@ -118,7 +127,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
         <Field label="Take profit"><Input inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setTargetEdited(true); }} /></Field>
       </div>
       <div className="mt-4 space-y-3">
-        <div className="flex items-center justify-between gap-3">
+        {canTrail && <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink-2">Trailing stop</span>
           <Segmented<TrailKind>
             label="Trailing stop kind"
@@ -126,8 +135,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
             onChange={(value) => { setKind(value); setTrailEdited(true); }}
             options={[{ value: 'NONE', label: 'None' }, { value: 'RATIO', label: 'Percent' }, { value: 'SPREAD', label: 'Price' }]}
           />
-        </div>
-        {kind !== 'NONE' && (
+        </div>}
+        {canTrail && kind !== 'NONE' && (
           <div className="grid grid-cols-2 gap-3">
             <Field label={kind === 'RATIO' ? 'Callback (%)' : 'Callback (USDT)'}>
               <Input aria-label="Trailing callback" inputMode="decimal" value={callback} onChange={(e) => { setCallback(e.target.value); setTrailEdited(true); }} />

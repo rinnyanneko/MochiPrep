@@ -1,0 +1,33 @@
+import type { AccountVenue, ExchangePluginList } from '@mochiprep/shared';
+
+/** The lowercase exchange id an account's venue belongs to: the route segment and the plugin id. Null for paper. */
+export function exchangeIdOf(venue: AccountVenue): string | null {
+  return venue === 'PAPER' ? null : venue.slice(0, venue.indexOf('_')).toLowerCase();
+}
+
+/** Real money, on any exchange. */
+export const isLiveVenue = (venue: AccountVenue | undefined): boolean => venue?.endsWith('_LIVE') ?? false;
+
+/** The exchange's name as the badges and pickers say it. */
+const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit' };
+export const exchangeName = (id: string): string => EXCHANGE_NAMES[id] ?? id;
+
+/** The short badge text of a demo venue: `OKX demo`, `Bybit Demo`. OKX keeps its own spelling. */
+export function demoLabel(venue: AccountVenue): string {
+  return venue === 'OKX_DEMO' ? 'OKX demo' : `${exchangeName(exchangeIdOf(venue) ?? '')} Demo`;
+}
+
+/**
+ * Whether the venue's exchange can hold a trailing stop, from its plugin's manifest. OKX's is
+ * known before the plugin list loads; for any other exchange nothing is offered until the
+ * manifest says so. Paper and replay accounts always can.
+ */
+export function supportsTrailingStop(venue: AccountVenue, plugins: ExchangePluginList | null): boolean {
+  const id = exchangeIdOf(venue);
+  if (id === null) return true;
+  const connect = plugins?.installed.find((p) => p.id === id)?.connect;
+  return connect ? connect.trailingStop : id === 'okx';
+}
+
+/** What follows an account's name in a picker. */
+export const venueSuffix = (venue: AccountVenue): string => (venue === 'PAPER' ? '' : isLiveVenue(venue) ? ' (REAL MONEY)' : ` (${demoLabel(venue)})`);
