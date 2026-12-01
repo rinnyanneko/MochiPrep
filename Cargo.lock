@@ -2521,6 +2521,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-bybit"
+version = "0.1.1"
+dependencies = [
+ "hmac",
+ "mochi-bybit",
+ "mochi-decimal",
+ "mochi-exchange",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-core"
 version = "0.1.1"
 dependencies = [
