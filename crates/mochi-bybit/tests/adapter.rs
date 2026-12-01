@@ -395,6 +395,23 @@ async fn trade_and_bill_ids() {
     let looked_up = adapter.get_order(BTC, &link).await.unwrap().unwrap();
     assert_eq!(looked_up.trade_id, text("1"));
     assert_eq!(looked_up.fill_ms, fills[3].fill_ms);
+    // The order's executions are read from its creation, so an order older than Bybit's default
+    // 7-day window still finds them.
+    let created = {
+        let state = fake.state();
+        let asked = state
+            .requests
+            .iter()
+            .rev()
+            .find(|request| {
+                request.path == "/v5/execution/list" && request.query.contains("orderId=")
+            })
+            .expect("the order's executions were read")
+            .query
+            .clone();
+        asked
+    };
+    assert!(created.contains("startTime="));
 
     let bills = adapter.execution_history(None).await.unwrap();
     assert_eq!(bills.len(), 4);
@@ -1042,4 +1059,142 @@ fn list_reply(rows: &[Value], cursor: &str) -> Result<HttpReply, String> {
         status: 200,
         body: body.to_string().into_bytes(),
     })
+}
+
+fn ok_reply(result: Value) -> Result<HttpReply, String> {
+    let body = serde_json::json!({
+        "retCode": 0, "retMsg": "OK", "result": result, "retExtInfo": {}, "time": 1,
+    });
+    Ok(HttpReply {
+        status: 200,
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn refused_reply(code: i64) -> Result<HttpReply, String> {
+    let body = serde_json::json!({
+        "retCode": code, "retMsg": "refused", "result": {}, "retExtInfo": {}, "time": 1,
+    });
+    Ok(HttpReply {
+        status: 200,
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn canned_adapter(replies: Vec<Result<HttpReply, String>>) -> BybitAdapter {
+    BybitAdapter::new(BybitClient::new(
+        BybitEnv::Demo,
+        mochi_bybit::fake::credentials(),
+        Some(Canned::new(replies)),
+    ))
+}
+
+fn key_and_account() -> Vec<Result<HttpReply, String>> {
+    vec![
+        ok_reply(serde_json::json!({
+            "readOnly": 0, "permissions": {"ContractTrade": ["Order", "Position"]},
+            "userID": 1, "parentUid": "0",
+        })),
+        ok_reply(serde_json::json!({ "unifiedMarginStatus": 5, "marginMode": "ISOLATED_MARGIN" })),
+    ]
+}
+
+#[tokio::test]
+async fn a_success_without_a_list_is_unknown_not_absent() {
+    let adapter = canned_adapter(vec![ok_reply(serde_json::json!({}))]);
+    assert!(matches!(
+        adapter.get_order(BTC, "abc").await,
+        Err(VenueError::Unknown(_))
+    ));
+    let adapter = canned_adapter(vec![ok_reply(serde_json::json!({ "list": "no" }))]);
+    assert!(matches!(
+        adapter.positions().await,
+        Err(VenueError::Unknown(_))
+    ));
+    let adapter = canned_adapter(vec![ok_reply(serde_json::json!({}))]);
+    assert!(matches!(
+        adapter.get_algo("abc").await,
+        Err(VenueError::Unknown(_))
+    ));
+    let adapter = canned_adapter(vec![ok_reply(serde_json::json!({}))]);
+    assert!(matches!(
+        adapter.balance().await,
+        Err(VenueError::Unknown(_))
+    ));
+}
+
+#[tokio::test]
+async fn account_config_skips_only_unlisted_pairs() {
+    // A rate limit on a pair's position read is an error, not a skipped pair.
+    let mut replies = key_and_account();
+    replies.push(refused_reply(10006));
+    let adapter = canned_adapter(replies);
+    assert!(adapter.account_config().await.is_err());
+
+    // An unlisted pair (10001) is skipped; a row whose positionIdx does not read is not one-way.
+    let row = |idx: Value| serde_json::json!({ "list": [{ "symbol": BTC, "positionIdx": idx }] });
+    let mut replies = key_and_account();
+    replies.push(ok_reply(row(serde_json::json!(0))));
+    replies.push(refused_reply(10001));
+    replies.push(ok_reply(
+        serde_json::json!({ "list": [{ "symbol": "BNBUSDT" }] }),
+    ));
+    for _ in 3..mochi_domain::DEFAULT_SYMBOLS.len() {
+        replies.push(ok_reply(row(serde_json::json!(0))));
+    }
+    replies.push(ok_reply(
+        serde_json::json!({ "list": [], "nextPageCursor": "" }),
+    ));
+    let adapter = canned_adapter(replies);
+    assert!(!adapter.account_config().await.unwrap().one_way_mode);
+
+    let mut replies = key_and_account();
+    replies.push(ok_reply(row(serde_json::json!(0))));
+    replies.push(refused_reply(10001));
+    for _ in 2..mochi_domain::DEFAULT_SYMBOLS.len() {
+        replies.push(ok_reply(row(serde_json::json!("0"))));
+    }
+    replies.push(ok_reply(
+        serde_json::json!({ "list": [], "nextPageCursor": "" }),
+    ));
+    let adapter = canned_adapter(replies);
+    assert!(adapter.account_config().await.unwrap().one_way_mode);
+}
+
+#[tokio::test]
+async fn a_fill_without_closed_size_has_no_sub_type() {
+    let rows = vec![serde_json::json!({
+        "symbol": BTC, "orderId": "o1", "orderLinkId": "", "side": "Buy", "execQty": "0.01",
+        "execType": "Trade", "execTime": "1000", "seq": 1,
+    })];
+    let adapter = canned_adapter(vec![list_reply(&rows, "")]);
+    let fills = adapter.recent_fills(BTC).await.unwrap();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].sub_type, None);
+}
+
+#[tokio::test]
+async fn closing_order_reports_gross_realized_pnl() {
+    let (fake, adapter) = setup();
+    let entry = order(&adapter, "open", OrderSide::Buy, "0.01");
+    let entry_link = entry.client_order_id.clone();
+    adapter.place_order(entry).await.unwrap();
+    fake.set_price(BTC, "76000");
+    let exit = VenuePlaceOrder {
+        reduce_only: Some(true),
+        ..order(&adapter, "close", OrderSide::Sell, "0.01")
+    };
+    let exit_link = exit.client_order_id.clone();
+    adapter.place_order(exit).await.unwrap();
+
+    // Opening closed nothing: no PnL.
+    let opened = adapter.get_order(BTC, &entry_link).await.unwrap().unwrap();
+    assert_eq!(opened.realized_pnl, None);
+    // (76000 - 75000) * 0.01, before fees: closedPnl + openFee + closeFee.
+    let closed = adapter.get_order(BTC, &exit_link).await.unwrap().unwrap();
+    assert_eq!(closed.realized_pnl, text("10"));
+    let asked = paths(&fake);
+    assert!(asked
+        .iter()
+        .any(|(path, query)| path == "/v5/position/closed-pnl" && query.contains("startTime=")));
 }

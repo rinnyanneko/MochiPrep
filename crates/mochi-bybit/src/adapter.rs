@@ -38,6 +38,8 @@ const ORDER_PAGE: u32 = 50;
 /// A bound on cursor paging, so an answer that never ends cannot hold a call forever. Reaching it
 /// is an error, never a short (and so "complete") answer.
 const MAX_PAGES: usize = 20;
+/// `position/list?symbol=` for a pair Bybit does not list: "params error: symbol invalid".
+const SYMBOL_NOT_LISTED: i64 = 10001;
 const STOP_ORDERS: &str = "StopOrder";
 const TPSL_ORDERS: &str = "tpslOrder";
 const LAST_PRICE: &str = "LastPrice";
@@ -214,7 +216,11 @@ fn fee_of(row: &OrderRow) -> Option<VenueField> {
     }
 }
 
-fn order_of(row: &OrderRow, last: Option<(String, String)>) -> VenueOrder {
+fn order_of(
+    row: &OrderRow,
+    last: Option<(String, String)>,
+    realized_pnl: Option<String>,
+) -> VenueOrder {
     let (trade_id, fill_ms) = match last {
         Some((trade_id, fill_ms)) => (text(trade_id), text(fill_ms)),
         None => (None, None),
@@ -226,8 +232,9 @@ fn order_of(row: &OrderRow, last: Option<(String, String)>) -> VenueOrder {
         filled_size: text(&row.cum_exec_qty),
         average_price: text(&row.avg_price),
         fee: fee_of(row),
-        // Bybit's order carries no PnL; the engine then counts 0 for the fill.
-        realized_pnl: None,
+        // Bybit's order carries no PnL: it comes from the order's closed-PnL rows, absent (0 to
+        // the engine) for an order that closed nothing or whose rows are not there yet.
+        realized_pnl: realized_pnl.and_then(text),
         trade_id,
         fill_ms,
     }
@@ -262,12 +269,9 @@ fn bill_id_of(execution: &Execution) -> Option<u64> {
 
 /// Opening buy 3, opening sell 4, closing sell 5, closing buy 6. A fill that closes the position
 /// and opens the other side has none of these: the engine then reads the position as changed.
+/// A row without a readable closedSize has none either: it cannot be told opening from closing.
 fn sub_type_of(execution: &Execution) -> Option<VenueField> {
-    let closed = dec_of(if execution.closed_size.is_empty() {
-        "0"
-    } else {
-        &execution.closed_size
-    })?;
+    let closed = dec_of(&execution.closed_size)?;
     let quantity = dec_of(&execution.exec_qty)?;
     let sub_type = match (
         closed.is_zero(),
@@ -539,6 +543,12 @@ fn best_leg(mut rows: Vec<OrderRow>) -> Option<OrderRow> {
     rows.pop()
 }
 
+/// What an order's executions say about it.
+struct OrderFills {
+    last: Option<(String, String)>,
+    closed: bool,
+}
+
 impl BybitAdapter {
     async fn orders(&self, book: Book, query: &OrderQuery) -> Result<Page<OrderRow>, BybitError> {
         match book {
@@ -588,26 +598,78 @@ impl BybitAdapter {
         Ok(None)
     }
 
-    /// The order's last execution: its trade id and time, as OKX's order carries them.
-    async fn last_execution(&self, row: &OrderRow) -> Result<Option<(String, String)>, VenueError> {
+    /// The order's executions, read from the order's creation (Bybit reads at most 7 days from
+    /// `startTime`, so an older order still finds its first week): its last trade id and time, as
+    /// OKX's order carries them, and whether any of them closed a position. No rows (an order
+    /// filled more than 7 days after it was placed) leaves the trade id absent.
+    async fn order_fills(&self, row: &OrderRow) -> Result<OrderFills, VenueError> {
         let page = self
             .client
             .executions(&HistoryQuery {
                 symbol: Some(row.symbol.clone()),
                 order_id: Some(row.order_id.clone()),
+                start_time: int_of(&row.created_time).filter(|time| *time > 0),
                 limit: Some(RECENT_FILLS_PAGE as u32),
                 ..HistoryQuery::default()
             })
             .await?;
-        Ok(page
+        let own: Vec<&Execution> = page
             .list
             .iter()
             .filter(|execution| execution.order_id == row.order_id && is_fill(execution))
-            .filter_map(|execution| Some((int_of(&execution.seq)?, execution)))
+            .collect();
+        let last = own
+            .iter()
+            .filter_map(|execution| Some((int_of(&execution.seq)?, *execution)))
             .max_by_key(|(seq, _)| *seq)
             .and_then(|(_, execution)| {
                 Some((trade_id_of(execution)?, execution.exec_time.clone()))
-            }))
+            });
+        let closed = own
+            .iter()
+            .any(|execution| dec_of(&execution.closed_size).is_some_and(|size| !size.is_zero()));
+        Ok(OrderFills { last, closed })
+    }
+
+    /// Ruling E: the gross PnL of an order that closed something, as OKX's order `pnl`: the sum of
+    /// `closedPnl + openFee + closeFee` over the order's closed-PnL rows. `None` while Bybit lists
+    /// no row for it, or when a row does not read.
+    async fn realized_pnl(&self, row: &OrderRow) -> Result<Option<String>, VenueError> {
+        let mut query = HistoryQuery {
+            symbol: Some(row.symbol.clone()),
+            start_time: int_of(&row.created_time).filter(|time| *time > 0),
+            limit: Some(POSITIONS_HISTORY_PAGE as u32),
+            ..HistoryQuery::default()
+        };
+        let mut total: Option<Dec> = None;
+        for _ in 0..MAX_PAGES {
+            let page = self.client.closed_pnl(&query).await?;
+            for closed in page
+                .list
+                .iter()
+                .filter(|closed| closed.order_id == row.order_id)
+            {
+                let (Some(pnl), Some(open_fee), Some(close_fee)) = (
+                    dec_of(&closed.closed_pnl),
+                    dec_of(&closed.open_fee),
+                    dec_of(&closed.close_fee),
+                ) else {
+                    return Ok(None);
+                };
+                let gross = pnl.add(&open_fee).add(&close_fee);
+                total = Some(match total {
+                    Some(sum) => sum.add(&gross),
+                    None => gross,
+                });
+            }
+            if page.next_page_cursor.is_empty() {
+                return Ok(total.map(|sum| sum.to_fixed()));
+            }
+            query.cursor = Some(page.next_page_cursor);
+        }
+        Err(VenueError::Unknown(
+            "Bybit's closed PnL list did not end".into(),
+        ))
     }
 
     /// Reads cursor pages until `want` rows pass `keep`, or the list ends. A page is never cut
@@ -686,8 +748,9 @@ impl VenueAdapter for BybitAdapter {
                     .await
                 {
                     Ok(page) => indexes.extend(page.list.iter().map(|row| row.position_idx)),
-                    // A pair Bybit does not list says nothing about the position mode.
-                    Err(BybitError::Rejection { .. }) => {}
+                    // A pair Bybit does not list says nothing about the position mode. Any other
+                    // refusal or failure is an error, never a skipped pair.
+                    Err(BybitError::Rejection { code, .. }) if code == SYMBOL_NOT_LISTED => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -716,7 +779,8 @@ impl VenueAdapter for BybitAdapter {
                     .then(|| key.parent_uid.clone()),
                 can_withdraw: key.can_withdraw(),
                 can_trade: key.can_trade(),
-                one_way_mode: !indexes.is_empty() && indexes.iter().all(|idx| *idx == 0),
+                // A row whose positionIdx does not read is not one-way.
+                one_way_mode: !indexes.is_empty() && indexes.iter().all(|idx| *idx == Some(0)),
                 account_mode_ok: unified && isolated,
                 can_transfer: key.can_transfer(),
                 account_mode_issue: if !unified {
@@ -894,12 +958,16 @@ impl VenueAdapter for BybitAdapter {
                 return Ok(None);
             };
             let filled = dec_of(&row.cum_exec_qty).is_some_and(|qty| !qty.is_zero());
-            let last = if filled {
-                self.last_execution(&row).await?
+            if !filled {
+                return Ok(Some(order_of(&row, None, None)));
+            }
+            let fills = self.order_fills(&row).await?;
+            let realized = if fills.closed {
+                self.realized_pnl(&row).await?
             } else {
                 None
             };
-            Ok(Some(order_of(&row, last)))
+            Ok(Some(order_of(&row, fills.last, realized)))
         })
     }
 

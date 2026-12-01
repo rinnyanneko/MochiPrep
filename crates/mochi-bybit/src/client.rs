@@ -193,14 +193,26 @@ pub struct Page<T> {
     pub next_page_cursor: String,
 }
 
-fn page<T>(result: &Value, parse: impl Fn(&Value) -> T) -> Page<T> {
-    Page {
-        list: result
-            .get("list")
-            .and_then(Value::as_array)
-            .map(|rows| rows.iter().map(&parse).collect())
-            .unwrap_or_default(),
+/// A successful answer without a `list` array is unreadable, never an empty list: an empty list
+/// would read as "no such order" or "no positions".
+fn page<T>(result: &Value, parse: impl Fn(&Value) -> T) -> Result<Page<T>, BybitError> {
+    let Some(rows) = result.get("list").and_then(Value::as_array) else {
+        return Err(BybitError::Unknown(
+            "Bybit answered without a readable list".into(),
+        ));
+    };
+    Ok(Page {
+        list: rows.iter().map(&parse).collect(),
         next_page_cursor: txt(result, "nextPageCursor"),
+    })
+}
+
+/// An integer field when it is one (a number or a numeric string), `None` otherwise.
+fn int_strict(row: &Value, key: &str) -> Option<i64> {
+    match row.get(key) {
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => text.trim().parse().ok(),
+        _ => None,
     }
 }
 
@@ -322,8 +334,8 @@ impl WalletBalance {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PositionRow {
-    /// 0 one-way, 1 and 2 hedge.
-    pub position_idx: i64,
+    /// 0 one-way, 1 and 2 hedge; `None` when missing or not a number.
+    pub position_idx: Option<i64>,
     pub symbol: String,
     /// `Buy`, `Sell`, or empty when there is no position.
     pub side: String,
@@ -349,7 +361,7 @@ pub struct PositionRow {
 impl PositionRow {
     fn parse(row: &Value) -> Self {
         PositionRow {
-            position_idx: int(row, "positionIdx"),
+            position_idx: int_strict(row, "positionIdx"),
             symbol: txt(row, "symbol"),
             side: txt(row, "side"),
             size: txt(row, "size"),
@@ -958,16 +970,19 @@ impl BybitClient {
                 &[("accountType", "UNIFIED".into()), ("coin", "USDT".into())],
             )
             .await?;
+        // An answer without the account list or its coin list is unreadable, never "no USDT".
+        let unreadable = || BybitError::Unknown("Bybit answered without a readable wallet".into());
         let account = answer
             .result
             .get("list")
             .and_then(Value::as_array)
             .and_then(|list| list.first())
             .cloned()
-            .unwrap_or(Value::Null);
+            .ok_or_else(unreadable)?;
         let coins = account
             .get("coin")
             .and_then(Value::as_array)
+            .ok_or_else(unreadable)
             .map(|coins| {
                 coins
                     .iter()
@@ -982,8 +997,7 @@ impl BybitClient {
                         locked: txt(coin, "locked"),
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            })?;
         Ok(WalletBalance {
             total_equity: txt(&account, "totalEquity"),
             total_available_balance: txt(&account, "totalAvailableBalance"),
@@ -1008,7 +1022,7 @@ impl BybitClient {
             params.push(("cursor", cursor.to_string()));
         }
         let answer = self.get("/v5/position/list", &params).await?;
-        Ok(page(&answer.result, PositionRow::parse))
+        page(&answer.result, PositionRow::parse)
     }
 
     /// `GET /v5/market/instruments-info`, one page of up to 1000.
@@ -1021,7 +1035,7 @@ impl BybitClient {
             params.push(("cursor", cursor.to_string()));
         }
         let answer = self.get("/v5/market/instruments-info", &params).await?;
-        Ok(page(&answer.result, Instrument::parse))
+        page(&answer.result, Instrument::parse)
     }
 
     /// One linear instrument by symbol; `None` when Bybit does not list it.
@@ -1031,7 +1045,7 @@ impl BybitClient {
             ("symbol", symbol.to_string()),
         ];
         let answer = self.get("/v5/market/instruments-info", &params).await?;
-        Ok(page(&answer.result, Instrument::parse)
+        Ok(page(&answer.result, Instrument::parse)?
             .list
             .into_iter()
             .find(|instrument| instrument.symbol == symbol))
@@ -1104,14 +1118,14 @@ impl BybitClient {
     /// `GET /v5/order/realtime`: open orders plus the 500 most recent closed ones.
     pub async fn order_realtime(&self, query: &OrderQuery) -> Result<Page<OrderRow>, BybitError> {
         let answer = self.get("/v5/order/realtime", &query.params()).await?;
-        Ok(page(&answer.result, OrderRow::parse))
+        page(&answer.result, OrderRow::parse)
     }
 
     /// `GET /v5/order/history`: the last 7 days (cancelled and rejected orders without fills only
     /// the last 24 hours).
     pub async fn order_history(&self, query: &OrderQuery) -> Result<Page<OrderRow>, BybitError> {
         let answer = self.get("/v5/order/history", &query.params()).await?;
-        Ok(page(&answer.result, OrderRow::parse))
+        page(&answer.result, OrderRow::parse)
     }
 
     /// `POST /v5/order/cancel` by `orderLinkId`. `110001` is a not-found rejection.
@@ -1190,13 +1204,13 @@ impl BybitClient {
     /// `GET /v5/execution/list`, newest first.
     pub async fn executions(&self, query: &HistoryQuery) -> Result<Page<Execution>, BybitError> {
         let answer = self.get("/v5/execution/list", &query.params()).await?;
-        Ok(page(&answer.result, Execution::parse))
+        page(&answer.result, Execution::parse)
     }
 
     /// `GET /v5/position/closed-pnl`, newest first.
     pub async fn closed_pnl(&self, query: &HistoryQuery) -> Result<Page<ClosedPnl>, BybitError> {
         let answer = self.get("/v5/position/closed-pnl", &query.params()).await?;
-        Ok(page(&answer.result, ClosedPnl::parse))
+        page(&answer.result, ClosedPnl::parse)
     }
 }
 

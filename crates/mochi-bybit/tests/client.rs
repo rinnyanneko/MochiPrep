@@ -600,7 +600,7 @@ async fn a_market_order_fills_and_shows_in_every_view() {
             flat.list[0].side.as_str(),
             flat.list[0].size.as_str()
         ),
-        (0, "", "0")
+        (Some(0), "", "0")
     );
     assert!(client
         .positions(PositionTarget::SettleCoin("USDT"), None)
@@ -886,9 +886,9 @@ async fn account_modes_the_fake_can_report() {
         .positions(PositionTarget::Symbol("BTCUSDT"), None)
         .await
         .unwrap();
-    let mut idx: Vec<i64> = rows.list.iter().map(|row| row.position_idx).collect();
+    let mut idx: Vec<Option<i64>> = rows.list.iter().map(|row| row.position_idx).collect();
     idx.sort();
-    assert_eq!(idx, [1, 2]);
+    assert_eq!(idx, [Some(1), Some(2)]);
     // A one-way order is refused in hedge mode.
     assert!(matches!(
         client.create_order(&buy("mp-h")).await,
