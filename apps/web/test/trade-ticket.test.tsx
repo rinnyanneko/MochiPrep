@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, INSTRUMENTS, type InstrumentSpecification } from '@mochiprep/shared';
 import { TradeTicket, roundDownToStep } from '../src/pages/Paper';
 import { price } from '../src/lib/format';
-import type { AccountView } from '../src/store';
+import { accountPriceTick, type AccountView } from '../src/store';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -91,6 +91,17 @@ describe('Order ticket specifications', () => {
     expect(html).toContain('Loading Bybit&#x27;s contract specifications…');
   });
 
+  it('says why the exchange specifications failed to load, and offers a retry', () => {
+    const html = renderToStaticMarkup(
+      <TradeTicket account={account('BYBIT_DEMO')} symbol="BTCUSDT" positions={[]} specs={null} specsError="Network error" onRetrySpecs={() => undefined} />,
+    );
+    expect(html).not.toContain('data-testid="order-ticket"');
+    expect(html).not.toContain('Loading');
+    expect(html).toContain('Bybit&#x27;s contract specifications could not be loaded: Network error');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('Retry');
+  });
+
   it('keeps OKX\'s ticket on the shared registry, which Bybit\'s specifications leave untouched', () => {
     const okxStep = INSTRUMENTS.BTCUSDT!.quantityStep;
     render('BYBIT_DEMO', 'BTCUSDT', bybitSpecs);
@@ -109,5 +120,27 @@ describe('Order ticket specifications', () => {
   it('formats prices with the given exchange tick, and OKX\'s registry tick without one', () => {
     expect(price(1.234567, 'ONLYBYBITUSDT', bybitSpecs.ONLYBYBITUSDT.priceTick)).toBe('1.2346');
     expect(price(100, 'BTCUSDT')).toBe('100.0');
+  });
+});
+
+describe('Price ticks by account', () => {
+  const accounts = [account('BYBIT_DEMO', 'bybit'), account('OKX_LIVE', 'okx'), account('PAPER', 'paper')];
+  const ticks = { bybit: { BTCUSDT: '0.10', ONLYBYBITUSDT: '0.0001' } };
+
+  it('shows a Bybit account at the Bybit tick, so a sub-cent pair does not read 0.00', () => {
+    const tick = accountPriceTick(accounts, ticks, 'bybit', 'ONLYBYBITUSDT');
+    expect(tick).toBe('0.0001');
+    expect(price('0.00123', 'ONLYBYBITUSDT', tick)).toBe('0.0012');
+    expect(price('0.00123', 'ONLYBYBITUSDT')).toBe('0.00');
+  });
+
+  it('leaves OKX and paper accounts on the shared registry tick, as before', () => {
+    expect(accountPriceTick(accounts, ticks, 'okx', 'BTCUSDT')).toBeUndefined();
+    expect(accountPriceTick(accounts, ticks, 'paper', 'BTCUSDT')).toBeUndefined();
+  });
+
+  it('falls back to the shared registry while the exchange ticks are unknown', () => {
+    expect(accountPriceTick(accounts, null, 'bybit', 'BTCUSDT')).toBeUndefined();
+    expect(accountPriceTick(accounts, ticks, 'unknown', 'BTCUSDT')).toBeUndefined();
   });
 });

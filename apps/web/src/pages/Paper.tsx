@@ -215,11 +215,22 @@ function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications
  * The ticket for the pair in view. `specs` are the account's own exchange's contract
  * specifications (the shared registry for paper and OKX), null while they load: a pair without
  * one gets no ticket, since sizing it with another exchange's step and minimum would be wrong.
+ * `specsError` says why they could not be loaded, and `onRetrySpecs` loads them again.
  */
-export function TradeTicket({ account, symbol, positions, specs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null }>) {
+export function TradeTicket({ account, symbol, positions, specs, specsError, onRetrySpecs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null; specsError?: string | null; onRetrySpecs?(): void }>) {
   const instrument = specs?.[symbol];
   if (specs && instrument) return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={instrument} specs={specs} />;
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  if (!specs && specsError) {
+    return (
+      <Card className="p-4" data-testid="order-ticket-unlisted">
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down">
+          {venueName}'s contract specifications could not be loaded: {specsError}
+          {onRetrySpecs && <Button size="sm" onClick={onRetrySpecs}>Retry</Button>}
+        </p>
+      </Card>
+    );
+  }
   return (
     <Card className="p-4" data-testid="order-ticket-unlisted">
       <p role="status" className="text-sm text-ink-2">
@@ -564,7 +575,7 @@ export function PaperPage() {
   const source = useApp((s) => s.source);
   const marketExchange = marketExchangeOf(account?.venue);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
-  const exchangeSpecs = useExchangeInstruments(marketExchange);
+  const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
   const sharedSymbols = useSymbols();
   const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
   const symbols = marketExchange ? (exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']) : sharedSymbols;
@@ -645,9 +656,9 @@ export function PaperPage() {
             <span className="ml-auto"><Segmented label="Timeframe" value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} /></span>
           </div>
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
-          <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
+          <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
         </Card>
-        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} />
+        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={reloadSpecs} />
       </div>
       <Card className="mt-3">
         <Tabs

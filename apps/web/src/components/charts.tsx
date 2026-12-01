@@ -208,6 +208,8 @@ const MARKET_CHARTS = {
 interface Props {
   candles: Candle[];
   symbol: SymbolId;
+  /** The account's own exchange's price tick when it is not OKX's; otherwise the shared registry's. */
+  tick?: string;
   timeframe: Timeframe;
   quote: Quote | undefined;
   showIndicators?: boolean;
@@ -218,7 +220,7 @@ interface Props {
 }
 
 /** Candles and volume, plus EMA overlays and RSI / MACD panes. The forming bar follows live quotes. */
-export function MarketChart({ candles, symbol, timeframe, quote, showIndicators = true, priceLines = [], markers = NO_MARKERS, notes = NO_NOTES }: Props) {
+export function MarketChart({ candles, symbol, tick, timeframe, quote, showIndicators = true, priceLines = [], markers = NO_MARKERS, notes = NO_NOTES }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const slot = useRef<MarketSlot | null>(null);
   const lastBar = useRef<Candle | null>(null);
@@ -229,7 +231,7 @@ export function MarketChart({ candles, symbol, timeframe, quote, showIndicators 
   const labelNodes = useRef(new Map<string, HTMLSpanElement>());
   const [hovered, setHovered] = useState<Fill[] | null>(null);
   const look = useLook();
-  const digits = priceDigits(symbol);
+  const digits = priceDigits(symbol, tick);
 
   useEffect(() => {
     const lease = MARKET_CHARTS[showIndicators ? 'indicators' : 'plain'].take(host.current!);
@@ -401,7 +403,7 @@ export function MarketChart({ candles, symbol, timeframe, quote, showIndicators 
           {hovered.map((fill) => (
             <div key={fill.id} className="num flex gap-3 whitespace-nowrap">
               <span className={cn('font-semibold', fill.side === 'BUY' ? 'text-rise' : 'text-fall')}>{fill.liquidity === 'LIQUIDATION' ? 'Liquidated' : fill.side}</span>
-              <span>{qty(fill.quantity)} @ {formatPrice(fill.price, symbol)}</span>
+              <span>{qty(fill.quantity)} @ {formatPrice(fill.price, symbol, tick)}</span>
               <span className="text-ink-3">fee {money(fill.fee, 4)}</span>
               {Number(fill.realizedPnl) !== 0 && <span className={pnlClass(fill.realizedPnl)}>{signedMoney(fill.realizedPnl)}</span>}
             </div>
