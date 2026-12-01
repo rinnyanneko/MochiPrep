@@ -895,3 +895,19 @@ async fn account_modes_the_fake_can_report() {
         Err(BybitError::Rejection { code: 10001, .. })
     ));
 }
+
+/// A conditional order whose trigger the price already passed (`110092`, `110093`) is refused
+/// with the kind the engine waits on for a fresh quote, as with OKX's codes.
+#[tokio::test]
+async fn trigger_already_passed_kind() {
+    for code in [110092, 110093] {
+        let (client, _) = canned_client(vec![code_reply(code, "expect Rising")]);
+        let error = client.create_order(&buy("mp-abc")).await.unwrap_err();
+        match VenueError::from(error) {
+            VenueError::Rejection { kind, .. } => {
+                assert_eq!(kind, Some(RejectKind::TriggerWouldFireNow), "{code}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

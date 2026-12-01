@@ -26,6 +26,10 @@ pub const RECV_WINDOW: &str = "5000";
 pub const CATEGORY: &str = "linear";
 /// Bybit's `retCode` for "Order does not exist".
 pub const ORDER_NOT_FOUND: i64 = 110001;
+/// Bybit's `retCode`s for a conditional order whose trigger the price has already passed:
+/// `110092` (expected rising) and `110093` (expected falling). Nothing was accepted, as with
+/// OKX's codes for the same refusal.
+pub const TRIGGER_WOULD_FIRE_NOW: [i64; 2] = [110092, 110093];
 /// "Leverage not modified": the leverage already is what was asked for, which is success.
 pub const LEVERAGE_NOT_MODIFIED: i64 = 110043;
 /// The most orders one `cancel-batch` takes for linear.
@@ -118,7 +122,11 @@ impl From<BybitError> for VenueError {
                     code: code.to_string(),
                     message: msg,
                     display,
-                    kind: (code == ORDER_NOT_FOUND).then_some(RejectKind::NotFound),
+                    kind: if TRIGGER_WOULD_FIRE_NOW.contains(&code) {
+                        Some(RejectKind::TriggerWouldFireNow)
+                    } else {
+                        (code == ORDER_NOT_FOUND).then_some(RejectKind::NotFound)
+                    },
                 }
             }
             BybitError::Unknown(text) => VenueError::Unknown(text),

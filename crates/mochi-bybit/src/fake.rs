@@ -1125,6 +1125,29 @@ impl FakeState {
             return fail(10001, "params error: triggerDirection is required");
         }
         let market = self.price(&symbol);
+        // Bybit refuses a conditional order whose trigger the price has already passed, rather
+        // than firing it at once.
+        if conditional {
+            let trigger = dec(&trigger_price);
+            if trigger_direction == 1 && trigger.lte(&market) {
+                return fail(
+                    110092,
+                    &format!(
+                        "expect Rising, but trigger_price[{trigger_price}] <= current[{}]",
+                        market
+                    ),
+                );
+            }
+            if trigger_direction == 2 && trigger.gte(&market) {
+                return fail(
+                    110093,
+                    &format!(
+                        "expect Falling, but trigger_price[{trigger_price}] >= current[{}]",
+                        market
+                    ),
+                );
+            }
+        }
         let held = self
             .positions
             .get(&symbol)

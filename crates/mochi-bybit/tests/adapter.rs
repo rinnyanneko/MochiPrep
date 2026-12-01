@@ -1198,3 +1198,30 @@ async fn closing_order_reports_gross_realized_pnl() {
         .iter()
         .any(|(path, query)| path == "/v5/position/closed-pnl" && query.contains("startTime=")));
 }
+
+/// A stop or take profit whose trigger the price has already passed is refused by Bybit, not
+/// fired, and the refusal says so: the engine then waits for a fresh quote.
+#[tokio::test]
+async fn a_trigger_already_passed_is_refused() {
+    let (fake, adapter) = setup();
+    fake.set_price(BTC, "75000");
+    for (local, trigger, take_profit, code) in [
+        ("sl-past", "76000", false, "110093"),
+        ("tp-past", "74000", true, "110092"),
+    ] {
+        let algo = stop(&adapter, local, OrderSide::Sell, trigger, take_profit);
+        match adapter.place_algo(algo).await.unwrap_err() {
+            VenueError::Rejection {
+                code: got, kind, ..
+            } => {
+                assert_eq!(got, code);
+                assert_eq!(
+                    kind,
+                    Some(mochi_exchange::venue::RejectKind::TriggerWouldFireNow)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(fake.order_status(&adapter.client_algo_id(local)).is_none());
+    }
+}

@@ -93,9 +93,11 @@ fn order_state(status: &str) -> String {
 }
 
 /// A conditional order's `orderStatus` as the engine's algo state. Only `live` is alive.
+/// `Created` is a conditional order Bybit has accepted but not yet listed as `Untriggered`: it
+/// must not read as gone.
 fn algo_state(status: &str) -> String {
     match status {
-        "Untriggered" => "live",
+        "Untriggered" | "Created" => "live",
         "Triggered" | "New" | "PartiallyFilled" | "Filled" => "effective",
         "Cancelled" | "Deactivated" | "Rejected" => "canceled",
         other => other,
@@ -1119,5 +1121,18 @@ impl VenueAdapter for BybitAdapter {
 
     fn positions_history_page(&self) -> usize {
         POSITIONS_HISTORY_PAGE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::algo_state;
+
+    /// A conditional order Bybit has only just created is still in force.
+    #[test]
+    fn created_is_live() {
+        assert_eq!(algo_state("Created"), "live");
+        assert_eq!(algo_state("Untriggered"), "live");
+        assert_eq!(algo_state("Deactivated"), "canceled");
     }
 }
