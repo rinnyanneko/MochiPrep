@@ -792,6 +792,14 @@ async fn bybit_connect_checks_fields_against_the_manifest() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
+    // Refused for its environment, by name, not for anything else.
+    let error = body["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("environment: ")
+            && error.contains("BYBIT_DEMO")
+            && !error.contains("OKX_DEMO\""),
+        "{body}"
+    );
     assert_eq!(w.account_count().await, 0);
     assert!(w.bybit.state().requests.is_empty(), "nothing reached Bybit");
     w.rt.shutdown().await;
@@ -1455,6 +1463,76 @@ async fn bybit_agent_never_needs_a_trailing_stop() {
     w.rt.shutdown().await;
 }
 
+/// A Bybit agent's Arena row counts its own fills: Bybit's closed history gives no position
+/// lifetime, so a count of attributed closed positions would always read 0.
+#[tokio::test]
+async fn a_bybit_arena_row_counts_the_agents_fills() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "AUTO").await;
+    let row = |arena: &Value| {
+        arena
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agentId"] == "agent")
+            .cloned()
+            .unwrap_or_else(|| panic!("no agent row: {arena}"))
+    };
+    let (status, arena) = w.send("GET", "/api/arena", None).await;
+    assert_eq!(status, 200, "{arena}");
+    assert_eq!(row(&arena)["tradeCount"], 0);
+
+    w.answer(decision("BTCUSDT", "LONG", Some(70000.), Some(80000.)).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["risk"]["approved"], true, "{record}");
+    // The order goes out off the cycle's task; a sync records its fill once it is back.
+    let mut arena = Value::Null;
+    for _ in 0..100 {
+        w.rt.sync_exchanges().await.unwrap();
+        let (status, body) = w.send("GET", "/api/arena", None).await;
+        assert_eq!(status, 200, "{body}");
+        arena = body;
+        if row(&arena)["tradeCount"] != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(row(&arena)["tradeCount"], 1, "{arena}");
+    w.rt.shutdown().await;
+}
+
+/// An agent that proposes a trailing stop on Bybit anyway is refused by the risk check with the
+/// exchange as the reason, not the agent's switch (which is on), and nothing reaches Bybit.
+#[tokio::test]
+async fn a_bybit_agent_trailing_stop_is_refused_for_the_exchange() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    trailing_agent(&w).await;
+    let orders = w.requests("/v5/order/create").len();
+
+    let mut proposal = decision("BTCUSDT", "LONG", Some(70000.), Some(80000.));
+    proposal["trailingStop"] = json!({"kind":"RATIO","callback":0.02,"activationPrice":null});
+    w.answer(proposal.to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["risk"]["approved"], false, "{record}");
+    assert_eq!(
+        risk_check(&record, "trailing-allowed")["detail"],
+        "Bybit does not hold trailing stops"
+    );
+    assert!(record["risk"]["rejectionReasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(
+            "Trailing stops allowed: Bybit does not hold trailing stops"
+        )));
+    assert_eq!(w.requests("/v5/order/create").len(), orders, "nothing sent");
+    w.rt.shutdown().await;
+}
+
 /// A Bybit pair in use stays in the registry when a store read fails while it is refreshed, so
 /// a position on it can still be sized for its close. Such a pair, listed by Bybit but not an
 /// added OKX pair, can be chosen for a Bybit agent (M8).
@@ -1493,7 +1571,8 @@ async fn bybit_registry_keeps_pairs_when_a_read_fails() {
 }
 
 /// The generic arm and disconnect routes act only on an account of the exchange their path
-/// names; any other answers as unknown. Disarm stays lenient.
+/// names; any other answers as unknown, and OKX's own routes refuse a Bybit account the same
+/// way. Disarm stays lenient.
 #[tokio::test]
 async fn generic_routes_check_the_exchange() {
     let w = World::with_okx().await;
@@ -1519,7 +1598,24 @@ async fn generic_routes_check_the_exchange() {
             Some(json!({ "confirmation": "TRADE ON DEMO" })),
         )
         .await;
-    assert_eq!((status, body), (404, unknown));
+    assert_eq!((status, body), (404, unknown.clone()));
+    // OKX's own routes never act on a Bybit account either.
+    for path in ["arm", "disconnect"] {
+        let (status, body) = w
+            .send(
+                "POST",
+                &format!("/api/exchange/okx/{id}/{path}"),
+                Some(json!({ "confirmation": "TRADE ON DEMO" })),
+            )
+            .await;
+        assert_eq!((status, body), (404, unknown.clone()), "okx {path}");
+    }
+    let statuses = w.statuses().await;
+    let own = statuses
+        .iter()
+        .find(|status| status["accountId"] == id.as_str())
+        .unwrap();
+    assert_eq!(own["connected"], true, "still connected");
     let (status, _) = w
         .send("POST", &format!("/api/exchange/okxlike/{id}/disarm"), None)
         .await;

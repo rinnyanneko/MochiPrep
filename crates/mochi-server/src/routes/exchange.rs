@@ -43,25 +43,35 @@ fn require_account(r: &Runtime, id: &str) -> Result<(), ApiError> {
     r.require_account(id).map(|_| ())
 }
 
-/// The account, when it trades on `exchange`; `None` checks only that it exists, as OKX's own
-/// routes always have. An account on another exchange, or paper, answers as an unknown one, so
-/// `/api/exchange/bybit/{id}/arm` never arms an OKX account.
-fn require_account_on(
-    r: &Runtime,
-    id: &str,
-    exchange: Option<&ExchangeId>,
-) -> Result<(), ApiError> {
+/// Which accounts an arm or disconnect route may act on.
+#[derive(Clone)]
+enum Owner {
+    /// OKX's own routes: any account except one on another exchange. A paper account reaches
+    /// the handler exactly as it always has.
+    Okx,
+    /// The generic routes: only an account on this exchange.
+    On(ExchangeId),
+}
+
+/// The account, when `owner` allows it. An account on another exchange (and, on the generic
+/// routes, a paper one) answers as an unknown one, so `/api/exchange/bybit/{id}/arm` never arms
+/// an OKX account and `/api/exchange/okx/{id}/arm` never a Bybit one.
+fn require_account_on(r: &Runtime, id: &str, owner: &Owner) -> Result<(), ApiError> {
     let account = r.require_account(id)?;
-    match exchange {
-        Some(exchange)
-            if !matches!(
-                &account.venue,
-                mochi_domain::AccountVenue::Exchange { exchange: own, .. } if own == exchange
-            ) =>
-        {
-            Err(ApiError::not_found("Unknown account"))
-        }
-        _ => Ok(()),
+    let own = match &account.venue {
+        mochi_domain::AccountVenue::Exchange { exchange, .. } => Some(exchange),
+        _ => None,
+    };
+    let allowed = match (owner, own) {
+        (Owner::Okx, Some(own)) => *own == ExchangeId::okx(),
+        (Owner::Okx, None) => true,
+        (Owner::On(exchange), Some(own)) => own == exchange,
+        (Owner::On(_), None) => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("Unknown account"))
     }
 }
 
@@ -163,19 +173,19 @@ async fn disconnect(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    disconnect_from(state, id, None, headers, bytes).await
+    disconnect_from(state, id, Owner::Okx, headers, bytes).await
 }
 
 async fn disconnect_from(
     state: AppState,
     id: String,
-    exchange: Option<ExchangeId>,
+    owner: Owner,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     body(&state, &headers, &bytes).await?;
     call(&state, move |r| {
-        require_account_on(r, &id, exchange.as_ref())?;
+        require_account_on(r, &id, &owner)?;
         r.disconnect_exchange(&id)
     })
     .await?;
@@ -188,19 +198,19 @@ async fn arm(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    arm_from(state, id, None, headers, bytes).await
+    arm_from(state, id, Owner::Okx, headers, bytes).await
 }
 
 async fn arm_from(
     state: AppState,
     id: String,
-    exchange: Option<ExchangeId>,
+    owner: Owner,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let body = body(&state, &headers, &bytes).await?;
     call(&state, move |r| {
-        require_account_on(r, &id, exchange.as_ref())?;
+        require_account_on(r, &id, &owner)?;
         let input: ArmInput = validate::parse_input(Schema::Arm, body.as_ref())?;
         r.arm(&id, &input.confirmation)
     })
@@ -235,7 +245,7 @@ async fn disconnect_on(
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let exchange = path_exchange(&exchange)?;
-    disconnect_from(state, id, Some(exchange), headers, bytes).await
+    disconnect_from(state, id, Owner::On(exchange), headers, bytes).await
 }
 
 async fn arm_on(
@@ -245,7 +255,7 @@ async fn arm_on(
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let exchange = path_exchange(&exchange)?;
-    arm_from(state, id, Some(exchange), headers, bytes).await
+    arm_from(state, id, Owner::On(exchange), headers, bytes).await
 }
 
 async fn disarm_on(

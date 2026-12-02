@@ -10,7 +10,7 @@ use mochi_core::paper::PaperStore;
 use mochi_core::performance::{max_drawdown_pct, win_rate_pct};
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_number_raw;
-use mochi_domain::{AccountBalance, AccountVenue, DataSource, PaperAccount};
+use mochi_domain::{AccountBalance, AccountVenue, DataSource, ExchangeId, PaperAccount};
 use mochi_store::rows;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -349,6 +349,15 @@ fn exchange_result(
         closes.extend(pair.closes);
     }
     let pnl = (realized_available && unrealized_available).then(|| realized.add(&unrealized));
+    // OKX counts the agent's closed positions, as it always has. Another exchange's closed
+    // history may carry no position lifetime (Bybit's never does), so none of its positions is
+    // ever attributed and that count would read 0 however much the agent traded: with nothing
+    // attributed, such a row counts the agent's own fills instead, as a shared row does.
+    let trade_count = if net.is_empty() && *exchange != ExchangeId::okx() {
+        rows::count_agent_fills(conn, &account.id, &agent.id).map_err(|e| runtime.api_error(e))?
+    } else {
+        net.len()
+    };
     Ok(RowResult {
         attribution: Attribution::Agent,
         pnl: pnl.as_ref().map(Dec::to_fixed),
@@ -356,7 +365,7 @@ fn exchange_result(
         realized_pnl: realized_available.then(|| realized.to_fixed()),
         max_drawdown_pct: None,
         win_rate_pct: win_rate_pct(&net).map(js_number_raw),
-        trade_count: net.len(),
+        trade_count,
         curve: Vec::new(),
         pnl_curve: if realized_available {
             pnl_curve(agent.created_at, closes, pnl.as_ref(), open_until)

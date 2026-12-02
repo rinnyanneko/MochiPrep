@@ -543,6 +543,13 @@ impl Runtime {
                 fees: account.config.clone(),
                 allow_trailing_stop: a.allow_trailing_stop && venue_trails,
                 protection: position_context.protection.cloned(),
+                // The exchange, not the agent's switch, is why: the text the engine would give.
+                trailing_unavailable: (!venue_trails).then(|| {
+                    format!(
+                        "{} does not hold trailing stops",
+                        self.exchange_name(account)
+                    )
+                }),
             },
             // The account's own exchange's contracts, never another's.
             &self.risk_instruments(account),

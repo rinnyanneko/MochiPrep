@@ -46,6 +46,9 @@ struct State {
     /// Set while started.
     ops: Option<mpsc::UnboundedSender<Op>>,
     driver: Option<JoinHandle<()>>,
+    /// Set by [`LiveFeed::stop`]: a call made through this feed afterwards (one that got hold of
+    /// it before an idle stop) is refused rather than starting the plugin again.
+    stopped: bool,
 }
 
 struct Inner {
@@ -153,6 +156,7 @@ impl PluginFeed {
             },
             ops: None,
             driver: None,
+            stopped: false,
         };
         let inner = Arc::new(Inner {
             supervisor,
@@ -172,6 +176,9 @@ impl PluginFeed {
     ) -> Result<T, String> {
         let name = &self.inner.name;
         let not_running = || format!("The {name} plugin is not running");
+        if self.inner.state().stopped {
+            return Err(not_running());
+        }
         let link = tokio::time::timeout(CALL_TIMEOUT, self.inner.supervisor.link())
             .await
             .map_err(|_| not_running())?
@@ -309,6 +316,7 @@ impl LiveFeed for PluginFeed {
         if state.driver.is_some() {
             return;
         }
+        state.stopped = false;
         let (ops, queue) = mpsc::unbounded_channel();
         state.ops = Some(ops);
         state.driver = Some(tokio::spawn(drive(self.inner.clone(), queue)));
@@ -317,6 +325,7 @@ impl LiveFeed for PluginFeed {
     fn stop(&self) {
         let driver = {
             let mut state = self.inner.state();
+            state.stopped = true;
             state.ops = None;
             state.driver.take()
         };
@@ -325,13 +334,12 @@ impl LiveFeed for PluginFeed {
         };
         driver.abort();
         self.inner.disconnected("Feed stopped".into());
-        // Only a plugin still running is told; a stopped one is not started for this.
-        if self.inner.supervisor.state() == mochi_plugin_host::PluginState::Running {
+        // Only a plugin still running is told; a stopped one is not started for this, even when
+        // an idle stop ends it before the message goes out.
+        if let Some(link) = self.inner.supervisor.running_link() {
             let inner = self.inner.clone();
             tokio::spawn(async move {
-                if let Ok(link) = inner.supervisor.link().await {
-                    inner.send(&link, Request::FeedStop).await;
-                }
+                inner.send(&link, Request::FeedStop).await;
             });
         }
     }
@@ -397,14 +405,57 @@ impl LiveFeed for PluginFeed {
         Box::pin(self.request(request, Some(progress)))
     }
 
+    /// A manifest's `history_page: 0` is a plugin with no history, as `None` says.
     fn history_page(&self) -> Option<usize> {
-        Some(self.inner.history_page)
+        (self.inner.history_page > 0).then_some(self.inner.history_page)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A feed on a plugin that counts its starts and never answers.
+    fn feed(manifest: &Manifest, starts: Arc<AtomicUsize>) -> PluginFeed {
+        let source = mochi_plugin_host::PluginSource::InProcess(Arc::new(move |_, _| {
+            starts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }));
+        let supervisor = Arc::new(Supervisor::new(
+            source,
+            Arc::new(|text: &str| text.to_string()),
+            mochi_plugin_host::RestartPolicy::default(),
+        ));
+        let (senders, _channels) = FeedSenders::new();
+        PluginFeed::new(supervisor, manifest, &senders).unwrap()
+    }
+
+    #[test]
+    fn a_plugin_without_history_has_no_history_page() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let bybit = feed(&mochi_exchange_bybit::manifest(), starts.clone());
+        assert_eq!(bybit.history_page(), None);
+        let okx = feed(&mochi_exchange_okx::manifest(), starts);
+        assert_eq!(okx.history_page(), Some(100));
+    }
+
+    /// A call that got hold of the feed before an idle stop is refused, and the plugin is never
+    /// started for it.
+    #[tokio::test]
+    async fn a_stopped_feed_never_starts_its_plugin() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let bybit = feed(&mochi_exchange_bybit::manifest(), starts.clone());
+        bybit.stop();
+        let refused = bybit.candles("BTCUSDT", Timeframe::M1, 10).await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "The Bybit plugin is not running".to_string()
+        );
+        let refused = bybit.list_instruments(true).await;
+        assert!(refused.is_err());
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn plugin_quotes_and_statuses_are_live_and_masked() {

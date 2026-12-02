@@ -37,6 +37,11 @@ pub struct RiskInput {
     /// unchanged skips the trailing rule; the current stop loss is read to tell a looser stop
     /// (budget applies) from a kept or tighter one.
     pub protection: Option<Protection>,
+    /// Why trailing stops are off when the account's exchange cannot hold them, e.g. `Bybit does
+    /// not hold trailing stops`: the refusal then says so instead of blaming the agent's switch.
+    /// `None` (paper, OKX) keeps the agent-switch text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_unavailable: Option<String>,
 }
 
 /// Keeps a little available balance free for the entry fee and adverse slippage.
@@ -170,6 +175,8 @@ fn run_checks(
             trailing_allowed,
             if trailing_allowed {
                 "trailing stops are on for this agent".to_string()
+            } else if let Some(unavailable) = &input.trailing_unavailable {
+                unavailable.clone()
             } else {
                 "trailing stops are off for this agent".to_string()
             },
