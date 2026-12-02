@@ -68,9 +68,9 @@ Before pushing or opening or updating a pull request, verify the publishing GitH
 - AI output is untrusted. Only the agent cycle (`crates/mochi-server/src/runtime/agent_cycle.rs`) turns it into orders, and only after strict parsing (`crates/mochi-server/src/agent_parse.rs`) and the risk engine.
 - The paper engine must never invent a price: fills come from observed quotes, never OHLC paths.
 - AI keys live in SQLite by the owner's choice, and never in logs, errors or the browser. With a master password set they are only stored sealed (`crates/mochi-vault`).
-- Exchange credentials (OKX today) stay in `Runtime` memory (`crates/mochi-server/src/runtime`), unless the owner opts to save them sealed by the master password. A plugin receives only its own exchange's credentials, over stdin only, and the credentials are never on its command line or in its environment. Never write them to disk in plaintext or show them to a model. The master password and data key are never written anywhere.
-- Unlocking reconnects saved OKX keys through the full connect checks and never arms: arming always takes the typed phrase.
-- Never resend an order after an unknown outcome: resolve it by lookup. Every OKX order passes `pre_trade_refusal` (`crates/mochi-exchange/src/engine/refusal.rs`).
+- Exchange credentials (any exchange: OKX, Bybit) stay in `Runtime` memory (`crates/mochi-server/src/runtime`), unless the owner opts to save them sealed by the master password. A plugin receives only its own exchange's credentials, over stdin only, and the credentials are never on its command line or in its environment. Never write them to disk in plaintext or show them to a model. The master password and data key are never written anywhere.
+- Unlocking reconnects saved exchange keys (OKX and Bybit) through the full connect checks and never arms: arming always takes the typed phrase.
+- Never resend an order after an unknown outcome: resolve it by lookup. Every exchange order (OKX and Bybit) passes `pre_trade_refusal` (`crates/mochi-exchange/src/engine/refusal.rs`).
 - Contract specs come from the account's exchange, never from guesses. A symbol is open-ended: look it up in the instrument registry (`crates/mochi-domain/src/registry.rs`), and remember replay has only `DEFAULT_SYMBOLS`.
 - A key that can withdraw is always refused. Exits stay possible when disarmed.
 - Every plugin start is signature- and hash-verified, with trust from the owner's record; nothing else may start a plugin.
