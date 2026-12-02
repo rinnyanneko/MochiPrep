@@ -1677,13 +1677,29 @@ impl ExchangeEngine {
         Ok(changed)
     }
 
-    /// Node's `try` block for one leg: the body, the placement and the saved algoId.
+    /// Node's `try` block for one leg: the body, the placement and the saved algoId. A leg the
+    /// venue does not hold itself is refused here too, whichever path reached it, so nothing
+    /// is sent for it.
     async fn place(&self, row: &mut Order, registry: &Registry) -> Result<(), EngineError> {
+        if let Some(refusal) = self.unheld_leg(row) {
+            return Err(EngineError::Message(refusal));
+        }
         let body = algo_body(row, registry, self.deps.venue.as_ref())?;
         self.check_dispatch()?;
         row.exchange_order_id = Some(self.deps.venue.place_algo(body).await?);
         row.updated_at = self.now();
         self.save(row.clone()).await
+    }
+
+    /// [`super::refusal::unsupported_protection`] for the one leg `row` places.
+    fn unheld_leg(&self, row: &Order) -> Option<String> {
+        let leg = leg_of(row)?;
+        super::refusal::unsupported_protection(
+            self.deps.venue.as_ref(),
+            leg == Leg::Sl,
+            leg == Leg::Tp,
+            leg == Leg::Trail,
+        )
     }
 
     /// The gate for protection changes. A change that only lowers risk needs no arming, like an
@@ -2550,6 +2566,11 @@ impl ExchangeEngine {
             }
             row.trailing_activation_price = spec.activation_price;
         }
+        if let Some(refusal) = self.unheld_leg(row) {
+            return self
+                .close_row(row, &format!("Deferred protection canceled: {refusal}"))
+                .await;
+        }
         let body = algo_body(row, registry, self.deps.venue.as_ref())?;
         row.reject_reason = Some(format!(
             "Awaiting confirmation: deferred {} submission started",
@@ -2954,8 +2975,10 @@ impl ExchangeEngine {
             }
             Some((
                 venue.instrument_id(nullish(&algo.symbol)?),
-                truthy(&algo.parent_client_order_id)?.to_owned(),
-                truthy(&algo.leg)?.to_owned(),
+                strict(&algo.parent_client_order_id)
+                    .filter(|parent| !parent.is_empty())?
+                    .to_owned(),
+                strict(&algo.leg).filter(|leg| !leg.is_empty())?.to_owned(),
             ))
         };
         // A live algo with a client id but no row in that window may be ours from further back,

@@ -54,7 +54,8 @@ struct Attached {
 /// nothing, as on an exchange that names such legs itself.
 struct Capped {
     inner: OkxAdapter,
-    capabilities: Capabilities,
+    /// Changeable mid-test, to reach a placement path that the entry checks never saw.
+    capabilities: Mutex<Capabilities>,
     attached: Mutex<Vec<Attached>>,
     /// Client ids the plain lookup was asked for.
     get_algo_calls: Mutex<Vec<String>>,
@@ -64,11 +65,13 @@ struct Capped {
     /// Algos listed with their own client id kept beside a parent and leg: (client id, parent,
     /// leg). Someone else's, naming our entry.
     named_parent: Mutex<Vec<(String, String, &'static str)>>,
+    /// Lists an attached leg's parent as a number-like scalar instead of a string.
+    scalar_parent: AtomicBool,
 }
 
 impl Capped {
     fn attached_of(&self, client_algo_id: &str) -> Option<Attached> {
-        if self.capabilities.attached_algo_ids {
+        if self.capabilities.lock().unwrap().attached_algo_ids {
             return None;
         }
         self.attached
@@ -99,7 +102,11 @@ impl Capped {
         }
         if let Some(found) = id.and_then(|id| self.attached_of(&id)) {
             algo.client_algo_id = None;
-            algo.parent_client_order_id = Some(VenueField::Text(found.parent));
+            algo.parent_client_order_id = Some(if self.scalar_parent.load(Ordering::SeqCst) {
+                VenueField::Scalar(found.parent)
+            } else {
+                VenueField::Text(found.parent)
+            });
             algo.leg = Some(VenueField::Text(found.leg.into()));
         }
         algo
@@ -111,7 +118,7 @@ impl VenueAdapter for Capped {
         "TESTX"
     }
     fn capabilities(&self) -> Capabilities {
-        self.capabilities.clone()
+        self.capabilities.lock().unwrap().clone()
     }
     fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
         self.inner.account_config()
@@ -308,12 +315,13 @@ async fn connect(capabilities: Capabilities) -> Harness {
         .with_clock(move || ticks.load(Ordering::SeqCst));
     let venue = Arc::new(Capped {
         inner: OkxAdapter::new(client),
-        capabilities,
+        capabilities: Mutex::new(capabilities),
         attached: Mutex::new(Vec::new()),
         get_algo_calls: Mutex::new(Vec::new()),
         attached_calls: Mutex::new(Vec::new()),
         hide_attached: AtomicBool::new(false),
         named_parent: Mutex::new(Vec::new()),
+        scalar_parent: AtomicBool::new(false),
     });
     let ids = Arc::new(AtomicU64::new(0));
     let engine = ExchangeEngine::new(EngineDeps {
@@ -506,6 +514,104 @@ async fn stop_loss_and_take_profit_refused_without_native_support() {
         Some("UNSUPPORTED_PROTECTION: TESTX does not hold take profits")
     );
     assert!(h.posts().is_empty(), "{:?}", h.posts());
+
+    // On an open position, adding either is refused as a protection change, and nothing is sent.
+    let opened = h.engine.place_order(order()).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    h.engine.sync().await.unwrap();
+    h.okx.state().calls.clear();
+    for (protection, missing) in [
+        (
+            Protection {
+                stop_loss: Some("74000".into()),
+                take_profit: None,
+                trailing_stop: None,
+            },
+            "stop losses",
+        ),
+        (
+            Protection {
+                stop_loss: None,
+                take_profit: Some("76000".into()),
+                trailing_stop: None,
+            },
+            "take profits",
+        ),
+    ] {
+        let error = h
+            .engine
+            .set_protection(ACCOUNT, "BTCUSDT", protection, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("UNSUPPORTED_PROTECTION: TESTX does not hold {missing}")
+        );
+    }
+    assert!(h.posts().is_empty(), "{:?}", h.posts());
+}
+
+/// A take profit re-placed only because it no longer covers the position (the same target as
+/// before, so the entry gate saw no change) is still refused when the venue does not hold take
+/// profits: the gate sits at the placement itself, and nothing is sent.
+#[tokio::test]
+async fn an_uncovered_take_profit_is_not_replaced_on_a_venue_without_them() {
+    let h = connect(capabilities(|_| {})).await;
+    let mut entry = order();
+    entry.stop_loss = Some("74000".into());
+    entry.take_profit = Some("76000".into());
+    let opened = h.engine.place_order(entry).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    h.engine.sync().await.unwrap();
+    // The live take profit now covers less than the position.
+    {
+        let mut state = h.okx.state();
+        let tp = state
+            .algos
+            .values_mut()
+            .find(|algo| {
+                algo.get("tpTriggerPx")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|px| !px.is_empty())
+            })
+            .expect("the take profit is live");
+        let size: f64 = tp["sz"].as_str().unwrap().parse().unwrap();
+        tp.insert("sz".into(), serde_json::json!((size / 2.0).to_string()));
+    }
+
+    h.venue
+        .capabilities
+        .lock()
+        .unwrap()
+        .native_protection
+        .take_profit = false;
+    h.okx.state().calls.clear();
+    let error = h
+        .engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                stop_loss: Some("74000".into()),
+                take_profit: Some("76000".into()),
+                trailing_stop: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("UNSUPPORTED_PROTECTION: TESTX does not hold take profits"),
+        "{error}"
+    );
+    assert!(
+        !h.posts().iter().any(|post| post.contains("order-algo")),
+        "{:?}",
+        h.posts()
+    );
 }
 
 #[tokio::test]
@@ -577,6 +683,27 @@ async fn attached_take_profit_matches_by_parent() {
         Some("76000")
     );
     assert!(h.view().external_protection.is_empty());
+}
+
+/// PLUGIN_PROTOCOL.md promises the parent is compared as exact text: a leg whose parent comes as
+/// a scalar is not matched to the entry, so it is shown as external and never cancelled.
+#[tokio::test]
+async fn a_parent_that_is_not_text_is_not_matched() {
+    let h = connect(capabilities(|c| c.attached_algo_ids = false)).await;
+    h.venue.scalar_parent.store(true, Ordering::SeqCst);
+    let mut entry = order();
+    entry.take_profit = Some("76000".into());
+    let opened = h.engine.place_order(entry).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    h.engine.sync().await.unwrap();
+    let external: Vec<_> = h
+        .view()
+        .external_protection
+        .into_iter()
+        .map(|e| e.trigger_price)
+        .collect();
+    assert_eq!(external, vec![Some("76000".to_string())]);
+    assert!(h.okx.state().canceled_algo_ids.is_empty());
 }
 
 /// An algo no entry of ours sent, carrying a parent id we never used, is only reported.
