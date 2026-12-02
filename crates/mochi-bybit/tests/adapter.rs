@@ -1224,6 +1224,19 @@ async fn an_empty_closed_size_is_an_opening_fill() {
     assert_eq!(sub_types, vec![text("3"), text("4"), None]);
 }
 
+/// A `closedSize` sent as null is no evidence: it must not read as an opening fill.
+#[tokio::test]
+async fn a_null_closed_size_has_no_sub_type() {
+    let rows = vec![serde_json::json!({
+        "symbol": BTC, "orderId": "o1", "orderLinkId": "", "side": "Sell", "execQty": "0.01",
+        "execType": "Trade", "execTime": "1000", "seq": 1, "closedSize": null,
+    })];
+    let adapter = canned_adapter(vec![list_reply(&rows, "")]);
+    let fills = adapter.recent_fills(BTC).await.unwrap();
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].sub_type, None);
+}
+
 #[tokio::test]
 async fn closing_order_reports_gross_realized_pnl() {
     let (fake, adapter) = setup();

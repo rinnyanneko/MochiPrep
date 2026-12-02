@@ -553,7 +553,12 @@ impl Execution {
             exec_fee: txt(row, "execFee"),
             exec_type: txt(row, "execType"),
             exec_time: txt(row, "execTime"),
-            closed_size: row.get("closedSize").map(|_| txt(row, "closedSize")),
+            // Only a string or a number is a size; null or anything else is no evidence, so a
+            // closing fill sent that way gets no subtype rather than reading as an opening one.
+            closed_size: row
+                .get("closedSize")
+                .filter(|value| value.is_string() || value.is_number())
+                .map(|_| txt(row, "closedSize")),
             is_maker: flag(row, "isMaker"),
             seq: txt(row, "seq"),
             mark_price: txt(row, "markPrice"),
