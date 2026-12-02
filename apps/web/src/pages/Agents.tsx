@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { cn } from '@/lib/utils';
-import { exchangeName, isLiveVenue, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { exchangeName, exchangeNames, isLiveVenue, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -34,6 +34,15 @@ type Form = AgentSettings & {
 };
 
 function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void }) {
+  return (
+    <Dialog open onOpenChange={onClose} title={agent ? `Edit ${agent.name}` : 'New AI agent'} description="Changes apply from the next cycle." wide>
+      <AgentForm agent={agent} onClose={onClose} />
+    </Dialog>
+  );
+}
+
+/** The dialog's inputs and buttons, without the dialog around them. */
+export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): void }) {
   const providers = useApp((s) => s.providers);
   const source = useApp((s) => s.source);
   const accounts = useSourceAccounts();
@@ -71,7 +80,8 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
   // A Bybit account trades only what Bybit lists, from its own instruments route.
   const accountExchange = marketExchangeOf(selectedAccount?.venue);
   const exchangeSymbols = useExchangeSymbols(accountExchange);
-  const symbols = accountExchange ? (exchangeSymbols ?? []) : sharedSymbols;
+  // Until the exchange's list is known the picked pairs stay as they are, so they can still be seen and removed.
+  const symbols = accountExchange ? (exchangeSymbols ?? form.symbols) : sharedSymbols;
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
@@ -112,7 +122,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
   };
 
   return (
-    <Dialog open onOpenChange={onClose} title={agent ? `Edit ${agent.name}` : 'New AI agent'} description="Changes apply from the next cycle." wide>
+    <>
       <div className="grid gap-3 sm:grid-cols-2">
         {!agent && (
           <div className="sm:col-span-2">
@@ -157,6 +167,11 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
               ? `Only pairs ${exchangeName(accountExchange)} lists can be picked.`
               : source === 'REPLAY' ? 'Added pairs need Live OKX: the replay has only these.' : 'Add more pairs in Settings.'}
           </span>
+          {accountExchange && !exchangeSymbols && (
+            <span className="mt-1 block text-[11px] text-ink-3" role="status" data-testid="pairs-unknown">
+              {exchangeName(accountExchange)}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.
+            </span>
+          )}
           {dropped.length > 0 && (
             <span className="mt-1 block text-[11px] text-warn" role="status" data-testid="dropped-pairs">
               Removed {dropped.join(', ')}: {accountExchange ? exchangeName(accountExchange) : 'the exchange'} does not list {dropped.length === 1 ? 'it' : 'them'}.
@@ -176,7 +191,7 @@ function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void 
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0} onClick={save}>{agent ? 'Save' : 'Create agent'}</Button>
       </div>
-    </Dialog>
+    </>
   );
 }
 
@@ -280,7 +295,7 @@ export function AgentsPage() {
     <>
       <PageTitle
         title="AI Agents"
-        description={`Agents on ${source === 'REPLAY' ? 'the replay tape' : 'live OKX data'}. They run in the backend and stop when it stops.`}
+        description={`Agents on ${source === 'REPLAY' ? 'the replay tape' : `live ${exchangeNames(accounts.map((x) => x.venue), true)} data`}. They run in the backend and stop when it stops.`}
         action={
           <span className="flex gap-2">
             <Button onClick={() => setManagingTemplates(true)}><LayoutTemplate /> Templates</Button>

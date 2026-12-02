@@ -46,9 +46,22 @@ const SETUP_NOTES: Record<string, string> = {
 export function connectTargets(plugins: ExchangePluginList | null): ConnectTarget[] {
   if (!plugins) return [{ id: 'okx', name: 'OKX' }];
   return plugins.installed
-    .filter((p) => p.state !== 'invalid')
+    // Another exchange without its connect info cannot be offered: its fields come from there.
+    .filter((p) => p.state !== 'invalid' && (p.id === 'okx' || p.connect))
     .map((p) => ({ id: p.id, name: p.name, connect: p.connect }))
     .sort((a, b) => Number(b.id === 'okx') - Number(a.id === 'okx'));
+}
+
+/**
+ * The target a Reconnect of this account opens. Null when the account's exchange is not OKX and
+ * its manifest is not known (the plugin list is loading, or the plugin is invalid): the dialog
+ * would have no right inputs, so none opens.
+ */
+export function reconnectTarget(status: ExchangeStatus, targets: ConnectTarget[]): ConnectTarget | null {
+  const id = exchangeIdOf(status.venue) ?? 'okx';
+  const found = targets.find((t) => t.id === id);
+  if (found) return found;
+  return id === 'okx' ? { id, name: exchangeName(id) } : null;
 }
 
 const venueOf = (target: ConnectTarget, environment: 'demo' | 'live'): AccountVenue =>
@@ -58,10 +71,24 @@ const venueOf = (target: ConnectTarget, environment: 'demo' | 'live'): AccountVe
 function connectShape(target: ConnectTarget) {
   const okx = target.id === 'okx';
   return {
-    fields: okx || !target.connect ? OKX_FIELDS : target.connect.credentialFields,
+    // Never OKX's inputs for another exchange: without its manifest it has none, and no dialog opens.
+    fields: okx ? OKX_FIELDS : (target.connect?.credentialFields ?? []),
     environments: target.connect?.environments ?? (['demo', 'live'] as const),
     okx,
   };
+}
+
+/** Sends a connect. OKX keeps the request it always sent; the others post the generic body with `fields`. */
+export function postConnect(
+  target: ConnectTarget,
+  input: { name: string; venue: AccountVenue; values: Record<string, string>; limits: RiskSettings; remember: boolean },
+) {
+  const { name, venue, values, limits, remember } = input;
+  const body =
+    target.id === 'okx'
+      ? { name, environment: venue, ...values, limits, remember }
+      : { name, environment: venue, fields: values, limits, remember };
+  return api.post<{ warnings?: string[] }>(`/exchange/${target.id}/connect`, body);
 }
 
 /** The dialog's inputs and texts, without the dialog around them. */
@@ -79,11 +106,7 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
 
   const connect = async () => {
     setBusy(true);
-    // OKX keeps the request it always sent. The others post the generic body.
-    const body = okx
-      ? { name, environment: venue, ...values, limits, remember: remember && unlocked }
-      : { name, environment: venue, fields: values, limits, remember: remember && unlocked };
-    const answer = await attempt(() => api.post<{ warnings?: string[] }>(`/exchange/${target.id}/connect`, body));
+    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked }));
     setBusy(false);
     if (answer) {
       toast('info', `Connected to ${target.name}.`);
@@ -215,7 +238,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
  * One account. Without its plugin the account has no session, so the server cannot list its
  * positions on OKX; the notice says what that means for any open ones in every case.
  */
-export function StatusRow({ status, onReconnect, onArm }: Readonly<{ status: ExchangeStatus; onReconnect(): void; onArm(): void }>) {
+export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }: Readonly<{ status: ExchangeStatus; onReconnect(): void; onArm(): void; reconnectReady?: boolean }>) {
   const dateTime = useDateTime();
   const real = isLiveVenue(status.venue);
   const exchange = exchangeIdOf(status.venue) ?? 'okx';
@@ -236,7 +259,13 @@ export function StatusRow({ status, onReconnect, onArm }: Readonly<{ status: Exc
       {status.canTransfer === true && status.connected && <Badge tone="warn" title={TRANSFER_WARNING}>Can transfer funds</Badge>}
       <span className="num text-xs text-ink-3">{status.lastSyncAt ? dateTime(status.lastSyncAt) : ''}</span>
       <span className="ml-auto flex gap-1">
-        {!status.connected && !missing && <Button size="sm" onClick={onReconnect}><Link2 /> Reconnect</Button>}
+        {!status.connected && !missing && (
+          reconnectReady ? (
+            <Button size="sm" onClick={onReconnect}><Link2 /> Reconnect</Button>
+          ) : (
+            <Button size="sm" disabled title={`${exchangeName(exchange)}'s plugin is loading or unavailable, so its credential fields are not known yet.`}><Link2 /> Reconnect</Button>
+          )
+        )}
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> Arm</Button>}
         {status.connected && real && status.armed && (
           <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/${exchange}/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>
@@ -261,10 +290,6 @@ export function ExchangeCard() {
   // While the list loads OKX's button stays; the server refuses a connect without a plugin anyway.
   const targets = connectTargets(plugins);
   const okxMissing = !!plugins && !targets.some((t) => t.id === 'okx');
-  const targetOf = (status: ExchangeStatus): ConnectTarget => {
-    const id = exchangeIdOf(status.venue) ?? 'okx';
-    return targets.find((t) => t.id === id) ?? { id, name: exchangeName(id) };
-  };
   return (
     <Card>
       <CardHeader
@@ -280,7 +305,16 @@ export function ExchangeCard() {
       />
       {okxMissing && <div className="px-5 pb-3"><MissingPluginNotice name="OKX" hasPositions={false} /></div>}
       {exchange.map((status) => (
-        <StatusRow key={status.accountId} status={status} onReconnect={() => setConnecting({ target: targetOf(status), preset: status })} onArm={() => setArming(status)} />
+        <StatusRow
+          key={status.accountId}
+          status={status}
+          reconnectReady={reconnectTarget(status, targets) !== null}
+          onReconnect={() => {
+            const target = reconnectTarget(status, targets);
+            if (target) setConnecting({ target, preset: status });
+          }}
+          onArm={() => setArming(status)}
+        />
       ))}
       {connecting && <ConnectDialog target={connecting.target} preset={connecting.preset} onClose={() => setConnecting(null)} />}
       {arming && <ArmDialog status={arming} onClose={() => setArming(null)} />}

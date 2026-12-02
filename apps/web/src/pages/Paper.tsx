@@ -10,7 +10,7 @@ import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Selec
 import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
-import { money, pnlClass, price, qty, signedMoney } from '@/lib/format';
+import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
 import { attempt, marketExchangeOf, useApp, useExchangeInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
 
@@ -219,6 +219,8 @@ function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications
  */
 export function TradeTicket({ account, symbol, positions, specs, specsError, onRetrySpecs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null; specsError?: string | null; onRetrySpecs?(): void }>) {
   const instrument = specs?.[symbol];
+  // An empty list is the registry not being known yet (the exchange has not connected), not a venue that lists nothing.
+  const known = !!specs && Object.keys(specs).length > 0;
   if (specs && instrument) return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={instrument} specs={specs} />;
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   if (!specs && specsError) {
@@ -234,7 +236,9 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
   return (
     <Card className="p-4" data-testid="order-ticket-unlisted">
       <p role="status" className="text-sm text-ink-2">
-        {specs ? `${symbol} is not listed on ${venueName}. Pick another pair to trade.` : `Loading ${venueName}'s contract specifications…`}
+        {known
+          ? `${symbol} is not listed on ${venueName}. Pick another pair to trade.`
+          : `${venueName}'s contract specifications are not known yet: still loading, or empty until the account has connected. There is no ticket until they are.`}
       </p>
     </Card>
   );
@@ -619,7 +623,7 @@ export function PaperPage() {
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
-  const tick = specs?.[symbol]?.priceTick;
+  const tick = specs?.[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
   // An exchange account has no ledger tab.
   const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
   return (

@@ -22,6 +22,7 @@ import type {
 } from '@mochiprep/shared';
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
+import { UNKNOWN_TICK } from './lib/format';
 import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
@@ -405,11 +406,13 @@ export const useExchangeInstruments = (
     [exchange],
     ['instruments', 'exchange'],
   );
-  const specs = useMemo(() => (data ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
+  // An empty list is not "the exchange lists nothing": the registry is empty until the exchange's
+  // account has connected (after a restart with the vault locked, say). Treat it as not known yet.
+  const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
   return { specs, error, reload };
 };
 
-/** The pairs another exchange lists. Null until known; OKX and paper use `useSymbols`. */
+/** The pairs another exchange lists. Null until known (or while its list is empty); OKX and paper use `useSymbols`. */
 export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | null => {
   const { specs } = useExchangeInstruments(exchange);
   return useMemo(() => (specs ? Object.keys(specs) : null), [specs]);
@@ -418,7 +421,7 @@ export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | n
 /**
  * The price tick to show a pair at on an account: its own exchange's when that is not OKX, since a
  * pair can price far finer there; undefined for paper and OKX, which then use `INSTRUMENTS` as
- * before. Unknown until that exchange's specifications load, or if they cannot.
+ * before. Until that exchange's specifications load, or if they cannot, `UNKNOWN_TICK`.
  */
 export const usePriceTicks = (): ((accountId: string | undefined, symbol: SymbolId) => string | undefined) => {
   const accounts = useApp((s) => s.accounts);
@@ -430,7 +433,7 @@ export const usePriceTicks = (): ((accountId: string | undefined, symbol: Symbol
           api
             .get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`)
             .then((specs) => [exchange, Object.fromEntries(specs.map((spec) => [spec.symbol, spec.priceTick]))] as const)
-            // Display only: without the exchange's ticks, prices show at the shared registry's.
+            // Display only: without the exchange's ticks, its prices show as a dash, not at OKX's tick.
             .catch(() => [exchange, {}] as const),
         ),
       ).then((entries) => Object.fromEntries(entries) as Record<string, Record<SymbolId, string>>),
@@ -448,7 +451,8 @@ export const accountPriceTick = (
   symbol: SymbolId,
 ): string | undefined => {
   const exchange = marketExchangeOf(accounts.find((a) => a.id === accountId)?.venue);
-  return exchange ? ticks?.[exchange]?.[symbol] : undefined;
+  // Another exchange's tick, or UNKNOWN_TICK: never OKX's tick for a pair on a different exchange.
+  return exchange ? (ticks?.[exchange]?.[symbol] ?? UNKNOWN_TICK) : undefined;
 };
 
 /** The lowercase exchange id whose own market data an account uses: undefined for paper and OKX. */

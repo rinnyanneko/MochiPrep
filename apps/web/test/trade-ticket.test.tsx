@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, INSTRUMENTS, type InstrumentSpecification } from '@mochiprep/shared';
 import { TradeTicket, roundDownToStep } from '../src/pages/Paper';
-import { price } from '../src/lib/format';
+import { UNKNOWN_TICK, price } from '../src/lib/format';
 import { accountPriceTick, type AccountView } from '../src/store';
 
 // The store reads the page from the URL when it loads.
@@ -88,7 +88,13 @@ describe('Order ticket specifications', () => {
   it('offers no ticket while the exchange\'s specifications load', () => {
     const html = render('BYBIT_DEMO', 'BTCUSDT', null);
     expect(html).not.toContain('data-testid="order-ticket"');
-    expect(html).toContain('Loading Bybit&#x27;s contract specifications…');
+    expect(html).toContain('Bybit&#x27;s contract specifications are not known yet');
+  });
+
+  it('does not say a pair is not listed while the exchange registry is empty', () => {
+    const html = render('BYBIT_DEMO', 'BTCUSDT', {});
+    expect(html).not.toContain('not listed');
+    expect(html).toContain('not known yet');
   });
 
   it('says why the exchange specifications failed to load, and offers a retry', () => {
@@ -139,8 +145,12 @@ describe('Price ticks by account', () => {
     expect(accountPriceTick(accounts, ticks, 'paper', 'BTCUSDT')).toBeUndefined();
   });
 
-  it('falls back to the shared registry while the exchange ticks are unknown', () => {
-    expect(accountPriceTick(accounts, null, 'bybit', 'BTCUSDT')).toBeUndefined();
+  it('never uses the OKX tick for a Bybit account whose tick is unknown: the price shows a dash', () => {
+    for (const unknown of [accountPriceTick(accounts, null, 'bybit', 'BTCUSDT'), accountPriceTick(accounts, { bybit: {} }, 'bybit', 'BTCUSDT')]) {
+      expect(unknown).toBe(UNKNOWN_TICK);
+      expect(price('65000.5', 'BTCUSDT', unknown)).toBe('–');
+    }
+    // An account that is not listed at all is paper-like: the shared registry.
     expect(accountPriceTick(accounts, ticks, 'unknown', 'BTCUSDT')).toBeUndefined();
   });
 });

@@ -148,7 +148,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
           </div>
         )}
         {position.externalProtection.length > 0 && (
-          <p className="text-xs text-ink-3">Orders marked External were placed on OKX itself, and MochiPrep never changes them. Cancel pending marks an old MochiPrep order that OKX has not yet confirmed cancelled; MochiPrep keeps retrying it.</p>
+          <p className="text-xs text-ink-3">Orders marked External were placed on {exchangeName(exchangeIdOf(venue) ?? 'okx')} itself, and MochiPrep never changes them. Cancel pending marks an old MochiPrep order that {exchangeName(exchangeIdOf(venue) ?? 'okx')} has not yet confirmed cancelled; MochiPrep keeps retrying it.</p>
         )}
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -182,6 +182,7 @@ function ProtectionExtras({ p, tick }: { p: PositionView; tick: string | undefin
 export function PositionsTable({ positions, actions = true, editable = true, accountNames }: { positions: PositionView[]; actions?: boolean; editable?: boolean; accountNames?: Map<string, string> }) {
   const [editing, setEditing] = useState<PositionView | null>(null);
   const tickOf = usePriceTicks();
+  const accounts = useApp((s) => s.accounts);
   const close = (p: PositionView, fraction: number) =>
     attempt(async () => {
       const result = await api.post<OrderResult>(`/positions/${p.accountId}/${p.symbol}/close`, { fraction, positionId: p.id, clientOrderId: `ui:${crypto.randomUUID()}` });
@@ -214,7 +215,7 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
             {actions && (
               <td>
                 {p.closeSupported === false ? (
-                  <div className="text-right text-xs text-ink-3">Close in OKX</div>
+                  <div className="text-right text-xs text-ink-3">Close in {exchangeName(exchangeIdOf(accounts.find((a) => a.id === p.accountId)?.venue ?? 'OKX_LIVE') ?? 'okx')}</div>
                 ) : <div className="flex justify-end gap-1">
                   {editable && <Button size="icon" variant="ghost" aria-label={`Edit stop and target for ${p.symbol}`} onClick={() => setEditing(p)}><Pencil /></Button>}
                   <Button size="sm" onClick={() => close(p, 0.5)}>Close 50%</Button>

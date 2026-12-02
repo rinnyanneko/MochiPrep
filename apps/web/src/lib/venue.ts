@@ -12,6 +12,19 @@ export const isLiveVenue = (venue: AccountVenue | undefined): boolean => venue?.
 const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit' };
 export const exchangeName = (id: string): string => EXCHANGE_NAMES[id] ?? id;
 
+/**
+ * The names of the exchanges these venues belong to, OKX first, as "OKX and Bybit". Paper has
+ * none; with none (or `withOkx`, for text about OKX's public data too) OKX is named, as the texts
+ * always did.
+ */
+export function exchangeNames(venues: readonly AccountVenue[], withOkx = false): string {
+  const ids = new Set(venues.map(exchangeIdOf).filter((id): id is string => id !== null));
+  if (withOkx || ids.size === 0) ids.add('okx');
+  const sorted = [...ids].sort((a, b) => Number(b === 'okx') - Number(a === 'okx') || a.localeCompare(b));
+  const names = sorted.map(exchangeName);
+  return names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and ');
+}
+
 /** The short badge text of a demo venue: `OKX demo`, `Bybit Demo`. OKX keeps its own spelling. */
 export function demoLabel(venue: AccountVenue): string {
   return venue === 'OKX_DEMO' ? 'OKX demo' : `${exchangeName(exchangeIdOf(venue) ?? '')} Demo`;
