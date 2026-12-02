@@ -11,7 +11,7 @@ use mochi_bybit::public::{BoxFuture, BybitPublicFeed, Connection, HttpReply, Tra
 use mochi_domain::{FeedState, Timeframe};
 use serde_json::{json, Value};
 use tokio::io::DuplexStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -24,6 +24,8 @@ struct FakeBybit {
     routes: Mutex<Vec<(String, Value)>>,
     gets: Mutex<Vec<String>>,
     sockets: mpsc::UnboundedSender<DuplexStream>,
+    /// Holds every ticker request until notified.
+    hold_tickers: Mutex<Option<Arc<Notify>>>,
 }
 
 impl FakeBybit {
@@ -33,6 +35,7 @@ impl FakeBybit {
             routes: Mutex::default(),
             gets: Mutex::default(),
             sockets,
+            hold_tickers: Mutex::default(),
         });
         (fake, incoming)
     }
@@ -66,7 +69,14 @@ impl Transport for FakeBybit {
             .iter()
             .find(|(prefix, _)| path.starts_with(prefix.as_str()))
             .map(|(_, body)| body.clone());
+        let hold = path
+            .starts_with("/v5/market/tickers")
+            .then(|| self.hold_tickers.lock().unwrap().clone())
+            .flatten();
         Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
             Ok(match body {
                 Some(body) => HttpReply {
                     status: 200,
@@ -335,4 +345,31 @@ async fn rest_error_codes_are_reported() {
         .await
         .unwrap_err();
     assert_eq!(error, "Bybit HTTP 404");
+}
+
+/// A REST poll still in flight when the feed stops lands nowhere: no quote is sent and none is
+/// kept.
+#[tokio::test(start_paused = true)]
+async fn a_poll_in_flight_at_stop_sends_no_quote() {
+    let (fake, _sockets) = FakeBybit::new();
+    let release = Arc::new(Notify::new());
+    *fake.hold_tickers.lock().unwrap() = Some(release.clone());
+    fake.route(
+        "/v5/market/tickers",
+        json!({ "list": [{
+            "symbol": "BTCUSDT", "bid1Price": "99.9", "ask1Price": "100.1", "lastPrice": "100",
+            "markPrice": "100"
+        }] }),
+    );
+    let feed = BybitPublicFeed::with_transport(REST, WS, fake.clone());
+    let mut quotes = feed.quotes();
+    feed.start();
+    while fake.gets_matching("/v5/market/tickers").is_empty() {
+        sleep(Duration::from_millis(1)).await;
+    }
+    feed.stop();
+    release.notify_waiters();
+    sleep(Duration::from_millis(50)).await;
+    assert!(quotes.try_recv().is_err());
+    assert!(feed.get_quote("BTCUSDT").is_none());
 }

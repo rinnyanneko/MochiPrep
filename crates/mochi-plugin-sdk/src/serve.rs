@@ -361,7 +361,18 @@ async fn run_session<E: Exchange>(
     mut queue: mpsc::UnboundedReceiver<Work>,
     out: Output,
 ) {
-    E::prepare(&adapter).await;
+    // A panic while preparing fails the session as a panicking call does, so the calls already
+    // queued are answered instead of left waiting on the core's timeout.
+    if AssertUnwindSafe(E::prepare(&adapter))
+        .catch_unwind()
+        .await
+        .is_err()
+    {
+        eprintln!("{}: {}", E::PROGRAM, E::SESSION_FAILED);
+        drop(adapter);
+        answer_stopped(queue, &out, E::SESSION_STOPPED).await;
+        return;
+    }
     let mut closed_by = None;
     while let Some(work) = queue.recv().await {
         match work {

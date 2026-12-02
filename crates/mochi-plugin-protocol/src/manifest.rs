@@ -47,13 +47,19 @@ pub struct Capabilities {
     pub client_order_lookup_window_secs: Option<u64>,
     /// Attached stop-loss and take-profit legs carry client ids the core chose. False when the
     /// exchange names them itself; the core then matches them by (parent client id, leg).
-    /// Manifests written before this field exist decode as true.
-    #[serde(default = "default_true")]
+    /// Manifests written before this field exist decode as true, and true is left out when
+    /// written, so an exchange that keeps our ids (OKX) says exactly what it said before.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[schemars(extend("default" = true))]
     pub attached_algo_ids: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Which protective orders the exchange holds itself.

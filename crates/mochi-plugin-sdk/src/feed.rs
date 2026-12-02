@@ -286,6 +286,8 @@ struct State {
     candle_cache: HashMap<String, (Instant, Vec<Candle>)>,
     instrument_cache: Option<(Instant, Vec<InstrumentSpecification>)>,
     running: bool,
+    /// Moves on at every stop, so a REST poll still in flight from before it never lands.
+    generation: u64,
     connection: FeedState,
     detail: Option<String>,
     /// Wall clock, for `status()`.
@@ -345,6 +347,7 @@ impl<P: FeedProtocol> PublicFeed<P> {
             candle_cache: HashMap::new(),
             instrument_cache: None,
             running: false,
+            generation: 0,
             connection: FeedState::Disconnected,
             detail: None,
             last_message_at: None,
@@ -405,6 +408,7 @@ impl<P: FeedProtocol> PublicFeed<P> {
     pub fn stop(&self) {
         let mut state = lock(&self.shared.state);
         state.running = false;
+        state.generation += 1;
         for task in state.tasks.drain(..) {
             task.abort();
         }
@@ -593,17 +597,21 @@ async fn emit_quote<P>(shared: &Shared<P>, quote: Quote) {
 /// `pollRest`: every tracked symbol, all at once. A symbol whose requests do not all succeed is
 /// skipped until the next poll.
 async fn poll_rest<P: FeedProtocol>(shared: Arc<Shared<P>>) {
-    let symbols = lock(&shared.state).symbols.clone();
+    let (symbols, generation) = {
+        let state = lock(&shared.state);
+        (state.symbols.clone(), state.generation)
+    };
     let polls = symbols.into_iter().map(|symbol| {
         let shared = shared.clone();
         async move {
             let Some(merge) = shared.protocol.poll(&shared.rest, &symbol).await else {
                 return;
             };
-            let quote = {
+            let (quote, tx) = {
                 let mut state = lock(&shared.state);
-                // A pair removed while the poll was in flight stays removed.
-                if !state.symbols.contains(&symbol) {
+                // A pair removed while the poll was in flight stays removed, and a feed stopped
+                // meanwhile takes nothing from it.
+                if !state.symbols.contains(&symbol) || state.generation != generation {
                     return;
                 }
                 note_message(&mut state);
@@ -613,10 +621,10 @@ async fn poll_rest<P: FeedProtocol>(shared: Arc<Shared<P>>) {
                 };
                 let quote = shared.protocol.build_quote(&symbol, &next);
                 state.partials.insert(symbol, next);
-                quote
+                (quote, state.quote_tx.clone())
             };
-            if let Some(quote) = quote {
-                emit_quote(&shared, quote).await;
+            if let (Some(quote), Some(tx)) = (quote, tx) {
+                let _ = tx.send(quote).await;
             }
         }
     });

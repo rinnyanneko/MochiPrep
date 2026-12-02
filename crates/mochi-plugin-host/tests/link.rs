@@ -1059,6 +1059,41 @@ async fn stop_lets_the_next_use_start_it_again() {
     assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
 }
 
+/// A plugin that died on its own before an idle stop reached it crashed: the stop leaves it to
+/// the next start, which waits out the restart backoff instead of starting at once.
+#[tokio::test(start_paused = true)]
+async fn stop_after_a_crash_keeps_the_restart_accounting() {
+    // Answers hello, then exits.
+    let source = PluginSource::InProcess(Arc::new(|input, mut output| {
+        Box::pin(async move {
+            let mut lines = BufReader::new(input).lines();
+            if let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let line = json!({ "id": request["id"], "outcome": { "ok": fake_manifest(1) } });
+                output
+                    .write_all(
+                        format!(
+                            "{line}
+"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        })
+    }));
+    let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+    let link = supervisor.link().await.unwrap();
+    while !link.is_stopped() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    supervisor.stop().await;
+    let began = Instant::now();
+    supervisor.link().await.unwrap();
+    assert_eq!(began.elapsed(), Duration::from_secs(1));
+}
+
 /// Answers `get_algo` with the call it was sent, as the algo's symbol text.
 fn echo_get_algo(request: &Value) -> Vec<Act> {
     let call = request["params"]["call"].to_string();

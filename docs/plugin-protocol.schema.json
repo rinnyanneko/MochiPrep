@@ -1190,7 +1190,7 @@
             "minimum": 0
           },
           "attached_algo_ids": {
-            "description": "Attached stop-loss and take-profit legs carry client ids the core chose. False when the\nexchange names them itself; the core then matches them by (parent client id, leg).\nManifests written before this field exist decode as true.",
+            "description": "Attached stop-loss and take-profit legs carry client ids the core chose. False when the\nexchange names them itself; the core then matches them by (parent client id, leg).\nManifests written before this field exist decode as true, and true is left out when\nwritten, so an exchange that keeps our ids (OKX) says exactly what it said before.",
             "type": "boolean",
             "default": true
           }

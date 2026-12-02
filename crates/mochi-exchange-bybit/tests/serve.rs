@@ -200,6 +200,56 @@ async fn a_session_corrects_its_clock_before_the_first_call() {
     plugin.finish().await;
 }
 
+/// Fails as a bug would: Bybit's clock read, which a new session makes first, panics once
+/// released.
+struct PanicsOnTime {
+    inner: Arc<dyn Transport>,
+    release: Arc<Notify>,
+}
+
+impl Transport for PanicsOnTime {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'static, Result<TradeReply, String>> {
+        if !request.url.contains("/v5/market/time") {
+            return self.inner.send(request);
+        }
+        let release = self.release.clone();
+        Box::pin(async move {
+            release.notified().await;
+            panic!("the clock read failed")
+        })
+    }
+}
+
+/// A session whose preparation panics answers the calls queued behind it as stopped, as a
+/// session whose call panics does, instead of leaving them to the core's timeout.
+#[tokio::test]
+async fn a_session_whose_clock_read_panics_answers_its_calls() {
+    let bybit = FakeBybit::new();
+    let release = Arc::new(Notify::new());
+    let transport: Arc<dyn Transport> = Arc::new(PanicsOnTime {
+        inner: bybit.transport(),
+        release: release.clone(),
+    });
+    let mut plugin = start_with(bybit, transport);
+    let session = plugin.open_session(1).await;
+    plugin
+        .send(2, venue(session, VenueCall::AccountConfig))
+        .await;
+    // The serve loop queues the call behind the preparation before it fails.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    release.notify_one();
+    let outcome = timeout(WAIT, plugin.reply(2))
+        .await
+        .expect("the queued call is answered");
+    assert_eq!(
+        outcome,
+        Outcome::Err(WireError::Unknown {
+            text: "The Bybit session stopped".into()
+        })
+    );
+    plugin.finish().await;
+}
+
 #[tokio::test]
 async fn missing_credential_is_invalid() {
     let mut plugin = start();

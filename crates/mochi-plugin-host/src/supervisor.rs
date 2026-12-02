@@ -129,6 +129,12 @@ impl Supervisor {
             .cloned()
     }
 
+    /// The link of a plugin running now, never starting one: for a message that only matters
+    /// to a plugin already running.
+    pub fn running_link(&self) -> Option<Arc<PluginLink>> {
+        self.live_link()
+    }
+
     /// The running plugin's link. A plugin that is not running is started, or restarted after
     /// the policy's backoff; past the policy's limit it is crashed and this fails.
     pub async fn link(&self) -> Result<Arc<PluginLink>, HostError> {
@@ -264,12 +270,14 @@ impl Supervisor {
     /// Stops a running plugin that nothing needs for now, without retiring it: the next use
     /// starts it again, checked as every start is. A stop asked for is not a crash, so the
     /// restart history is cleared and that start waits out no backoff. A plugin that is not
-    /// running (crashed, invalid, already stopped) is left as it is.
+    /// running (crashed, invalid, already stopped) is left as it is, and so is one whose process
+    /// already died while still marked running: that is a crash the next start must count.
     pub async fn stop(&self) {
         let mut starts = self.starts.lock().await;
         let link = {
             let mut current = self.current();
-            if current.state != PluginState::Running {
+            let alive = current.link.as_ref().is_some_and(|link| !link.is_stopped());
+            if current.state != PluginState::Running || !alive {
                 return;
             }
             current.state = PluginState::Stopped;

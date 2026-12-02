@@ -240,6 +240,27 @@ fn okx_0_1_1_manifest_decodes() {
     assert_eq!(manifest.version, "0.1.1");
 }
 
+/// OKX's hello writes its capabilities as the 0.1.1 plugin did: `attached_algo_ids` is left out
+/// while true (and decodes as true), and written only when false.
+#[test]
+fn okx_capabilities_are_written_as_before() {
+    let mut manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert_eq!(
+        serde_json::to_value(&manifest.capabilities).unwrap(),
+        serde_json::json!({
+            "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+            "key_permissions": true,
+            "demo": true
+        })
+    );
+    manifest.capabilities.attached_algo_ids = false;
+    let written = serde_json::to_value(&manifest.capabilities).unwrap();
+    assert_eq!(written["attached_algo_ids"], false);
+    let read: mochi_plugin_protocol::manifest::Capabilities =
+        serde_json::from_value(written).unwrap();
+    assert!(!read.attached_algo_ids);
+}
+
 #[test]
 fn okx_requests_unchanged() {
     let call = VenueCall::GetAlgo {
