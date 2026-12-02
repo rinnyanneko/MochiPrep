@@ -40,6 +40,9 @@ const ORDER_PAGE: u32 = 50;
 const MAX_PAGES: usize = 20;
 /// `position/list?symbol=` for a pair Bybit does not list: "params error: symbol invalid".
 const SYMBOL_NOT_LISTED: i64 = 10001;
+/// "The requested symbol is invalid, please check symbol whitelist": the key is restricted to
+/// symbols that do not include this one.
+const SYMBOL_NOT_WHITELISTED: i64 = 10029;
 const STOP_ORDERS: &str = "StopOrder";
 const TPSL_ORDERS: &str = "tpslOrder";
 const LAST_PRICE: &str = "LastPrice";
@@ -201,7 +204,10 @@ fn algo_of(row: &OrderRow) -> VenueAlgo {
             algo.tp_trigger_price = text(&row.trigger_price);
             algo.tp_order_price = text(order_price);
         }
-        // Set from Bybit's own position settings, never by MochiPrep: shown as external.
+        // MochiPrep never places one (ruling 2), so a TrailingStop row Bybit lists among the
+        // account's orders is shown as external. A TP/SL or trailing stop that is only a setting
+        // on the position row is not read: the engine's position has no field for it, and
+        // whether Bybit also lists it as an order is unconfirmed (docs/EXCHANGES.md).
         Some(Leg::Trailing) => algo.move_trigger_price = text(&row.trigger_price),
         None => {}
     }
@@ -269,11 +275,23 @@ fn bill_id_of(execution: &Execution) -> Option<u64> {
         .checked_add(u64::try_from(seq).ok()?)
 }
 
+/// The size a fill closed. Bybit's documented example of an opening fill writes `closedSize` as
+/// `""`, so an empty value is zero. A row without the key, or with a value that does not read,
+/// has none: it cannot be told opening from closing.
+fn closed_size_of(execution: &Execution) -> Option<Dec> {
+    let closed = execution.closed_size.as_deref()?.trim();
+    if closed.is_empty() {
+        Dec::parse("0").ok()
+    } else {
+        dec_of(closed)
+    }
+}
+
 /// Opening buy 3, opening sell 4, closing sell 5, closing buy 6. A fill that closes the position
 /// and opens the other side has none of these: the engine then reads the position as changed.
-/// A row without a readable closedSize has none either: it cannot be told opening from closing.
+/// A row without a readable closed size has none either (see [`closed_size_of`]).
 fn sub_type_of(execution: &Execution) -> Option<VenueField> {
-    let closed = dec_of(&execution.closed_size)?;
+    let closed = closed_size_of(execution)?;
     let quantity = dec_of(&execution.exec_qty)?;
     let sub_type = match (
         closed.is_zero(),
@@ -500,9 +518,9 @@ fn algo_body(algo: VenuePlaceAlgo) -> Result<CreateOrder, VenueError> {
 
 // ---- lookups ------------------------------------------------------------------------------------
 
-/// Where an order lookup reads. Bybit's documentation is read two ways on whether the default
-/// `order/realtime` answer includes recently closed orders, so both answers are read before
-/// `order/history`.
+/// Where an order lookup reads: `order/realtime` (open orders), `order/realtime` with `openOnly=1`
+/// (the recent closed orders Bybit keeps there), then `order/history`. A query by `orderLinkId`
+/// makes Bybit ignore `openOnly`; both reads are still made, so a lookup does not depend on that.
 #[derive(Clone, Copy)]
 enum Book {
     Realtime,
@@ -600,17 +618,16 @@ impl BybitAdapter {
         Ok(None)
     }
 
-    /// The order's executions, read from the order's creation (Bybit reads at most 7 days from
-    /// `startTime`, so an older order still finds its first week): its last trade id and time, as
-    /// OKX's order carries them, and whether any of them closed a position. No rows (an order
-    /// filled more than 7 days after it was placed) leaves the trade id absent.
+    /// The order's executions, read by its id: its last trade id and time, as OKX's order carries
+    /// them, and whether any of them closed a position. Bybit ignores every other parameter when
+    /// `orderId` is given, a time window included, so none is sent; how far back such a read
+    /// reaches is not documented. No rows leaves the trade id absent.
     async fn order_fills(&self, row: &OrderRow) -> Result<OrderFills, VenueError> {
         let page = self
             .client
             .executions(&HistoryQuery {
                 symbol: Some(row.symbol.clone()),
                 order_id: Some(row.order_id.clone()),
-                start_time: int_of(&row.created_time).filter(|time| *time > 0),
                 limit: Some(RECENT_FILLS_PAGE as u32),
                 ..HistoryQuery::default()
             })
@@ -629,7 +646,7 @@ impl BybitAdapter {
             });
         let closed = own
             .iter()
-            .any(|execution| dec_of(&execution.closed_size).is_some_and(|size| !size.is_zero()));
+            .any(|execution| closed_size_of(execution).is_some_and(|size| !size.is_zero()));
         Ok(OrderFills { last, closed })
     }
 
@@ -750,9 +767,12 @@ impl VenueAdapter for BybitAdapter {
                     .await
                 {
                     Ok(page) => indexes.extend(page.list.iter().map(|row| row.position_idx)),
-                    // A pair Bybit does not list says nothing about the position mode. Any other
-                    // refusal or failure is an error, never a skipped pair.
-                    Err(BybitError::Rejection { code, .. }) if code == SYMBOL_NOT_LISTED => {}
+                    // A pair Bybit does not list, or one outside the key's symbol whitelist, says
+                    // nothing about the position mode. Any other refusal or failure is an error,
+                    // never a skipped pair; and with no row read at all, below, the mode is not
+                    // one-way.
+                    Err(BybitError::Rejection { code, .. })
+                        if code == SYMBOL_NOT_LISTED || code == SYMBOL_NOT_WHITELISTED => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -796,11 +816,19 @@ impl VenueAdapter for BybitAdapter {
         })
     }
 
-    /// Ruling 6: a contract is one base unit; the lot is `qtyStep`.
+    /// Ruling 6: a contract is one base unit; the lot is `qtyStep`. A key whose symbol whitelist
+    /// leaves the pair out is refused the signed read (`10029`); the contract is public, so it is
+    /// then read unsigned. Every other refusal stays an error.
     fn contract(&self, symbol: &str) -> BoxFuture<'_, Result<VenueContract, VenueError>> {
         let symbol = symbol.to_string();
         Box::pin(async move {
-            match self.client.instrument(&symbol).await? {
+            let instrument = match self.client.instrument(&symbol).await {
+                Err(BybitError::Rejection { code, .. }) if code == SYMBOL_NOT_WHITELISTED => {
+                    self.client.instrument_unsigned(&symbol).await?
+                }
+                read => read?,
+            };
+            match instrument {
                 Some(instrument) => Ok(VenueContract {
                     contract_value: "1".into(),
                     lot_size: instrument.qty_step,

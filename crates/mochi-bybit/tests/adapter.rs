@@ -395,8 +395,8 @@ async fn trade_and_bill_ids() {
     let looked_up = adapter.get_order(BTC, &link).await.unwrap().unwrap();
     assert_eq!(looked_up.trade_id, text("1"));
     assert_eq!(looked_up.fill_ms, fills[3].fill_ms);
-    // The order's executions are read from its creation, so an order older than Bybit's default
-    // 7-day window still finds them.
+    // The order's executions are read by its id alone: Bybit ignores every other parameter,
+    // the time included, when orderId is given.
     let created = {
         let state = fake.state();
         let asked = state
@@ -411,7 +411,7 @@ async fn trade_and_bill_ids() {
             .clone();
         asked
     };
-    assert!(created.contains("startTime="));
+    assert!(!created.contains("startTime="));
 
     let bills = adapter.execution_history(None).await.unwrap();
     assert_eq!(bills.len(), 4);
@@ -1012,6 +1012,34 @@ async fn hedge_mode_detected() {
     assert!(!adapter.account_config().await.unwrap().one_way_mode);
 }
 
+/// A key restricted to some symbols is refused (`10029`) the pairs outside its whitelist. Those
+/// say nothing about the position mode, so the pairs that read decide; a contract outside the
+/// whitelist is read unsigned, as the public data it is.
+#[tokio::test]
+async fn a_symbol_whitelisted_key_connects() {
+    let (fake, adapter) = setup();
+    fake.state().symbol_whitelist = Some(vec![BTC.to_string()]);
+    assert!(adapter.account_config().await.unwrap().one_way_mode);
+    let contract = adapter.contract("ETHUSDT").await.unwrap();
+    assert_eq!(contract.lot_size, "0.01");
+    let unsigned = fake
+        .state()
+        .requests
+        .iter()
+        .filter(|request| request.path == "/v5/market/instruments-info")
+        .count();
+    assert_eq!(unsigned, 2, "the signed read, then the unsigned one");
+
+    // Hedge mode on the pairs that read still refuses.
+    fake.state().hedge_mode = true;
+    assert!(!adapter.account_config().await.unwrap().one_way_mode);
+
+    // No pair reads and no position is open: nothing shows one-way, so it is not.
+    fake.state().hedge_mode = false;
+    fake.state().symbol_whitelist = Some(Vec::new());
+    assert!(!adapter.account_config().await.unwrap().one_way_mode);
+}
+
 // ---- canned answers ---------------------------------------------------------------------------
 
 struct Canned {
@@ -1171,6 +1199,29 @@ async fn a_fill_without_closed_size_has_no_sub_type() {
     let fills = adapter.recent_fills(BTC).await.unwrap();
     assert_eq!(fills.len(), 1);
     assert_eq!(fills[0].sub_type, None);
+}
+
+/// Bybit's documented opening fill writes `closedSize` as `""`: an opening fill, not an unknown
+/// one. Only a value that does not read leaves the type out.
+#[tokio::test]
+async fn an_empty_closed_size_is_an_opening_fill() {
+    let fill = |side: &str, closed: &str, seq: i64| {
+        serde_json::json!({
+            "symbol": BTC, "orderId": format!("o{seq}"), "orderLinkId": "", "side": side,
+            "execQty": "0.01", "execType": "Trade", "execTime": "1000", "seq": seq,
+            "closedSize": closed,
+        })
+    };
+    let rows = vec![
+        fill("Buy", "", 3),
+        fill("Sell", "", 2),
+        fill("Sell", "not a number", 1),
+    ];
+    let adapter = canned_adapter(vec![list_reply(&rows, "")]);
+    let fills = adapter.recent_fills(BTC).await.unwrap();
+    let sub_types: Vec<Option<VenueField>> =
+        fills.iter().map(|fill| fill.sub_type.clone()).collect();
+    assert_eq!(sub_types, vec![text("3"), text("4"), None]);
 }
 
 #[tokio::test]

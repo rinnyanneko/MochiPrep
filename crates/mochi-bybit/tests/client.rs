@@ -646,8 +646,8 @@ async fn a_market_order_fills_and_shows_in_every_view() {
     let (newest, oldest) = (&executions.list[0], &executions.list[1]);
     assert_eq!(newest.order_link_id, "mp-x1");
     assert_eq!(
-        (newest.closed_size.as_str(), oldest.closed_size.as_str()),
-        ("0.01", "0")
+        (newest.closed_size.as_deref(), oldest.closed_size.as_deref()),
+        (Some("0.01"), Some(""))
     );
     assert!(newest.seq.parse::<i64>().unwrap() > oldest.seq.parse::<i64>().unwrap());
     assert!(newest.exec_time.parse::<i64>().unwrap() > oldest.exec_time.parse::<i64>().unwrap());
@@ -839,6 +839,43 @@ async fn realtime_and_history_visibility() {
         client.order_realtime(&OrderQuery::default()).await,
         Err(BybitError::Rejection { code: 10001, .. })
     ));
+}
+
+/// Bybit's `openOnly`: 0 (the default) lists open orders only, 1 the recent closed ones; a query
+/// by `orderLinkId` ignores it.
+#[tokio::test]
+async fn open_only_zero_is_open_orders_and_one_is_recent_closed() {
+    let fake = FakeBybit::new();
+    let client = fake.client();
+    let mut resting = buy("mp-resting");
+    resting.order_type = OrderType::Limit;
+    resting.price = Some("70000".into());
+    client.create_order(&resting).await.unwrap();
+    client.create_order(&buy("mp-done")).await.unwrap();
+    let links = |open_only: Option<u8>| {
+        let client = &client;
+        async move {
+            let query = OrderQuery {
+                symbol: Some("BTCUSDT".into()),
+                open_only,
+                ..Default::default()
+            };
+            let page = client.order_realtime(&query).await.unwrap();
+            page.list
+                .into_iter()
+                .map(|row| row.order_link_id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(links(None).await, vec!["mp-resting".to_string()]);
+    assert_eq!(links(Some(0)).await, vec!["mp-resting".to_string()]);
+    assert_eq!(links(Some(1)).await, vec!["mp-done".to_string()]);
+    let mut by_link = OrderQuery::by_link_id("BTCUSDT", "mp-done");
+    by_link.open_only = Some(0);
+    assert_eq!(
+        client.order_realtime(&by_link).await.unwrap().list[0].order_status,
+        "Filled"
+    );
 }
 
 #[tokio::test]

@@ -201,6 +201,10 @@ pub struct FakeState {
     pub down: bool,
     pub next_write_fault: Option<Fault>,
     pub next_read_fault: Option<Fault>,
+    /// The key's symbol whitelist: a signed request naming a symbol outside it is refused with
+    /// `10029`, as Bybit documents. `None` is a key without one. Whether Bybit also refuses a
+    /// signed market-data read is not documented; the fake assumes it does, the cautious case.
+    pub symbol_whitelist: Option<Vec<String>>,
     /// Caps the size of an instruments page, so a test can force paging.
     pub instruments_page_size: Option<usize>,
     /// Bybit's clock minus the real one.
@@ -271,6 +275,7 @@ impl FakeState {
             down: false,
             next_write_fault: None,
             next_read_fault: None,
+            symbol_whitelist: None,
             instruments_page_size: None,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
@@ -472,7 +477,8 @@ impl FakeState {
                 "execFee": fee.to_fixed(),
                 "execType": exec_type,
                 "execTime": time.to_string(),
-                "closedSize": closed.to_fixed(),
+                // Bybit's own example of an opening fill writes the key empty, not "0".
+                "closedSize": if closed.is_zero() { String::new() } else { closed.to_fixed() },
                 "isMaker": false,
                 "seq": seq,
                 "markPrice": self.price(symbol).to_fixed(),
@@ -765,10 +771,20 @@ impl FakeState {
         } else {
             query
         };
-        self.authenticate(request, payload)?;
         let params: BTreeMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
+        // Market data is public: Bybit answers it without a key, so no whitelist applies.
+        let unsigned_market =
+            path.starts_with("/v5/market/") && request.header("X-BAPI-API-KEY").is_none();
+        if unsigned_market && request.method == "GET" {
+            return match path {
+                "/v5/market/instruments-info" => Ok((self.instruments_page(&params), json!({}))),
+                _ => fail(10001, "Unknown path or method"),
+            };
+        }
+        self.authenticate(request, payload)?;
+        self.check_whitelist(&params, &body)?;
         let write = request.method == "POST";
         if write && (self.read_only || !self.can_trade) {
             return fail(10005, "Permission denied for current apikey");
@@ -815,6 +831,28 @@ impl FakeState {
             }
             ("POST", "/v5/order/cancel-batch") => self.cancel_batch(&json_body),
             _ => fail(10001, "Unknown path or method"),
+        }
+    }
+
+    fn check_whitelist(
+        &self,
+        params: &BTreeMap<String, String>,
+        body: &str,
+    ) -> Result<(), Failure> {
+        let Some(whitelist) = &self.symbol_whitelist else {
+            return Ok(());
+        };
+        let from_body = serde_json::from_str::<Value>(body).ok().and_then(|body| {
+            body.get("symbol")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        match params.get("symbol").cloned().or(from_body) {
+            Some(symbol) if !whitelist.contains(&symbol) => fail(
+                10029,
+                "The requested symbol is invalid, please check symbol whitelist",
+            ),
+            _ => Ok(()),
         }
     }
 
@@ -1320,7 +1358,10 @@ impl FakeState {
             );
         }
         let now = self.now();
-        let open_only = params.get("openOnly").is_some_and(|flag| flag == "1");
+        // Bybit: `openOnly` 0 (the default) lists open orders only, 1 the most recent closed ones
+        // it keeps (500); a query by `orderId` or `orderLinkId` ignores it and reads both.
+        let by_id = params.contains_key("orderId") || params.contains_key("orderLinkId");
+        let closed_only = params.get("openOnly").is_some_and(|flag| flag == "1");
         let mut closed: Vec<&Order> = self
             .orders
             .iter()
@@ -1328,9 +1369,11 @@ impl FakeState {
             .collect();
         closed.sort_by_key(|order| std::cmp::Reverse(order.closed_at.unwrap_or(0)));
         let mut visible: Vec<&Order> = if realtime {
-            let mut list: Vec<&Order> =
-                self.orders.iter().filter(|order| order.is_open()).collect();
-            if !open_only {
+            let mut list: Vec<&Order> = Vec::new();
+            if by_id || !closed_only {
+                list.extend(self.orders.iter().filter(|order| order.is_open()));
+            }
+            if by_id || closed_only {
                 list.extend(closed.into_iter().take(self.realtime_closed_kept));
             }
             list
@@ -1392,6 +1435,23 @@ impl FakeState {
 
     fn execution_list(&self, params: &BTreeMap<String, String>) -> Result<Value, Failure> {
         Self::require_scope(params)?;
+        // Bybit: with orderId or orderLinkId, every other parameter is ignored. How far back
+        // such a read reaches is not documented; the fake keeps the default 7 days.
+        let by_id = params.contains_key("orderId") || params.contains_key("orderLinkId");
+        let params = &if by_id {
+            params
+                .iter()
+                .filter(|(name, _)| {
+                    matches!(
+                        name.as_str(),
+                        "category" | "orderId" | "orderLinkId" | "limit" | "cursor"
+                    )
+                })
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        } else {
+            params.clone()
+        };
         let (start, end) = self.window(params)?;
         let mut rows: Vec<&ExecutionRow> = self
             .executions

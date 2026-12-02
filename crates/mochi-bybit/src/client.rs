@@ -355,6 +355,8 @@ pub struct PositionRow {
     pub mark_price: String,
     pub liq_price: String,
     pub position_im: String,
+    /// The position's own TP/SL and trailing settings. Parsed for completeness; the adapter does
+    /// not read them, since the engine's position view has no field for protection.
     pub take_profit: String,
     pub stop_loss: String,
     pub trailing_stop: String,
@@ -526,7 +528,9 @@ pub struct Execution {
     pub exec_type: String,
     /// Milliseconds.
     pub exec_time: String,
-    pub closed_size: String,
+    /// `None` when the row has no `closedSize` key at all. Bybit's own example of an opening fill
+    /// writes the key as `""`, so present-but-empty is kept apart from absent.
+    pub closed_size: Option<String>,
     pub is_maker: bool,
     /// A sequence per symbol.
     pub seq: String,
@@ -549,7 +553,7 @@ impl Execution {
             exec_fee: txt(row, "execFee"),
             exec_type: txt(row, "execType"),
             exec_time: txt(row, "execTime"),
-            closed_size: txt(row, "closedSize"),
+            closed_size: row.get("closedSize").map(|_| txt(row, "closedSize")),
             is_maker: flag(row, "isMaker"),
             seq: txt(row, "seq"),
             mark_price: txt(row, "markPrice"),
@@ -696,7 +700,8 @@ pub struct OrderQuery {
     pub settle_coin: Option<String>,
     pub order_link_id: Option<String>,
     pub order_id: Option<String>,
-    /// `realtime` only: 1 lists open orders only.
+    /// `realtime` only: 0 (the default) lists open orders only, 1 the most recent closed orders
+    /// Bybit keeps (up to 500). Ignored when `orderId` or `orderLinkId` is given.
     pub open_only: Option<u8>,
     /// `realtime` only: `Order`, `StopOrder` or `tpslOrder`.
     pub order_filter: Option<String>,
@@ -1053,6 +1058,34 @@ impl BybitClient {
             ("symbol", symbol.to_string()),
         ];
         let answer = self.get("/v5/market/instruments-info", &params).await?;
+        Ok(page(&answer.result, Instrument::parse)?
+            .list
+            .into_iter()
+            .find(|instrument| instrument.symbol == symbol))
+    }
+
+    /// [`Self::instrument`] sent unsigned, as the public market endpoint it is: a key restricted
+    /// to a symbol whitelist may be refused a signed read of a pair outside it (`10029`), while
+    /// the contract itself is public.
+    pub async fn instrument_unsigned(
+        &self,
+        symbol: &str,
+    ) -> Result<Option<Instrument>, BybitError> {
+        let params = [
+            ("category", CATEGORY.to_string()),
+            ("symbol", symbol.to_string()),
+        ];
+        let request = HttpRequest {
+            method: "GET",
+            url: format!(
+                "{}/v5/market/instruments-info?{}",
+                self.base,
+                encode_query(&params)
+            ),
+            headers: Vec::new(),
+            body: None,
+        };
+        let answer = self.exchange(request, false).await?;
         Ok(page(&answer.result, Instrument::parse)?
             .list
             .into_iter()
