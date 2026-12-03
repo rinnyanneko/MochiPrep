@@ -13,7 +13,9 @@ mod exchange;
 mod exchange_sync;
 mod execution;
 mod position_watch;
-pub use exchange::{Connected, ExchangeConnect, ExchangeStatus, ARM_PHRASE, TRANSFER_WARNING};
+pub use exchange::{
+    Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
+};
 pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
@@ -561,8 +563,29 @@ pub struct Runtime {
     plugins_stopping: std::collections::HashMap<ExchangeId, tokio::sync::watch::Sender<()>>,
     /// Everything each other exchange's plugin listed at its last connect, its registry's source.
     exchange_listings: std::collections::HashMap<ExchangeId, Vec<InstrumentSpecification>>,
+    /// Leverage and maintenance margin per pair that an exchange reports only per account
+    /// (Binance's brackets, ruling 7), read at each connect: the stricter of every account's.
+    /// They complete the specs its public list leaves partial.
+    exchange_brackets:
+        std::collections::HashMap<ExchangeId, std::collections::HashMap<String, exchange::Bracket>>,
     /// Where other exchanges' feeds send their quotes, for the web app.
     exchange_quotes: mpsc::Sender<(ExchangeId, Quote)>,
+}
+
+/// Fills the leverage and maintenance margin a partial listing left out (`0` and empty) from a
+/// bracket read at connect. A listing that has them keeps its own, so an exchange that lists them
+/// publicly (OKX, Bybit) is never changed.
+fn complete_spec(spec: &mut InstrumentSpecification, bracket: &exchange::Bracket) {
+    if spec.max_leverage == 0 {
+        if let Some(leverage) = bracket.max_leverage {
+            spec.max_leverage = leverage;
+        }
+    }
+    if spec.maintenance_margin_rate.is_empty() {
+        if let Some(rate) = &bracket.maintenance_margin_rate {
+            spec.maintenance_margin_rate = rate.to_fixed();
+        }
+    }
 }
 
 /// The specs in `registry`, in `order` when given (the pairs it lists that the registry holds),
@@ -708,6 +731,7 @@ impl Runtime {
             connecting: Default::default(),
             plugins_stopping: Default::default(),
             exchange_listings: Default::default(),
+            exchange_brackets: Default::default(),
             exchange_quotes: exchanges.quotes,
         };
 
@@ -902,10 +926,15 @@ impl Runtime {
                 wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
             }
         }
+        let brackets = self.exchange_brackets.get(exchange);
         let mut registry = Instruments::empty();
         for spec in listed {
             if wanted.contains(&spec.symbol) {
-                registry.register(spec.clone());
+                let mut spec = spec.clone();
+                if let Some(bracket) = brackets.and_then(|b| b.get(&spec.symbol)) {
+                    complete_spec(&mut spec, bracket);
+                }
+                registry.register(spec);
             }
         }
         let before: Vec<String> = self
@@ -925,6 +954,24 @@ impl Runtime {
             }
         }
         *self.exchange_instruments.for_exchange_mut(exchange) = registry;
+    }
+
+    /// Ruling 7: what a connect read of `exchange`'s per-account brackets, kept as the stricter
+    /// of every account's, then the registry again with them.
+    pub(super) fn note_brackets(
+        &mut self,
+        exchange: &ExchangeId,
+        read: Vec<(String, exchange::Bracket)>,
+    ) {
+        let known = self.exchange_brackets.entry(exchange.clone()).or_default();
+        for (symbol, bracket) in read {
+            let merged = match known.get(&symbol) {
+                Some(old) => old.stricter(&bracket),
+                None => bracket,
+            };
+            known.insert(symbol, merged);
+        }
+        self.refresh_exchange_registry(exchange);
     }
 
     /// Every other exchange's registry again, after the owner's pairs changed.

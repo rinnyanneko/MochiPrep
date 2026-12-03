@@ -127,6 +127,9 @@ pub(super) struct ExchangeSession {
     pub link: Arc<SessionLink>,
     /// The key can move funds out of the account, as the connect found it.
     pub can_transfer: bool,
+    /// The exchange could not report the key's permissions, which connect accepts only on Demo
+    /// (see `permissions_unverified_warning`).
+    pub permissions_unverified: bool,
 }
 
 /// Ties an engine's store writes to its session. Until the session registers, they are allowed
@@ -838,6 +841,7 @@ impl RuntimeHandle {
                 was_healthy: true,
                 link: link.clone(),
                 can_transfer: false,
+                permissions_unverified: false,
             };
             r.bump_session(&id);
             r.retire_exchange_session(&id)

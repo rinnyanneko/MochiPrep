@@ -58,6 +58,9 @@ mochi-exchange-okx = { path = "../mochi-exchange-okx", features = ["fake"] }
 # The Bybit plugin, run in-process against the fake Bybit, for the Bybit tests. Never a normal
 # dependency: the server reaches Bybit only through the installed plugin.
 mochi-exchange-bybit = { path = "../mochi-exchange-bybit", features = ["fake"] }
+# The Binance plugin, run in-process against the fake Binance, for the Binance tests. Never a
+# normal dependency: the server reaches Binance only through the installed plugin.
+mochi-exchange-binance = { path = "../mochi-exchange-binance", features = ["fake"] }
 # Paused time for the timing tests; socket reads and writes for the SSE shutdown test.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tower = { workspace = true }

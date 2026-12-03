@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use mochi_core::paper::PaperStore;
+use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_string_to_number;
 use mochi_domain::{
     default_account_config, default_live_limits, AccountVenue, Environment, ExchangeId,
-    InstrumentSpecification, PaperAccount, RiskSettings, Topic, VaultStatus,
+    InstrumentSpecification, PaperAccount, PositionSide, RiskSettings, Topic, VaultStatus,
 };
-use mochi_exchange::engine::ExchangeEngine;
+use mochi_exchange::engine::{ExchangeEngine, UnprotectedFill};
 use mochi_exchange::venue::{AccountModeIssue, VenueAccountConfig, VenueAdapter};
 use mochi_plugin_host::PluginVenue;
 use mochi_plugin_protocol::manifest::Manifest;
@@ -68,6 +69,37 @@ pub struct ExchangeStatus {
     /// so an OKX account's status stays exactly as it was (OKX keys never can).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_transfer: bool,
+    /// The exchange could not report the connected key's permissions (see
+    /// [`permissions_unverified_warning`]); only a Demo key connects so. Left out when false, so OKX and
+    /// Bybit statuses stay exactly as they were.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub permissions_unverified: bool,
+    /// Open positions left without an exchange-held stop because their fill's stop could not be
+    /// placed, on an exchange that places protection after the fill. Left out when there are
+    /// none, which is always so on OKX and Bybit, whose stops come with the entry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unprotected_fills: Vec<UnprotectedFillView>,
+}
+
+/// One of [`ExchangeStatus::unprotected_fills`]: the pair, the side of its position, why its stop
+/// is missing, and since when (ms).
+#[derive(Debug, Clone, Serialize)]
+pub struct UnprotectedFillView {
+    pub symbol: String,
+    pub side: PositionSide,
+    pub reason: String,
+    pub since: i64,
+}
+
+impl From<UnprotectedFill> for UnprotectedFillView {
+    fn from(fill: UnprotectedFill) -> Self {
+        UnprotectedFillView {
+            symbol: fill.symbol,
+            side: fill.side,
+            reason: fill.reason,
+            since: fill.since,
+        }
+    }
 }
 
 /// How texts name the exchange of `venue`; paper is never an exchange's, so it never reaches one.
@@ -168,7 +200,19 @@ pub(super) type Secrets = Vec<Zeroizing<String>>;
 /// Why the account a key belongs to may not be connected, checked in Node's order (steps 2-5).
 /// `name` is the venue's, as the texts show it. The texts are the core's: a plugin only says
 /// which setting is wrong (`account_mode_issue`), and without one OKX's Spot mode text applies.
-fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
+fn key_refusal(
+    config: &VenueAccountConfig,
+    name: &str,
+    environment: Environment,
+) -> Option<String> {
+    // First, whatever else the plugin said: a key whose permissions were not read may be one
+    // that can withdraw, and real money is never risked on that. A Demo key moves no real money,
+    // so it connects with a warning instead (owner decision A).
+    if config.permissions_unverified && environment == Environment::Live {
+        return Some(format!(
+            "{name} did not report this key's permissions. MochiPrep connects a live key only when it can check that the key cannot withdraw."
+        ));
+    }
     if config.can_withdraw {
         return Some("This API key has withdrawal permission. Create a key without it.".into());
     }
@@ -189,10 +233,10 @@ fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
             "Set this {name} account's margin mode to Isolated Margin first. MochiPrep does not support cross or portfolio margin on {name}."
         )),
         Some(AccountModeIssue::MultiAssets) => Some(format!(
-            "Turn off Multi-Assets mode on this {name} account first. MochiPrep trades {name} perpetuals in Single-Asset mode only."
+            "Turn off Multi-Assets Mode on this {name} futures account first. MochiPrep trades {name} perpetuals only in Single-Asset Mode with isolated margin."
         )),
         Some(AccountModeIssue::PortfolioMargin) => Some(format!(
-            "This {name} account uses portfolio margin, which MochiPrep does not support."
+            "This {name} account uses Portfolio Margin. MochiPrep trades {name} perpetuals only in a classic USDⓈ-M futures account."
         )),
         None if !config.account_mode_ok => Some(format!(
             "This {name} account is in Spot mode, which cannot trade perpetuals. Switch it to Futures mode."
@@ -205,8 +249,17 @@ fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
 /// account (Bybit's transfer permissions) may trade, but it is said.
 pub const TRANSFER_WARNING: &str = "This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.";
 
-fn key_warnings(config: &VenueAccountConfig) -> Vec<String> {
+/// A Demo key whose permissions the exchange could not report (Binance Demo has no permission
+/// endpoint); `name` is the venue's. A live one never connects (see [`key_refusal`]).
+fn permissions_unverified_warning(name: &str) -> String {
+    format!("{name} Demo cannot report this key's permissions. Demo funds are not real.")
+}
+
+fn key_warnings(config: &VenueAccountConfig, name: &str) -> Vec<String> {
     let mut warnings = Vec::new();
+    if config.permissions_unverified {
+        warnings.push(permissions_unverified_warning(name));
+    }
     if config.can_transfer {
         warnings.push(TRANSFER_WARNING.to_string());
     }
@@ -219,12 +272,43 @@ pub struct Connected {
     pub warnings: Vec<String>,
 }
 
+/// What one account's contract reported beyond its size: the highest leverage and the
+/// maintenance margin rate, each only when reported (and positive).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bracket {
+    pub max_leverage: Option<u32>,
+    pub maintenance_margin_rate: Option<Dec>,
+}
+
+impl Bracket {
+    /// Two accounts' brackets for one pair: the lower leverage and the higher rate, so a spec
+    /// shared by both accounts never lets either size past its own limit.
+    pub fn stricter(&self, other: &Bracket) -> Bracket {
+        Bracket {
+            max_leverage: match (self.max_leverage, other.max_leverage) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+            maintenance_margin_rate: match (
+                &self.maintenance_margin_rate,
+                &other.maintenance_margin_rate,
+            ) {
+                (Some(a), Some(b)) => Some(if a.cmp_value(b).is_ge() { a } else { b }.clone()),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            },
+        }
+    }
+}
+
 /// Step 6: every registered pair, added ones included, since sizing reads these values on every
-/// order. One lookup per pair, in order, stopping at the first failure.
+/// order. One lookup per pair, in order, stopping at the first failure. Passed, it gives the
+/// leverage and maintenance margin each contract reported, which only an exchange whose public
+/// list leaves them out (Binance's, per account) sends.
 async fn contract_refusal(
     venue: &dyn VenueAdapter,
     specs: &[InstrumentSpecification],
-) -> Result<(), String> {
+) -> Result<Vec<(String, Bracket)>, String> {
+    let mut brackets = Vec::new();
     for spec in specs {
         let contract = venue
             .contract(&spec.symbol)
@@ -241,8 +325,18 @@ async fn contract_refusal(
                 spec.symbol
             ));
         }
+        let bracket = Bracket {
+            max_leverage: contract.max_leverage.filter(|&leverage| leverage > 0),
+            maintenance_margin_rate: contract
+                .maintenance_margin_rate
+                .and_then(|rate| Dec::parse(&rate).ok())
+                .filter(|rate| !rate.is_zero() && !rate.is_negative()),
+        };
+        if bracket.max_leverage.is_some() || bracket.maintenance_margin_rate.is_some() {
+            brackets.push((spec.symbol.clone(), bracket));
+        }
     }
-    Ok(())
+    Ok(brackets)
 }
 
 impl RuntimeHandle {
@@ -401,14 +495,24 @@ impl RuntimeHandle {
             Ok(config) => config,
             Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
         };
-        if let Some(text) = key_refusal(&config, adapter.name()) {
+        if let Some(text) = key_refusal(&config, adapter.name(), environment) {
             return Err(self.refused(text, &secrets).await);
         }
-        if let Err(text) = contract_refusal(&*adapter, &specs).await {
-            return Err(self.refused(text, &secrets).await);
+        let brackets = match contract_refusal(&*adapter, &specs).await {
+            Ok(brackets) => brackets,
+            Err(text) => return Err(self.refused(text, &secrets).await),
+        };
+        // Ruling 7: leverage and maintenance margin that only this account's contracts report.
+        // Kept even if this connect is refused later: they are still the exchange's limits for
+        // this key's account, and only ever tighten what another account read.
+        if !is_okx && !brackets.is_empty() {
+            let exchange = exchange.clone();
+            self.call(move |r| r.note_brackets(&exchange, brackets))
+                .await?;
         }
-        let warnings = key_warnings(&config);
+        let warnings = key_warnings(&config, adapter.name());
         let can_transfer = config.can_transfer;
+        let permissions_unverified = config.permissions_unverified;
         // A config without a uid gives the empty string.
         let uid = config.uid.unwrap_or_default();
         #[cfg(feature = "test-seams")]
@@ -479,6 +583,7 @@ impl RuntimeHandle {
             secrets,
             link,
             can_transfer,
+            permissions_unverified,
         };
         // 10-12. Register, save or forget the key, and take the first balance.
         let remember = remember.then_some(vault);
@@ -959,6 +1064,19 @@ impl Runtime {
                 limits: account.live_limits.unwrap_or_else(default_live_limits),
                 plugin,
                 can_transfer: session.is_some_and(|s| s.can_transfer),
+                permissions_unverified: session.is_some_and(|s| s.permissions_unverified),
+                unprotected_fills: session
+                    .map(|s| {
+                        s.engine
+                            .unprotected_fills()
+                            .into_iter()
+                            .map(|fill| UnprotectedFillView {
+                                reason: self.redact(&fill.reason),
+                                ..fill.into()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         Ok(statuses)
@@ -984,7 +1102,10 @@ impl Runtime {
 mod key_refusal_tests {
     use mochi_exchange::venue::{AccountModeIssue, VenueAccountConfig};
 
-    use super::{key_refusal, key_warnings, TRANSFER_WARNING};
+    use mochi_decimal::Dec;
+    use mochi_domain::Environment;
+
+    use super::{key_refusal, key_warnings, Bracket, TRANSFER_WARNING};
 
     fn ok() -> VenueAccountConfig {
         VenueAccountConfig {
@@ -1007,7 +1128,7 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "OKX").as_deref(),
+            key_refusal(&config, "OKX", Environment::Live).as_deref(),
             Some("This API key has withdrawal permission. Create a key without it.")
         );
     }
@@ -1019,7 +1140,7 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "OKX").as_deref(),
+            key_refusal(&config, "OKX", Environment::Live).as_deref(),
             Some("This API key has no trade permission.")
         );
     }
@@ -1031,7 +1152,7 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "OKX").as_deref(),
+            key_refusal(&config, "OKX", Environment::Live).as_deref(),
             Some("Set OKX position mode to one-way (net) first. MochiPrep does not support hedge mode.")
         );
     }
@@ -1043,14 +1164,14 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "OKX").as_deref(),
+            key_refusal(&config, "OKX", Environment::Live).as_deref(),
             Some("This OKX account is in Spot mode, which cannot trade perpetuals. Switch it to Futures mode.")
         );
     }
 
     #[test]
     fn a_good_key_is_not_refused() {
-        assert_eq!(key_refusal(&ok(), "OKX"), None);
+        assert_eq!(key_refusal(&ok(), "OKX", Environment::Live), None);
     }
 
     #[test]
@@ -1061,7 +1182,7 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "Bybit").as_deref(),
+            key_refusal(&config, "Bybit", Environment::Live).as_deref(),
             Some("This Bybit account is not a Unified Trading Account. MochiPrep trades Bybit perpetuals only in a Unified Trading Account.")
         );
         let config = VenueAccountConfig {
@@ -1070,7 +1191,7 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "Bybit").as_deref(),
+            key_refusal(&config, "Bybit", Environment::Live).as_deref(),
             Some("Set this Bybit account's margin mode to Isolated Margin first. MochiPrep does not support cross or portfolio margin on Bybit.")
         );
         // An issue named is refused even if the mode was also called fine.
@@ -1078,17 +1199,20 @@ mod key_refusal_tests {
             account_mode_issue: Some(AccountModeIssue::NotIsolatedMargin),
             ..ok()
         };
-        assert!(key_refusal(&config, "Bybit").is_some());
+        assert!(key_refusal(&config, "Bybit", Environment::Live).is_some());
     }
 
     #[test]
     fn only_a_transfer_key_warns() {
-        assert!(key_warnings(&ok()).is_empty());
+        assert!(key_warnings(&ok(), "Bybit").is_empty());
         let config = VenueAccountConfig {
             can_transfer: true,
             ..ok()
         };
-        assert_eq!(key_warnings(&config), vec![TRANSFER_WARNING.to_string()]);
+        assert_eq!(
+            key_warnings(&config, "Bybit"),
+            vec![TRANSFER_WARNING.to_string()]
+        );
     }
 
     #[test]
@@ -1099,8 +1223,85 @@ mod key_refusal_tests {
             ..ok()
         };
         assert_eq!(
-            key_refusal(&config, "OKX").as_deref(),
+            key_refusal(&config, "OKX", Environment::Live).as_deref(),
             Some("This API key has withdrawal permission. Create a key without it.")
         );
+    }
+
+    #[test]
+    fn binance_account_modes_pick_the_cores_texts() {
+        let config = VenueAccountConfig {
+            account_mode_ok: false,
+            account_mode_issue: Some(AccountModeIssue::MultiAssets),
+            ..ok()
+        };
+        assert_eq!(
+            key_refusal(&config, "Binance", Environment::Demo).as_deref(),
+            Some("Turn off Multi-Assets Mode on this Binance futures account first. MochiPrep trades Binance perpetuals only in Single-Asset Mode with isolated margin.")
+        );
+        let config = VenueAccountConfig {
+            account_mode_ok: false,
+            account_mode_issue: Some(AccountModeIssue::PortfolioMargin),
+            ..ok()
+        };
+        assert_eq!(
+            key_refusal(&config, "Binance", Environment::Live).as_deref(),
+            Some("This Binance account uses Portfolio Margin. MochiPrep trades Binance perpetuals only in a classic USDⓈ-M futures account.")
+        );
+    }
+
+    /// Unread permissions are refused on a live key whatever else the plugin said, and only
+    /// warned about on a Demo one.
+    #[test]
+    fn unverified_permissions_refuse_live_and_warn_on_demo() {
+        let config = VenueAccountConfig {
+            permissions_unverified: true,
+            ..ok()
+        };
+        assert_eq!(
+            key_refusal(&config, "Binance", Environment::Live).as_deref(),
+            Some("Binance did not report this key's permissions. MochiPrep connects a live key only when it can check that the key cannot withdraw.")
+        );
+        assert_eq!(key_refusal(&config, "Binance", Environment::Demo), None);
+        assert_eq!(
+            key_warnings(&config, "Binance"),
+            vec![
+                "Binance Demo cannot report this key's permissions. Demo funds are not real."
+                    .to_string()
+            ]
+        );
+        // Checked before anything else on live: even a key also called able to withdraw gets
+        // this text, and a Demo key that can withdraw is still refused for it.
+        let config = VenueAccountConfig {
+            permissions_unverified: true,
+            can_withdraw: true,
+            ..ok()
+        };
+        assert!(key_refusal(&config, "Binance", Environment::Live)
+            .unwrap()
+            .starts_with("Binance did not report"));
+        assert_eq!(
+            key_refusal(&config, "Binance", Environment::Demo).as_deref(),
+            Some("This API key has withdrawal permission. Create a key without it.")
+        );
+    }
+
+    /// Two accounts' brackets for one pair keep the lower leverage and the higher rate.
+    #[test]
+    fn brackets_keep_the_stricter_values() {
+        let bracket = |leverage: Option<u32>, rate: Option<&str>| Bracket {
+            max_leverage: leverage,
+            maintenance_margin_rate: rate.map(|rate| Dec::parse(rate).unwrap()),
+        };
+        let merged = bracket(Some(125), Some("0.004")).stricter(&bracket(Some(75), Some("0.0065")));
+        assert_eq!(merged.max_leverage, Some(75));
+        assert_eq!(merged.maintenance_margin_rate.unwrap().to_fixed(), "0.0065");
+        let merged = bracket(Some(20), Some("0.01")).stricter(&bracket(Some(50), Some("0.005")));
+        assert_eq!(merged.max_leverage, Some(20));
+        assert_eq!(merged.maintenance_margin_rate.unwrap().to_fixed(), "0.01");
+        // A value only one account reported is kept.
+        let merged = bracket(None, Some("0.01")).stricter(&bracket(Some(50), None));
+        assert_eq!(merged.max_leverage, Some(50));
+        assert_eq!(merged.maintenance_margin_rate.unwrap().to_fixed(), "0.01");
     }
 }

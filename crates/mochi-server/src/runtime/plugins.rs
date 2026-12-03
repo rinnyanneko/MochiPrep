@@ -53,12 +53,13 @@ pub(super) const IDLE_SHUTDOWN: Duration = Duration::from_secs(60);
 /// to be tried again. A stop takes far less: it ends the plugin's link.
 const STOP_WAIT: Duration = Duration::from_secs(15);
 
-/// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
-/// id. Fixed here rather than read from a manifest, since a missing plugin has none.
+/// How texts name an exchange: OKX, Bybit and Binance are spelled as their owners do, any other
+/// by its id. Fixed here rather than read from a manifest, since a missing plugin has none.
 pub fn display_name(exchange: &ExchangeId) -> String {
     match exchange.as_str() {
         "okx" => "OKX".to_string(),
         "bybit" => "Bybit".to_string(),
+        "binance" => "Binance".to_string(),
         other => other.to_ascii_uppercase(),
     }
 }
