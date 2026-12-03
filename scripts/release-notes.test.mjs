@@ -54,11 +54,12 @@ test('notes have Install and exchange sections', () => {
   assert.match(notes, /README\.md#unsigned-builds/);
   assert.match(notes, /not OS code-signed for now \(the updater artifacts are signed\)/);
   assert.doesNotMatch(notes, /are unsigned/);
-  assert.match(notes, /^## OKX and Bybit/m);
+  assert.match(notes, /^## OKX, Bybit and Binance/m);
   assert.match(notes, /simulated exchanges/);
   assert.match(notes, /not.*OKX Demo Trading/i);
   assert.match(notes, /Bybit Demo Trading/);
-  assert.match(notes, /Bybit has only ever run against a simulated exchange/);
+  assert.match(notes, /Binance Demo/);
+  assert.match(notes, /Bybit and Binance have only ever run against a simulated exchange/);
 });
 
 test('no reports still yields a notes file that says so', () => {

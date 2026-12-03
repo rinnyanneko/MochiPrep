@@ -153,20 +153,22 @@ test('parseArgs takes --plugin only with --binary', () => {
   assert.throws(() => parseArgs(['--pid', '12', '--port', '8787', '--plugin', 'p']), /--plugin needs --binary/);
 });
 
-test('a plugin that is not running is named, and a running Bybit plugin is measured and gated like OKX', () => {
+test('a plugin that is not running is named, and running Bybit and Binance plugins are measured and gated like OKX', () => {
   const okx = { name: 'mochi-exchange-okx', bytes: 15 * MIB };
   const bybit = { name: 'mochi-exchange-bybit', bytes: 12 * MIB };
-  assert.deepEqual(pluginsNotRunning([okx]), ['bybit']);
-  assert.deepEqual(pluginsNotRunning([okx, bybit]), []);
-  assert.deepEqual(pluginsNotRunning([]), ['okx', 'bybit']);
+  const binance = { name: 'mochi-exchange-binance', bytes: 13 * MIB };
+  assert.deepEqual(pluginsNotRunning([okx]), ['bybit', 'binance']);
+  assert.deepEqual(pluginsNotRunning([okx, bybit]), ['binance']);
+  assert.deepEqual(pluginsNotRunning([okx, bybit, binance]), []);
+  assert.deepEqual(pluginsNotRunning([]), ['okx', 'bybit', 'binance']);
   // The Windows process name has no .exe, and nothing else matches by prefix.
-  assert.deepEqual(pluginsNotRunning([{ name: 'mochi-exchange-okx2', bytes: 1 }]), ['okx', 'bybit']);
-  const running = memoryParts(20 * MIB, [okx, bybit]);
+  assert.deepEqual(pluginsNotRunning([{ name: 'mochi-exchange-okx2', bytes: 1 }]), ['okx', 'bybit', 'binance']);
+  const running = memoryParts(20 * MIB, [okx, bybit, binance]);
   assert.deepEqual(running.notRunning, []);
-  assert.deepEqual(running.total, { bytes: 47 * MIB, mib: 47 });
+  assert.deepEqual(running.total, { bytes: 60 * MIB, mib: 60 });
   assert.deepEqual(gateFailures({ ...win, mib: 20, ...running }), []);
-  const heavy = memoryParts(20 * MIB, [okx, { ...bybit, bytes: 21 * MIB }]);
-  assert.deepEqual(gateFailures({ ...win, mib: 20, ...heavy }), ['plugin process "mochi-exchange-bybit" working set 21 MiB is over the 20 MiB limit']);
+  const heavy = memoryParts(20 * MIB, [okx, bybit, { ...binance, bytes: 21 * MIB }]);
+  assert.deepEqual(gateFailures({ ...win, mib: 20, ...heavy }), ['plugin process "mochi-exchange-binance" working set 21 MiB is over the 20 MiB limit']);
   // Not running is not a failure.
   assert.deepEqual(gateFailures({ ...win, mib: 20, ...memoryParts(20 * MIB, [okx]) }), []);
 });
@@ -174,9 +176,11 @@ test('a plugin that is not running is named, and a running Bybit plugin is measu
 test('an installed plugin runs as "plugin": its id comes from the plugins/<id>/ path segment', () => {
   assert.equal(pluginId('plugin', String.raw`C:\Users\x\AppData\Roaming\mochi\plugins\okx\0.1.1\plugin.exe`), 'okx');
   assert.equal(pluginId('plugin', '/home/x/.local/share/mochi/plugins/bybit/0.1.0/plugin'), 'bybit');
+  assert.equal(pluginId('plugin', '/home/x/.local/share/mochi/plugins/binance/0.1.1/plugin'), 'binance');
+  assert.equal(pluginId('mochi-exchange-binance', ''), 'binance');
   assert.equal(pluginId('mochi-exchange-okx', ''), 'okx');
   assert.equal(pluginId('plugin', String.raw`C:\tools\plugin.exe`), undefined);
   const installed = { id: 'okx', name: 'plugin', bytes: MIB };
-  assert.deepEqual(pluginsNotRunning([installed]), ['bybit']);
+  assert.deepEqual(pluginsNotRunning([installed]), ['bybit', 'binance']);
   assert.equal(memoryParts(MIB, [installed]).plugins[0].id, 'okx');
 });
