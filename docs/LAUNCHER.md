@@ -33,9 +33,9 @@ Changing the port starts those saved preferences fresh, because they belong to t
 
 ## Updates
 
-**Stable** is the default channel. It checks at startup and every 24 hours. When available, **Dev** checks at startup and every 15 minutes for the latest successfully published build of the `dev` branch. Desktop Settings shows the installed version and commit, alongside the available update when there is one. Use **Check and download updates automatically** to disable background updates, or **Check for updates** to refresh the enabled channel.
+**Stable** is the default channel. It checks at startup and every 24 hours. When available, **Dev** checks at startup and every 15 minutes for the latest successfully published build of the `dev` branch. Desktop Settings shows the installed and available versions, with their short commit SHA when included in the build. Use **Check and download updates automatically** to disable background updates, or **Check for updates** to refresh the enabled channel.
 
-- **Windows, the macOS app and the Linux AppImage** download and verify the update while the backend runs. Choose **Install and restart** in the desktop interface or the update item in the tray when it is ready. The launcher asks before stopping the backend if agents are running, a real account is armed, or it cannot read the state. If the install fails, the launcher restarts the previous backend.
+- **Windows, the macOS app and the Linux AppImage** download and verify the update while the backend runs. Choose **Install and restart** in the desktop interface or the update item in the tray when it is ready. The launcher asks before stopping the backend if agents are running, a real account is armed, or it cannot read the state. If the launcher detects an installation error, it restarts the previous backend. On Windows, reopen MochiPrep if you cancel the installer after it has opened.
 - **A `.deb` or a distribution package** updates through your package manager. The item reads `v<version> available` and opens the release page.
 
 Switching from an installed Dev build to Stable keeps the current app running and clears any pending Dev download. The launcher waits for a later Stable release that can upgrade the installed version. When the new package is ready, install it from the same update controls.

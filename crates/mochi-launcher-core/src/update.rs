@@ -1,8 +1,7 @@
-//! When the launcher looks for a new release, how it labels one, and in which order it installs
-//! it. Pure functions so the rules are testable without a window or a network.
+//! Update offers and package-manager policy shared by the launcher surfaces.
 
 use std::ffi::OsStr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The release's update manifest. GitHub's `latest` redirect always points at the newest
 /// published release, so this one address never needs to change.
@@ -47,38 +46,6 @@ pub fn update_label(offer: &UpdateOffer) -> String {
     }
 }
 
-/// A failed check counts as an attempt, so an unreachable GitHub is retried a day later rather
-/// than hammered.
-pub fn check_due(enabled: bool, last_attempt: Option<Instant>, now: Instant) -> bool {
-    if !enabled {
-        return false;
-    }
-    match last_attempt {
-        None => true,
-        Some(last) => now.saturating_duration_since(last) >= CHECK_INTERVAL,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateStep {
-    Download,
-    StopBackend,
-    Install,
-    Relaunch,
-}
-
-/// The download comes first, while the backend still runs: a slow or failed download then costs
-/// nothing, and the backend is down only for the install itself. If the install fails, the
-/// launcher starts the backend again.
-pub fn update_steps() -> [UpdateStep; 4] {
-    [
-        UpdateStep::Download,
-        UpdateStep::StopBackend,
-        UpdateStep::Install,
-        UpdateStep::Relaunch,
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,38 +82,6 @@ mod tests {
         assert_eq!(
             update_label(&offer(InstallKind::PackageManaged)),
             "v0.2.0 available"
-        );
-    }
-
-    #[test]
-    fn a_check_is_due_once_a_day() {
-        let start = Instant::now();
-        assert!(check_due(true, None, start));
-        assert!(!check_due(
-            true,
-            Some(start),
-            start + Duration::from_secs(23 * 3600)
-        ));
-        assert!(check_due(true, Some(start), start + CHECK_INTERVAL));
-    }
-
-    #[test]
-    fn no_check_when_disabled() {
-        let start = Instant::now();
-        assert!(!check_due(false, None, start));
-        assert!(!check_due(false, Some(start), start + CHECK_INTERVAL * 2));
-    }
-
-    #[test]
-    fn the_download_comes_before_the_backend_stops() {
-        assert_eq!(
-            update_steps(),
-            [
-                UpdateStep::Download,
-                UpdateStep::StopBackend,
-                UpdateStep::Install,
-                UpdateStep::Relaunch
-            ]
         );
     }
 

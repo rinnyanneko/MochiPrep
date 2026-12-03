@@ -51,6 +51,7 @@ test('desktop Settings distinguish installed and ready builds before handing off
   await expect(page.getByText('0.1.3-dev.43 · e4f5a6b', { exact: true })).toBeVisible();
   const installButton = page.getByRole('button', { name: 'Install and restart' });
   await expect(installButton).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check for updates' })).toBeDisabled();
   await page.evaluate(() => { (window as DesktopTestWindow).desktopPhase = 'ready'; });
   const installs = () => page.evaluate(() => (window as DesktopTestWindow).desktopInstalls);
   expect(await installs()).toEqual([]);

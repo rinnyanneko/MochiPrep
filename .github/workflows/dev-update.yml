@@ -26,9 +26,18 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
         run: |
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          version=$(node scripts/dev-update.mjs version "$tag" "$GITHUB_RUN_NUMBER")
+          : "${BASE:?}"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > stable-releases.json
+          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "${BASE%/}/dev/latest.json")
+          floor=()
+          case "$status" in
+            200) floor=(published-dev.json) ;;
+            404) ;;
+            *) echo "::error::Could not read the published Dev feed (HTTP $status)."; exit 1 ;;
+          esac
+          version=$(node scripts/dev-update.mjs version stable-releases.json "$GITHUB_RUN_NUMBER" "${floor[@]}")
           echo "value=$version" >> "$GITHUB_OUTPUT"
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
@@ -54,9 +63,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
       BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+      MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
       BUCKET: ${{ vars.MOCHIPREP_DEV_UPDATER_BUCKET }}
       AWS_ENDPOINT_URL: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_ENDPOINT }}
-      AWS_REGION: auto
+      AWS_REGION: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_REGION || 'auto' }}
       AWS_ACCESS_KEY_ID: ${{ secrets.DEV_UPDATER_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.DEV_UPDATER_SECRET_ACCESS_KEY }}
     steps:
@@ -69,46 +79,4 @@ jobs:
           pattern: bundle-*
           path: bundles
       - name: Publish signed Dev bundles
-        run: |
-          set -euo pipefail
-          : "${BASE:?}" "${BUCKET:?}" "${AWS_ENDPOINT_URL:?}"
-          tip() { gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha; }
-          latest_tip=$(tip)
-          test "$latest_tip" = "$GITHUB_SHA" || exit 0
-          node scripts/dev-update.mjs prepare "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$BASE" bundles publication
-          publication_condition() {
-            local old etag status
-            old=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix dev/latest.json --query 'Contents[?Key==`dev/latest.json`].Key | [0]' --output text)
-            condition=(--if-none-match '*')
-            if [[ "$old" != None ]]; then
-              etag=$(aws s3api get-object --bucket "$BUCKET" --key dev/latest.json prior.json --query ETag --output text)
-              condition=(--if-match "$etag")
-              status=0
-              node scripts/dev-update.mjs should-publish prior.json publication/latest.json || status=$?
-              if [[ "$status" == 3 ]]; then exit 0; fi
-              test "$status" = 0
-            fi
-          }
-          publication_condition
-          # Bundles signed again on a rerun can have different bytes with the same app version.
-          prefix="dev/builds/$GITHUB_SHA/$VERSION/$GITHUB_RUN_ATTEMPT"
-          for item in publication/*; do
-            name=${item##*/}
-            [[ "$name" != latest.json ]] || continue
-            key="$prefix/$name"
-            if ! aws s3api put-object --bucket "$BUCKET" --key "$key" --body "$item" --if-none-match '*' --cache-control 'public,max-age=31536000,immutable' >/dev/null; then
-              aws s3api get-object --bucket "$BUCKET" --key "$key" existing >/dev/null
-              cmp "$item" existing
-            fi
-            curl --fail --silent --show-error --retry 2 --head "${BASE%/}/$key" >/dev/null
-          done
-          for retry in 1 2 3; do
-            publication_condition
-            latest_tip=$(tip)
-            test "$latest_tip" = "$GITHUB_SHA" || exit 0
-            if aws s3api put-object --bucket "$BUCKET" --key dev/latest.json --body publication/latest.json --content-type application/json --cache-control 'no-cache' "${condition[@]}" >/dev/null; then
-              exit 0
-            fi
-          done
-          echo "::error::Could not advance the Dev manifest after three attempts."
-          exit 1
+        run: bash scripts/publish-dev-update.sh

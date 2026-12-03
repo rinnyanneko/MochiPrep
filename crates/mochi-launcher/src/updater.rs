@@ -1,5 +1,6 @@
 //! Downloads signed updates in the background. Installation starts only from a desktop action.
 
+use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,6 +48,7 @@ struct Candidate {
 #[derive(Default)]
 pub struct UpdateState {
     generation: u64,
+    checking: bool,
     phase: Phase,
     candidate: Option<Candidate>,
     ready: Option<(Update, Arc<[u8]>)>,
@@ -61,6 +63,65 @@ impl UpdateState {
 
     pub fn can_retry_check(&self) -> bool {
         self.phase == Phase::Error
+    }
+
+    fn allows_refresh(&self) -> Result<bool, String> {
+        if self.is_installing() {
+            return Err("An update is installing".into());
+        }
+        Ok(!self.checking)
+    }
+
+    fn change(&mut self, generation: u64, f: impl FnOnce(&mut Self)) -> bool {
+        if self.generation != generation || self.is_installing() {
+            return false;
+        }
+        f(self);
+        true
+    }
+
+    fn complete_check(
+        &mut self,
+        result: Result<Option<(Candidate, Downloaded)>, String>,
+        waiting: bool,
+    ) {
+        self.checking = false;
+        self.progress = None;
+        match result {
+            Ok(Some((candidate, ready))) => {
+                self.candidate = Some(candidate);
+                self.ready = ready;
+                self.phase = Phase::Ready;
+            }
+            Ok(None) => {
+                self.candidate = None;
+                self.ready = None;
+                self.phase = if waiting {
+                    Phase::WaitingForStable
+                } else {
+                    Phase::Idle
+                };
+            }
+            Err(error) if self.phase == Phase::Ready => self.error = Some(error),
+            Err(error) => {
+                self.candidate = None;
+                self.ready = None;
+                self.phase = Phase::Error;
+                self.error = Some(error);
+            }
+        }
+    }
+
+    fn begin_install(&mut self) {
+        // Any background check still in flight belongs to the previous state.
+        self.generation = self.generation.wrapping_add(1);
+        self.checking = false;
+        self.phase = Phase::Installing;
+    }
+
+    fn restore_ready(&mut self, error: Option<String>) {
+        self.phase = Phase::Ready;
+        self.error = error;
     }
 
     pub fn reset(&mut self) {
@@ -191,8 +252,8 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         return Err("Update checks are unavailable in debug builds".into());
     }
     let update = lock(&state.update);
-    if update.is_installing() {
-        return Err("An update is installing".into());
+    if !update.allows_refresh()? {
+        return Ok(());
     }
     state.update_wake.notify_one();
     drop(update);
@@ -206,11 +267,7 @@ async fn check_loop(app: AppHandle) {
     loop {
         let (enabled, channel, since, generation) = {
             let settings = lock(&state.settings);
-            let channel = if this_install() == InstallKind::PackageManaged {
-                UpdateChannel::Stable
-            } else {
-                settings.update_channel
-            };
+            let channel = effective_channel(settings.update_channel, this_install());
             let since = (channel == UpdateChannel::Stable)
                 .then(|| return_since(&app, settings.waiting_for_stable_since))
                 .flatten();
@@ -245,15 +302,12 @@ async fn check_loop(app: AppHandle) {
 fn change(app: &AppHandle, generation: u64, f: impl FnOnce(&mut UpdateState)) -> bool {
     let state = app.state::<AppState>();
     let mut update = lock(&state.update);
-    if update.generation != generation || update.is_installing() {
-        return false;
-    }
-    f(&mut update);
-    true
+    update.change(generation, f)
 }
 
 async fn check(app: &AppHandle, channel: UpdateChannel, since: Option<i64>, generation: u64) {
     if !change(app, generation, |state| {
+        state.checking = true;
         if state.phase != Phase::Ready {
             state.phase = Phase::Checking;
         }
@@ -263,30 +317,7 @@ async fn check(app: &AppHandle, channel: UpdateChannel, since: Option<i64>, gene
     }
     let result = find_and_download(app, channel, since, generation).await;
     change(app, generation, |state| {
-        state.progress = None;
-        match result {
-            Ok(Some((candidate, ready))) => {
-                state.candidate = Some(candidate);
-                state.ready = ready;
-                state.phase = Phase::Ready;
-            }
-            Ok(None) => {
-                state.candidate = None;
-                state.ready = None;
-                state.phase = if since.is_some() {
-                    Phase::WaitingForStable
-                } else {
-                    Phase::Idle
-                };
-            }
-            Err(error) if state.phase == Phase::Ready => state.error = Some(error),
-            Err(error) => {
-                state.candidate = None;
-                state.ready = None;
-                state.phase = Phase::Error;
-                state.error = Some(error);
-            }
-        }
+        state.complete_check(result, since.is_some())
     });
     refresh_menu(app);
 }
@@ -302,7 +333,7 @@ async fn find_and_download(
     let mut builder = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
-        .version_comparator(|current, remote| remote.version.cmp_precedence(&current).is_gt());
+        .version_comparator(|current, remote| newer_version(&current, &remote.version));
     if channel == UpdateChannel::Dev {
         let (endpoint, key) = dev_source().ok_or("Dev updates are unavailable in this build")?;
         builder = builder
@@ -321,10 +352,7 @@ async fn find_and_download(
         .and_then(checked_commit)
         .map(str::to_owned);
     if channel == UpdateChannel::Dev {
-        let sha = commit
-            .as_deref()
-            .ok_or("Dev update has no valid commit SHA")?;
-        if Some(sha) == build_commit() {
+        if !new_dev_commit(commit.as_deref(), build_commit())? {
             return Ok(None);
         }
         found = updater
@@ -433,6 +461,41 @@ fn this_install() -> InstallKind {
     )
 }
 
+fn new_dev_commit(candidate: Option<&str>, installed: Option<&str>) -> Result<bool, String> {
+    let candidate = candidate.ok_or("Dev update has no valid commit SHA")?;
+    Ok(Some(candidate) != installed)
+}
+
+fn newer_version(current: &semver::Version, candidate: &semver::Version) -> bool {
+    candidate.cmp_precedence(current).is_gt()
+}
+
+fn effective_channel(selected: UpdateChannel, kind: InstallKind) -> UpdateChannel {
+    match kind {
+        InstallKind::PackageManaged => UpdateChannel::Stable,
+        InstallKind::SelfUpdating => selected,
+    }
+}
+
+pub fn selected_channel(selected: UpdateChannel) -> UpdateChannel {
+    effective_channel(selected, this_install())
+}
+
+async fn install_with_confirmation(
+    confirmation: impl Future<Output = bool>,
+    install: impl AsyncFnOnce() -> Result<(), String>,
+    recover: impl AsyncFnOnce(),
+) -> Result<bool, String> {
+    if !confirmation.await {
+        return Ok(false);
+    }
+    if let Err(error) = install().await {
+        recover().await;
+        return Err(error);
+    }
+    Ok(true)
+}
+
 /// Both desktop entry points install only the exact candidate the owner selected.
 pub async fn apply_update(app: &AppHandle, requested: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
@@ -459,34 +522,34 @@ pub async fn apply_update(app: &AppHandle, requested: &str) -> Result<(), String
         if !app::begin_stop_flow(app) {
             return Err("The backend is already stopping or restarting".into());
         }
-        update.phase = Phase::Installing;
+        update.begin_install();
         (prepared, version)
     };
     refresh_menu(app);
-    if !app::confirm_stop(app).await {
-        app::end_stop_flow(app);
-        lock(&state.update).phase = Phase::Ready;
-        refresh_menu(app);
-        return Ok(());
-    }
-    if let Some(interface) = app.get_webview_window(INTERFACE) {
-        let _ = interface.destroy();
-    }
-    state.installing.store(true, Ordering::SeqCst);
-    app::stop_backend(app).await;
     let (installer, bytes) = prepared;
-    if let Err(error) = installer.install(bytes) {
-        state.installing.store(false, Ordering::SeqCst);
-        app::start_backend(app).await;
+    let result = install_with_confirmation(
+        app::confirm_stop(app),
+        async || {
+            if let Some(interface) = app.get_webview_window(INTERFACE) {
+                let _ = interface.destroy();
+            }
+            state.installing.store(true, Ordering::SeqCst);
+            app::stop_backend(app).await;
+            installer
+                .install(bytes)
+                .map_err(|error| format!("Could not install v{version}: {error}"))
+        },
+        async || {
+            state.installing.store(false, Ordering::SeqCst);
+            app::start_backend(app).await;
+        },
+    )
+    .await;
+    if !matches!(result, Ok(true)) {
+        lock(&state.update).restore_ready(result.as_ref().err().cloned());
         app::end_stop_flow(app);
-        let message = format!("Could not install v{version}: {error}");
-        {
-            let mut update = lock(&state.update);
-            update.phase = Phase::Ready;
-            update.error = Some(message.clone());
-        }
         refresh_menu(app);
-        return Err(message);
+        return result.map(|_| ());
     }
     app::mark_quitting(app);
     app.restart();
@@ -496,23 +559,115 @@ pub async fn apply_update(app: &AppHandle, requested: &str) -> Result<(), String
 mod tests {
     use super::*;
 
+    fn candidate() -> Candidate {
+        Candidate {
+            id: "new".into(),
+            version: "0.1.2-dev.42".into(),
+            commit: None,
+        }
+    }
+
     #[test]
     fn installation_requires_a_ready_candidate_matching_the_clicked_offer() {
         let mut state = UpdateState {
             phase: Phase::Downloading,
-            candidate: Some(Candidate {
-                id: "new".into(),
-                version: "0.1.2-dev.42".into(),
-                commit: None,
-            }),
+            candidate: Some(candidate()),
             ..UpdateState::default()
         };
         assert!(state.install_candidate(Some("new")).is_none());
         state.phase = Phase::Ready;
         assert!(state.install_candidate(Some("old")).is_none());
         assert!(state.install_candidate(Some("new")).is_some());
+        state.begin_install();
+        assert!(state.install_candidate(Some("new")).is_none());
+        state.restore_ready(None);
+        assert!(state.install_candidate(Some("new")).is_some());
         state.reset();
         assert!(state.install_candidate(Some("new")).is_none());
+    }
+
+    #[test]
+    fn a_manual_refresh_coalesces_while_checking_or_downloading() {
+        for phase in [Phase::Checking, Phase::Downloading, Phase::Ready] {
+            let mut state = UpdateState {
+                checking: true,
+                phase,
+                ..UpdateState::default()
+            };
+            assert_eq!(state.allows_refresh(), Ok(false));
+            state.complete_check(Ok(None), false);
+            assert_eq!(state.allows_refresh(), Ok(true));
+        }
+    }
+
+    #[test]
+    fn changing_channel_or_disabling_checks_discards_ready_offers_and_old_completions() {
+        let mut state = UpdateState::default();
+        let generation = state.generation;
+        state.complete_check(Ok(Some((candidate(), None))), false);
+        assert!(state.install_candidate(Some("new")).is_some());
+        state.reset();
+        assert!(state.ready.is_none());
+        assert!(state.install_candidate(Some("new")).is_none());
+        assert!(!state.change(generation, |state| state
+            .complete_check(Ok(Some((candidate(), None))), false)));
+        assert!(state.install_candidate(Some("new")).is_none());
+    }
+
+    #[test]
+    fn a_failed_download_or_signature_check_is_never_installable() {
+        let mut state = UpdateState {
+            checking: true,
+            phase: Phase::Downloading,
+            candidate: Some(candidate()),
+            progress: Some(50),
+            ..UpdateState::default()
+        };
+        state.complete_check(Err("signature verification failed".into()), false);
+        assert!(state.can_retry_check());
+        assert!(state.install_candidate(Some("new")).is_none());
+        assert!(state.progress.is_none());
+        assert!(state.ready.is_none());
+        assert_eq!(state.allows_refresh(), Ok(true));
+    }
+
+    #[test]
+    fn same_dev_commit_and_older_versions_are_skipped() {
+        assert_eq!(new_dev_commit(Some("same"), Some("same")), Ok(false));
+        assert_eq!(new_dev_commit(Some("next"), Some("same")), Ok(true));
+        assert!(new_dev_commit(None, Some("same")).is_err());
+        let v = |value| semver::Version::parse(value).unwrap();
+        assert!(!newer_version(&v("0.1.2-dev.42"), &v("0.1.2-dev.41")));
+        assert!(!newer_version(&v("0.1.2"), &v("0.1.2-dev.42")));
+        assert!(newer_version(&v("0.1.2-dev.42"), &v("1.0.0")));
+    }
+
+    #[test]
+    fn a_carried_dev_preference_displays_stable_for_package_installs() {
+        assert_eq!(
+            effective_channel(UpdateChannel::Dev, InstallKind::PackageManaged),
+            UpdateChannel::Stable
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_confirmation_skips_backend_work_and_install_failure_recovers() {
+        let actions = std::cell::RefCell::new(Vec::new());
+        let install = async || {
+            actions.borrow_mut().extend(["stop", "install"]);
+            Err("installer failed".to_string())
+        };
+        let recover = async || actions.borrow_mut().push("restart");
+        assert_eq!(
+            install_with_confirmation(std::future::ready(false), &install, &recover).await,
+            Ok(false)
+        );
+        assert!(actions.borrow().is_empty());
+        assert_eq!(
+            install_with_confirmation(std::future::ready(true), install, recover).await,
+            Err("installer failed".into())
+        );
+        assert_eq!(*actions.borrow(), ["stop", "install", "restart"]);
     }
 
     #[test]

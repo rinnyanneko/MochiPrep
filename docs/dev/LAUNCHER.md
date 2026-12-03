@@ -58,7 +58,7 @@ manifest at startup and every 15 minutes. Debug builds skip checks. The Settings
   the installer runs in passive mode.
 - Any other Linux install (a `.deb` or a distribution package) belongs to the package manager: the item reads `v<version> available` and opens `https://github.com/rinnyanneko/MochiPrep/releases/latest`.
 
-The updater's signing public key is in `tauri.conf.json` (`plugins.updater.pubkey`); an update not signed by its private key is refused.
+Stable uses the public key in `tauri.conf.json` (`plugins.updater.pubkey`). Dev uses the public key compiled from `MOCHIPREP_DEV_UPDATER_PUBKEY`. The publisher verifies Dev bundles against that key before advancing its feed.
 
 ## Manual checklist
 
@@ -117,6 +117,8 @@ These need the owner's machines and cannot run in CI. They are not done yet.
 The `Dev update` workflow runs on pushes to `dev` when the repository variable
 `MOCHIPREP_DEV_UPDATER_ENABLED` is `true`. It has read-only GitHub contents access. Configure
 separate test hosting before allowing production downloads.
+Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
+when the release list or the workflow run number moves backwards.
 
 - Repository variables `MOCHIPREP_DEV_UPDATER_BASE` and `MOCHIPREP_DEV_UPDATER_PUBKEY` provide
   the HTTPS download base and Dev Tauri public key. Both Stable and Dev build these public values
@@ -127,8 +129,12 @@ separate test hosting before allowing production downloads.
 - For `dev-updater-publish`, provide `MOCHIPREP_DEV_UPDATER_BUCKET` and
   `MOCHIPREP_DEV_UPDATER_S3_ENDPOINT` as variables and the dedicated
   `DEV_UPDATER_ACCESS_KEY_ID` and `DEV_UPDATER_SECRET_ACCESS_KEY` as secrets. The storage
-  must support S3 conditional writes and anonymous HTTPS reads under `/dev/`. Limit the credential
-  to the Dev bucket or path.
+  must support S3 conditional writes and anonymous HTTPS reads. The manifest is
+  `/dev/latest.json` and signed artifacts live under
+  `/dev/builds/<sha>/<version>/<attempt>/<asset>`. The credential needs `s3:ListBucket`
+  scoped to the manifest prefix and `s3:GetObject` and `s3:PutObject` under `dev/`.
+  The workflow defaults to the R2-style region `auto`. Set `MOCHIPREP_DEV_UPDATER_S3_REGION`
+  in the publish environment when the provider requires a different region.
 - Before opening the public feed, test both Windows installer formats and both macOS and AppImage
   architectures with test keys and test data. Verify that Stable can open databases migrated by
   published Dev builds before offering that release to users switching back.

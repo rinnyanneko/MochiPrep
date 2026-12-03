@@ -183,7 +183,7 @@ export function DesktopSettings() {
           <Button type="submit" size="sm" variant="primary" disabled={disabled}>Save desktop settings</Button>
         </form>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_check_update'))}>Check for updates</Button>
+          <Button size="sm" disabled={disabled || status?.phase === 'checking' || status?.phase === 'downloading'} onClick={() => void run(() => invoke('interface_check_update'))}>Check for updates</Button>
           <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_restart'))}>Restart backend</Button>
           <Button size="sm" disabled={disarming} onClick={() => void disarm()}>Disarm all real accounts</Button>
         </div>

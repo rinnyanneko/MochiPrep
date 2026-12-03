@@ -91,7 +91,7 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
         port: settings.port,
         autostart: settings.autostart,
         check_updates: settings.check_updates,
-        update_channel: settings.update_channel,
+        update_channel: updater::selected_channel(settings.update_channel),
         dev_available: updater::can_select_dev(),
     }
 }
@@ -117,30 +117,35 @@ pub fn save(app: AppHandle, changes: SettingsChanges) -> Result<SettingsView, St
             return Err("Wait for the current update installation".into());
         }
         if switched {
-            if next.update_channel == UpdateChannel::Dev && !updater::can_select_dev() {
-                return Err("Dev updates are unavailable for this installation".into());
-            }
-            next.waiting_for_stable_since = if next.update_channel == UpdateChannel::Stable
-                && updater::installed_channel(&app) == UpdateChannel::Dev
-            {
-                Some(updater::now()?)
-            } else {
-                None
-            };
+            next.waiting_for_stable_since = waiting_since(
+                next.update_channel,
+                updater::installed_channel(&app),
+                updater::can_select_dev(),
+                updater::now,
+            )?;
         }
-        // Unreadable means unknown; the saved setting is the best guess of what the system has.
-        let was_enabled = app.autolaunch().is_enabled().unwrap_or(current.autostart);
-        let set_login_item = |enabled: bool| {
-            let result = if enabled {
-                app.autolaunch().enable()
-            } else {
-                app.autolaunch().disable()
-            };
-            result.map_err(|error| error.to_string())
-        };
-        set_login_item_then_save(was_enabled, next.autostart, set_login_item, || {
+        let persist = || {
             settings::save_settings(&state.settings_path, &next).map_err(|error| error.to_string())
-        })?;
+        };
+        if let Some(autostart) = changes.autostart {
+            let launcher = app.autolaunch();
+            let was_enabled = launcher.is_enabled().unwrap_or(current.autostart);
+            set_login_item_then_save(
+                was_enabled,
+                autostart,
+                |enabled| {
+                    (if enabled {
+                        launcher.enable()
+                    } else {
+                        launcher.disable()
+                    })
+                    .map_err(|error| error.to_string())
+                },
+                persist,
+            )?;
+        } else {
+            persist().map_err(|error| format!("Cannot save the settings: {error}"))?;
+        }
         let new_port = next.port;
         *current = next;
         if update_changed {
@@ -154,6 +159,21 @@ pub fn save(app: AppHandle, changes: SettingsChanges) -> Result<SettingsView, St
     }
     crate::tray::refresh_menu(&app);
     Ok(get_settings(app))
+}
+
+fn waiting_since(
+    selected: UpdateChannel,
+    installed: UpdateChannel,
+    dev_available: bool,
+    now: impl FnOnce() -> Result<i64, String>,
+) -> Result<Option<i64>, String> {
+    match (selected, installed) {
+        (UpdateChannel::Dev, _) if !dev_available => {
+            Err("Dev updates are unavailable for this installation".into())
+        }
+        (UpdateChannel::Stable, UpdateChannel::Dev) => now().map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// Sets the login item, then saves the file; if the save fails the login item is put back as it
@@ -230,6 +250,21 @@ mod tests {
                 ..current
             }
         );
+    }
+
+    #[test]
+    fn only_a_return_from_an_installed_dev_build_records_a_wait() {
+        use UpdateChannel::{Dev, Stable};
+        assert_eq!(waiting_since(Stable, Dev, true, || Ok(42)), Ok(Some(42)));
+        assert_eq!(
+            waiting_since(Dev, Dev, true, || panic!("clock unused")),
+            Ok(None)
+        );
+        assert_eq!(
+            waiting_since(Stable, Stable, true, || panic!("clock unused")),
+            Ok(None)
+        );
+        assert!(waiting_since(Dev, Stable, false, || panic!("clock unused")).is_err());
     }
 
     #[test]

@@ -2629,6 +2629,7 @@ dependencies = [
  "mochi-launcher-core",
  "reqwest",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
