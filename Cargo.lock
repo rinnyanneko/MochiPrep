@@ -2521,6 +2521,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-binance"
+version = "0.1.1"
+dependencies = [
+ "hmac",
+ "mochi-binance",
+ "mochi-decimal",
+ "mochi-exchange",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-bybit"
 version = "0.1.1"
 dependencies = [
