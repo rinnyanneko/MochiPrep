@@ -483,6 +483,29 @@ impl Runtime {
         ),
         ApiError,
     > {
+        // Ruling 2: an entry on a pair waiting for its brackets would be sized on a leverage and
+        // margin rate nobody reported. Refused before sizing; exits and protection go on.
+        if matches!(d.action, AiAction::Long | AiAction::Short) {
+            let exchange = Self::market_exchange(account);
+            if self.awaits_brackets(&exchange, &a.symbol) {
+                let detail = self
+                    .not_tradable_on(&exchange, &a.symbol)
+                    .unwrap_or_default();
+                let label = "Pair tradable".to_string();
+                let result = RiskResult {
+                    approved: false,
+                    rejection_reasons: vec![format!("{label}: {detail}")],
+                    checks: vec![mochi_domain::RiskCheck {
+                        id: "tradable".into(),
+                        label,
+                        passed: false,
+                        detail,
+                    }],
+                    sized: None,
+                };
+                return Ok((result, None));
+            }
+        }
         let risk: RiskSettings =
             serde_json::from_str(a.risk.get()).map_err(|e| self.api_error(e))?;
         let daily = self.venue_daily_risk(target, &a.account_id)?;

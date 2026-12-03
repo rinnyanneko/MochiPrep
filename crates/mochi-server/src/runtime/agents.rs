@@ -328,6 +328,8 @@ impl Runtime {
 
     /// Why an agent on `account` skips `symbol`: its exchange does not list it (ruling 7), or
     /// lists it with a spec still waiting for its brackets, which is not tradable yet (ruling 2).
+    /// A pending pair the account holds a position on is not skipped, so the agent can still
+    /// exit or protect it; its entries are refused in [`Self::assess`].
     /// OKX's pairs and paper accounts are as before: every registered pair is OKX's own.
     pub(super) fn unlisted(&self, account: &PaperAccount, symbol: &str) -> Option<String> {
         let exchange = Self::market_exchange(account);
@@ -338,6 +340,9 @@ impl Runtime {
             .contract_registry(&exchange)
             .is_some_and(|registry| registry.get(symbol).is_some());
         let name = super::plugins::display_name(&exchange);
+        if !listed && self.awaits_brackets(&exchange, symbol) && self.holds(account, symbol) {
+            return None;
+        }
         (!listed).then(|| {
             if self.awaits_brackets(&exchange, symbol) {
                 format!(
@@ -349,17 +354,34 @@ impl Runtime {
         })
     }
 
-    /// The contract specs an agent on `account` is risk-checked and sized by: its exchange's own.
+    /// Whether `account`'s exchange session holds a position on `symbol`.
+    fn holds(&self, account: &PaperAccount, symbol: &str) -> bool {
+        self.exchange_session(&account.id).is_some_and(|session| {
+            session
+                .engine
+                .positions()
+                .iter()
+                .any(|view| view.position.symbol == symbol)
+        })
+    }
+
+    /// The contract specs an agent on `account` is risk-checked and sized by: its exchange's own,
+    /// with the pairs waiting for their brackets, which only a held position's exit or
+    /// protection reaches (entries on them are refused before sizing, see [`Self::assess`]).
     /// Paper and OKX accounts keep the paper engine's registry, which is OKX's.
     pub(super) fn risk_instruments(&self, account: &PaperAccount) -> Cow<'_, Instruments> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return Cow::Borrowed(self.engine.instruments());
         }
-        match self.contract_registry(&exchange) {
-            Some(registry) => Cow::Borrowed(registry),
-            None => Cow::Owned(Instruments::empty()),
+        if self.contract_registry(&exchange).is_none() {
+            return Cow::Owned(Instruments::empty());
         }
+        let mut registry = Instruments::empty();
+        for spec in self.exchange_specs(&exchange).iter() {
+            registry.register(spec.clone());
+        }
+        Cow::Owned(registry)
     }
     pub(super) fn tick_agents(&mut self, source: DataSource) -> Result<(), ApiError> {
         self.expire_signals(source)?;

@@ -30,6 +30,19 @@ impl ExchangeEngine {
             }
             return Ok(None);
         }
+        // A spec without a leverage or a maintenance margin rate is one a partial listing left
+        // waiting for its brackets (Binance's): known so that a held position can be shown and
+        // exited, but nothing opens or adds on a limit nobody reported. OKX and Bybit list both,
+        // so their orders never meet this.
+        if let Ok(spec) = prepared.registry.get(&order.symbol) {
+            if spec.max_leverage == 0 || spec.maintenance_margin_rate.is_empty() {
+                return Ok(Some(format!(
+                    "NOT_TRADABLE_YET: {} has not reported {}'s leverage brackets yet",
+                    venue.name(),
+                    order.symbol
+                )));
+            }
+        }
         // Protection the exchange cannot hold would either be silently dropped or, worse, look
         // placed while nothing guards the position. Never sent; exits returned above.
         let has = |price: &Option<String>| price.as_deref().is_some_and(|p| !p.is_empty());

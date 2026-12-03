@@ -880,7 +880,10 @@ impl Runtime {
     }
 
     /// The specs an engine on `exchange` sizes and books orders by: OKX's are the registered
-    /// pairs, exactly as before there was another exchange; any other's its own registry.
+    /// pairs, exactly as before there was another exchange; any other's its own registry, with
+    /// the pairs waiting for their brackets. Their public lot, tick and contract value are enough
+    /// to show, size and close a held position, so exits stay possible; the engine's
+    /// `pre_trade_refusal` refuses anything that opens or adds on them.
     pub(super) fn exchange_specs(
         &self,
         exchange: &ExchangeId,
@@ -888,7 +891,7 @@ impl Runtime {
         if *exchange == ExchangeId::okx() {
             Cow::Borrowed(self.instruments.as_slice())
         } else {
-            Cow::Owned(self.contract_specs(exchange))
+            Cow::Owned(self.known_specs(exchange))
         }
     }
 
@@ -1415,6 +1418,16 @@ impl Runtime {
             Some(text) => Err(ApiError::bad_request(text)),
             None => Ok(()),
         }
+    }
+
+    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A pair waiting
+    /// for its brackets can still be exited: exits stay possible, and need no leverage or
+    /// margin rate.
+    pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+        if self.awaits_brackets(&Self::market_exchange(account), symbol) {
+            return Ok(());
+        }
+        self.assert_tradable_on(account, symbol)
     }
 
     /// The latest quote of every registered pair that has one, in registry order.

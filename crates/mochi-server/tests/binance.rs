@@ -1125,6 +1125,91 @@ async fn binance_partial_spec_not_tradable() {
     w.rt.shutdown().await;
 }
 
+/// Exits stay possible on a pair waiting for its brackets: a position held there is shown and
+/// closes reduce-only, sized from Binance's public lot. Nothing may add to it: the order route
+/// refuses an add, `pre_trade_refusal` refuses one sent to the engine directly, and an agent's
+/// entry is refused before it is sized.
+#[tokio::test]
+async fn binance_pending_pair_position_can_close() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    // Opened on Binance's own site, in isolated margin.
+    w.binance.cross_position("SOLUSDT", "BUY", "2");
+    w.binance.set_margin_type("SOLUSDT", "ISOLATED");
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    assert_eq!(w.spec("SOLUSDT").await, None, "still not tradable");
+    let (_, positions) = w
+        .send("GET", &format!("/api/accounts/{id}/positions"), None)
+        .await;
+    let held = positions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["symbol"] == "SOLUSDT")
+        .unwrap_or_else(|| panic!("the SOLUSDT position is shown: {positions}"))
+        .clone();
+    let position_id = held["id"].as_str().unwrap().to_string();
+
+    // An add, by hand and straight to the engine.
+    let add = json!({
+        "accountId": id, "clientOrderId": "add", "symbol": "SOLUSDT",
+        "side": "BUY", "type": "MARKET", "quantity": "1", "leverage": 3, "stopLoss": "140",
+    });
+    let refused = (400, json!({ "error": SOL_PENDING }));
+    assert_eq!(
+        w.send("POST", "/api/orders", Some(add.clone())).await,
+        refused
+    );
+    let mut direct = add.clone();
+    direct["clientOrderId"] = "direct".into();
+    let engine = w.rt.execution(&id).await.unwrap();
+    let answer = engine
+        .place_order(serde_json::from_value(direct).unwrap())
+        .await
+        .unwrap();
+    let answer = serde_json::to_value(answer).unwrap();
+    assert_eq!(answer["order"]["status"], "REJECTED", "{answer}");
+    assert_eq!(
+        answer["order"]["rejectReason"],
+        "NOT_TRADABLE_YET: Binance has not reported SOLUSDT's leverage brackets yet"
+    );
+    assert!(w.requests("POST", ORDER).is_empty(), "nothing was sent");
+
+    // An agent holding the pair runs, but its entry is refused before sizing.
+    w.add_agent(&id, &["SOLUSDT"]).await;
+    w.answer(decision("SOLUSDT", "LONG", Some(140.), None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    let check = risk_check(&record, "tradable");
+    assert_eq!(check["passed"], false);
+    assert_eq!(check["detail"], SOL_PENDING);
+    assert!(record["risk"]["sized"].is_null(), "{record}");
+
+    // The close: reduce-only, for the whole position.
+    let (status, closed) = w
+        .send(
+            "POST",
+            &format!("/api/positions/{id}/SOLUSDT/close"),
+            Some(json!({ "fraction": 1, "clientOrderId": "out", "positionId": position_id })),
+        )
+        .await;
+    assert_eq!(status, 200, "{closed}");
+    let sent = w.requests("POST", ORDER);
+    assert_eq!(sent.len(), 1, "only the close was sent");
+    assert_eq!(World::param(&sent[0], "side").as_deref(), Some("SELL"));
+    assert_eq!(
+        World::param(&sent[0], "reduceOnly").as_deref(),
+        Some("true")
+    );
+    assert_eq!(World::param(&sent[0], "quantity").as_deref(), Some("2"));
+    assert_eq!(w.binance.position("SOLUSDT"), None);
+    w.rt.shutdown().await;
+}
+
 /// The Binance plugin runs only while something uses it: a refused connect leaves it idle and it
 /// stops; a connected account keeps it; once that disconnects it stops again, and the next
 /// connect starts it anew.
