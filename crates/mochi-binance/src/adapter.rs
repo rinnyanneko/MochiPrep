@@ -949,10 +949,12 @@ impl VenueAdapter for BinanceAdapter {
     fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
         Box::pin(async move {
             let demo = self.client.env() == BinanceEnv::Demo;
-            let missing_on_demo = |error: &BinanceError| demo && error.is_missing_endpoint();
+            // A missing permission endpoint is reported, not decided: the core accepts it on
+            // Demo with a warning and refuses it on Live (owner decision A). Any other failed
+            // read stays an error.
             let key = match self.client.api_restrictions().await {
                 Ok(key) => Some(key),
-                Err(error) if missing_on_demo(&error) => None,
+                Err(error) if error.is_missing_endpoint() => None,
                 Err(error) => return Err(error.into()),
             };
             // An empty uid would merge accounts, so a failed read refuses the key (the client
@@ -960,10 +962,13 @@ impl VenueAdapter for BinanceAdapter {
             let uid = self.client.spot_account_uid().await?;
             let hedge = self.client.position_mode().await?;
             let multi_assets = self.client.multi_assets().await?;
-            // Portfolio Margin does not exist on Demo.
+            // Portfolio Margin does not exist on Demo. With no `/sapi` at all the key is already
+            // reported unverified, which the core never connects on Live, so the mode read
+            // there is moot; a Live account whose permissions were read must answer it.
+            let sapi_missing = key.is_none();
             let portfolio_margin = match self.client.account_info_pm().await {
                 Ok(info) => info.is_portfolio_margin_retail_enabled,
-                Err(error) if missing_on_demo(&error) => false,
+                Err(error) if (demo || sapi_missing) && error.is_missing_endpoint() => false,
                 Err(error) => return Err(error.into()),
             };
             let account_mode_issue = if multi_assets {

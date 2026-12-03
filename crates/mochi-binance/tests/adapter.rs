@@ -839,19 +839,20 @@ async fn demo_without_sapi_reports_unverified() {
     assert_eq!(config.uid.as_deref(), Some(fake::UID.to_string().as_str()));
 }
 
-/// Live always requires the permission read: a 404 there is an error, never accepted.
+/// The adapter reports a missing permission endpoint on Live too, and decides nothing: the
+/// core refuses a Live key whose permissions are unverified.
 #[tokio::test]
-async fn live_without_sapi_is_an_error() {
+async fn live_without_sapi_reports_unverified() {
     let fake = FakeBinance::new();
     let adapter = live(&fake);
     let config = adapter.account_config().await.unwrap();
     assert!(!config.permissions_unverified);
 
     fake.state().sapi_missing = true;
-    assert!(matches!(
-        adapter.account_config().await,
-        Err(VenueError::Unknown(_))
-    ));
+    let config = adapter.account_config().await.unwrap();
+    assert!(config.permissions_unverified);
+    assert!(!config.can_withdraw);
+    assert!(!config.can_transfer);
 }
 
 // ---- ruling 1: margin -------------------------------------------------------------------------

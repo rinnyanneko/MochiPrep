@@ -44,6 +44,7 @@ const MULTI_ASSETS: &str = "Turn off Multi-Assets Mode on this Binance futures a
 const PORTFOLIO_MARGIN: &str = "This Binance account uses Portfolio Margin. MochiPrep trades Binance perpetuals only in a classic USDⓈ-M futures account.";
 const DEMO_UNVERIFIED: &str =
     "Binance Demo cannot report this key's permissions. Demo funds are not real.";
+const LIVE_UNVERIFIED: &str = "Binance did not report this key's permissions. MochiPrep connects a live key only when it can check that the key cannot withdraw.";
 const ALGO: &str = "/fapi/v1/algoOrder";
 const ORDER: &str = "/fapi/v1/order";
 const RESTRICTIONS: &str = "/sapi/v1/account/apiRestrictions";
@@ -551,10 +552,8 @@ async fn binance_demo_without_sapi_connects_with_warning() {
 #[tokio::test]
 async fn binance_live_without_sapi_refused() {
     let w = World::with(|s| s.sapi_missing = true).await;
-    // The plugin's own client refuses the missing read on live before the core sees a config;
-    // were a plugin to report the permissions unverified there, the core refuses it with its
-    // own text (`key_refusal_tests::unverified_permissions_refuse_live_and_warn_on_demo`).
-    assert_refused(&w, "BINANCE_LIVE", "Binance returned HTTP 404").await;
+    // The plugin only reports the permissions unverified; the core refuses a live key so.
+    assert_refused(&w, "BINANCE_LIVE", LIVE_UNVERIFIED).await;
     // The read was tried on the live spot host.
     assert!(w
         .requests("GET", RESTRICTIONS)
