@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use mochi_core::paper::validate_trailing;
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
-use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide};
+use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide, TrailingKind};
 
 use crate::venue::VenueAdapter;
 
@@ -37,7 +37,7 @@ impl ExchangeEngine {
             venue,
             has(&order.attached_stop_loss),
             has(&order.attached_take_profit),
-            order.attached_trailing_stop.is_some(),
+            order.attached_trailing_stop.as_ref().map(|spec| spec.kind),
         ) {
             return Ok(Some(refusal));
         }
@@ -222,19 +222,23 @@ impl ExchangeEngine {
 }
 
 /// The refusal for protection the venue does not hold itself, for the legs being placed.
+/// `trailing` is the kind of the trailing stop being placed, if any: a venue may hold trailing
+/// stops by ratio only (Binance), so a spread one would otherwise be sent as something else.
 pub(super) fn unsupported_protection(
     venue: &dyn VenueAdapter,
     stop_loss: bool,
     take_profit: bool,
-    trailing: bool,
+    trailing: Option<TrailingKind>,
 ) -> Option<String> {
     let held = venue.capabilities().native_protection;
     let missing = if stop_loss && !held.stop_loss {
         "stop losses"
     } else if take_profit && !held.take_profit {
         "take profits"
-    } else if trailing && !held.trailing {
+    } else if trailing.is_some() && !held.trailing {
         "trailing stops"
+    } else if trailing == Some(TrailingKind::Spread) && !held.trailing_spread {
+        "trailing stops by price distance"
     } else {
         return None;
     };

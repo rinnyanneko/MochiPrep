@@ -526,8 +526,12 @@ impl UnsentOrder {
                     // Confirm it is still the same attempt before restoring its intent.
                     let mut expired = marker.as_ref().clone();
                     expired.status = OrderStatus::Canceled;
-                    expired.reject_reason = Some(if marker.order_type == OrderType::Market {
+                    // A crossed stop's market exit is not a reached target, so sync expires
+                    // it as a plain order.
+                    expired.reject_reason = Some(if protection::is_reached_exit(marker) {
                         protection::reached_exit_unconfirmed(venue)
+                    } else if marker.order_type == OrderType::Market {
+                        order_unconfirmed(venue)
                     } else {
                         protection::algo_not_arrived(venue)
                     });
@@ -1521,6 +1525,10 @@ impl ExchangeEngine {
         }
 
         let _ = self.sync_order(&mut order, registry).await;
+        // Without attached legs a fill has no exchange-held stop until one is sent, so it is
+        // sent now, before anything else for this entry, rather than at the next sync. A failure
+        // leaves the stop pending for that sync.
+        let _ = self.place_fill_stops(&order, registry).await;
         // Reduce-only orders can stage independently of a failed deferred restore.
         // Until that restore completes, reconcile positions without staging another protection.
         let restore_pending = self.dispatch().restore_order.is_some();
@@ -1608,6 +1616,7 @@ impl ExchangeEngine {
         row: Order,
         close_selection: Option<CloseSelection>,
     ) -> Result<(), EngineError> {
+        let attached = self.deps.venue.capabilities().attached_protection;
         self.rows(move |rows| {
             rows.transaction(&mut || {
                 rows.insert_order(&row)?;
@@ -1615,7 +1624,7 @@ impl ExchangeEngine {
                     rows.record_close_selection(&row.id, selection)?;
                 }
                 if row.status == OrderStatus::Open {
-                    protection::record_deferred_protection(rows, &row)?;
+                    protection::record_deferred_protection(rows, &row, attached)?;
                 }
                 Ok(())
             })
@@ -1822,10 +1831,12 @@ fn trailing_fields(spec: &TrailingStopSpec, leg: &mut VenueAttachedAlgo) {
 }
 
 /// Attach one protective leg. In particular, a single fixed stop remains eligible
-/// for exchange placement when a partial fill is followed by cancellation.
+/// for exchange placement when a partial fill is followed by cancellation. An exchange that
+/// takes no legs on its entries ([`crate::venue::Capabilities::attached_protection`] false)
+/// gets none: every leg was recorded as deferred and is placed on its own after the fill.
 fn to_body(order: &Order, venue: &dyn VenueAdapter, size: String) -> VenuePlaceOrder {
     let mut algo = Vec::new();
-    if !order.reduce_only {
+    if !order.reduce_only && venue.capabilities().attached_protection {
         let tag = |leg: &str| Some(venue.client_algo_id(&format!("{}:{leg}", order.id)));
         // Node's truthiness: an empty price attaches nothing.
         if let Some(stop) = order.attached_stop_loss.clone().filter(|p| !p.is_empty()) {

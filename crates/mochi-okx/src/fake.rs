@@ -223,10 +223,48 @@ impl FakeState {
             .insert("state".into(), json!("canceled"));
     }
 
+    /// Fills `contracts` of the oldest resting limit order and leaves the rest resting, as a
+    /// market that only briefly reaches its price would: OKX then lists it `partially_filled`.
+    pub fn partially_fill_resting(&mut self, contracts: &str) {
+        let mut part = self.resting[0].clone();
+        let key = text(part.get("clOrdId")).unwrap();
+        let before = self.partial_fill_of(&key);
+        let rest = number(part.get("sz")).sub(&number(Some(&json!(contracts))));
+        part.insert("sz".into(), json!(contracts));
+        fill(self, &part);
+        let order = self.orders.get_mut(&key).unwrap();
+        order.insert("state".into(), json!("partially_filled"));
+        order.insert(
+            "accFillSz".into(),
+            json!(before.add(&number(Some(&json!(contracts)))).to_fixed()),
+        );
+        self.resting[0].insert("sz".into(), json!(rest.to_fixed()));
+    }
+
+    /// What a partially filled order already filled, zero for any other.
+    fn partial_fill_of(&self, cl_ord_id: &str) -> Dec {
+        self.orders
+            .get(cl_ord_id)
+            .filter(|order| order.get("state") == Some(&json!("partially_filled")))
+            .map_or_else(
+                || Dec::from_js_number(0.0),
+                |order| number(order.get("accFillSz")),
+            )
+    }
+
     /// Fills every resting limit order, oldest first, as the market reaching their prices would.
+    /// An order already partly filled reports its whole fill, as OKX's `accFillSz` does.
     pub fn fill_resting(&mut self) {
         for order in std::mem::take(&mut self.resting) {
+            let key = text(order.get("clOrdId")).unwrap_or_default();
+            let before = self.partial_fill_of(&key);
             fill(self, &order);
+            if before.gt(&Dec::from_js_number(0.0)) {
+                let total = before.add(&number(order.get("sz")));
+                if let Some(filled) = self.orders.get_mut(&key) {
+                    filled.insert("accFillSz".into(), json!(total.to_fixed()));
+                }
+            }
         }
     }
 }

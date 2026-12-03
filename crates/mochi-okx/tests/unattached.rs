@@ -1,0 +1,721 @@
+//! The engine on an exchange that takes no protection attached to its entries and holds trailing
+//! stops by ratio only (Binance), run against the fake OKX through an adapter that declares so.
+//! Every leg is then placed by the engine after the fill, the stop first. OKX's own behaviour is
+//! pinned by the rest of this directory, unchanged.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use mochi_core::paper::PaperStore;
+use mochi_domain::{
+    default_account_config, default_live_limits, AccountVenue, DataSource, EntryOrderType,
+    InstrumentSpecification, Order, OrderRequest, OrderSide, OrderStatus, OrderType, PaperAccount,
+    Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
+};
+use mochi_exchange::engine::{
+    EngineDeps, ExchangeEngine, ProtectionOrderOptions, Rows, StoreAccess, StoreWork,
+};
+use mochi_exchange::venue::{
+    AlgoKind, Capabilities, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance, VenueBill,
+    VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError, VenueFill, VenueOrder,
+    VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
+};
+use mochi_okx::fake::{self, FakeOkx, Refusal};
+use mochi_okx::{to_algo_cl_ord_id, BoxFuture, OkxAdapter, OkxClient, Venue};
+use mochi_store::{open_in_memory, SqlitePaperStore};
+use serde_json::Value;
+
+const ACCOUNT: &str = "acct_unattached";
+const START: i64 = 1_800_000_000_000;
+
+struct Local(Mutex<(SqlitePaperStore, Vec<InstrumentSpecification>)>);
+
+impl StoreAccess for Local {
+    fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
+        {
+            let inner = self.0.lock().unwrap();
+            work(&Rows {
+                store: &inner.0,
+                instruments: &inner.1,
+            });
+        }
+        Box::pin(async {})
+    }
+}
+
+/// OKX declaring Binance's capabilities: no attached legs, trailing stops by ratio only.
+struct Unattached {
+    inner: OkxAdapter,
+    /// Leaves every algo out of the pending lists, so sync can only look one up by its id.
+    hide_pending: AtomicBool,
+    /// Client ids the single lookup was asked for.
+    get_algo_calls: Mutex<Vec<String>>,
+}
+
+impl VenueAdapter for Unattached {
+    fn name(&self) -> &str {
+        "TESTX"
+    }
+    fn capabilities(&self) -> Capabilities {
+        let mut capabilities = self.inner.capabilities();
+        capabilities.attached_protection = false;
+        capabilities.native_protection.trailing_spread = false;
+        capabilities
+    }
+    fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
+        self.inner.account_config()
+    }
+    fn contract(&self, symbol: &str) -> BoxFuture<'_, Result<VenueContract, VenueError>> {
+        self.inner.contract(symbol)
+    }
+    fn balance(&self) -> BoxFuture<'_, Result<Option<VenueBalance>, VenueError>> {
+        self.inner.balance()
+    }
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<VenuePosition>, VenueError>> {
+        self.inner.positions()
+    }
+    fn positions_history(
+        &self,
+        after: Option<i64>,
+    ) -> BoxFuture<'_, Result<Vec<VenueClosedPosition>, VenueError>> {
+        self.inner.positions_history(after)
+    }
+    fn execution_history(
+        &self,
+        after: Option<u64>,
+    ) -> BoxFuture<'_, Result<Vec<VenueBill>, VenueError>> {
+        self.inner.execution_history(after)
+    }
+    fn recent_fills(&self, symbol: &str) -> BoxFuture<'_, Result<Vec<VenueFill>, VenueError>> {
+        self.inner.recent_fills(symbol)
+    }
+    fn set_leverage(&self, symbol: &str, leverage: u32) -> BoxFuture<'_, Result<(), VenueError>> {
+        self.inner.set_leverage(symbol, leverage)
+    }
+    fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
+        self.inner.place_order(order)
+    }
+    fn get_order(
+        &self,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> BoxFuture<'_, Result<Option<VenueOrder>, VenueError>> {
+        self.inner.get_order(symbol, client_order_id)
+    }
+    fn cancel_order(
+        &self,
+        symbol: &str,
+        client_order_id: &str,
+    ) -> BoxFuture<'_, Result<(), VenueError>> {
+        self.inner.cancel_order(symbol, client_order_id)
+    }
+    fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
+        self.inner.place_algo(algo)
+    }
+    fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
+        Box::pin(async move {
+            let listed = self.inner.pending_algos(kind).await?;
+            if self.hide_pending.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
+            Ok(listed)
+        })
+    }
+    fn get_algo(
+        &self,
+        client_algo_id: &str,
+    ) -> BoxFuture<'_, Result<Option<VenueAlgo>, VenueError>> {
+        self.get_algo_calls
+            .lock()
+            .unwrap()
+            .push(client_algo_id.to_string());
+        self.inner.get_algo(client_algo_id)
+    }
+    fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
+        self.inner.cancel_algos(items)
+    }
+    fn client_order_id(&self, order_id: &str) -> String {
+        self.inner.client_order_id(order_id)
+    }
+    fn client_algo_id(&self, order_id: &str) -> String {
+        self.inner.client_algo_id(order_id)
+    }
+    fn instrument_id(&self, symbol: &str) -> String {
+        self.inner.instrument_id(symbol)
+    }
+    fn recent_fills_page(&self) -> usize {
+        self.inner.recent_fills_page()
+    }
+    fn execution_history_page(&self) -> usize {
+        self.inner.execution_history_page()
+    }
+    fn positions_history_page(&self) -> usize {
+        self.inner.positions_history_page()
+    }
+}
+
+struct Harness {
+    okx: Arc<FakeOkx>,
+    venue: Arc<Unattached>,
+    engine: Arc<ExchangeEngine>,
+    store: Arc<Local>,
+    clock: Arc<AtomicI64>,
+    /// The quote's last price.
+    last: Arc<Mutex<String>>,
+}
+
+fn account() -> PaperAccount {
+    PaperAccount {
+        id: ACCOUNT.into(),
+        name: "TESTX".into(),
+        source: DataSource::Live,
+        venue: AccountVenue::okx_live(),
+        exchange_uid: Some("42".into()),
+        // Two lots, so a limit entry can fill in parts.
+        live_limits: Some(RiskSettings {
+            require_stop_loss: false,
+            max_notional: 1000.0,
+            ..default_live_limits()
+        }),
+        is_demo: false,
+        initial_balance: "1000".into(),
+        wallet_balance: "0".into(),
+        used_margin: "0".into(),
+        realized_pnl: "0".into(),
+        fees_paid: "0".into(),
+        funding_paid: "0".into(),
+        config: default_account_config(),
+        created_at: START,
+    }
+}
+
+async fn connect() -> Harness {
+    let okx = FakeOkx::new();
+    let store = SqlitePaperStore::new(open_in_memory().unwrap());
+    store.insert_account(&account()).unwrap();
+    let store = Arc::new(Local(Mutex::new((
+        store,
+        mochi_domain::default_instruments(),
+    ))));
+    let clock = Arc::new(AtomicI64::new(START));
+    let ticks = clock.clone();
+    let client = OkxClient::new(fake::credentials(), Venue::OkxLive, okx.transport())
+        .with_base_url("https://okx.invalid")
+        .with_clock(move || ticks.load(Ordering::SeqCst));
+    let venue = Arc::new(Unattached {
+        inner: OkxAdapter::new(client),
+        hide_pending: AtomicBool::new(false),
+        get_algo_calls: Mutex::new(Vec::new()),
+    });
+    let last = Arc::new(Mutex::new("75000".to_string()));
+    let ids = Arc::new(AtomicU64::new(0));
+    let engine = ExchangeEngine::new(EngineDeps {
+        account_id: ACCOUNT.into(),
+        venue: venue.clone(),
+        store: store.clone(),
+        get_quote: {
+            let clock = clock.clone();
+            let last = last.clone();
+            Arc::new(move |symbol: &str| {
+                Some(Quote {
+                    source: DataSource::Live,
+                    symbol: symbol.into(),
+                    bid: "74999".into(),
+                    ask: "75001".into(),
+                    mark: "75000".into(),
+                    last: last.lock().unwrap().clone(),
+                    mark_estimated: false,
+                    funding_rate: Some("0".into()),
+                    next_funding_time: None,
+                    ts: clock.load(Ordering::SeqCst),
+                })
+            })
+        },
+        now: {
+            let clock = clock.clone();
+            Arc::new(move || clock.load(Ordering::SeqCst))
+        },
+        is_armed: Arc::new(|| true),
+        new_id: Arc::new(move |prefix: &str| {
+            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
+        }),
+    });
+    engine.sync().await.unwrap();
+    Harness {
+        okx,
+        venue,
+        engine,
+        store,
+        clock,
+        last,
+    }
+}
+
+static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
+
+/// A market buy of 0.002 BTC, 0.2 contracts on the fake.
+fn order() -> OrderRequest {
+    OrderRequest {
+        account_id: ACCOUNT.into(),
+        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
+        symbol: "BTCUSDT".into(),
+        side: OrderSide::Buy,
+        order_type: EntryOrderType::Market,
+        quantity: "0.002".into(),
+        price: None,
+        leverage: 3,
+        reduce_only: None,
+        stop_loss: Some("74000".into()),
+        take_profit: None,
+        trailing_stop: None,
+        agent_id: None,
+        decision_id: None,
+    }
+}
+
+fn limit() -> OrderRequest {
+    OrderRequest {
+        order_type: EntryOrderType::Limit,
+        price: Some("74990".into()),
+        ..order()
+    }
+}
+
+fn trailing(kind: TrailingKind, callback: &str) -> TrailingStopSpec {
+    TrailingStopSpec {
+        kind,
+        callback: callback.into(),
+        activation_price: None,
+    }
+}
+
+const PENDING_STOP: &str = "Pending entry fill: stop loss not yet sent";
+const CROSSED: &str = "Pending fresh quote: stop loss was already crossed when sent";
+const SPREAD_REFUSED: &str =
+    "UNSUPPORTED_PROTECTION: TESTX does not hold trailing stops by price distance";
+
+impl Harness {
+    async fn sync(&self) {
+        self.engine.sync().await.unwrap();
+    }
+
+    fn advance(&self, seconds: i64) {
+        self.clock.fetch_add(seconds * 1000, Ordering::SeqCst);
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.okx.state().calls.clone()
+    }
+
+    fn algo_placed(&self) -> Vec<Value> {
+        self.okx.state().algo_placed.clone()
+    }
+
+    fn order_row(&self, id: &str) -> Order {
+        self.store
+            .0
+            .lock()
+            .unwrap()
+            .0
+            .get_order(id)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The stop rows sent for `entry`'s fills, oldest first.
+    fn fill_stops(&self, entry: &Order) -> Vec<Order> {
+        let prefix = format!("{}:fill_", entry.id);
+        let mut rows: Vec<Order> = self
+            .store
+            .0
+            .lock()
+            .unwrap()
+            .0
+            .list_orders(ACCOUNT, 500)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.id.starts_with(&prefix) && row.id.ends_with(":sl"))
+            .collect();
+        rows.sort_by_key(|row| row.created_at);
+        rows
+    }
+
+    fn stop_loss(&self) -> Option<String> {
+        self.engine.protection_of("BTCUSDT").stop_loss
+    }
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// A market entry's fill gets its stop inside the same `place_order` call, before that call's
+/// own sync reads the account, sized to the fill; the entry itself carries no leg.
+#[tokio::test]
+async fn unattached_market_entry_stop_in_same_call() {
+    let h = connect().await;
+    h.okx.state().calls.clear();
+    let opened = h.engine.place_order(order()).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+
+    let sent = h.okx.state().placed.last().cloned().unwrap();
+    assert!(sent.get("attachAlgoOrds").is_none(), "{sent}");
+
+    let calls = h.calls();
+    let entry = calls
+        .iter()
+        .position(|c| c.ends_with("/trade/order"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let stop = calls
+        .iter()
+        .position(|c| c.ends_with("/trade/order-algo"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let first_read = calls
+        .iter()
+        .position(|c| c.contains("/account/balance"))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    assert!(entry < stop && stop < first_read, "{calls:?}");
+
+    let stops = h.fill_stops(&opened.order);
+    assert_eq!(stops.len(), 1);
+    let placed = h.algo_placed();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(text(&placed[0], "slTriggerPx"), Some("74000"));
+    assert_eq!(text(&placed[0], "sz"), Some("0.2"));
+    assert_eq!(text(&placed[0], "side"), Some("sell"));
+    assert_eq!(placed[0].get("reduceOnly"), Some(&Value::Bool(true)));
+    assert_eq!(
+        text(&placed[0], "algoClOrdId"),
+        Some(to_algo_cl_ord_id(&stops[0].id).as_str())
+    );
+    assert!(stops[0].exchange_order_id.is_some());
+
+    // The entry's pending stop is done, and the stop is in force.
+    let pending = h.order_row(&format!("{}:sl", opened.order.id));
+    assert_eq!(pending.status, OrderStatus::Canceled);
+    assert_eq!(
+        pending.reject_reason.as_deref(),
+        Some("Sent as a stop for each fill")
+    );
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+
+    // Later syncs send nothing more.
+    h.advance(5);
+    h.sync().await;
+    h.sync().await;
+    assert_eq!(h.algo_placed().len(), 1);
+}
+
+/// A limit entry that fills over several syncs gets a stop for each newly filled part, never a
+/// second one for a part already guarded; sync's cover then merges them into one.
+#[tokio::test]
+async fn unattached_partial_fill_gets_per_fill_stop() {
+    let h = connect().await;
+    h.okx.state().rest_limit_orders = true;
+    let entry = h.engine.place_order(limit()).await.unwrap().order;
+    assert_eq!(entry.status, OrderStatus::Open, "{:?}", entry.reject_reason);
+    assert!(h.algo_placed().is_empty());
+    let pending_id = format!("{}:sl", entry.id);
+    let pending = h.order_row(&pending_id);
+    assert_eq!(pending.status, OrderStatus::Open);
+    assert_eq!(pending.reject_reason.as_deref(), Some(PENDING_STOP));
+
+    h.okx.state().partially_fill_resting("0.1");
+    h.advance(1);
+    h.sync().await;
+    let placed = h.algo_placed();
+    assert_eq!(placed.len(), 1);
+    assert_eq!(text(&placed[0], "sz"), Some("0.1"));
+    assert_eq!(text(&placed[0], "slTriggerPx"), Some("74000"));
+    assert_eq!(h.order_row(&pending_id).status, OrderStatus::Open);
+
+    // Nothing new filled: nothing new is sent.
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.algo_placed().len(), 1);
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+
+    h.okx.state().fill_resting();
+    h.advance(1);
+    h.sync().await;
+    let placed = h.algo_placed();
+    assert_eq!(placed.len(), 2);
+    assert_eq!(text(&placed[1], "sz"), Some("0.1"));
+    let pending = h.order_row(&pending_id);
+    assert_eq!(pending.status, OrderStatus::Canceled);
+    assert_eq!(h.fill_stops(&entry).len(), 2);
+
+    // Two per-fill stops guard the position between them; the cover replaces both with one
+    // sized to the whole position, placed before either is cancelled.
+    h.advance(1);
+    h.sync().await;
+    let placed = h.algo_placed();
+    assert_eq!(placed.len(), 3, "{placed:?}");
+    assert_eq!(text(&placed[2], "sz"), Some("0.2"));
+    assert!(h.okx.state().canceled_algo_ids.is_empty());
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.okx.state().canceled_algo_ids.len(), 2);
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+    assert_eq!(h.algo_placed().len(), 3);
+}
+
+/// The stop is always sent before the take profit and the trailing stop, for a market entry and
+/// for a limit entry filled between syncs.
+#[tokio::test]
+async fn unattached_stop_before_tp() {
+    for request in [order(), limit()] {
+        let h = connect().await;
+        h.okx.state().rest_limit_orders = true;
+        let request = OrderRequest {
+            take_profit: Some("76000".into()),
+            trailing_stop: Some(trailing(TrailingKind::Ratio, "0.01")),
+            ..request
+        };
+        let entry = h.engine.place_order(request).await.unwrap().order;
+        h.okx.state().fill_resting();
+        for _ in 0..3 {
+            h.advance(1);
+            h.sync().await;
+        }
+        let placed = h.algo_placed();
+        let kinds: Vec<&str> = placed
+            .iter()
+            .map(|algo| {
+                if algo.get("slTriggerPx").is_some() {
+                    "sl"
+                } else if algo.get("tpTriggerPx").is_some() {
+                    "tp"
+                } else {
+                    "trail"
+                }
+            })
+            .collect();
+        assert_eq!(kinds, ["sl", "tp", "trail"], "{:?}", entry.order_type);
+        let protection = h.engine.protection_of("BTCUSDT");
+        assert_eq!(protection.stop_loss.as_deref(), Some("74000"));
+        assert_eq!(protection.take_profit.as_deref(), Some("76000"));
+        assert!(protection.trailing_stop.is_some());
+    }
+}
+
+/// A stop whose answer was lost is never sent again: sync finds it by its id and puts it in
+/// force, even when the pending list does not show it.
+#[tokio::test]
+async fn unattached_unknown_stop_resolved_by_lookup() {
+    let h = connect().await;
+    {
+        let mut okx = h.okx.state();
+        okx.lose_next_algo_response = true;
+    }
+    h.venue.hide_pending.store(true, Ordering::SeqCst);
+    let opened = h.engine.place_order(order()).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    assert_eq!(h.algo_placed().len(), 1);
+    let stops = h.fill_stops(&opened.order);
+    assert_eq!(stops.len(), 1);
+    let id = stops[0].id.clone();
+
+    h.venue.get_algo_calls.lock().unwrap().clear();
+    h.advance(1);
+    h.sync().await;
+    assert!(h
+        .venue
+        .get_algo_calls
+        .lock()
+        .unwrap()
+        .contains(&to_algo_cl_ord_id(&id)));
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert!(row
+        .exchange_order_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty()));
+    assert_eq!(row.reject_reason, None);
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+
+    // Past the never-arrived window, still one stop, still in force.
+    h.advance(120);
+    h.sync().await;
+    assert_eq!(h.algo_placed().len(), 1);
+    assert_eq!(h.order_row(&id).status, OrderStatus::Open);
+}
+
+/// A lost answer that never reached the exchange: lookup finds nothing, and the stop is still
+/// not sent again.
+#[tokio::test]
+async fn unattached_dropped_stop_is_never_resent() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    assert!(h
+        .order_row(&id)
+        .reject_reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("Awaiting confirmation")));
+    for _ in 0..3 {
+        h.advance(30);
+        h.sync().await;
+    }
+    let sends = h
+        .calls()
+        .iter()
+        .filter(|c| *c == "POST /api/v5/trade/order-algo")
+        .count();
+    assert_eq!(sends, 1);
+    assert_eq!(h.fill_stops(&opened.order).len(), 1);
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Canceled);
+    assert_eq!(
+        row.reject_reason.as_deref(),
+        Some("TESTX has no record of this algo")
+    );
+}
+
+/// A stop refused as already crossed waits for a quote seen after the refusal; still crossed,
+/// the position is closed reduce-only.
+#[tokio::test]
+async fn unattached_stop_would_fire_closes() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_eq!(row.reject_reason.as_deref(), Some(CROSSED));
+    assert!(h.okx.state().position.is_some());
+
+    // The quote that came with the refusal decides nothing.
+    *h.last.lock().unwrap() = "73900".into();
+    h.sync().await;
+    assert!(h.okx.state().position.is_some());
+    assert_eq!(h.okx.state().placed.len(), 1);
+
+    h.advance(1);
+    h.sync().await;
+    let placed = h.okx.state().placed.clone();
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    let exit = &placed[1];
+    assert_eq!(exit.get("reduceOnly"), Some(&Value::Bool(true)));
+    assert_eq!(text(exit, "side"), Some("sell"));
+    assert_eq!(text(exit, "ordType"), Some("market"));
+    assert_eq!(text(exit, "sz"), Some("0.2"));
+    assert!(h.okx.state().position.is_none());
+    let row = h.order_row(&id);
+    assert_eq!(row.order_type, OrderType::Market);
+    assert_eq!(row.status, OrderStatus::Filled);
+    // One refused stop, nothing more.
+    assert_eq!(h.algo_placed().len(), 1);
+
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.okx.state().placed.len(), 2);
+}
+
+/// Back on the right side of a fresh quote, a stop refused as crossed is placed again.
+#[tokio::test]
+async fn unattached_crossed_stop_placed_again_once_the_price_returns() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    h.advance(1);
+    h.sync().await;
+    let placed = h.algo_placed();
+    assert_eq!(placed.len(), 2);
+    assert_eq!(placed[0], placed[1]);
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert!(row.exchange_order_id.is_some());
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+    assert_eq!(h.okx.state().placed.len(), 1);
+}
+
+/// A trailing stop by price distance is refused whoever asks, on an entry and as a protection
+/// change, and nothing is sent; one by ratio is placed after the fill.
+#[tokio::test]
+async fn spread_trailing_refused_without_support() {
+    let h = connect().await;
+    h.okx.state().calls.clear();
+    for agent in [None, Some("agent".to_string())] {
+        let request = OrderRequest {
+            trailing_stop: Some(trailing(TrailingKind::Spread, "100")),
+            agent_id: agent.clone(),
+            decision_id: agent.clone(),
+            ..order()
+        };
+        let refused = h.engine.place_order(request).await.unwrap();
+        assert_eq!(refused.order.status, OrderStatus::Rejected);
+        assert_eq!(refused.order.reject_reason.as_deref(), Some(SPREAD_REFUSED));
+    }
+    assert!(
+        !h.calls().iter().any(|c| c.starts_with("POST")),
+        "{:?}",
+        h.calls()
+    );
+
+    let opened = h.engine.place_order(order()).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    h.advance(1);
+    h.sync().await;
+    h.okx.state().calls.clear();
+    let spread = Protection {
+        stop_loss: Some("74000".into()),
+        take_profit: None,
+        trailing_stop: Some(trailing(TrailingKind::Spread, "100")),
+    };
+    let by_hand = h
+        .engine
+        .set_protection(ACCOUNT, "BTCUSDT", spread.clone(), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(by_hand.to_string(), SPREAD_REFUSED);
+    let by_agent = h
+        .engine
+        .set_protection_order(
+            ACCOUNT,
+            "BTCUSDT",
+            spread,
+            ProtectionOrderOptions {
+                retain: Default::default(),
+                agent_id: Some("agent".into()),
+                decision_id: Some("decision".into()),
+                checked: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(by_agent.to_string(), SPREAD_REFUSED);
+    assert!(
+        !h.calls().iter().any(|c| c.starts_with("POST")),
+        "{:?}",
+        h.calls()
+    );
+
+    // By ratio it is held, and the way out stays open.
+    h.engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                stop_loss: Some("74000".into()),
+                take_profit: None,
+                trailing_stop: Some(trailing(TrailingKind::Ratio, "0.01")),
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(h.engine.protection_of("BTCUSDT").trailing_stop.is_some());
+    let closed = h
+        .engine
+        .close_position(ACCOUNT, "BTCUSDT", 1.0, "close-unattached")
+        .await
+        .unwrap();
+    assert_eq!(closed.order.status, OrderStatus::Filled);
+}

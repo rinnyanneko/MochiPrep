@@ -247,8 +247,12 @@ impl ExchangeEngine {
         } else {
             None
         };
-        let attached =
-            row.status != OrderStatus::Open && filled.gt(&super::zero()) && !row.reduce_only;
+        // An exchange that takes no attached legs holds none for this entry: its legs were
+        // recorded as deferred when it was sent, and are placed by the engine.
+        let attached = row.status != OrderStatus::Open
+            && filled.gt(&super::zero())
+            && !row.reduce_only
+            && self.deps.venue.capabilities().attached_protection;
         // A final status is only saved with its fill: only OPEN orders are synced, so a filled
         // order without its fill row would drop out of the ledger, History and Arena for good.
         // The order stays as it was and is looked up again on the next sync.
