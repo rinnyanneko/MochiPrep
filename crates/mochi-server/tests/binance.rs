@@ -18,7 +18,7 @@ use mochi_ai::{AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderKind
 use mochi_binance::fake::{FakeBinance, FakeState, Fault, Recorded, API_KEY, SECRET_KEY};
 use mochi_binance::public::{self, BoxFuture, Connection};
 use mochi_binance::{HttpReply, HttpRequest, Transport};
-use mochi_domain::default_risk_settings;
+use mochi_domain::{default_instrument, default_risk_settings};
 use mochi_domain::{
     Candle, DataSource, ExchangeId, FeedState, FeedStatus, Quote, ServerEvent, Timeframe, Topic,
     VaultStatus,
@@ -513,8 +513,14 @@ impl World {
             .unwrap()
     }
 
-    /// Agent `agent` on `account`, trading `symbols`, with its provider and key.
+    /// Agent `agent` on `account`, trading `symbols` in SIGNAL mode, with its provider and key.
     async fn add_agent(&self, account: &str, symbols: &[&str]) {
+        self.add_agent_in(account, symbols, "SIGNAL").await;
+    }
+
+    /// [`Self::add_agent`] in execution `mode`.
+    async fn add_agent_in(&self, account: &str, symbols: &[&str], mode: &str) {
+        let mode = mode.to_string();
         let account = account.to_string();
         let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
         self.rt
@@ -537,7 +543,7 @@ impl World {
                         account_id: account,
                         risk: serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),
                         interval_sec: 900,
-                        execution_mode: "SIGNAL".into(),
+                        execution_mode: mode,
                         use_news: false,
                         allow_trailing_stop: false,
                         status: "IDLE".into(),
@@ -1164,6 +1170,11 @@ async fn binance_pending_pair_position_can_close() {
         w.send("POST", "/api/orders", Some(add.clone())).await,
         refused
     );
+    // Naming the position does not make an order an exit: only `reduceOnly` does.
+    let mut named = add.clone();
+    named["clientOrderId"] = "named".into();
+    named["positionId"] = position_id.clone().into();
+    assert_eq!(w.send("POST", "/api/orders", Some(named)).await, refused);
     let mut direct = add.clone();
     direct["clientOrderId"] = "direct".into();
     let engine = w.rt.execution(&id).await.unwrap();
@@ -1207,6 +1218,72 @@ async fn binance_pending_pair_position_can_close() {
     );
     assert_eq!(World::param(&sent[0], "quantity").as_deref(), Some("2"));
     assert_eq!(w.binance.position("SOLUSDT"), None);
+    w.rt.shutdown().await;
+}
+
+/// A pending pair outside the built-in list is still tracked by the Binance feed, so an agent
+/// holding a position there gets a quote and its CLOSE runs to a reduce-only exit, never stopping
+/// at "No quote available yet". The web's Binance quotes still leave the pair out.
+#[tokio::test]
+async fn binance_agent_exits_pending_pair_outside_builtins() {
+    let w = World::with(|s| {
+        s.add_symbol("AVAXUSDT", "0.001", "1", "1");
+        s.brackets.remove("AVAXUSDT");
+    })
+    .await;
+    // The owner's added pair, so the Binance registry wants it.
+    w.rt.call(|r| {
+        let mut spec = default_instrument("SOLUSDT").unwrap();
+        spec.symbol = "AVAXUSDT".into();
+        spec.base_currency = "AVAX".into();
+        r.add_instrument(spec).unwrap();
+    })
+    .await
+    .unwrap();
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    w.binance.cross_position("AVAXUSDT", "BUY", "2");
+    w.binance.set_margin_type("AVAXUSDT", "ISOLATED");
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    assert_eq!(w.spec("AVAXUSDT").await, None, "still not tradable");
+
+    let quote = w.binance_quote("AVAXUSDT").await;
+    assert_eq!(quote["ask"], "100");
+    let (_, quotes) = w
+        .send(
+            "GET",
+            "/api/market/quotes?source=LIVE&exchange=binance",
+            None,
+        )
+        .await;
+    assert!(
+        quotes
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|quote| quote["symbol"] != "AVAXUSDT"),
+        "{quotes}"
+    );
+
+    w.add_agent_in(&id, &["AVAXUSDT"], "AUTO").await;
+    w.answer(decision("AVAXUSDT", "CLOSE", None, None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "EXECUTED", "{record}");
+    let has = risk_check(&record, "has-position");
+    assert_eq!(has["passed"], true, "{has}");
+    let sent = w.requests("POST", ORDER);
+    assert_eq!(sent.len(), 1, "only the agent's close was sent");
+    assert_eq!(
+        World::param(&sent[0], "symbol").as_deref(),
+        Some("AVAXUSDT")
+    );
+    assert_eq!(World::param(&sent[0], "side").as_deref(), Some("SELL"));
+    assert_eq!(
+        World::param(&sent[0], "reduceOnly").as_deref(),
+        Some("true")
+    );
+    assert_eq!(World::param(&sent[0], "quantity").as_deref(), Some("2"));
+    assert_eq!(w.binance.position("AVAXUSDT"), None);
     w.rt.shutdown().await;
 }
 

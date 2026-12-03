@@ -1015,17 +1015,21 @@ impl Runtime {
                 }
             }
         }
+        // Pending pairs are tracked too: a held position on one needs quotes for its agent's
+        // exit or protection. The web's quotes still leave them out (`live_quotes_on`).
         let before: Vec<String> = self
-            .contract_registry(exchange)
-            .map(|old| old.specs().map(|spec| spec.symbol.clone()).collect())
-            .unwrap_or_default();
+            .known_specs(exchange)
+            .into_iter()
+            .map(|spec| spec.symbol)
+            .collect();
         if let Some(feed) = self.feeds.other(exchange).map(|feed| feed.feed.clone()) {
             for symbol in &before {
-                if registry.get(symbol).is_none() && !self.builtin.contains(&symbol.as_str()) {
+                let kept = registry.get(symbol).is_some() || pending.get(symbol).is_some();
+                if !kept && !self.builtin.contains(&symbol.as_str()) {
                     feed.untrack(symbol);
                 }
             }
-            for spec in registry.specs() {
+            for spec in registry.specs().chain(pending.specs()) {
                 if !self.builtin.contains(&spec.symbol.as_str()) {
                     feed.track(&spec.symbol);
                 }
@@ -1161,11 +1165,10 @@ impl Runtime {
             }
         });
         let feed: Arc<dyn LiveFeed> = Arc::new(feed);
-        if let Some(registry) = self.contract_registry(exchange) {
-            for spec in registry.specs() {
-                if !self.builtin.contains(&spec.symbol.as_str()) {
-                    feed.track(&spec.symbol);
-                }
+        // With the pairs waiting for their brackets, as `refresh_exchange_registry` tracks them.
+        for spec in self.known_specs(exchange) {
+            if !self.builtin.contains(&spec.symbol.as_str()) {
+                feed.track(&spec.symbol);
             }
         }
         feed.start();
