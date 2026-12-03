@@ -1,0 +1,464 @@
+//! The Binance public feed against an in-memory Binance: REST answers come from a table of path
+//! prefixes, and every WebSocket dial hands its URL and server end to the test. Nothing touches a
+//! real socket, so tokio's paused clock only moves when every task waits on a timer.
+
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use mochi_binance::public::{
+    BinancePublicFeed, BoxFuture, Connection, HttpReply, Transport, PROVIDER,
+};
+use mochi_domain::{FeedState, Timeframe};
+use serde_json::{json, Value};
+use tokio::io::DuplexStream;
+use tokio::sync::mpsc;
+use tokio::time::{sleep, timeout};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+
+const REST: &str = "https://binance.test";
+const WS: &str = "ws://binance.test";
+
+struct FakeBinance {
+    /// (path prefix, body): the first entry whose prefix the request path starts with.
+    routes: Mutex<Vec<(String, Value)>>,
+    sockets: mpsc::UnboundedSender<(String, DuplexStream)>,
+}
+
+type Dialled = mpsc::UnboundedReceiver<(String, DuplexStream)>;
+
+impl FakeBinance {
+    fn new() -> (Arc<Self>, Dialled) {
+        let (sockets, incoming) = mpsc::unbounded_channel();
+        let fake = Arc::new(FakeBinance {
+            routes: Mutex::default(),
+            sockets,
+        });
+        (fake, incoming)
+    }
+
+    fn route(&self, prefix: &str, body: Value) {
+        self.routes.lock().unwrap().push((prefix.to_string(), body));
+    }
+}
+
+impl Transport for FakeBinance {
+    fn get(&self, url: String) -> BoxFuture<'static, Result<HttpReply, String>> {
+        let path = url.strip_prefix(REST).unwrap_or(&url).to_string();
+        let body = self
+            .routes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(prefix, _)| path.starts_with(prefix.as_str()))
+            .map(|(_, body)| body.clone());
+        Box::pin(async move {
+            Ok(match body {
+                Some(body) => HttpReply {
+                    status: 200,
+                    body: body.to_string().into_bytes(),
+                },
+                None => HttpReply {
+                    status: 404,
+                    body: Vec::new(),
+                },
+            })
+        })
+    }
+
+    fn dial(&self, url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let _ = self.sockets.send((url, server));
+        Box::pin(async move { Ok(Box::new(client) as Box<dyn Connection>) })
+    }
+}
+
+struct Server {
+    url: String,
+    socket: WebSocketStream<DuplexStream>,
+}
+
+async fn accept(incoming: &mut Dialled) -> Server {
+    let (url, stream) = incoming.recv().await.expect("the feed dials");
+    let socket = tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("handshake");
+    Server { url, socket }
+}
+
+/// Both sockets, in the order they are dialled: (`/public/stream`, `/market/stream`).
+async fn accept_both(incoming: &mut Dialled) -> (Server, Server) {
+    let (first, second) = (accept(incoming).await, accept(incoming).await);
+    if first.url.ends_with("/public/stream") {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}
+
+async fn next_text(server: &mut Server) -> String {
+    loop {
+        match server
+            .socket
+            .next()
+            .await
+            .expect("socket open")
+            .expect("frame")
+        {
+            Message::Text(text) => return text.to_string(),
+            _ => continue,
+        }
+    }
+}
+
+async fn send(server: &mut Server, stream: &str, data: Value) {
+    let message = json!({ "stream": stream, "data": data });
+    server
+        .socket
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+fn book(bid: &str, ask: &str, event: i64) -> Value {
+    json!({ "e": "bookTicker", "u": 1, "s": "BTCUSDT", "b": bid, "B": "5", "a": ask, "A": "6",
+        "T": event - 1, "E": event })
+}
+
+fn mark(price: &str, funding: &str, next: i64, event: i64) -> Value {
+    json!({ "e": "markPrice", "E": event, "s": "BTCUSDT", "p": price, "i": "100.00",
+        "P": "100.05", "r": funding, "T": next })
+}
+
+fn ticker(last: &str, event: i64) -> Value {
+    json!({ "e": "24hrTicker", "E": event, "s": "BTCUSDT", "c": last, "o": "1", "h": "2",
+        "l": "0.5", "w": "1", "v": "10", "q": "10", "O": 0, "C": 1, "F": 0, "L": 1, "n": 1 })
+}
+
+async fn next_quote(quotes: &mut mpsc::Receiver<mochi_domain::Quote>) -> mochi_domain::Quote {
+    timeout(Duration::from_secs(1), quotes.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn quote_merges_three_streams() {
+    let (fake, mut dialled) = FakeBinance::new();
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let mut quotes = feed.quotes();
+    feed.start();
+    let (mut public, mut market) = accept_both(&mut dialled).await;
+    assert_eq!(public.url, "ws://binance.test/public/stream");
+    assert_eq!(market.url, "ws://binance.test/market/stream");
+
+    // Each socket subscribes only to its own streams, in Binance's own frame.
+    let frame: Value = serde_json::from_str(&next_text(&mut public).await).unwrap();
+    assert_eq!(frame["method"], "SUBSCRIBE");
+    let params = frame["params"].as_array().unwrap();
+    assert!(params.iter().any(|p| p == "btcusdt@bookTicker"));
+    assert!(params
+        .iter()
+        .all(|p| p.as_str().unwrap().ends_with("@bookTicker")));
+    let frame: Value = serde_json::from_str(&next_text(&mut market).await).unwrap();
+    let params = frame["params"].as_array().unwrap();
+    assert!(params.iter().any(|p| p == "btcusdt@markPrice@1s"));
+    assert!(params.iter().any(|p| p == "btcusdt@ticker"));
+    assert!(params
+        .iter()
+        .all(|p| !p.as_str().unwrap().ends_with("@bookTicker")));
+
+    // No quote until bid, ask and last are all known.
+    send(
+        &mut public,
+        "btcusdt@bookTicker",
+        book("99.9", "100.1", 1_767_225_600_100),
+    )
+    .await;
+    send(
+        &mut market,
+        "btcusdt@markPrice@1s",
+        mark("100.02", "0.0001", 1_767_254_400_000, 1_767_225_600_200),
+    )
+    .await;
+    sleep(Duration::from_millis(10)).await;
+    assert!(quotes.try_recv().is_err());
+
+    // The ticker's event is the latest, and its extra fields are ignored.
+    send(
+        &mut market,
+        "btcusdt@ticker",
+        ticker("100", 1_767_225_600_300),
+    )
+    .await;
+    let quote = next_quote(&mut quotes).await;
+    assert_eq!(
+        (quote.bid.as_str(), quote.ask.as_str(), quote.last.as_str()),
+        ("99.9", "100.1", "100")
+    );
+    assert_eq!(quote.mark, "100.02");
+    assert!(!quote.mark_estimated);
+    assert_eq!(quote.funding_rate.as_deref(), Some("0.0001"));
+    assert_eq!(quote.next_funding_time, Some(1_767_254_400_000));
+    assert_eq!(quote.ts, 1_767_225_600_300);
+    assert_eq!(feed.status().provider, PROVIDER);
+    assert_eq!(feed.status().state, FeedState::Connected);
+
+    // Messages for an untracked symbol, acknowledgements and unknown streams make no quote.
+    let mut other = book("1", "2", 5);
+    other["s"] = json!("NOPEUSDT");
+    assert!(feed
+        .handle_message(&json!({ "stream": "nopeusdt@bookTicker", "data": other }).to_string())
+        .is_none());
+    assert!(feed.handle_message(r#"{"result":null,"id":1}"#).is_none());
+    assert!(feed
+        .handle_message(r#"{"stream":"btcusdt@depth","data":{"s":"BTCUSDT"}}"#)
+        .is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_stream_keeps_last_values() {
+    let (fake, mut dialled) = FakeBinance::new();
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let mut quotes = feed.quotes();
+    feed.start();
+    let (mut public, mut market) = accept_both(&mut dialled).await;
+    let _ = (next_text(&mut public).await, next_text(&mut market).await);
+
+    send(
+        &mut market,
+        "btcusdt@ticker",
+        ticker("100", 1_767_225_600_000),
+    )
+    .await;
+    send(
+        &mut market,
+        "btcusdt@markPrice@1s",
+        mark("100.02", "0.0001", 1_767_254_400_000, 1_767_225_600_000),
+    )
+    .await;
+    send(
+        &mut public,
+        "btcusdt@bookTicker",
+        book("99.9", "100.1", 1_767_225_600_100),
+    )
+    .await;
+    let first = next_quote(&mut quotes).await;
+    assert_eq!(first.ts, 1_767_225_600_100);
+
+    // Only the book moves: the last, mark and funding stay as the quiet streams left them, and
+    // a late event does not move the time back.
+    send(
+        &mut public,
+        "btcusdt@bookTicker",
+        book("99.8", "100.2", 1_767_225_700_000),
+    )
+    .await;
+    let second = next_quote(&mut quotes).await;
+    assert_eq!(
+        (
+            second.bid.as_str(),
+            second.ask.as_str(),
+            second.last.as_str()
+        ),
+        ("99.8", "100.2", "100")
+    );
+    assert_eq!(second.mark, "100.02");
+    assert_eq!(second.funding_rate.as_deref(), Some("0.0001"));
+    assert_eq!(second.ts, 1_767_225_700_000);
+    send(
+        &mut public,
+        "btcusdt@bookTicker",
+        book("99.7", "100.3", 1_767_225_650_000),
+    )
+    .await;
+    assert_eq!(next_quote(&mut quotes).await.ts, 1_767_225_700_000);
+    assert_eq!(feed.get_quote("BTCUSDT").unwrap().bid, "99.7");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_socket_down_degrades_and_reconnects_alone() {
+    let (fake, mut dialled) = FakeBinance::new();
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    feed.start();
+    let (public, mut market) = accept_both(&mut dialled).await;
+    let _ = next_text(&mut market).await;
+    assert_eq!(feed.status().state, FeedState::Connected);
+
+    // The market socket stays up; the public one is closed by Binance (its 24 h limit).
+    drop(public);
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(feed.status().state, FeedState::Degraded);
+    // Only the public socket is redialled, after the first backoff.
+    let mut public = accept(&mut dialled).await;
+    assert!(public.url.ends_with("/public/stream"));
+    let _ = next_text(&mut public).await;
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(feed.status().state, FeedState::Connected);
+    assert!(dialled.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn klines_oldest_first() {
+    let (fake, _dialled) = FakeBinance::new();
+    // [openTime, open, high, low, close, volume, closeTime, ...], oldest first.
+    fake.route(
+        "/fapi/v1/klines",
+        json!([
+            [
+                1767225660000i64,
+                "1",
+                "2",
+                "0.5",
+                "1.5",
+                "10",
+                1767225719999i64,
+                "0",
+                1,
+                "0",
+                "0",
+                "0"
+            ],
+            [
+                1767225720000i64,
+                "2",
+                "3",
+                "1.5",
+                "2.5",
+                "20",
+                1767225779999i64,
+                "0",
+                1,
+                "0",
+                "0",
+                "0"
+            ],
+            [
+                1767225780000i64,
+                "3",
+                "4",
+                "2.5",
+                "3.5",
+                "30",
+                1767225839999i64,
+                "0",
+                1,
+                "0",
+                "0",
+                "0"
+            ],
+        ]),
+    );
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let candles = feed.get_candles("BTCUSDT", Timeframe::M1, 3).await.unwrap();
+    let times: Vec<i64> = candles.iter().map(|c| c.time).collect();
+    assert_eq!(
+        times,
+        [1_767_225_660_000, 1_767_225_720_000, 1_767_225_780_000]
+    );
+    assert_eq!(
+        (
+            candles[0].open,
+            candles[0].high,
+            candles[0].low,
+            candles[0].close,
+            candles[0].volume
+        ),
+        (1.0, 2.0, 0.5, 1.5, 10.0)
+    );
+    // 2026 is long past the wall clock of these bars, so they are closed.
+    assert!(candles.iter().all(|c| c.closed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rest_poll_makes_a_quote_while_the_socket_is_down() {
+    let (fake, _dialled) = FakeBinance::new();
+    fake.route(
+        "/fapi/v1/ticker/bookTicker",
+        json!({ "symbol": "BTCUSDT", "bidPrice": "99.9", "bidQty": "1", "askPrice": "100.1",
+            "askQty": "1", "time": 1_767_225_600_100i64 }),
+    );
+    fake.route(
+        "/fapi/v1/ticker/price",
+        json!({ "symbol": "BTCUSDT", "price": "100", "time": 1_767_225_600_200i64 }),
+    );
+    fake.route(
+        "/fapi/v1/premiumIndex",
+        json!({ "symbol": "BTCUSDT", "markPrice": "100.02", "lastFundingRate": "0.0001",
+            "nextFundingTime": 1_767_254_400_000i64, "time": 1_767_225_600_300i64 }),
+    );
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    feed.poll_rest().await;
+    let quote = feed.get_quote("BTCUSDT").unwrap();
+    assert_eq!(
+        (
+            quote.bid.as_str(),
+            quote.ask.as_str(),
+            quote.last.as_str(),
+            quote.mark.as_str()
+        ),
+        ("99.9", "100.1", "100", "100.02")
+    );
+    assert_eq!(quote.next_funding_time, Some(1_767_254_400_000));
+    assert_eq!(quote.ts, 1_767_225_600_300);
+}
+
+#[tokio::test(start_paused = true)]
+async fn instruments_are_partial_with_funding_intervals() {
+    let (fake, _dialled) = FakeBinance::new();
+    let symbol = |name: &str, base: &str, kind: &str, status: &str, quote: &str| {
+        json!({ "symbol": name, "pair": name, "contractType": kind, "status": status,
+            "baseAsset": base, "quoteAsset": quote, "marginAsset": quote,
+            "filters": [
+                { "filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.10" },
+                { "filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "1000", "stepSize": "0.001" },
+                { "filterType": "MIN_NOTIONAL", "notional": "100" }
+            ] })
+    };
+    fake.route(
+        "/fapi/v1/exchangeInfo",
+        json!({ "symbols": [
+            symbol("ETHUSDT", "ETH", "PERPETUAL", "TRADING", "USDT"),
+            symbol("BTCUSDT", "BTC", "PERPETUAL", "TRADING", "USDT"),
+            symbol("BTCUSDT_260327", "BTC", "CURRENT_QUARTER", "TRADING", "USDT"),
+            symbol("BTCUSDC", "BTC", "PERPETUAL", "TRADING", "USDC"),
+            symbol("OLDUSDT", "OLD", "PERPETUAL", "SETTLING", "USDT"),
+        ] }),
+    );
+    fake.route(
+        "/fapi/v1/fundingInfo",
+        json!([{ "symbol": "ETHUSDT", "adjustedFundingRateCap": "0.02",
+            "adjustedFundingRateFloor": "-0.02", "fundingIntervalHours": 4, "disclaimer": false }]),
+    );
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let specs = feed.list_instruments(true).await.unwrap();
+    let names: Vec<&str> = specs.iter().map(|s| s.symbol.as_str()).collect();
+    assert_eq!(names, ["BTCUSDT", "ETHUSDT"]);
+    let btc = &specs[0];
+    assert_eq!(
+        (
+            btc.price_tick.as_str(),
+            btc.quantity_step.as_str(),
+            btc.min_quantity.as_str()
+        ),
+        ("0.10", "0.001", "0.001")
+    );
+    assert_eq!(
+        (
+            btc.venue_contract_value.as_str(),
+            btc.venue_lot_size.as_str()
+        ),
+        ("1", "0.001")
+    );
+    // Brackets are per account: the public list leaves them for the signed read.
+    assert_eq!(
+        (btc.max_leverage, btc.maintenance_margin_rate.as_str()),
+        (0, "")
+    );
+    assert_eq!(
+        (btc.funding_interval_hours, specs[1].funding_interval_hours),
+        (8, 4)
+    );
+}

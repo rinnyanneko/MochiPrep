@@ -29,6 +29,8 @@ pub const SPOT_DEMO: &str = "https://demo-api.binance.com";
 /// Public market data for both environments (ruling 10): whether Demo prices match mainnet is
 /// on the UNCONFIRMED list.
 pub const PUBLIC_REST: &str = FAPI_LIVE;
+/// The public WebSocket host; the feed adds `/public/stream` and `/market/stream`.
+pub const PUBLIC_WS: &str = "wss://fstream.binance.com";
 pub const RECV_WINDOW: &str = "5000";
 pub const API_KEY_HEADER: &str = "X-MBX-APIKEY";
 

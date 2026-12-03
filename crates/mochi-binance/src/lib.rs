@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod client;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod public;
 
 pub use adapter::BinanceAdapter;
 pub use client::*;
