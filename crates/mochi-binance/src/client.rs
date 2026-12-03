@@ -292,6 +292,31 @@ fn rows<T>(answer: &Value, parse: impl Fn(&Value) -> T) -> Result<Vec<T>, Binanc
         .ok_or_else(|| BinanceError::Unknown("Binance answered without a readable list".into()))
 }
 
+/// Every row of a list answer through a parse that can find the row unreadable.
+fn rows_strict<T>(
+    answer: &Value,
+    parse: impl Fn(&Value) -> Result<T, BinanceError>,
+) -> Result<Vec<T>, BinanceError> {
+    rows(answer, parse)?.into_iter().collect()
+}
+
+/// An order or algo answer without its id or state says nothing about the outcome: reading it as
+/// id 0 or an empty state would be a guess, so it is `Unknown`, and a write is looked up.
+fn require_identity(row: &Value, id: &str, state: &str) -> Result<(), BinanceError> {
+    let has_id = int_strict(row, id).is_some_and(|id| id > 0);
+    let has_state = row
+        .get(state)
+        .and_then(Value::as_str)
+        .is_some_and(|state| !state.is_empty());
+    if has_id && has_state {
+        Ok(())
+    } else {
+        Err(BinanceError::Unknown(format!(
+            "Binance answered without a readable {id} and {state}"
+        )))
+    }
+}
+
 /// `GET /sapi/v1/account/apiRestrictions`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApiRestrictions {
@@ -530,6 +555,11 @@ pub struct OrderRow {
 }
 
 impl OrderRow {
+    fn parse_strict(row: &Value) -> Result<Self, BinanceError> {
+        require_identity(row, "orderId", "status")?;
+        Ok(Self::parse(row))
+    }
+
     fn parse(row: &Value) -> Self {
         OrderRow {
             order_id: int(row, "orderId"),
@@ -587,6 +617,11 @@ pub struct AlgoRow {
 }
 
 impl AlgoRow {
+    fn parse_strict(row: &Value) -> Result<Self, BinanceError> {
+        require_identity(row, "algoId", "algoStatus")?;
+        Ok(Self::parse(row))
+    }
+
     fn parse(row: &Value) -> Self {
         AlgoRow {
             algo_id: int(row, "algoId"),
@@ -1270,7 +1305,7 @@ impl BinanceClient {
         let answer = self
             .signed("POST", Host::Futures, "/fapi/v1/order", order.params())
             .await?;
-        Ok(OrderRow::parse(&answer))
+        OrderRow::parse_strict(&answer)
     }
 
     /// `GET /fapi/v1/order`. `-2013` is a not-found rejection: Binance forgets a cancelled or
@@ -1282,7 +1317,7 @@ impl BinanceClient {
     ) -> Result<OrderRow, BinanceError> {
         let params = order_params(symbol, order)?;
         let answer = self.fapi_get("/fapi/v1/order", params).await?;
-        Ok(OrderRow::parse(&answer))
+        OrderRow::parse_strict(&answer)
     }
 
     /// `DELETE /fapi/v1/order`. `-2011` (unknown order) is a not-found rejection.
@@ -1295,7 +1330,7 @@ impl BinanceClient {
         let answer = self
             .signed("DELETE", Host::Futures, "/fapi/v1/order", params)
             .await?;
-        Ok(OrderRow::parse(&answer))
+        OrderRow::parse_strict(&answer)
     }
 
     /// `GET /fapi/v1/openOrders`: one pair, or every pair when `symbol` is `None`.
@@ -1304,7 +1339,7 @@ impl BinanceClient {
             .map(|symbol| vec![("symbol", symbol.to_string())])
             .unwrap_or_default();
         let answer = self.fapi_get("/fapi/v1/openOrders", params).await?;
-        rows(&answer, OrderRow::parse)
+        rows_strict(&answer, OrderRow::parse_strict)
     }
 
     // ---- algos ------------------------------------------------------------------------------
@@ -1327,14 +1362,14 @@ impl BinanceClient {
         let answer = self
             .signed("POST", Host::Futures, "/fapi/v1/algoOrder", algo.params())
             .await?;
-        Ok(AlgoRow::parse(&answer))
+        AlgoRow::parse_strict(&answer)
     }
 
     /// `GET /fapi/v1/algoOrder`, with the same not-found rule as an order.
     pub async fn query_algo(&self, algo: OrderRef<'_>) -> Result<AlgoRow, BinanceError> {
         let params = algo_params(algo)?;
         let answer = self.fapi_get("/fapi/v1/algoOrder", params).await?;
-        Ok(AlgoRow::parse(&answer))
+        AlgoRow::parse_strict(&answer)
     }
 
     /// `GET /fapi/v1/openAlgoOrders`: algos not yet triggered.
@@ -1344,7 +1379,7 @@ impl BinanceClient {
             params.push(("symbol", symbol.to_string()));
         }
         let answer = self.fapi_get("/fapi/v1/openAlgoOrders", params).await?;
-        rows(&answer, AlgoRow::parse)
+        rows_strict(&answer, AlgoRow::parse_strict)
     }
 
     /// `DELETE /fapi/v1/algoOrder`. `-2011` (unknown order) is a not-found rejection.

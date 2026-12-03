@@ -35,7 +35,6 @@ const TAKER_FEE: &str = "0.0005";
 const MAKER_FEE: &str = "0.0002";
 const FUTURES_HOSTS: [&str; 2] = ["fapi.binance.com", "demo-fapi.binance.com"];
 const SPOT_HOSTS: [&str; 2] = ["api.binance.com", "demo-api.binance.com"];
-const DEMO_SPOT_HOST: &str = "demo-api.binance.com";
 
 /// The credentials the fake accepts.
 pub fn credentials() -> Credentials {
@@ -310,9 +309,10 @@ pub struct FakeState {
     pub universal_transfer: bool,
     /// `enableFutures` of the key. Without it every futures write is refused with `-2015`.
     pub futures: bool,
-    /// The Demo spot host answers `/sapi` with 404, as Binance documents `/sapi` only on
-    /// `api.binance.com`.
-    pub demo_sapi_missing: bool,
+    /// The spot host answers `/sapi` with 404, whichever environment's host is called. On Demo
+    /// this is the expected case (Binance documents `/sapi` only on `api.binance.com`); on Live it
+    /// lets a test check that a missing permission read is refused there.
+    pub sapi_missing: bool,
     /// The uid `GET /api/v3/account` answers; 0 leaves the field out.
     pub uid: i64,
     /// Every request fails as an unreachable host does.
@@ -383,7 +383,8 @@ fn symbol_spec(
     })
 }
 
-/// Bracket tiers as Binance writes them: leverage and bounds as JSON numbers.
+/// Bracket tiers as Binance writes them: leverage and bounds as JSON numbers. The ratios are `f64`
+/// only because Binance sends them as JSON floats; the client must read them back as decimal text.
 fn tiers(rows: &[(i64, i64, i64, f64, f64)]) -> Vec<Value> {
     rows.iter()
         .enumerate()
@@ -437,7 +438,7 @@ impl FakeState {
             internal_transfer: false,
             universal_transfer: false,
             futures: true,
-            demo_sapi_missing: false,
+            sapi_missing: false,
             uid: UID,
             down: false,
             next_write_fault: None,
@@ -1417,7 +1418,8 @@ impl FakeState {
         if by_id.is_none() && by_client.is_none() {
             return Err(missing("orderId"));
         }
-        // The latest order of that client id: Binance only refuses a duplicate while it is open.
+        // The fake refuses every reused client id (`new_order`), stricter than Binance, which only
+        // refuses a duplicate among open orders: then a lookup by client id is never ambiguous.
         self.orders
             .iter()
             .rposition(|order| {
@@ -1926,9 +1928,7 @@ impl FakeBinance {
         } else {
             path.starts_with("/fapi/") && FUTURES_HOSTS.contains(&host)
         };
-        if !right_host
-            || (state.demo_sapi_missing && host == DEMO_SPOT_HOST && path.starts_with("/sapi/"))
-        {
+        if !right_host || (state.sapi_missing && path.starts_with("/sapi/")) {
             return Ok(not_found());
         }
         let write = request.method != "GET";

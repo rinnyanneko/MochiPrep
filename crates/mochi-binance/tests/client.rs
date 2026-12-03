@@ -855,35 +855,130 @@ async fn api_restrictions_and_account_reads() {
 }
 
 #[tokio::test]
-async fn demo_without_sapi_answers_404() {
+async fn a_spot_host_without_sapi_answers_404() {
     let fake = FakeBinance::new();
-    fake.state().demo_sapi_missing = true;
-    let client = fake.client();
-    let error = client.api_restrictions().await.unwrap_err();
-    assert!(error.is_missing_endpoint(), "{error:?}");
-    assert_eq!(error.to_string(), "Binance returned HTTP 404");
-    assert!(matches!(VenueError::from(error), VenueError::Unknown(_)));
-    assert!(client
-        .account_info_pm()
-        .await
-        .unwrap_err()
-        .is_missing_endpoint());
-    // `/api/v3` is not `/sapi`: the uid still reads.
-    client.spot_account_uid().await.unwrap();
-    // Only the Demo spot host is missing it.
+    let demo = fake.client();
     let live = BinanceClient::new(
         BinanceEnv::Live,
         fake::credentials(),
         Some(fake.transport()),
     );
+    // Off by default: both environments read the key's permissions.
+    demo.api_restrictions().await.unwrap();
     live.api_restrictions().await.unwrap();
+
+    fake.state().sapi_missing = true;
+    for client in [&demo, &live] {
+        let error = client.api_restrictions().await.unwrap_err();
+        assert!(error.is_missing_endpoint(), "{error:?}");
+        assert_eq!(error.to_string(), "Binance returned HTTP 404");
+        assert!(matches!(VenueError::from(error), VenueError::Unknown(_)));
+        assert!(client
+            .account_info_pm()
+            .await
+            .unwrap_err()
+            .is_missing_endpoint());
+        // `/api/v3` is not `/sapi`: the uid still reads.
+        client.spot_account_uid().await.unwrap();
+    }
     let recorded = fake.state().requests.clone();
-    assert!(recorded
-        .iter()
-        .any(|r| r.host == "demo-api.binance.com" && r.path == "/sapi/v1/account/apiRestrictions"));
-    assert!(recorded
-        .iter()
-        .any(|r| r.host == "api.binance.com" && r.path == "/sapi/v1/account/apiRestrictions"));
+    for host in ["demo-api.binance.com", "api.binance.com"] {
+        assert!(recorded
+            .iter()
+            .any(|r| r.host == host && r.path == "/sapi/v1/account/apiRestrictions"));
+    }
+}
+
+#[tokio::test]
+async fn an_order_or_algo_answer_without_id_or_state_is_unknown() {
+    // Writes: an acknowledgement that does not say which order, or in what state, is no outcome.
+    let unreadable_orders = [
+        r#"{"clientOrderId":"mp-abc","status":"FILLED"}"#,
+        r#"{"orderId":0,"clientOrderId":"mp-abc","status":"FILLED"}"#,
+        r#"{"orderId":7,"clientOrderId":"mp-abc"}"#,
+        r#"{"orderId":7,"clientOrderId":"mp-abc","status":""}"#,
+    ];
+    for body in unreadable_orders {
+        let (client, _) = canned_client(vec![json_reply(200, body)]);
+        assert!(
+            matches!(
+                client.new_order(&buy("mp-abc")).await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+        let (client, _) = canned_client(vec![json_reply(200, body)]);
+        assert!(
+            matches!(
+                client
+                    .cancel_order("BTCUSDT", OrderRef::Client("mp-abc"))
+                    .await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+        // Reads: never a row with id 0 or no state.
+        let (client, _) = canned_client(vec![json_reply(200, body)]);
+        assert!(
+            matches!(
+                client
+                    .query_order("BTCUSDT", OrderRef::Client("mp-abc"))
+                    .await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+        let (client, _) = canned_client(vec![json_reply(200, &format!("[{body}]"))]);
+        assert!(
+            matches!(
+                client.open_orders(None).await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+    }
+    let unreadable_algos = [
+        r#"{"clientAlgoId":"mp-sl","algoStatus":"NEW"}"#,
+        r#"{"algoId":9,"clientAlgoId":"mp-sl"}"#,
+    ];
+    for body in unreadable_algos {
+        let (client, _) = canned_client(vec![json_reply(200, body)]);
+        assert!(
+            matches!(
+                client
+                    .new_algo(&stop("mp-sl", Side::Sell, "0.001", "70000"))
+                    .await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+        let (client, _) = canned_client(vec![json_reply(200, body)]);
+        assert!(
+            matches!(
+                client.query_algo(OrderRef::Client("mp-sl")).await,
+                Err(BinanceError::Unknown(_))
+            ),
+            "{body}"
+        );
+        let (client, _) = canned_client(vec![json_reply(200, &format!("[{body}]"))]);
+        assert!(
+            matches!(client.open_algos(None).await, Err(BinanceError::Unknown(_))),
+            "{body}"
+        );
+    }
+    // A full answer still reads.
+    let (client, _) = canned_client(vec![json_reply(
+        200,
+        r#"{"algoId":9,"clientAlgoId":"mp-sl","algoStatus":"NEW"}"#,
+    )]);
+    assert_eq!(
+        client
+            .new_algo(&stop("mp-sl", Side::Sell, "0.001", "70000"))
+            .await
+            .unwrap()
+            .algo_id,
+        9
+    );
 }
 
 #[tokio::test]
