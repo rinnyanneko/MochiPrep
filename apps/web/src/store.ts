@@ -11,6 +11,7 @@ import type {
   ExchangeStatus,
   FeedStatus,
   InstrumentSpecification,
+  PendingInstrument,
   PaperAccount,
   ProviderView,
   Quote,
@@ -410,6 +411,20 @@ export const useExchangeInstruments = (
   // account has connected (after a restart with the vault locked, say). Treat it as not known yet.
   const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
   return { specs, error, reload };
+};
+
+/**
+ * The pairs another exchange lists but has not reported leverage brackets for (Binance), by pair,
+ * each with the server's text for why it cannot open a position. A held position on one still
+ * exits. Empty for paper, OKX and any exchange without such pairs.
+ */
+export const usePendingInstruments = (exchange: string | undefined): Readonly<Record<SymbolId, PendingInstrument>> => {
+  const { data } = useQuery(
+    () => (exchange ? api.get<PendingInstrument[]>(`/instruments/pending?exchange=${exchange}`) : Promise.resolve([])),
+    [exchange],
+    ['instruments', 'exchange'],
+  );
+  return useMemo(() => Object.fromEntries((data ?? []).map((pair) => [pair.symbol, pair])), [data]);
 };
 
 /** The pairs another exchange lists. Null until known (or while its list is empty); OKX and paper use `useSymbols`. */

@@ -8,6 +8,7 @@ import {
   type ExchangePluginList,
   type ExchangeStatus,
   type RiskSettings,
+  type UnprotectedFill,
 } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { cancellable, type Cancellable } from '@/lib/cancellable';
@@ -21,6 +22,13 @@ import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from '.
 
 /** The server's text (`TRANSFER_WARNING` in runtime/exchange.rs) for a key that can move funds out of the account. */
 export const TRANSFER_WARNING = 'This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.';
+
+/** The server's text (`permissions_unverified_warning` in runtime/exchange.rs) for a Demo key whose permissions the exchange could not report. */
+export const permissionsUnverifiedWarning = (name: string): string => `${name} Demo cannot report this key's permissions. Demo funds are not real.`;
+
+/** What the account row says about a fill left without its exchange-held stop. */
+export const unprotectedFillWarning = (fill: UnprotectedFill): string =>
+  `${fill.symbol} ${fill.side} has no working stop on the exchange yet. Close it or set a stop. ${fill.reason}`;
 
 /** An exchange the owner can connect: its id (the route segment), its name, and what its manifest says. */
 export interface ConnectTarget {
@@ -40,6 +48,7 @@ const OKX_FIELDS = [
 const SETUP_NOTES: Record<string, string> = {
   okx: 'Try Demo Trading first: it needs a key created in OKX demo mode.',
   bybit: 'Use a Unified Trading Account with Isolated Margin and one-way mode. Demo Trading needs a key created in Bybit Demo Trading.',
+  binance: 'Use one-way mode, Single-Asset Mode and isolated margin. Create an HMAC API key with Futures enabled and Withdrawals off. Binance cannot hold a stop on an order before it fills, so each new position is briefly unprotected until MochiPrep places its stop.',
 };
 
 /** Every installed exchange that can be connected, OKX first; before the list loads, OKX alone. */
@@ -277,6 +286,15 @@ export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }:
       {status.canTransfer === true && status.connected && (
         <p className="w-full rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="transfer-warning">{TRANSFER_WARNING}</p>
       )}
+      {status.permissionsUnverified === true && status.connected && (
+        <p className="w-full rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="permissions-warning">{permissionsUnverifiedWarning(exchangeName(exchange))}</p>
+      )}
+      {status.connected && (status.unprotectedFills ?? []).map((fill) => (
+        <p key={`${fill.symbol}:${fill.side}`} role="alert" className="flex w-full items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] text-down" data-testid="unprotected-fill">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          {unprotectedFillWarning(fill)}
+        </p>
+      ))}
       {missing && <MissingPluginNotice name={exchangeName(exchange)} hasPositions />}
     </div>
   );

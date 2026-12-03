@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { cn } from '@/lib/utils';
-import { exchangeName, exchangeNames, isLiveVenue, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -85,6 +85,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
+  const stopGap = stopAfterFillNote(selectedAccount?.venue ?? 'PAPER', plugins);
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
   useEffect(() => {
@@ -182,6 +183,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       <div className="mt-3">
         <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} />
       </div>
+      {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
           This agent will place real orders on its own while running. The account's limits in Settings cap everything above.

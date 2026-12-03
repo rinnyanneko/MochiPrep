@@ -9,7 +9,7 @@ export function exchangeIdOf(venue: AccountVenue): string | null {
 export const isLiveVenue = (venue: AccountVenue | undefined): boolean => venue?.endsWith('_LIVE') ?? false;
 
 /** The exchange's name as the badges and pickers say it. */
-const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit' };
+const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit', binance: 'Binance' };
 export const exchangeName = (id: string): string => EXCHANGE_NAMES[id] ?? id;
 
 /**
@@ -40,6 +40,29 @@ export function supportsTrailingStop(venue: AccountVenue, plugins: ExchangePlugi
   if (id === null) return true;
   const connect = plugins?.installed.find((p) => p.id === id)?.connect;
   return connect ? connect.trailingStop : id === 'okx';
+}
+
+/**
+ * Whether the venue's exchange can trail by a price spread, not only by a ratio, from its plugin's
+ * manifest. Only a manifest that says it cannot (Binance's) takes the option away; paper, OKX
+ * and Bybit keep it.
+ */
+export function supportsTrailingSpread(venue: AccountVenue, plugins: ExchangePluginList | null): boolean {
+  const id = exchangeIdOf(venue);
+  if (id === null) return true;
+  return plugins?.installed.find((p) => p.id === id)?.connect?.trailingSpread !== false;
+}
+
+/**
+ * What to tell the owner when the venue's exchange places a new position's stop only after the
+ * fill, from its plugin's manifest: null for paper and for an exchange that holds the stop from
+ * the first fill (OKX, Bybit).
+ */
+export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginList | null): string | null {
+  const id = exchangeIdOf(venue);
+  if (id === null || plugins?.installed.find((p) => p.id === id)?.connect?.attachedProtection !== false) return null;
+  const name = exchangeName(id);
+  return `${name} cannot hold a stop on an order before it fills, so each position this agent opens is briefly unprotected until MochiPrep places its stop.`;
 }
 
 /** What follows an account's name in a picker. */

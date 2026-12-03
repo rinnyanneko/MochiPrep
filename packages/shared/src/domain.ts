@@ -324,7 +324,7 @@ export const DEFAULT_ACCOUNT_CONFIG: PaperAccountConfig = {
 };
 
 /** PAPER is simulated locally. `<EXCHANGE>_DEMO` uses that exchange's virtual funds. `<EXCHANGE>_LIVE` is real money. */
-export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE' | 'BYBIT_DEMO' | 'BYBIT_LIVE';
+export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE' | 'BYBIT_DEMO' | 'BYBIT_LIVE' | 'BINANCE_DEMO' | 'BINANCE_LIVE';
 
 export interface PaperAccount {
   id: string;
@@ -709,6 +709,23 @@ export interface ExchangeStatus {
   plugin: ExchangePluginState;
   /** The connected key can transfer funds out of the account. Absent when it cannot. */
   canTransfer?: boolean;
+  /** The exchange could not report the connected Demo key's permissions (Binance Demo). Absent when it could. */
+  permissionsUnverified?: boolean;
+  /** Positions with a fill whose exchange-held stop could not be placed yet (Binance). Absent when none. */
+  unprotectedFills?: UnprotectedFill[];
+}
+
+/** A fill left without its exchange-held stop: the pair, its position's side, why (redacted), and since when (ms). */
+export interface UnprotectedFill {
+  symbol: string;
+  side: PositionSide;
+  reason: string;
+  since: number;
+}
+
+/** `GET /api/instruments/pending?exchange=<id>`: a pair listed but waiting for its leverage brackets, with the text an entry on it is refused with. */
+export interface PendingInstrument extends InstrumentSpecification {
+  notTradable: string;
 }
 
 /** A plugin's state in `ExchangeStatus`. `missing` appears only there, never in the plugin list. */
@@ -739,6 +756,10 @@ export interface ExchangePluginConnect {
   credentialFields: { name: string; label: string; secret: boolean }[];
   /** The exchange can hold a trailing stop (`native_protection.trailing`). */
   trailingStop: boolean;
+  /** False when its trailing stop takes a ratio only, no price spread (Binance). Absent means it can. */
+  trailingSpread?: boolean;
+  /** False when the exchange places an entry's stop only after the fill (Binance). Absent means the stop comes with the entry. */
+  attachedProtection?: boolean;
 }
 
 /** An exchange the owner has accounts on but no plugin for. `problem` is why its install failed. */

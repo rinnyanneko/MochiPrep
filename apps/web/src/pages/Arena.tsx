@@ -5,7 +5,7 @@ import { EquityChart } from '@/components/charts';
 import { PageTitle } from '@/components/Shell';
 import { VenueBadge } from '@/components/trading';
 import { Badge, Button, Card, CardHeader, EmptyState, Segmented, Table } from '@/components/ui';
-import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, type ArenaView } from '@/lib/arena';
+import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, isOpenOnlyView, type ArenaView } from '@/lib/arena';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { oneOf, useRemembered } from '@/lib/remembered';
 import { cn } from '@/lib/utils';
@@ -20,18 +20,28 @@ const CHARTED = SERIES.length;
  */
 export const BYBIT_OPEN_ONLY_NOTE = "Results cover open positions only: closed Bybit positions are not counted, since Bybit's closed-PnL records cannot rebuild a position's lifetime. The leaderboard is not cumulative performance.";
 
+/** Binance keeps no closed-position record, so a closed Binance position's result drops out as Bybit's does. */
+export const BINANCE_OPEN_ONLY_NOTE = "Results cover open positions only: closed Binance positions are not counted, since Binance keeps no record that rebuilds a closed position. The leaderboard is not cumulative performance.";
+
+const OPEN_ONLY_NOTES: Partial<Record<ArenaView, string>> = { BYBIT: BYBIT_OPEN_ONLY_NOTE, BINANCE: BINANCE_OPEN_ONLY_NOTE };
+
+/** The exchange a view is named for, in its empty state and leaderboard. */
+const VIEW_EXCHANGE: Partial<Record<ArenaView, string>> = { OKX: 'OKX', BYBIT: 'Bybit', BINANCE: 'Binance' };
+
 const NOTES: Record<ArenaView, string> = {
   REPLAY: 'Replay results on recorded OKX bars. Every agent saw the same bars, so runs are comparable, but past results say nothing about what comes next.',
   LIVE: 'Live OKX prices, simulated paper accounts. Agents started at different times are not directly comparable.',
   OKX: "Agents trading on OKX accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L.",
   BYBIT: "Agents trading on Bybit accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L. " + BYBIT_OPEN_ONLY_NOTE,
+  BINANCE: "Agents trading on Binance accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L. " + BINANCE_OPEN_ONLY_NOTE,
 };
 
 export function chartNote(charted: number, view: ArenaView): string {
-  // Bybit's caveat stays on its chart even when the chart shows only the first agents.
-  if (view === 'BYBIT') {
+  // An open-positions-only caveat (Bybit's, Binance's) stays on its chart even when the chart shows only the first agents.
+  const openOnly = OPEN_ONLY_NOTES[view];
+  if (openOnly) {
     const lead = charted > CHARTED ? `First ${CHARTED} of ${charted} agents, USDT.` : "Each agent's own P&L on its open positions, USDT.";
-    return `${lead} ${BYBIT_OPEN_ONLY_NOTE}`;
+    return `${lead} ${openOnly}`;
   }
   if (charted > CHARTED) return `First ${CHARTED} of ${charted} agents. USDT.`;
   if (isExchangeView(view)) return "Each agent's own P&L since it was made, USDT. A position adds its result when it closes.";
@@ -68,7 +78,7 @@ export function ArenaPage() {
     <>
       <PageTitle
         title="Trading Arena"
-        description="Agents ranked side by side: on the replay, on live prices with paper money, on OKX, or on Bybit."
+        description="Agents ranked side by side: on the replay, on live prices with paper money, on OKX, on Bybit, or on Binance."
         action={
           <Segmented
             label="Arena market"
@@ -79,6 +89,7 @@ export function ArenaPage() {
               { value: 'LIVE', label: 'Live paper' },
               { value: 'OKX', label: 'OKX' },
               { value: 'BYBIT', label: 'Bybit' },
+              { value: 'BINANCE', label: 'Binance' },
             ]}
           />
         }
@@ -95,7 +106,7 @@ export function ArenaPage() {
       </p>
       {rows.length === 0 ? (
         <EmptyState
-          title={okx ? `No agents on ${view === 'BYBIT' ? 'Bybit' : 'OKX'} accounts yet` : 'No agents on this market yet'}
+          title={okx ? `No agents on ${VIEW_EXCHANGE[view] ?? 'OKX'} accounts yet` : 'No agents on this market yet'}
           action={<Button onClick={() => setPage('agents')}>Create an agent <ArrowRight /></Button>}
         />
       ) : (
@@ -114,7 +125,7 @@ export function ArenaPage() {
             )}
           </Card>
           <Card>
-            <CardHeader title="Leaderboard" description={view === 'BYBIT' ? 'Sorted by P&L on open positions. Closed Bybit positions are not counted.' : okx ? 'Sorted by P&L.' : 'Sorted by return.'} />
+            <CardHeader title="Leaderboard" description={isOpenOnlyView(view) ? `Sorted by P&L on open positions. Closed ${VIEW_EXCHANGE[view]} positions are not counted.` : okx ? 'Sorted by P&L.' : 'Sorted by return.'} />
             <Table head={['#', 'Agent', 'Provider / Model', 'Equity', 'Return', 'P&L', 'Realized', 'Max DD', 'Win rate', 'Trades', 'AI cost']}>
               {ranked.map((r: ArenaRow, i) => (
                 <tr key={r.agentId} data-testid="arena-row">
