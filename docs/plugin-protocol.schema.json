@@ -1193,6 +1193,11 @@
             "description": "Attached stop-loss and take-profit legs carry client ids the core chose. False when the\nexchange names them itself; the core then matches them by (parent client id, leg).\nManifests written before this field exist decode as true, and true is left out when\nwritten, so an exchange that keeps our ids (OKX) says exactly what it said before.",
             "type": "boolean",
             "default": true
+          },
+          "attached_protection": {
+            "description": "The exchange attaches stop-loss and take-profit legs to the entry order itself. False\nwhen it has no such bracket (Binance): the core then places the protective orders after\nthe entry fills and treats an entry without them as unprotected until they exist.\nAbsent decodes as true and true is left out when written, like `attached_algo_ids`.",
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -1213,6 +1218,11 @@
           },
           "trailing": {
             "type": "boolean"
+          },
+          "trailing_spread": {
+            "description": "The exchange's trailing stop can be given a spread (an activation price). False when it\ncannot (Binance has only a callback rate). Absent decodes as true; true is left out.",
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [
@@ -1281,6 +1291,10 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0
+          },
+          "instruments_partial": {
+            "description": "The feed's instrument list holds only some of the exchange's contracts, so a symbol\nmissing from it is not proof the exchange lacks it. Absent is false.",
+            "type": "boolean"
           }
         },
         "required": [

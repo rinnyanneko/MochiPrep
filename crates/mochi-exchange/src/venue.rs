@@ -73,11 +73,13 @@ pub trait VenueAdapter: Send + Sync {
                 stop_loss: true,
                 take_profit: true,
                 trailing: true,
+                trailing_spread: true,
             },
             key_permissions: true,
             demo: true,
             client_order_lookup_window_secs: None,
             attached_algo_ids: true,
+            attached_protection: true,
         }
     }
     /// The exchange's client-id form of our order id (OKX: `to_cl_ord_id`).

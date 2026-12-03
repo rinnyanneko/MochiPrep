@@ -1,8 +1,8 @@
 use mochi_plugin_protocol::manifest::{InstrumentIdRule, Manifest};
 use mochi_plugin_protocol::messages::{Envelope, Line, Request, VenueCall, WireError};
 use mochi_plugin_protocol::venue::{
-    AccountModeIssue, AttachedRef, RejectKind, VenueAccountConfig, VenueAlgo, VenueError,
-    VenueField, VenueOrder,
+    AccountModeIssue, AttachedRef, RejectKind, VenueAccountConfig, VenueAlgo, VenueContract,
+    VenueError, VenueField, VenueOrder,
 };
 
 fn round_trip(order: &VenueOrder) -> VenueOrder {
@@ -343,5 +343,123 @@ fn new_fields_round_trip() {
             .unwrap()
             .capabilities
             .attached_algo_ids
+    );
+}
+
+/// The Bybit plugin's manifest as it stood before phase 3 (`crates/mochi-exchange-bybit/manifest.json`).
+const BYBIT_MANIFEST: &str = r#"{
+  "id": "bybit",
+  "name": "Bybit",
+  "version": "0.1.1",
+  "protocol_version": 1,
+  "environments": ["demo", "live"],
+  "credential_fields": [
+    { "name": "api_key", "label": "API key", "secret": true },
+    { "name": "secret_key", "label": "Secret key", "secret": true }
+  ],
+  "capabilities": {
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": false },
+    "key_permissions": true,
+    "demo": true,
+    "client_order_lookup_window_secs": null,
+    "attached_algo_ids": false
+  },
+  "domains": ["api.bybit.com", "api-demo.bybit.com", "stream.bybit.com"],
+  "instrument_ids": {
+    "quote_suffix": "USDT",
+    "template": "{base}USDT",
+    "keep_if_contains": ""
+  },
+  "pages": {
+    "recent_fills": 100,
+    "execution_history": 100,
+    "positions_history": 100
+  },
+  "feed": { "provider": "Bybit public", "history_page": 0 }
+}"#;
+
+#[test]
+fn okx_0_1_1_manifest_has_the_new_defaults() {
+    let manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert!(manifest.capabilities.attached_protection);
+    assert!(manifest.capabilities.native_protection.trailing_spread);
+    assert!(!manifest.feed.unwrap().instruments_partial);
+}
+
+#[test]
+fn bybit_manifest_decodes() {
+    let manifest: Manifest = serde_json::from_str(BYBIT_MANIFEST).unwrap();
+    assert_eq!(manifest.id, "bybit");
+    assert!(!manifest.capabilities.attached_algo_ids);
+    assert!(manifest.capabilities.attached_protection);
+    assert!(manifest.capabilities.native_protection.trailing_spread);
+    assert!(!manifest.feed.unwrap().instruments_partial);
+}
+
+/// Writing a manifest back must add no key: an old core and a new plugin (and the reverse) see
+/// the same JSON as before the new fields existed.
+fn written_as_before(file: &str) {
+    let manifest: Manifest = serde_json::from_str(file).unwrap();
+    let mut expected: serde_json::Value = serde_json::from_str(file).unwrap();
+    // The files spell an absent lookup window as null; the manifest has always left it out.
+    expected["capabilities"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    assert_eq!(serde_json::to_value(&manifest).unwrap(), expected);
+}
+
+#[test]
+fn okx_hello_unchanged() {
+    written_as_before(OKX_0_1_1_MANIFEST);
+    written_as_before(include_str!("../../mochi-exchange-okx/manifest.json"));
+}
+
+#[test]
+fn bybit_hello_unchanged() {
+    written_as_before(BYBIT_MANIFEST);
+    written_as_before(include_str!("../../mochi-exchange-bybit/manifest.json"));
+}
+
+#[test]
+fn phase_3_fields_round_trip() {
+    let mut manifest: Manifest = serde_json::from_str(BYBIT_MANIFEST).unwrap();
+    manifest.capabilities.attached_protection = false;
+    manifest.capabilities.native_protection.trailing_spread = false;
+    manifest.feed.as_mut().unwrap().instruments_partial = true;
+    let json = serde_json::to_string(&manifest).unwrap();
+    assert!(json.contains(r#""attached_protection":false"#));
+    assert!(json.contains(r#""trailing_spread":false"#));
+    assert!(json.contains(r#""instruments_partial":true"#));
+    assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
+
+    assert_eq!(
+        serde_json::to_string(&AccountModeIssue::MultiAssets).unwrap(),
+        r#""multi_assets""#
+    );
+    assert_eq!(
+        serde_json::to_string(&AccountModeIssue::PortfolioMargin).unwrap(),
+        r#""portfolio_margin""#
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountModeIssue>(r#""portfolio_margin""#).unwrap(),
+        AccountModeIssue::PortfolioMargin
+    );
+
+    let plain = VenueContract::default();
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("max_leverage") && !json.contains("maintenance_margin_rate"));
+    let contract = VenueContract {
+        contract_value: "1".into(),
+        lot_size: "0.001".into(),
+        max_leverage: Some(125),
+        maintenance_margin_rate: Some("0.004".into()),
+    };
+    let json = serde_json::to_string(&contract).unwrap();
+    assert!(json.contains(r#""max_leverage":125"#));
+    assert!(json.contains(r#""maintenance_margin_rate":"0.004""#));
+    assert_eq!(
+        serde_json::from_str::<VenueContract>(&json).unwrap(),
+        contract
     );
 }

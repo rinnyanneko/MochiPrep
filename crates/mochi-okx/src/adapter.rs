@@ -326,6 +326,8 @@ impl VenueAdapter for OkxAdapter {
             Ok(VenueContract {
                 contract_value: contract.ct_val,
                 lot_size: contract.lot_sz,
+                max_leverage: None,
+                maintenance_margin_rate: None,
             })
         })
     }

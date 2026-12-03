@@ -251,6 +251,10 @@ pub enum AccountModeIssue {
     NotUnified,
     /// The account-wide margin mode is not isolated.
     NotIsolatedMargin,
+    /// Multi-Assets mode, where margin is shared across assets.
+    MultiAssets,
+    /// Portfolio margin.
+    PortfolioMargin,
 }
 
 /// Which attached stop-loss or take-profit leg of an entry order to look up, for an exchange
@@ -269,6 +273,12 @@ pub struct AttachedRef {
 pub struct VenueContract {
     pub contract_value: String,
     pub lot_size: String,
+    /// The highest leverage the exchange allows on the contract, when it reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_leverage: Option<u32>,
+    /// The maintenance margin rate as a decimal ratio string, when the exchange reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_margin_rate: Option<String>,
 }
 
 /// The USDT balance. OKX: one `details` entry of `account/balance`.

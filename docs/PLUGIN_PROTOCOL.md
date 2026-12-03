@@ -43,7 +43,14 @@ Money, prices and sizes in `venue` calls and answers are decimal strings, never 
 
 The `hello` answer is the plugin's manifest: `id` (lowercase), `name`, `version`, `protocol_version`, `environments`, `credential_fields` (each with `name`, `label` and `secret`), `capabilities`, `domains` (the sites the plugin says it connects to, shown to the owner), `instrument_ids` (a rule that turns a symbol into the exchange's own id, so MochiPrep needs no call to ask), `pages` (the page size of each paged call) and an optional `feed`. See `crates/mochi-exchange-okx/manifest.json`.
 
-Optional fields added after the first release, all safe to leave out: `capabilities.attached_algo_ids` (default `true`; `false` means attached stop-loss and take-profit legs get ids from the exchange, so the plugin reports each with `parent_client_order_id` and `leg` (`sl` or `tp`) and the core looks one up with `get_algo`'s `attached`), `can_transfer` and `account_mode_issue` (`not_unified` or `not_isolated_margin`) in the `account_config` answer.
+Optional fields added after the first release, all safe to leave out: `capabilities.attached_algo_ids` (default `true`; `false` means attached stop-loss and take-profit legs get ids from the exchange, so the plugin reports each with `parent_client_order_id` and `leg` (`sl` or `tp`) and the core looks one up with `get_algo`'s `attached`), `can_transfer` and `account_mode_issue` (`not_unified`, `not_isolated_margin`, `multi_assets` or `portfolio_margin`) in the `account_config` answer.
+
+More optional fields, each left out when at its default, so a plugin that does not know them keeps working unchanged:
+
+- `capabilities.attached_protection` (default `true`): the exchange attaches stop-loss and take-profit legs to the entry order itself. `false` means it has no such bracket, so the core places the protective orders after the entry fills.
+- `capabilities.native_protection.trailing_spread` (default `true`): the exchange's trailing stop accepts a spread (an activation price). `false` means it has only a callback rate.
+- `feed.instruments_partial` (default `false`): the feed's instrument list covers only some of the exchange's contracts, so a symbol missing from it is not proof that the exchange lacks it.
+- `max_leverage` (a whole number) and `maintenance_margin_rate` (a decimal string ratio) in the `contract` answer, both absent when the exchange does not report them.
 
 ## Values the core reads
 

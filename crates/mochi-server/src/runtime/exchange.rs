@@ -188,6 +188,12 @@ fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
         Some(AccountModeIssue::NotIsolatedMargin) => Some(format!(
             "Set this {name} account's margin mode to Isolated Margin first. MochiPrep does not support cross or portfolio margin on {name}."
         )),
+        Some(AccountModeIssue::MultiAssets) => Some(format!(
+            "Turn off Multi-Assets mode on this {name} account first. MochiPrep trades {name} perpetuals in Single-Asset mode only."
+        )),
+        Some(AccountModeIssue::PortfolioMargin) => Some(format!(
+            "This {name} account uses portfolio margin, which MochiPrep does not support."
+        )),
         None if !config.account_mode_ok => Some(format!(
             "This {name} account is in Spot mode, which cannot trade perpetuals. Switch it to Futures mode."
         )),
