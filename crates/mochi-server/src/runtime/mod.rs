@@ -963,6 +963,31 @@ impl Runtime {
         })
     }
 
+    /// The pairs `exchange` lists that wait for a bracket read, by symbol, each with why it cannot
+    /// open a position. A held position on one still closes reduce-only, so the web offers its
+    /// exit with this text instead of an entry.
+    pub fn pending_pairs(&self, exchange: &ExchangeId) -> Vec<(InstrumentSpecification, String)> {
+        let Some(pending) = self.exchange_pending.get(exchange) else {
+            return Vec::new();
+        };
+        let mut specs: Vec<_> = pending.specs().cloned().collect();
+        specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        specs
+            .into_iter()
+            .filter_map(|spec| {
+                let text = self.not_tradable_on(exchange, &spec.symbol)?;
+                Some((spec, text))
+            })
+            .collect()
+    }
+
+    /// Whether any pair listed on `exchange` waits for a bracket read to be tradable.
+    pub(super) fn has_pending_pairs(&self, exchange: &ExchangeId) -> bool {
+        self.exchange_pending
+            .get(exchange)
+            .is_some_and(|pending| pending.specs().next().is_some())
+    }
+
     /// Whether `symbol` is listed on `exchange` but waits for a bracket read to be tradable.
     pub(super) fn awaits_brackets(&self, exchange: &ExchangeId, symbol: &str) -> bool {
         self.exchange_pending

@@ -374,8 +374,12 @@ impl Runtime {
         if exchange == ExchangeId::okx() {
             return Cow::Borrowed(self.engine.instruments());
         }
-        if self.contract_registry(&exchange).is_none() {
+        let Some(tradable) = self.contract_registry(&exchange) else {
             return Cow::Owned(Instruments::empty());
+        };
+        // Every cycle asks, so the registry is copied only when pending pairs must join it.
+        if !self.has_pending_pairs(&exchange) {
+            return Cow::Borrowed(tradable);
         }
         let mut registry = Instruments::empty();
         for spec in self.exchange_specs(&exchange).iter() {

@@ -170,6 +170,19 @@ pub struct PluginConnectView {
     pub credential_fields: Vec<mochi_plugin_protocol::manifest::CredentialField>,
     /// The exchange can hold a trailing stop for us (`native_protection.trailing`).
     pub trailing_stop: bool,
+    /// Its trailing stop can take a spread, not only a ratio (`native_protection.trailing_spread`).
+    /// Left out when true, so OKX's and Bybit's lists stay exactly as they were.
+    #[serde(skip_serializing_if = "is_true")]
+    pub trailing_spread: bool,
+    /// The exchange holds an entry's stop from its first fill (`attached_protection`). False where
+    /// the stop is placed after the fill, so the web can say a new position is briefly
+    /// unprotected. Left out when true, as above.
+    #[serde(skip_serializing_if = "is_true")]
+    pub attached_protection: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl PluginConnectView {
@@ -178,6 +191,8 @@ impl PluginConnectView {
             environments: manifest.environments.clone(),
             credential_fields: manifest.credential_fields.clone(),
             trailing_stop: manifest.capabilities.native_protection.trailing,
+            trailing_spread: manifest.capabilities.native_protection.trailing_spread,
+            attached_protection: manifest.capabilities.attached_protection,
         }
     }
 }
@@ -1586,6 +1601,30 @@ mod tests {
     #[test]
     fn idle_plugins_stop_after_a_minute() {
         assert_eq!(IDLE_SHUTDOWN, Duration::from_secs(60));
+    }
+
+    /// Only an exchange whose trailing stop takes no spread, or whose stop follows the fill, says
+    /// so; OKX's and Bybit's connect info keeps exactly its old keys.
+    #[test]
+    fn connect_view_says_only_what_is_missing() {
+        let view =
+            |manifest: &Manifest| serde_json::to_value(PluginConnectView::of(manifest)).unwrap();
+        let binance = view(&mochi_exchange_binance::manifest());
+        assert_eq!(binance["trailingStop"], true);
+        assert_eq!(binance["trailingSpread"], false);
+        assert_eq!(binance["attachedProtection"], false);
+        for manifest in [
+            mochi_exchange_okx::manifest(),
+            mochi_exchange_bybit::manifest(),
+        ] {
+            let json = view(&manifest);
+            let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                ["environments", "credentialFields", "trailingStop"],
+                "{json}"
+            );
+        }
     }
 
     #[test]
