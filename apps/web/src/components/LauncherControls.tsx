@@ -1,13 +1,23 @@
 import { useEffect, useState } from 'react';
 import { Download, Power, X } from 'lucide-react';
 import { api } from '@/lib/api';
-import { buildLabel, launcherInvoke, type LauncherSettings, type LauncherStatus } from '@/lib/launcher';
+import { commitUrl, launcherInvoke, type Build, type LauncherSettings, type LauncherStatus } from '@/lib/launcher';
 import { exchangeNames } from '@/lib/venue';
 import { useApp } from '@/store';
 import { Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
 
 const RELEASES_PAGE = 'https://github.com/rinnyanneko/MochiPrep/releases/latest';
 const DISMISSED_UPDATE = 'mochi.dismissedUpdate';
+
+function BuildLabel({ build }: Readonly<{ build: Build }>) {
+  const url = commitUrl(build.commit);
+  return (
+    <span>
+      {build.version}
+      {url && build.commit && <> · <a className="underline underline-offset-2" href={url} target="_blank" rel="noreferrer">{build.commit.slice(0, 7)}</a></>}
+    </span>
+  );
+}
 
 function dismissedUpdate() {
   try { return localStorage.getItem(DISMISSED_UPDATE); } catch { return null; }
@@ -69,7 +79,7 @@ export function UpdateBanner() {
   return (
     <div className="flex items-center gap-2 bg-info-soft px-4 py-2 text-xs text-info">
       <Download className="size-4 shrink-0" aria-hidden="true" />
-      <span role="status">{status.phase === 'downloading' ? 'Downloading' : 'Available'} {buildLabel(candidate)}</span>
+      <span role="status">{status.phase === 'downloading' ? 'Downloading' : 'Available'} <BuildLabel build={candidate} /></span>
       <InstallUpdate status={status} />
       <Button className="ml-auto" size="icon" variant="ghost" aria-label="Dismiss update" onClick={dismiss}><X /></Button>
     </div>
@@ -137,8 +147,8 @@ export function DesktopSettings() {
       <div className="space-y-4 px-5 pb-5">
         {loadError && <p role="alert" className="text-sm text-ink-2">{loadError}</p>}
         {status && <div className="space-y-1 text-sm">
-          <p>Installed {status.installedChannel === 'dev' ? 'Dev' : 'Stable'} <span className="font-mono">{buildLabel(status)}</span></p>
-          {status.candidate && <p>Update <span className="font-mono">{buildLabel(status.candidate)}</span></p>}
+          <p>Installed {status.installedChannel === 'dev' ? 'Dev' : 'Stable'} <span className="font-mono"><BuildLabel build={status} /></span></p>
+          {status.candidate && <p>Update <span className="font-mono"><BuildLabel build={status.candidate} /></span></p>}
           {message && <p role="status" className="text-ink-2">{message}</p>}
           <InstallUpdate status={status} />
         </div>}

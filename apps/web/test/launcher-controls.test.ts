@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { buildLabel } from '../src/lib/launcher';
+import { commitUrl } from '../src/lib/launcher';
 
-describe('desktop update version labels', () => {
-  it('displays the SemVer version and a short commit SHA', () => {
-    expect(buildLabel({ version: '0.1.3-dev.42', commit: 'a1b2c3d'.padEnd(40, '0') }))
-      .toBe('0.1.3-dev.42 · a1b2c3d');
+describe('desktop commit links', () => {
+  it('links to the full commit SHA in the MochiPrep repository', () => {
+    const sha = 'a1b2c3d'.padEnd(40, '0');
+    expect(commitUrl(sha)).toBe(`https://github.com/rinnyanneko/MochiPrep/commit/${sha}`);
   });
 
-  it('shows only the version for legacy builds without a commit', () => {
-    expect(buildLabel({ version: '1.0.0', commit: null })).toBe('1.0.0');
+  it('omits links for missing or invalid commit data', () => {
+    expect(commitUrl(null)).toBeNull();
+    expect(commitUrl('a1b2c3d')).toBeNull();
+    expect(commitUrl('https://example.org/')).toBeNull();
   });
 });

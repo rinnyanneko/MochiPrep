@@ -1,6 +1,6 @@
 export type UpdateChannel = 'stable' | 'dev';
 
-interface Build {
+export interface Build {
   version: string;
   commit: string | null;
 }
@@ -33,6 +33,8 @@ export function launcherInvoke() {
   }).__TAURI__?.core?.invoke;
 }
 
-export function buildLabel(build: Build) {
-  return build.commit ? `${build.version} · ${build.commit.slice(0, 7)}` : build.version;
+export function commitUrl(sha: string | null) {
+  return sha && /^[a-f0-9]{40}$/.test(sha)
+    ? `https://github.com/rinnyanneko/MochiPrep/commit/${sha}`
+    : null;
 }

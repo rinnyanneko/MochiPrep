@@ -48,7 +48,20 @@ test('desktop Settings distinguish installed and ready builds before handing off
   await page.goto('/#settings');
   await expect(page.getByLabel('Update channel')).toHaveValue('dev');
   await expect(page.getByText('0.1.3-dev.42 · a1b2c3d', { exact: true })).toBeVisible();
-  await expect(page.getByText('0.1.3-dev.43 · e4f5a6b', { exact: true })).toBeVisible();
+  await expect(page.getByText('0.1.3-dev.43 · e4f5a6b', { exact: true }).last()).toBeVisible();
+  const installedUrl = `https://github.com/rinnyanneko/MochiPrep/commit/${'a1b2c3d'.padEnd(40, '0')}`;
+  const updateUrl = `https://github.com/rinnyanneko/MochiPrep/commit/${'e4f5a6b'.padEnd(40, '0')}`;
+  const updateLinks = page.getByRole('link', { name: 'e4f5a6b', exact: true });
+  await expect(updateLinks).toHaveCount(2);
+  await expect(updateLinks.first()).toHaveAttribute('href', updateUrl);
+  await expect(updateLinks.last()).toHaveAttribute('href', updateUrl);
+  await page.context().route(installedUrl, (route) => route.fulfill({ body: 'Commit details' }));
+  const [commitPage] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('link', { name: 'a1b2c3d', exact: true }).click(),
+  ]);
+  await expect(commitPage).toHaveURL(installedUrl);
+  await commitPage.close();
   const installButton = page.getByRole('button', { name: 'Install and restart' });
   await expect(installButton).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Check for updates' })).toBeDisabled();
