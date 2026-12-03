@@ -1198,3 +1198,35 @@ async fn position_trade_id_waits_for_the_trade_list() {
     assert_ne!(second, first);
     assert_eq!(caught_up[0].trade_id, second);
 }
+
+/// An agent closes and re-enters seconds apart while the trade list lags: the close's trade id is
+/// not kept for the new position, and once the list catches up the entry's id is reported.
+#[tokio::test]
+async fn a_quick_re_entry_does_not_keep_the_close_id() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "a", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    assert_eq!(adapter.positions().await.unwrap().len(), 1);
+    adapter
+        .place_order(closing(&adapter, "c", OrderSide::Sell, "0.01"))
+        .await
+        .unwrap();
+    let close = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
+    assert!(adapter.positions().await.unwrap().is_empty());
+
+    fake.state().hide_newest_trades = 1;
+    adapter
+        .place_order(order(&adapter, "e", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    let lagging = adapter.positions().await.unwrap();
+    assert_eq!(lagging[0].trade_id, close);
+
+    fake.state().hide_newest_trades = 0;
+    let entry = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
+    assert_ne!(entry, close);
+    assert_eq!(adapter.positions().await.unwrap()[0].trade_id, entry);
+}

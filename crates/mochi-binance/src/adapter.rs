@@ -106,6 +106,15 @@ struct SharedAlgos {
     rows: Vec<AlgoRow>,
 }
 
+/// Drops the shared algo read when a write ends, however it ends.
+struct ForgetAlgosOnDrop<'a>(&'a BinanceAdapter);
+
+impl Drop for ForgetAlgosOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.forget_algos();
+    }
+}
+
 pub struct BinanceAdapter {
     client: BinanceClient,
     /// By (symbol, orderId): Binance's order ids are per pair.
@@ -196,12 +205,12 @@ impl BinanceAdapter {
         });
     }
 
-    /// Runs a write with the shared algo read dropped before it is sent and after it ends.
+    /// Runs a write with the shared algo read dropped before it is sent and after it ends. The
+    /// closing drop is a guard, so it also runs when the write's future is dropped mid-request.
     async fn write<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         self.forget_algos();
-        let result = call.await;
-        self.forget_algos();
-        result
+        let _forget = ForgetAlgosOnDrop(self);
+        call.await
     }
 
     fn cached_span(&self, symbol: &str) -> Option<(i64, i64)> {
@@ -870,11 +879,14 @@ impl BinanceAdapter {
             }
         }
         // Binance may show a fill on the position before its trade list has it. Only an answer
-        // that has caught up with the row is kept: the pair's newest trade is as new as the row's
-        // update, or there is no trade at all and the row is older than the window. Otherwise the
-        // next sync reads again.
+        // that has caught up with the row is kept: the pair's newest trade is at least as new as
+        // the row's update, or there is no trade at all and the row is older than the window.
+        // Otherwise the next sync reads again. Both times are Binance's own stamps, so no slack:
+        // a close and a re-entry seconds apart must not keep the close's id. That `updateTime`
+        // equals the fill's trade time is UNCONFIRMED; if Binance moves it for other reasons, the
+        // id is only read again (never kept wrong).
         let caught_up = match trades.first() {
-            Some(newest) => newest.time >= row.update_time - CLOCK_SLACK_MS,
+            Some(newest) => newest.time >= row.update_time,
             None => row.update_time < now - TRADE_WINDOW_MS,
         };
         if caught_up {
@@ -1464,6 +1476,20 @@ mod tests {
         let started = adapter
             .write(async { adapter.writes.load(Ordering::SeqCst) })
             .await;
+        adapter.share_algos(started, AlgoKind::Conditional, &[]);
+        assert!(!shared(&adapter));
+
+        // A write whose future is dropped mid-request still drops a read that began during it.
+        let mut started = 0;
+        {
+            let pending = adapter.write(async {
+                started = adapter.writes.load(Ordering::SeqCst);
+                std::future::pending::<()>().await
+            });
+            let mut pending = std::pin::pin!(pending);
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(pending.as_mut(), &mut context).is_pending());
+        }
         adapter.share_algos(started, AlgoKind::Conditional, &[]);
         assert!(!shared(&adapter));
     }
