@@ -317,6 +317,8 @@ async fn account_config_reads_the_connect_fields() {
             can_trade: true,
             one_way_mode: true,
             account_mode_ok: true,
+            can_transfer: false,
+            account_mode_issue: None,
         }
     );
     {

@@ -32,7 +32,7 @@ use mochi_store::{key_line, PluginRecord};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::execution::exchange_of;
+use super::execution::{exchange_of, WeakRuntimeHandle};
 use super::live_feed::{LiveFeed, NeedsPluginFeed, SwitchFeed};
 use super::plugin_feed::{FeedSenders, PluginFeed};
 use super::redact::redact_secrets;
@@ -46,13 +46,28 @@ const MAX_PENDING: usize = 3;
 /// How long a retry waits for the plugin to start before it answers with the state it is in:
 /// longer than the plugin's handshake.
 const RETRY_WAIT: Duration = Duration::from_secs(15);
+/// How long another exchange's plugin keeps running once nothing uses it (ruling 13). OKX's
+/// plugin is never stopped for this: its feed serves the paper engine whenever online.
+pub(super) const IDLE_SHUTDOWN: Duration = Duration::from_secs(60);
+/// How long a connect or retry waits for an idle stop of its plugin to end before it is refused,
+/// to be tried again. A stop takes far less: it ends the plugin's link.
+const STOP_WAIT: Duration = Duration::from_secs(15);
 
-/// How texts name an exchange: OKX is spelled as its owner does, any other by its id.
+/// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
+/// id. Fixed here rather than read from a manifest, since a missing plugin has none.
 pub fn display_name(exchange: &ExchangeId) -> String {
-    if *exchange == ExchangeId::okx() {
-        "OKX".to_string()
-    } else {
-        exchange.as_str().to_ascii_uppercase()
+    match exchange.as_str() {
+        "okx" => "OKX".to_string(),
+        "bybit" => "Bybit".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// "An" or "A" before an exchange's display name, by its first letter: "An OKX", "A Bybit".
+pub fn article(name: &str) -> &'static str {
+    match name.chars().next().map(|c| c.to_ascii_uppercase()) {
+        Some('A' | 'E' | 'I' | 'O' | 'U') => "An",
+        _ => "A",
     }
 }
 
@@ -139,6 +154,31 @@ pub struct InstalledPluginView {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// What the web UI builds its connect dialog and hides unsupported controls from. Absent
+    /// when the plugin's manifest cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect: Option<PluginConnectView>,
+}
+
+/// The parts of a plugin's manifest the web UI needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConnectView {
+    /// `demo` and `live`.
+    pub environments: Vec<mochi_domain::Environment>,
+    pub credential_fields: Vec<mochi_plugin_protocol::manifest::CredentialField>,
+    /// The exchange can hold a trailing stop for us (`native_protection.trailing`).
+    pub trailing_stop: bool,
+}
+
+impl PluginConnectView {
+    fn of(manifest: &Manifest) -> Self {
+        Self {
+            environments: manifest.environments.clone(),
+            credential_fields: manifest.credential_fields.clone(),
+            trailing_stop: manifest.capabilities.native_protection.trailing,
+        }
+    }
 }
 
 /// An exchange the owner has accounts on but no plugin for.
@@ -382,6 +422,20 @@ impl ExchangePlugins {
         }
     }
 
+    /// Every plugin that was ever started, by exchange, with its supervisor.
+    pub(super) fn started(&self) -> Vec<(ExchangeId, Arc<Supervisor>)> {
+        self.plugins
+            .iter()
+            .filter_map(|(exchange, slot)| match slot {
+                Slot::Ready(plugin) => plugin
+                    .supervisor
+                    .get()
+                    .map(|supervisor| (exchange.clone(), supervisor.clone())),
+                Slot::Invalid(_) => None,
+            })
+            .collect()
+    }
+
     /// The manifest of `exchange`'s plugin, when one can run.
     pub fn manifest(&self, exchange: &ExchangeId) -> Option<&Manifest> {
         match self.plugins.get(exchange)? {
@@ -436,6 +490,188 @@ pub(super) fn okx_feed(
             None,
         ),
         Err(_) => (Arc::new(NeedsPluginFeed::missing()), None),
+    }
+}
+
+// ---- idle shutdown ---------------------------------------------------------------------------
+
+impl Runtime {
+    /// Whether anything uses `exchange`'s plugin now: a session of one of its accounts, whose
+    /// engine trades through it and checks orders against its quotes, or a connect under way.
+    fn plugin_in_use(&self, exchange: &ExchangeId) -> bool {
+        self.exchanges
+            .values()
+            .any(|session| session.exchange == *exchange)
+            || self.connecting.get(exchange).is_some_and(|n| *n > 0)
+    }
+
+    /// A connect to `exchange` began (`true`) or ended. While one is under way its plugin is in
+    /// use; once the last ends, its idle time counts from then.
+    pub(super) fn note_connecting(&mut self, exchange: &ExchangeId, began: bool) {
+        let count = self.connecting.entry(exchange.clone()).or_default();
+        if began {
+            *count += 1;
+        } else {
+            *count = count.saturating_sub(1);
+        }
+        self.plugin_idle_since.remove(exchange);
+    }
+
+    /// Ruling 13, on every live tick: another exchange's plugin that has run unused for
+    /// `idle_shutdown` is stopped, its feed first so that feed never starts it again. The next
+    /// connect, unlock reconnect or install starts both anew. OKX's plugin keeps running.
+    pub(super) fn stop_idle_plugins(&mut self) {
+        let now = Instant::now();
+        for (exchange, supervisor) in self.plugins.started() {
+            if exchange == ExchangeId::okx() {
+                continue;
+            }
+            // Only a running plugin can be stopped: `Supervisor::stop` leaves one that is still
+            // starting alone, so its idle time starts once it runs.
+            let running = supervisor.state() == PluginState::Running;
+            if !running
+                || self.plugins_changing.contains(&exchange)
+                || self.plugins_stopping.contains_key(&exchange)
+                || self.plugin_in_use(&exchange)
+            {
+                self.plugin_idle_since.remove(&exchange);
+                continue;
+            }
+            let since = *self
+                .plugin_idle_since
+                .entry(exchange.clone())
+                .or_insert(now);
+            if now.duration_since(since) < self.idle_shutdown {
+                continue;
+            }
+            self.plugin_idle_since.remove(&exchange);
+            let Some(runtime) = self.handle.clone() else {
+                continue;
+            };
+            // Checked again on the task right before the stop, so a connect or install that began
+            // since this tick keeps the plugin. In that same step the stop is reserved, so a
+            // connect or retry arriving before it is done waits for it instead of starting this
+            // supervisor's plugin only to have it stopped; and the feed stops, before the plugin,
+            // so it never starts the plugin again.
+            tokio::spawn(async move {
+                // The reservation is this task's own channel. Its guard exists before the step
+                // that reserves, so however this task ends (the step's answer lost to a panic
+                // after the reservation, an error, a cancelled task) the reservation is cleared,
+                // and only if it is still this one.
+                let (reservation, token) = tokio::sync::watch::channel(());
+                let _stopping = Stopping {
+                    runtime: runtime.clone(),
+                    exchange: exchange.clone(),
+                    token,
+                };
+                let idle = runtime
+                    .call({
+                        let exchange = exchange.clone();
+                        move |r| {
+                            let idle = !r.plugin_in_use(&exchange)
+                                && !r.plugins_changing.contains(&exchange)
+                                && !r.plugins_stopping.contains_key(&exchange);
+                            if idle {
+                                r.plugins_stopping.insert(exchange.clone(), reservation);
+                                #[cfg(feature = "test-seams")]
+                                if let Some(tell) = r.test_hooks.idle_stop_fails.take() {
+                                    let _ = tell.send(());
+                                    panic!("idle stop failed for a test");
+                                }
+                                r.stop_exchange_feed(&exchange);
+                            }
+                            idle
+                        }
+                    })
+                    .await
+                    .unwrap_or(false);
+                if idle {
+                    #[cfg(feature = "test-seams")]
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.pass_gate(|hooks| hooks.idle_stop_gate.take()).await;
+                    }
+                    supervisor.stop().await;
+                }
+            });
+        }
+    }
+}
+
+/// An idle stop under way: once it ends, its reservation is cleared, which wakes whatever waits
+/// on it, and the web app reads the plugin's state anew.
+struct Stopping {
+    runtime: WeakRuntimeHandle,
+    exchange: ExchangeId,
+    /// A receiver of this stop's reservation, to tell it from a later stop's.
+    token: tokio::sync::watch::Receiver<()>,
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let (Some(runtime), Ok(tokio)) = (
+            self.runtime.upgrade(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let exchange = self.exchange.clone();
+        let token = self.token.clone();
+        tokio.spawn(async move {
+            let _ = runtime
+                .call(move |r| {
+                    let ours = r
+                        .plugins_stopping
+                        .get(&exchange)
+                        .is_some_and(|stopping| stopping.subscribe().same_channel(&token));
+                    if ours {
+                        r.plugins_stopping.remove(&exchange);
+                        r.invalidate(&[Topic::Exchange]);
+                    }
+                })
+                .await;
+        });
+    }
+}
+
+impl RuntimeHandle {
+    /// Runs `step` once no idle stop of `exchange`'s plugin is under way, in the same actor step
+    /// as that check, so no stop can be reserved between them. A step that starts the plugin or
+    /// its feed, or opens a session on it, thus never races the stop. Waiting longer than
+    /// [`STOP_WAIT`] is refused before anything was started or sent, so it can be tried again.
+    pub(super) async fn after_idle_stop<T: Send + 'static>(
+        &self,
+        exchange: &ExchangeId,
+        step: impl FnOnce(&mut Runtime) -> T + Clone + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let deadline = Instant::now() + STOP_WAIT;
+        loop {
+            let id = exchange.clone();
+            let run = step.clone();
+            let waiter = self
+                .call(move |r| match r.plugins_stopping.get(&id) {
+                    Some(stopping) => Err(stopping.subscribe()),
+                    None => Ok(run(r)),
+                })
+                .await?;
+            let mut waiter = match waiter {
+                Ok(value) => return Ok(value),
+                Err(waiter) => waiter,
+            };
+            #[cfg(feature = "test-seams")]
+            if let Ok(Some(tell)) = self.call(|r| r.test_hooks.stop_waiter.take()).await {
+                let _ = tell.send(());
+            }
+            // Wakes once the reservation is cleared, which drops its sender.
+            if tokio::time::timeout_at(deadline, waiter.changed())
+                .await
+                .is_err()
+            {
+                return Err(ApiError::conflict(format!(
+                    "The {} plugin is stopping. Try again in a moment.",
+                    display_name(exchange)
+                )));
+            }
+        }
     }
 }
 
@@ -603,6 +839,12 @@ pub(super) struct TestHooks {
     pub(super) install_gate: Option<Gate>,
     /// The startup install of the OKX plugin, before the step that begins it.
     pub(super) startup_gate: Option<Gate>,
+    /// The next idle stop, once it is reserved and the feed stopped, before the plugin stops.
+    pub(super) idle_stop_gate: Option<Gate>,
+    /// Told when a step next waits for an idle stop to end.
+    pub(super) stop_waiter: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The next idle stop panics right after it is reserved, once it has told this sender.
+    pub(super) idle_stop_fails: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -681,6 +923,12 @@ impl Runtime {
                 status.problem().map(|problem| self.redact(problem)),
             ),
         };
+        let connect = files
+            .map(|files| PluginConnectView::of(&files.manifest))
+            .or_else(|| {
+                let manifest = self.plugins.manifest(exchange.as_ref()?)?;
+                Some(PluginConnectView::of(manifest))
+            });
         InstalledPluginView {
             id: record.id.clone(),
             name,
@@ -690,6 +938,7 @@ impl Runtime {
             publisher_key: key_line(&record.publisher_key).to_string(),
             state,
             problem,
+            connect,
         }
     }
 
@@ -841,6 +1090,10 @@ impl Runtime {
         }
         self.end_sessions_on(&exchange)?;
         self.plugins_changing.insert(exchange.clone());
+        // Before the plugin is taken out and shut down, so its feed never starts it again.
+        self.stop_exchange_feed(&exchange);
+        // The plugin that comes back counts its idle time anew.
+        self.plugin_idle_since.remove(&exchange);
         let old = self.plugins.take(&exchange);
         self.refresh_live_feed();
         #[cfg(feature = "test-seams")]
@@ -1181,8 +1434,9 @@ impl RuntimeHandle {
         // Lowercased first, as records are named: `OKX` would otherwise start the plugin, then
         // find no record of that name to answer with.
         let id = plugin_id(&id)?;
+        // A plugin being stopped as idle is started again only once that stop is done.
         let supervisor = self
-            .call({
+            .after_idle_stop(&exchange_id(&id)?, {
                 let id = id.clone();
                 move |r| r.prepare_retry(&id)
             })
@@ -1203,6 +1457,56 @@ impl RuntimeHandle {
 
 #[cfg(feature = "test-seams")]
 impl RuntimeHandle {
+    /// How long another exchange's plugin may run unused before it is stopped, in place of
+    /// [`IDLE_SHUTDOWN`].
+    #[doc(hidden)]
+    pub async fn set_idle_shutdown_for_test(&self, after: Duration) -> Result<(), ApiError> {
+        self.call(move |r| r.idle_shutdown = after).await
+    }
+
+    /// Holds the next idle stop once it is reserved and its feed stopped, before the plugin
+    /// stops. The first receiver is told when it is held; it goes on once the sender is used or
+    /// dropped.
+    #[doc(hidden)]
+    pub async fn hold_next_idle_stop_for_test(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        ApiError,
+    > {
+        let (reached, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.idle_stop_gate = Some(Gate { reached, release }))
+            .await?;
+        Ok((reached_rx, release_tx))
+    }
+
+    /// Makes the next idle stop panic right after it is reserved; the returned receiver is told
+    /// just before.
+    #[doc(hidden)]
+    pub async fn fail_next_idle_stop_for_test(
+        &self,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, ApiError> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.idle_stop_fails = Some(tell))
+            .await?;
+        Ok(told)
+    }
+
+    /// Tells the returned receiver when a connect or retry next waits for an idle stop to end.
+    #[doc(hidden)]
+    pub async fn tell_next_stop_wait_for_test(
+        &self,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, ApiError> {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        self.call(move |r| r.test_hooks.stop_waiter = Some(tell))
+            .await?;
+        Ok(told)
+    }
+
     /// A test's plugin for exchange `id`, run in this process, as if the owner had installed it
     /// now: the live feed follows it.
     #[doc(hidden)]
@@ -1214,6 +1518,7 @@ impl RuntimeHandle {
     ) -> Result<(), ApiError> {
         let exchange = exchange_id(id)?;
         self.call(move |r| {
+            r.stop_exchange_feed(&exchange);
             r.plugins.set_override(exchange, source, manifest);
             r.refresh_live_feed();
         })
@@ -1276,6 +1581,18 @@ impl RuntimeHandle {
 mod tests {
     use super::*;
 
+    /// Ruling 13: another exchange's plugin stops a minute after it was last used.
+    #[test]
+    fn idle_plugins_stop_after_a_minute() {
+        assert_eq!(IDLE_SHUTDOWN, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn article_follows_the_name() {
+        assert_eq!(article("OKX"), "An");
+        assert_eq!(article("Bybit"), "A");
+    }
+
     #[test]
     fn needs_plugin_names_okx_and_others() {
         assert_eq!(
@@ -1284,7 +1601,11 @@ mod tests {
         );
         assert_eq!(
             needs_plugin(&ExchangeId::new("bybit").unwrap()),
-            "Needs the BYBIT plugin. Install it in Settings > Exchanges."
+            "Needs the Bybit plugin. Install it in Settings > Exchanges."
+        );
+        assert_eq!(
+            needs_plugin(&ExchangeId::new("acme").unwrap()),
+            "Needs the ACME plugin. Install it in Settings > Exchanges."
         );
     }
 

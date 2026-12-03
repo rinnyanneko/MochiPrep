@@ -1,12 +1,15 @@
 import type { ArenaRow } from '@mochiprep/shared';
 
-/** The arena's views: the replay, live prices with paper money, and real or demo OKX accounts. */
-export type ArenaView = 'REPLAY' | 'LIVE' | 'OKX';
-export const ARENA_VIEWS: readonly ArenaView[] = ['REPLAY', 'LIVE', 'OKX'];
+/** The arena's views: the replay, live prices with paper money, and real or demo accounts on each exchange. */
+export type ArenaView = 'REPLAY' | 'LIVE' | 'OKX' | 'BYBIT';
+export const ARENA_VIEWS: readonly ArenaView[] = ['REPLAY', 'LIVE', 'OKX', 'BYBIT'];
+
+/** Views that hold exchange accounts, whose rows chart their own P&L. */
+export const isExchangeView = (view: ArenaView): boolean => view === 'OKX' || view === 'BYBIT';
 
 export function arenaView(row: Pick<ArenaRow, 'source' | 'venue'>): ArenaView {
-  if (row.venue !== 'PAPER') return 'OKX';
-  return row.source;
+  if (row.venue === 'PAPER') return row.source;
+  return row.venue.startsWith('BYBIT_') ? 'BYBIT' : 'OKX';
 }
 
 type Ranked = Pick<ArenaRow, 'returnPct' | 'pnl'>;

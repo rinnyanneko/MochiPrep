@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Measures the resident memory of the Rust backend and its plugin processes with the interface
 // closed, so the release gates (on Windows x86_64, with the live OKX feed connected: the backend
-// <= 32 MiB working set, each plugin process <= 20 MiB) are numbers rather than beliefs. No dependencies: it runs on any machine that can run the release.
+// <= 32 MiB working set, each running plugin process <= 20 MiB) are numbers rather than beliefs. No dependencies: it runs on any machine that can run the release.
 //
 //   node scripts/measure-memory.mjs --binary <path> [--plugin <okx package>] [--port 8987] [--idle 12] [--out report.json] [--gate]
 //   node scripts/measure-memory.mjs --pid <launcher pid> --port <launcher backend port> [--idle 12] [--out ...]
@@ -28,7 +28,7 @@
 // Exit codes: 0 a number was read, 1 the backend did not start or nothing could be read,
 // 2 (only with --gate) a win32-x64 gate failed.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
@@ -92,12 +92,36 @@ export function gateFailures(report) {
   return failures;
 }
 
-/** The backend, each plugin process (`{ name, bytes }`) and their sum, each also in MiB. */
+// The exchange plugins, by the id in `mochi-exchange-<id>`, the program each one runs as.
+export const PLUGIN_IDS = ['okx', 'bybit'];
+
+/**
+ * The ids in PLUGIN_IDS with no process among `plugins`. A plugin only runs while an account of
+ * its exchange is connected, so Bybit is usually "not running" here; that is reported, not a gate
+ * failure, and a running one is measured and gated like any other plugin process.
+ */
+export function pluginsNotRunning(plugins) {
+  return PLUGIN_IDS.filter((id) => !plugins.some((plugin) => (plugin.id ?? pluginId(plugin.name, '')) === id));
+}
+
+/**
+ * The exchange id of a plugin process. An installed plugin runs as `<data>/plugins/<id>/<version>/plugin`,
+ * so its path names it; a dev run is a program called `mochi-exchange-<id>`. Undefined for anything else.
+ */
+export function pluginId(name, exePath) {
+  const installed = /[\\/]plugins[\\/]([a-z0-9_-]+)[\\/]/i.exec(exePath ?? '');
+  if (installed) return installed[1].toLowerCase();
+  const dev = /mochi-exchange-([a-z0-9_]+)/i.exec(name ?? '');
+  return dev ? dev[1].toLowerCase() : undefined;
+}
+
+/** The backend, each plugin process (`{ name, bytes }`), the plugins not running and the sum, each also in MiB. */
 export function memoryParts(backendBytes, plugins) {
   const total = plugins.reduce((sum, plugin) => sum + plugin.bytes, backendBytes);
   return {
+    notRunning: pluginsNotRunning(plugins),
     backend: { bytes: backendBytes, mib: round(backendBytes / MIB) },
-    plugins: plugins.map(({ name, bytes }) => ({ name, bytes, mib: round(bytes / MIB) })),
+    plugins: plugins.map(({ id, name, bytes }) => ({ ...(id ? { id } : {}), name, bytes, mib: round(bytes / MIB) })),
     total: { bytes: total, mib: round(total / MIB) },
   };
 }
@@ -229,6 +253,17 @@ function processName(pid) {
   return name.trim();
 }
 
+/** The executable's full path, or '' when it cannot be read. */
+function processPath(pid) {
+  try {
+    if (process.platform === 'win32') return powershell(`(Get-Process -Id ${pid}).Path`).trim();
+    if (process.platform === 'darwin') return execFileSync(PS, ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return '';
+  }
+}
+
 function isMochiServer(pid) {
   try {
     return /mochi-server/i.test(processName(pid));
@@ -242,7 +277,8 @@ function samplePlugins(backendPid) {
   const plugins = [];
   for (const member of treePids(backendPid).filter((pid) => pid !== backendPid)) {
     try {
-      plugins.push({ name: processName(member), bytes: sampleBytes(member) });
+      const name = processName(member);
+      plugins.push({ id: pluginId(name, processPath(member)), name, bytes: sampleBytes(member) });
     } catch {
       // Gone before it could be read.
     }
@@ -428,7 +464,7 @@ async function main() {
     };
     if (options.out) writeFileSync(options.out, `${JSON.stringify(report, null, 2)}\n`);
     const split = parts
-      ? `${parts.plugins.map((plugin) => `, plugin process "${plugin.name}" ${plugin.mib} MiB`).join('')}, total ${parts.total.mib} MiB (not gated)`
+      ? `${parts.plugins.map((plugin) => (plugin.id ? `, ${plugin.id} plugin ${plugin.mib} MiB` : `, plugin process "${plugin.name}" ${plugin.mib} MiB`)).join('')}${parts.notRunning.map((id) => `, ${id} plugin not running`).join('')}, total ${parts.total.mib} MiB (not gated)`
       : '';
     console.log(`${report.target} ${report.metric}: backend ${report.mib} MiB${split}, live feed ${report.liveFeed}, idle ${report.idleSeconds}s`);
     const failures = gateFailures(report);

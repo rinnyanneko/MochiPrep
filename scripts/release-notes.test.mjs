@@ -47,16 +47,18 @@ test('a row shows the backend, each plugin process and the total', () => {
   assert.match(buildNotes([two]), /\| plugin 17\.48, other 2 \|/);
 });
 
-test('notes have Install and OKX sections', () => {
+test('notes have Install and exchange sections', () => {
   const notes = buildNotes([win]);
   assert.match(notes, /^## Install/m);
   assert.match(notes, /README\.md#install/);
   assert.match(notes, /README\.md#unsigned-builds/);
   assert.match(notes, /not OS code-signed for now \(the updater artifacts are signed\)/);
   assert.doesNotMatch(notes, /are unsigned/);
-  assert.match(notes, /^## OKX/m);
-  assert.match(notes, /simulated exchange/);
+  assert.match(notes, /^## OKX and Bybit/m);
+  assert.match(notes, /simulated exchanges/);
   assert.match(notes, /not.*OKX Demo Trading/i);
+  assert.match(notes, /Bybit Demo Trading/);
+  assert.match(notes, /Bybit has only ever run against a simulated exchange/);
 });
 
 test('no reports still yields a notes file that says so', () => {

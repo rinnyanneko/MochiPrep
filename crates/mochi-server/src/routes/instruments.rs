@@ -5,7 +5,7 @@
 //! or other requests. Specs always come from OKX at the moment of adding, never from a guess.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
@@ -23,13 +23,20 @@ pub fn router() -> Router<AppState> {
         .route("/api/instruments/{symbol}", delete(remove))
 }
 
-/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`.
+/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`. With `?exchange=bybit`,
+/// that exchange's own registry instead, by symbol: the pairs its accounts and agents can trade
+/// there, with its own contract specs. Empty until an account of it has connected.
 async fn list(
     State(state): State<AppState>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<InstrumentSpecification>>, ApiError> {
+    let exchange = super::market::other_exchange(query.as_deref())?;
     let specs = state
         .runtime
-        .call(|runtime| runtime.instruments().to_vec())
+        .call(move |runtime| match exchange {
+            Some(exchange) => runtime.contract_specs(&exchange),
+            None => runtime.instruments().to_vec(),
+        })
         .await?;
     Ok(Json(specs))
 }

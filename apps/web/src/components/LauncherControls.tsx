@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, Power, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { exchangeNames } from '@/lib/venue';
 import { useApp } from '@/store';
 import { Button, Dialog } from './ui';
 
@@ -65,6 +66,8 @@ export function UpdateBanner() {
 
 export function ShutdownButton({ onStopped }: Readonly<{ onStopped: () => void }>) {
   const connected = useApp((s) => s.connected);
+  const exchangeVenues = useApp((s) => s.exchange);
+  const names = exchangeNames(exchangeVenues.map((e) => e.venue));
   const [confirm, setConfirm] = useState(false);
   const [stopping, setStopping] = useState(false);
   const invoke = launcherInvoke();
@@ -97,7 +100,7 @@ export function ShutdownButton({ onStopped }: Readonly<{ onStopped: () => void }
       </Button>
       <Dialog title="Stop the backend?" open={confirm} onOpenChange={setConfirm}>
         <p className="text-sm text-ink-2">
-          This stops local agents and disconnects all MochiPrep tabs. Positions and orders on OKX remain active.
+          This stops local agents and disconnects all MochiPrep tabs. Positions and orders on {names} remain active.
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" disabled={stopping} onClick={() => setConfirm(false)}>Cancel</Button>

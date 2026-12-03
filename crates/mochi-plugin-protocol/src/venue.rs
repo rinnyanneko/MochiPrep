@@ -233,6 +233,35 @@ pub struct VenueAccountConfig {
     pub one_way_mode: bool,
     /// The account mode can trade perpetuals.
     pub account_mode_ok: bool,
+    /// The key can move funds out of the account without withdrawing (a transfer permission).
+    /// The core warns about it and still lets the key connect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_transfer: bool,
+    /// Why `account_mode_ok` is false, when the exchange has more than one reason. The core owns
+    /// the refusal text; absent keeps the OKX "Spot mode" text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_mode_issue: Option<AccountModeIssue>,
+}
+
+/// The account-mode problems the core has texts for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountModeIssue {
+    /// Not a unified trading account.
+    NotUnified,
+    /// The account-wide margin mode is not isolated.
+    NotIsolatedMargin,
+}
+
+/// Which attached stop-loss or take-profit leg of an entry order to look up, for an exchange
+/// whose legs have no client id of their own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttachedRef {
+    pub symbol: String,
+    /// The client id of the entry order the leg is attached to.
+    pub parent_client_order_id: String,
+    /// `sl` or `tp`.
+    pub leg: String,
 }
 
 /// A contract's size and step as the exchange reports them; an absent field is the empty string.
@@ -347,6 +376,12 @@ pub struct VenueAlgo {
     /// A trailing stop's current trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_trigger_price: Option<VenueField>,
+    /// For an attached leg whose exchange gives it no client id: the entry order it hangs from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_client_order_id: Option<VenueField>,
+    /// For an attached leg: `sl` or `tp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg: Option<VenueField>,
 }
 
 /// One recent execution on an instrument, manual, liquidation and ADL fills included.

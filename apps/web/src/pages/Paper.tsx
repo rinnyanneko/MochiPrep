@@ -1,6 +1,6 @@
 import { Plus, RotateCcw, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { INSTRUMENTS, TIMEFRAMES, type Fill, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
+import { INSTRUMENTS, TIMEFRAMES, type Fill, type InstrumentSpecification, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
 import { ChartTradeSummary, MarketChart } from '@/components/charts';
 import { useTradeOverlay } from '@/components/useTradeOverlay';
 import { PageTitle } from '@/components/Shell';
@@ -9,8 +9,9 @@ import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTab
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Select, Stat, StatStrip, Tabs } from '@/components/ui';
 import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
-import { money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, useApp, useQuery, useSymbols, type AccountView } from '@/store';
+import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
+import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
+import { attempt, marketExchangeOf, useApp, useExchangeInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
 
 function CreateAccount() {
@@ -66,11 +67,11 @@ function ResetAccount({ account }: { account: AccountView }) {
 // The API's decimal rule needs a digit before the point, so `.5` is sent as `0.5`.
 // The engine's order_unconfirmed reason (crates/mochi-exchange/src/engine/mod.rs): OKX had no
 // record of the order yet, so the server keeps looking it up. A Rust test checks the two match.
-const UNCONFIRMED_EXPIRY = 'OKX has no record of this order yet; check its outcome in OKX';
+const unconfirmedExpiry = (name: string) => `${name} has no record of this order yet; check its outcome in ${name}`;
 
 // An order OKX acknowledged can also expire this way, so its exchange ID is not checked.
-function isUnconfirmedExpiry(order: Order): boolean {
-  return order.status === 'CANCELED' && order.rejectReason === UNCONFIRMED_EXPIRY;
+function isUnconfirmedExpiry(order: Order, name: string): boolean {
+  return order.status === 'CANCELED' && order.rejectReason === unconfirmedExpiry(name);
 }
 
 function normalizeDecimal(value: string): string {
@@ -189,8 +190,16 @@ function exitSide(side: PositionView['side']): 'BUY' | 'SELL' {
   return side === 'LONG' ? 'SELL' : 'BUY';
 }
 
-function reductionSummary(request: Readonly<OrderRequest>): [string, string][] {
-  const currency = INSTRUMENTS[request.symbol]?.baseCurrency;
+/** The largest multiple of the account's exchange's quantity step at or below `raw`. */
+export function roundDownToStep(raw: number, quantityStep: string): number {
+  const step = Number(quantityStep);
+  return Number((Math.floor(raw / step + 1e-9) * step).toFixed(8));
+}
+
+type Specifications = Readonly<Record<SymbolId, InstrumentSpecification>>;
+
+function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications): [string, string][] {
+  const currency = specs[request.symbol]?.baseCurrency;
   // A pending reduction is offered on any pair's ticket, so name its pair.
   const summary: [string, string][] = [
     ['Symbol', request.symbol],
@@ -202,12 +211,46 @@ function reductionSummary(request: Readonly<OrderRequest>): [string, string][] {
   return summary;
 }
 
-function OrderTicket({ account, symbol, positions }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[] }>) {
-  const quote = useApp((s) => s.quotes[account.source][symbol]);
+/**
+ * The ticket for the pair in view. `specs` are the account's own exchange's contract
+ * specifications (the shared registry for paper and OKX), null while they load: a pair without
+ * one gets no ticket, since sizing it with another exchange's step and minimum would be wrong.
+ * `specsError` says why they could not be loaded, and `onRetrySpecs` loads them again.
+ */
+export function TradeTicket({ account, symbol, positions, specs, specsError, onRetrySpecs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null; specsError?: string | null; onRetrySpecs?(): void }>) {
+  const instrument = specs?.[symbol];
+  // An empty list is the registry not being known yet (the exchange has not connected), not a venue that lists nothing.
+  const known = !!specs && Object.keys(specs).length > 0;
+  if (specs && instrument) return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={instrument} specs={specs} />;
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  if (!specs && specsError) {
+    return (
+      <Card className="p-4" data-testid="order-ticket-unlisted">
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down">
+          {venueName}'s contract specifications could not be loaded: {specsError}
+          {onRetrySpecs && <Button size="sm" onClick={onRetrySpecs}>Retry</Button>}
+        </p>
+      </Card>
+    );
+  }
+  return (
+    <Card className="p-4" data-testid="order-ticket-unlisted">
+      <p role="status" className="text-sm text-ink-2">
+        {known
+          ? `${symbol} is not listed on ${venueName}. Pick another pair to trade.`
+          : `${venueName}'s contract specifications are not known yet: still loading, or empty until the account has connected. There is no ticket until they are.`}
+      </p>
+    </Card>
+  );
+}
+
+function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; instrument: InstrumentSpecification; specs: Specifications }>) {
+  const quote = useQuote(account.source, symbol, marketExchangeOf(account.venue));
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   const [side, setSide] = useRemembered<'BUY' | 'SELL'>(`ticket.${account.id}.side`, 'BUY', oneOf(['BUY', 'SELL'] as const));
   const [type, setType] = useRemembered<'MARKET' | 'LIMIT'>(`ticket.${account.id}.type`, 'MARKET', oneOf(['MARKET', 'LIMIT'] as const));
   const [mode, setMode] = useRemembered<'QTY' | 'MARGIN'>(`ticket.${account.id}.mode`, 'MARGIN', oneOf(['QTY', 'MARGIN'] as const));
-  const [amount, setAmount] = useState(() => mode === 'MARGIN' && account.venue !== 'OKX_LIVE' ? '500' : '');
+  const [amount, setAmount] = useState(() => mode === 'MARGIN' && !isLiveVenue(account.venue) ? '500' : '');
   const [limit, setLimit] = useState('');
   const [leverage, setLeverage] = useRemembered(`ticket.${account.id}.leverage`, 3, (v): v is number => isInteger(v) && v >= 1 && v <= 20);
   const [stop, setStop] = useState('');
@@ -251,13 +294,11 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     setReduceOnly(enabled);
     if (enabled && exchange) setPositionId(reducible.length === 1 ? reducible[0]!.id : '');
   };
-  const instrument = INSTRUMENTS[symbol]!;
   const limitPrice = reductionLimit ? normalizeDecimal(limit) : limit;
   const quoted = orderSide === 'BUY' ? quote?.ask : quote?.bid;
   const reference = type === 'LIMIT' ? Number(limitPrice) : Number(quoted);
-  const step = Number(instrument.quantityStep);
   const rawQty = mode === 'QTY' ? Number(amount) : (Number(amount) * leverage) / (reference || Infinity);
-  const quantity = boundReduction ? Number(reduceQuantity) : Number((Math.floor(rawQty / step + 1e-9) * step).toFixed(8));
+  const quantity = boundReduction ? Number(reduceQuantity) : roundDownToStep(rawQty, instrument.quantityStep);
   const notional = quantity * reference;
   const margin = notional / leverage;
   const feeRate = Number(type === 'LIMIT' ? account.config.makerFeeRate : account.config.takerFeeRate);
@@ -290,7 +331,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     if (submitting) return 'Submitting…';
     if (confirmation?.lookupId) return 'Check order status';
     if (confirmation?.retry) return 'Retry reduction';
-    return account.venue === 'OKX_LIVE' ? 'Place real order' : 'Place order';
+    return isLiveVenue(account.venue) ? 'Place real order' : 'Place order';
   };
 
   const refreshPendingReductions = () => {
@@ -325,11 +366,11 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
           ['Type', `${type}${reduceOnly ? ' · reduce only' : ''}`],
           ['Quantity', `${displayedQuantity} ${instrument.baseCurrency}`],
           ...(boundReduction && selected ? [['Position', `${selected.side} · Isolated`] as [string, string]] : []),
-          [reductionLimit ? 'Limit price' : 'Reference price', reductionLimit ? limitPrice : price(reference, symbol)],
+          [reductionLimit ? 'Limit price' : 'Reference price', reductionLimit ? limitPrice : price(reference, symbol, instrument.priceTick)],
           ['Notional', `${money(notional)} USDT`],
           ['Margin', reduceOnly ? '–' : `${money(margin)} USDT at ${leverage}x`],
           ['Estimated fee', `${money(fee, 4)} USDT`],
-          ['Estimated liquidation', reduceOnly ? '–' : price(liq, symbol)],
+          ['Estimated liquidation', reduceOnly ? '–' : price(liq, symbol, instrument.priceTick)],
           ['Stop / Target', reduceOnly ? '–' : `${stop || '–'} / ${target || '–'}`],
         ],
       });
@@ -406,7 +447,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
     }
     // An open order without an exchange ID may still have reached OKX, and a local expiry
     // is not an OKX cancellation: the server keeps looking it up.
-    if (selectedReduction && (!result || (result.status === 'OPEN' && !result.exchangeOrderId) || isUnconfirmedExpiry(result))) {
+    if (selectedReduction && (!result || (result.status === 'OPEN' && !result.exchangeOrderId) || isUnconfirmedExpiry(result, venueName))) {
       const pending = { request, lookupId: result?.id ?? lookupId };
       if (result) persistPendingReduction(pendingKey, pending);
       const saved = refreshPendingReductions()
@@ -482,16 +523,16 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
         open={dialogOpen}
         onOpenChange={(open) => !open && closeDialog()}
         title={`${confirmation?.retry ? 'Pending' : 'Confirm'} ${confirmationKind()} ${confirmation?.request.symbol ?? symbol}`}
-        description={account.venue === 'PAPER' ? 'Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.' : 'Sent to OKX. Estimates only: the exchange decides the fill.'}
+        description={account.venue === 'PAPER' ? 'Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.' : `Sent to ${venueName}. Estimates only: the exchange decides the fill.`}
       >
-        {account.venue === 'OKX_LIVE' && (
+        {isLiveVenue(account.venue) && (
           <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="real-order-warning">
             This is a real order with real money. It cannot be undone.
           </p>
         )}
         {confirmation?.retry && (
           <p role="status" className="mb-3 text-sm text-warn">{confirmation.lookupId
-            ? 'OKX has yet to confirm this order. Check its status or review Order history before discarding it.'
+            ? `${venueName} has yet to confirm this order. Check its status or review Order history before discarding it.`
             : 'The order outcome is unclear. Retry with the same order ID, or check Order history before discarding the retry.'}</p>
         )}
         {confirmation?.retry && pendingReductions.length > 1 && (
@@ -514,7 +555,7 @@ function OrderTicket({ account, symbol, positions }: Readonly<{ account: Account
           </Field>
         )}
         <dl className="num space-y-1 text-[13px]">
-          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request)).map(([k, v]) => (
+          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4"><dt className="text-ink-3">{k}</dt><dd>{v}</dd></div>
           ))}
         </dl>
@@ -536,14 +577,19 @@ const TRADING_TABS = ['positions', 'orders', 'fills', 'closed', 'all', 'ledger']
 export function PaperPage() {
   const account = useCurrentAccount();
   const source = useApp((s) => s.source);
-  const symbols = useSymbols();
+  const marketExchange = marketExchangeOf(account?.venue);
+  // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
+  const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
+  const sharedSymbols = useSymbols();
+  const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
+  const symbols = marketExchange ? (exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']) : sharedSymbols;
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
   const [timeframe, setTimeframe] = useRemembered<Timeframe>('trading.timeframe', '5m', oneOf(TIMEFRAMES));
   const [rememberedTab, setTab] = useRemembered('trading.tab', 'positions', oneOf(TRADING_TABS));
-  const quote = useApp((s) => s.quotes[source][symbol]);
-  const { data: candles } = useCandles(symbol, timeframe, 300);
+  const quote = useQuote(source, symbol, marketExchange);
+  const { data: candles } = useCandles(symbol, timeframe, 300, marketExchange);
   const id = account?.id;
   const overlay = useTradeOverlay(id, symbol, timeframe, quote);
 
@@ -576,19 +622,21 @@ export function PaperPage() {
 
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
+  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  const tick = specs?.[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
   // An exchange account has no ledger tab.
   const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
   return (
     <>
       <PageTitle
-        title={exchange ? 'OKX Trading' : 'Paper Trading'}
-        description={exchange ? 'Orders on this account go to OKX. Balances and positions come from the exchange.' : 'Everything here is simulated locally. No order on this account reaches an exchange.'}
+        title={exchange ? `${venueName} Trading` : 'Paper Trading'}
+        description={exchange ? `Orders on this account go to ${venueName}. Balances and positions come from the exchange.` : 'Everything here is simulated locally. No order on this account reaches an exchange.'}
         action={actions}
       />
-      {account.venue === 'OKX_LIVE' && (
+      {isLiveVenue(account.venue) && (
         <div className="mb-3 flex items-center gap-2 rounded-md bg-down-soft px-4 py-2.5 text-[13px] font-semibold text-down" data-testid="real-money-banner">
           <TriangleAlert className="size-4 shrink-0" />
-          Real money. Orders here, and from any agent on this account, are placed on your OKX account.
+          Real money. Orders here, and from any agent on this account, are placed on your {venueName} account.
         </div>
       )}
       <div className="mb-3 empty:hidden"><SignalsCard /></div>
@@ -606,15 +654,15 @@ export function PaperPage() {
             <Select aria-label="Trading symbol" className="w-36" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
               {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
             </Select>
-            <span className="num text-lg font-semibold">{price(quote?.last, symbol)}</span>
-            <span className="num text-xs text-ink-3">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>
+            <span className="num text-lg font-semibold">{price(quote?.last, symbol, tick)}</span>
+            <span className="num text-xs text-ink-3">{price(quote?.bid, symbol, tick)} / {price(quote?.ask, symbol, tick)}</span>
             {source === 'REPLAY' ? <Badge tone="info">Synthetic</Badge> : exchange ? <VenueBadge venue={account.venue} /> : <Badge tone="accent">Live prices, paper fills</Badge>}
             <span className="ml-auto"><Segmented label="Timeframe" value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} /></span>
           </div>
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
-          <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
+          <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
         </Card>
-        <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions ?? []} />
+        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={reloadSpecs} />
       </div>
       <Card className="mt-3">
         <Tabs

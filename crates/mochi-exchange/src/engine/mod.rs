@@ -767,6 +767,11 @@ impl ExchangeEngine {
         Ok(())
     }
 
+    /// The exchange's display name, as its adapter gives it ("OKX", "Bybit").
+    pub fn venue_name(&self) -> &str {
+        self.deps.venue.name()
+    }
+
     pub fn account_id(&self) -> &str {
         &self.deps.account_id
     }
@@ -1883,9 +1888,10 @@ mod web_contract {
         let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../apps/web/src/pages/Paper.tsx");
         let page = std::fs::read_to_string(page).unwrap();
+        // The page builds it per exchange from the exchange's name, as the engine does.
         let expected = format!(
-            "const UNCONFIRMED_EXPIRY = '{}';",
-            super::order_unconfirmed("OKX")
+            "const unconfirmedExpiry = (name: string) => `{}`;",
+            super::order_unconfirmed("${name}")
         );
         assert!(
             page.contains(&expected),

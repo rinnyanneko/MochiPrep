@@ -9,6 +9,7 @@ import { SignalsCard } from '@/components/SignalsCard';
 import { AccountPicker, DecisionList, FillsTable, PositionsTable } from '@/components/trading';
 import { Button, Card, CardHeader, EmptyState, Stat, StatStrip } from '@/components/ui';
 import { api } from '@/lib/api';
+import { exchangeNames } from '@/lib/venue';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { useApp, useQuery, useSourceAccounts } from '@/store';
 
@@ -105,7 +106,7 @@ export function DashboardPage() {
     <>
       <PageTitle
         title="Dashboard"
-        description={`${scope.length} ${source === 'REPLAY' ? 'replay' : 'live-data'} account${scope.length === 1 ? '' : 's'}. Paper numbers come from the local ledger, exchange numbers from OKX.`}
+        description={`${scope.length} ${source === 'REPLAY' ? 'replay' : 'live-data'} account${scope.length === 1 ? '' : 's'}. Paper numbers come from the local ledger, exchange numbers from ${exchangeNames(scope.map((a) => a.venue))}.`}
         action={<AccountPicker allowAll />}
       />
       {scope.length === 0 ? (

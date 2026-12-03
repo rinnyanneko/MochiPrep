@@ -2521,6 +2521,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-bybit"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "hmac",
+ "mochi-bybit",
+ "mochi-decimal",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-core"
 version = "0.1.1"
 dependencies = [
@@ -2560,9 +2581,29 @@ dependencies = [
  "mochi-domain",
  "mochi-plugin-protocol",
  "mochi-store",
+ "reqwest",
+ "rustls",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-exchange-bybit"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "mochi-bybit",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-bybit",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -2575,11 +2616,10 @@ dependencies = [
  "mochi-exchange-okx",
  "mochi-okx",
  "mochi-plugin-protocol",
- "serde",
+ "mochi-plugin-sdk",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
- "zeroize",
 ]
 
 [[package]]
@@ -2648,9 +2688,8 @@ dependencies = [
  "mochi-domain",
  "mochi-exchange",
  "mochi-okx",
+ "mochi-plugin-sdk",
  "mochi-store",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2659,7 +2698,6 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "url",
- "webpki-roots 1.0.11",
  "zeroize",
 ]
 
@@ -2699,6 +2737,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-plugin-sdk"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-protocol",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-server"
 version = "0.1.1"
 dependencies = [
@@ -2711,6 +2767,7 @@ dependencies = [
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
+ "mochi-exchange-bybit",
  "mochi-exchange-okx",
  "mochi-launcher-core",
  "mochi-market",

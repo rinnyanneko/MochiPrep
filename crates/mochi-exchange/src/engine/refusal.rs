@@ -8,6 +8,8 @@ use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
 use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide};
 
+use crate::venue::VenueAdapter;
+
 use super::{day_start_equity, dec, is_leg, side_text, EngineError, ExchangeEngine, Prepared};
 
 impl ExchangeEngine {
@@ -27,6 +29,17 @@ impl ExchangeEngine {
                 return Ok(Some("REDUCE_ONLY_NO_POSITION: nothing to reduce".into()));
             }
             return Ok(None);
+        }
+        // Protection the exchange cannot hold would either be silently dropped or, worse, look
+        // placed while nothing guards the position. Never sent; exits returned above.
+        let has = |price: &Option<String>| price.as_deref().is_some_and(|p| !p.is_empty());
+        if let Some(refusal) = unsupported_protection(
+            venue,
+            has(&order.attached_stop_loss),
+            has(&order.attached_take_profit),
+            order.attached_trailing_stop.is_some(),
+        ) {
+            return Ok(Some(refusal));
         }
         let limits = &prepared.limits;
         if !(self.deps.is_armed)() {
@@ -206,4 +219,27 @@ impl ExchangeEngine {
         }
         Ok(None)
     }
+}
+
+/// The refusal for protection the venue does not hold itself, for the legs being placed.
+pub(super) fn unsupported_protection(
+    venue: &dyn VenueAdapter,
+    stop_loss: bool,
+    take_profit: bool,
+    trailing: bool,
+) -> Option<String> {
+    let held = venue.capabilities().native_protection;
+    let missing = if stop_loss && !held.stop_loss {
+        "stop losses"
+    } else if take_profit && !held.take_profit {
+        "take profits"
+    } else if trailing && !held.trailing {
+        "trailing stops"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "UNSUPPORTED_PROTECTION: {} does not hold {missing}",
+        venue.name()
+    ))
 }

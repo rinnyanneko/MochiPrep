@@ -1027,3 +1027,127 @@ async fn shut_down_stops_the_plugin_for_good() {
         ))
     );
 }
+
+/// An idle stop ends the process but not the plugin: the next use starts it again at once, with
+/// no backoff, however often it was stopped. A crashed plugin is left crashed.
+#[tokio::test(start_paused = true)]
+async fn stop_lets_the_next_use_start_it_again() {
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let supervisor = Supervisor::new(
+        breakable(broken.clone(), starts.clone()),
+        redact(),
+        RestartPolicy::default(),
+    );
+    for round in 1..=8 {
+        let link = supervisor.link().await.unwrap();
+        assert_eq!(supervisor.state(), PluginState::Running);
+        supervisor.stop().await;
+        assert!(link.is_stopped());
+        assert_eq!(supervisor.state(), PluginState::Stopped);
+        let began = Instant::now();
+        supervisor.link().await.unwrap();
+        assert_eq!(began.elapsed(), Duration::ZERO, "round {round}");
+        supervisor.stop().await;
+    }
+    assert_eq!(starts.load(Ordering::SeqCst), 16);
+
+    broken.store(true, Ordering::SeqCst);
+    assert!(supervisor.link().await.is_err());
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+    supervisor.stop().await;
+    assert!(matches!(supervisor.state(), PluginState::Crashed { .. }));
+}
+
+/// A plugin that died on its own before an idle stop reached it crashed: the stop leaves it to
+/// the next start, which waits out the restart backoff instead of starting at once.
+#[tokio::test(start_paused = true)]
+async fn stop_after_a_crash_keeps_the_restart_accounting() {
+    // Answers hello, then exits.
+    let source = PluginSource::InProcess(Arc::new(|input, mut output| {
+        Box::pin(async move {
+            let mut lines = BufReader::new(input).lines();
+            if let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let line = json!({ "id": request["id"], "outcome": { "ok": fake_manifest(1) } });
+                output
+                    .write_all(
+                        format!(
+                            "{line}
+"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        })
+    }));
+    let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+    let link = supervisor.link().await.unwrap();
+    while !link.is_stopped() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    supervisor.stop().await;
+    let began = Instant::now();
+    supervisor.link().await.unwrap();
+    assert_eq!(began.elapsed(), Duration::from_secs(1));
+}
+
+/// Answers `get_algo` with the call it was sent, as the algo's symbol text.
+fn echo_get_algo(request: &Value) -> Vec<Act> {
+    let call = request["params"]["call"].to_string();
+    vec![answer(request, json!({ "symbol": { "text": call } }))]
+}
+
+async fn echoed_call(venue: &PluginVenue, attached: bool) -> Value {
+    let reference = mochi_exchange::venue::AttachedRef {
+        symbol: "BTCUSDT".into(),
+        parent_client_order_id: "parent1".into(),
+        leg: "sl".into(),
+    };
+    let algo = match attached {
+        true => venue.get_attached_algo("leg1", reference).await,
+        false => venue.get_algo("leg1").await,
+    };
+    let algo = algo.unwrap().unwrap();
+    let Some(mochi_exchange::venue::VenueField::Text(call)) = algo.symbol else {
+        panic!("no echo");
+    };
+    serde_json::from_str(&call).unwrap()
+}
+
+/// The engine reads the manifest's capabilities, and the `attached` hint reaches only a plugin
+/// that declared it names attached legs itself.
+#[tokio::test(start_paused = true)]
+async fn plugin_venue_forwards_capabilities_and_the_attached_hint() {
+    // A manifest from before the field: OKX's behaviour, and no hint ever sent.
+    let (_supervisor, venue) = open_venue(venue_plugin(echo_get_algo)).await;
+    let capabilities = venue.capabilities();
+    assert!(capabilities.attached_algo_ids);
+    assert!(!capabilities.native_protection.trailing);
+    let sent = echoed_call(&venue, true).await;
+    assert_eq!(sent["client_algo_id"], "leg1");
+    assert!(sent.get("attached").is_none(), "{sent}");
+
+    let mut manifest = fake_manifest(1);
+    manifest["capabilities"]["attached_algo_ids"] = json!(false);
+    let manifest: Manifest = serde_json::from_value(manifest).unwrap();
+    let supervisor = Arc::new(Supervisor::new(
+        venue_plugin(echo_get_algo),
+        redact(),
+        RestartPolicy::default(),
+    ));
+    let venue = PluginVenue::open(supervisor, manifest, Environment::Demo, credentials())
+        .await
+        .unwrap();
+    assert!(!venue.capabilities().attached_algo_ids);
+    let sent = echoed_call(&venue, true).await;
+    assert_eq!(
+        sent["attached"],
+        json!({ "symbol": "BTCUSDT", "parent_client_order_id": "parent1", "leg": "sl" })
+    );
+    // A plain lookup still carries no hint.
+    let sent = echoed_call(&venue, false).await;
+    assert!(sent.get("attached").is_none(), "{sent}");
+}

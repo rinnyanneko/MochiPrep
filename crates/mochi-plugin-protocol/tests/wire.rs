@@ -1,6 +1,9 @@
 use mochi_plugin_protocol::manifest::{InstrumentIdRule, Manifest};
 use mochi_plugin_protocol::messages::{Envelope, Line, Request, VenueCall, WireError};
-use mochi_plugin_protocol::venue::{RejectKind, VenueError, VenueField, VenueOrder};
+use mochi_plugin_protocol::venue::{
+    AccountModeIssue, AttachedRef, RejectKind, VenueAccountConfig, VenueAlgo, VenueError,
+    VenueField, VenueOrder,
+};
 
 fn round_trip(order: &VenueOrder) -> VenueOrder {
     serde_json::from_str(&serde_json::to_string(order).unwrap()).unwrap()
@@ -194,4 +197,151 @@ fn malformed_event_reports_its_own_error() {
 fn a_line_must_be_an_object() {
     let error = serde_json::from_str::<Line>("[1]").unwrap_err().to_string();
     assert!(error.contains("must be a JSON object"), "{error}");
+}
+
+/// The manifest the OKX plugin 0.1.1 shipped in phase 1b, before `attached_algo_ids` existed.
+/// Frozen here as it was (`git show 5aefa0e:crates/mochi-exchange-okx/manifest.json`): an
+/// installed 0.1.1 plugin keeps this manifest whatever the live file becomes.
+const OKX_0_1_1_MANIFEST: &str = r#"{
+  "id": "okx",
+  "name": "OKX",
+  "version": "0.1.1",
+  "protocol_version": 1,
+  "environments": ["demo", "live"],
+  "credential_fields": [
+    { "name": "api_key", "label": "API key", "secret": true },
+    { "name": "secret_key", "label": "Secret key", "secret": true },
+    { "name": "passphrase", "label": "Passphrase", "secret": true }
+  ],
+  "capabilities": {
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+    "key_permissions": true,
+    "demo": true,
+    "client_order_lookup_window_secs": null
+  },
+  "domains": ["www.okx.com", "openapi.okx.com", "ws.okx.com"],
+  "instrument_ids": {
+    "quote_suffix": "USDT",
+    "template": "{base}-USDT-SWAP",
+    "keep_if_contains": "-"
+  },
+  "pages": {
+    "recent_fills": 100,
+    "execution_history": 100,
+    "positions_history": 100
+  },
+  "feed": { "provider": "OKX public", "history_page": 100 }
+}"#;
+
+#[test]
+fn okx_0_1_1_manifest_decodes() {
+    let manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert!(manifest.capabilities.attached_algo_ids);
+    assert_eq!(manifest.version, "0.1.1");
+}
+
+/// OKX's hello writes its capabilities as the 0.1.1 plugin did: `attached_algo_ids` is left out
+/// while true (and decodes as true), and written only when false.
+#[test]
+fn okx_capabilities_are_written_as_before() {
+    let mut manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert_eq!(
+        serde_json::to_value(&manifest.capabilities).unwrap(),
+        serde_json::json!({
+            "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+            "key_permissions": true,
+            "demo": true
+        })
+    );
+    manifest.capabilities.attached_algo_ids = false;
+    let written = serde_json::to_value(&manifest.capabilities).unwrap();
+    assert_eq!(written["attached_algo_ids"], false);
+    let read: mochi_plugin_protocol::manifest::Capabilities =
+        serde_json::from_value(written).unwrap();
+    assert!(!read.attached_algo_ids);
+}
+
+#[test]
+fn okx_requests_unchanged() {
+    let call = VenueCall::GetAlgo {
+        client_algo_id: "a1".into(),
+        attached: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&call).unwrap(),
+        r#"{"call":"get_algo","client_algo_id":"a1"}"#
+    );
+    let old: VenueCall =
+        serde_json::from_str(r#"{"call":"get_algo","client_algo_id":"a1"}"#).unwrap();
+    assert_eq!(old, call);
+}
+
+#[test]
+fn okx_account_config_and_algo_unchanged() {
+    let config = VenueAccountConfig::default();
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(!json.contains("can_transfer") && !json.contains("account_mode_issue"));
+    let algo = serde_json::to_string(&VenueAlgo::default()).unwrap();
+    assert_eq!(algo, "{}");
+    let old: VenueAccountConfig = serde_json::from_str(
+        r#"{"can_withdraw":false,"can_trade":true,"one_way_mode":true,"account_mode_ok":true}"#,
+    )
+    .unwrap();
+    assert!(!old.can_transfer && old.account_mode_issue.is_none());
+}
+
+#[test]
+fn new_fields_round_trip() {
+    let config = VenueAccountConfig {
+        can_transfer: true,
+        account_mode_issue: Some(AccountModeIssue::NotIsolatedMargin),
+        ..VenueAccountConfig::default()
+    };
+    let json = serde_json::to_string(&config).unwrap();
+    assert!(json.contains(r#""can_transfer":true"#));
+    assert!(json.contains(r#""account_mode_issue":"not_isolated_margin""#));
+    assert_eq!(
+        serde_json::from_str::<VenueAccountConfig>(&json).unwrap(),
+        config
+    );
+    assert_eq!(
+        serde_json::to_string(&AccountModeIssue::NotUnified).unwrap(),
+        r#""not_unified""#
+    );
+
+    let algo = VenueAlgo {
+        parent_client_order_id: Some(VenueField::Text("p1".into())),
+        leg: Some(VenueField::Text("sl".into())),
+        ..VenueAlgo::default()
+    };
+    let json = serde_json::to_string(&algo).unwrap();
+    assert_eq!(
+        json,
+        r#"{"parent_client_order_id":{"text":"p1"},"leg":{"text":"sl"}}"#
+    );
+    assert_eq!(serde_json::from_str::<VenueAlgo>(&json).unwrap(), algo);
+
+    let call = VenueCall::GetAlgo {
+        client_algo_id: "a1".into(),
+        attached: Some(AttachedRef {
+            symbol: "BTCUSDT".into(),
+            parent_client_order_id: "p1".into(),
+            leg: "tp".into(),
+        }),
+    };
+    let json = serde_json::to_string(&call).unwrap();
+    assert!(json
+        .contains(r#""attached":{"symbol":"BTCUSDT","parent_client_order_id":"p1","leg":"tp"}"#));
+    assert_eq!(serde_json::from_str::<VenueCall>(&json).unwrap(), call);
+
+    let mut manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    manifest.capabilities.attached_algo_ids = false;
+    let json = serde_json::to_string(&manifest).unwrap();
+    assert!(json.contains(r#""attached_algo_ids":false"#));
+    assert!(
+        !serde_json::from_str::<Manifest>(&json)
+            .unwrap()
+            .capabilities
+            .attached_algo_ids
+    );
 }

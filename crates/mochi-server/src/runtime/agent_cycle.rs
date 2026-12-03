@@ -24,8 +24,8 @@ use crate::{
 use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
-    indicator_snapshot, redact_secrets, with_owner_message, with_refusal, with_trailing_exit,
-    AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
+    indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message, with_refusal,
+    with_trailing_exit, AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -103,6 +103,11 @@ fn refused(record: &Value) -> bool {
 
 /// The reply text a second try quotes back: short, since the reasons matter more.
 const REFUSED_REPLY_MAX: usize = 2000;
+
+/// Why candles could not load when the account's exchange has no running feed. Its quote is
+/// read first and is missing then too, so a cycle reaching this is a race with its plugin
+/// stopping.
+const NO_FEED: &str = "This exchange's market data is not running";
 
 /// Moves a refused attempt's result into `attempts`, so the record shows both tries, and
 /// clears it for the second.
@@ -383,7 +388,14 @@ impl Runtime {
                 return Ok(());
             }
         }
-        let Some(quote) = self.market_quote(c.source, &c.agent.symbol) else {
+        // Market data comes from the account's own exchange only, and a pair that exchange does
+        // not list is skipped before anything is asked of it.
+        if let Some(reason) = self.unlisted(&account, &c.agent.symbol) {
+            settle(&mut c.record, "DATA_ERROR", Some(reason));
+            self.finish_cycle(c);
+            return Ok(());
+        }
+        let Some(quote) = self.market_quote(&account, &c.agent.symbol) else {
             settle(
                 &mut c.record,
                 "DATA_ERROR",
@@ -394,7 +406,7 @@ impl Runtime {
         };
         c.record["snapshot"] = json!(quote);
         c.quote = Some(quote);
-        let live = self.live.clone();
+        let live = self.market_feed(&account);
         let candles = if c.source == DataSource::Replay {
             Some(self.replay_candles(&c.agent.symbol, timeframe, 200))
         } else {
@@ -403,9 +415,10 @@ impl Runtime {
         self.agents.pending.push(Box::pin(async move {
             // Include future construction as well as every poll of external feed work.
             let result = std::panic::AssertUnwindSafe(async {
-                match candles {
-                    Some(c) => Ok(c),
-                    None => live.candles(&c.agent.symbol, c.timeframe, 200).await,
+                match (candles, live) {
+                    (Some(c), _) => Ok(c),
+                    (None, Some(live)) => live.candles(&c.agent.symbol, c.timeframe, 200).await,
+                    (None, None) => Err(NO_FEED.into()),
                 }
             })
             .catch_unwind()
@@ -576,10 +589,14 @@ impl Runtime {
             c.record["ownerMessage"] = json!(message);
         }
         let trail = self.trails_instead(&c.agent);
-        let trailing = c.agent.allow_trailing_stop || trail;
+        let venue_trails = self.venue_trails(&c.agent.account_id);
+        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails;
         let base = AiRequest {
             model: c.agent.model.clone(),
-            system: with_trailing_exit(build_system_prompt(trailing), trail),
+            system: with_no_venue_trailing(
+                with_trailing_exit(build_system_prompt(trailing), trail),
+                venue_trails,
+            ),
             user: build_user_prompt(&context, trailing),
             context: Some(context),
         };
@@ -753,7 +770,7 @@ impl Runtime {
         let quote = if c.stale {
             None
         } else {
-            self.market_quote(c.source, &c.agent.symbol)
+            self.market_quote(&a, &c.agent.symbol)
         };
         let (risk, checked) = self.assess(
             &c.agent,
@@ -1109,7 +1126,11 @@ impl Runtime {
             }
         }
         for i in 0..n {
-            match self.market_quote(b.legs[i].source, &b.legs[i].agent.symbol) {
+            if let Some(reason) = self.unlisted(&account, &b.legs[i].agent.symbol) {
+                b.settle(i, "DATA_ERROR", Some(reason));
+                continue;
+            }
+            match self.market_quote(&account, &b.legs[i].agent.symbol) {
                 Some(quote) => {
                     b.legs[i].record["snapshot"] = json!(quote);
                     b.legs[i].quote = Some(quote);
@@ -1135,13 +1156,14 @@ impl Runtime {
             self.batch_candles(b, candles);
             return Ok(());
         }
-        let live = self.live.clone();
+        let live = self.market_feed(&account);
         self.agents.pending.push(Box::pin(async move {
             let mut candles = Vec::new();
             for symbol in symbols {
-                candles.push(match symbol {
-                    None => None,
-                    Some(symbol) => Some(
+                candles.push(match (symbol, &live) {
+                    (None, _) => None,
+                    (Some(_), None) => Some(Err(NO_FEED.into())),
+                    (Some(symbol), Some(live)) => Some(
                         std::panic::AssertUnwindSafe(live.candles(&symbol, timeframe, 200))
                             .catch_unwind()
                             .await
@@ -1339,15 +1361,17 @@ impl Runtime {
             }
         }
         let trail = self.trails_instead(&agent);
+        let venue_trails = self.venue_trails(&agent.account_id);
+        let trailing = (agent.allow_trailing_stop || trail) && venue_trails;
         let prompt = BatchPrompt {
-            system: with_trailing_exit(
-                build_multi_system_prompt(agent.allow_trailing_stop || trail),
-                trail,
+            system: with_no_venue_trailing(
+                with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                venue_trails,
             ),
             contexts,
             news,
             message,
-            trailing: agent.allow_trailing_stop || trail,
+            trailing,
         };
         let request = batch_request(&agent, &prompt, &open);
         b.first_prompt = Some(prompt);

@@ -182,6 +182,21 @@ impl ExchangeId {
     }
 }
 
+/// Written as its id, `"bybit"`.
+impl Serialize for ExchangeId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ExchangeId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        ExchangeId::new(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("not an exchange id: {id:?}")))
+    }
+}
+
 /// Demo trades the exchange's virtual funds; Live is real money.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

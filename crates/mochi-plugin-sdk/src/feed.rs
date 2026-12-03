@@ -1,0 +1,776 @@
+//! The public market-data feed every exchange plugin runs: a port of the driver in
+//! `OkxMarketData` (packages/market-data/src/okx.ts). No API key, ever: every request is an
+//! anonymous public one. WebSocket first, REST polling while it is down.
+//!
+//! The feed runs two tasks once started: the connection loop (connect, subscribe, read, ping,
+//! reconnect with backoff) and the 5 s REST poll timer, which only polls while the socket is not
+//! CONNECTED. Quotes and status changes go out on the channels from [`PublicFeed::quotes`] and
+//! [`PublicFeed::statuses`].
+//!
+//! What differs per exchange (the subscription arguments, the keep-alive frame, how a message or
+//! a REST answer becomes a quote, candles and instruments) is a [`FeedProtocol`]. The network
+//! sits behind [`Transport`], so tests can run the whole feed against an in-process fake under
+//! tokio's paused clock without waiting on a real socket.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::future::join_all;
+use futures_util::{SinkExt, StreamExt};
+use mochi_domain::jsnum::{js_number_string, js_string_to_number};
+use mochi_domain::{
+    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
+    DEFAULT_SYMBOLS,
+};
+pub use mochi_exchange::http::HttpReply;
+use mochi_exchange::http::TIMEOUT_TEXT;
+pub use mochi_exchange::venue::BoxFuture;
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::{interval_at, sleep, timeout, Instant, MissedTickBehavior};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{client_async_tls_with_config, Connector, MaybeTlsStream, WebSocketStream};
+
+/// Both exchanges ask for a keep-alive every 20 s to keep an idle socket open.
+pub const PING_EVERY: Duration = Duration::from_secs(20);
+/// No message for this long means the socket is dead even if it never closed.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(30);
+pub const REST_POLL_EVERY: Duration = Duration::from_secs(5);
+pub const CANDLE_CACHE: Duration = Duration::from_secs(3);
+pub const INSTRUMENT_CACHE: Duration = Duration::from_secs(300);
+pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// A socket not open by then is dropped and redialled; a hung handshake would never end itself.
+pub const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+/// Node's `AbortSignal.timeout(8_000)` on every REST request, body included.
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+/// Quotes waiting for the runtime. When it falls this far behind the feed waits for it rather
+/// than dropping quotes the paper engine needs.
+const QUOTE_QUEUE: usize = 1024;
+
+/// The wait before reconnect attempt `attempt` (from 0): 1, 2, 4, 8, 16, then 30 s.
+pub fn backoff(attempt: u32) -> Duration {
+    let ms = 1000u64.saturating_mul(2u64.saturating_pow(attempt));
+    Duration::from_millis(ms).min(MAX_BACKOFF)
+}
+
+// ---- parsing helpers ------------------------------------------------------------------------
+
+/// JS `Number(value)` for a JSON value an exchange sent; absent is NaN, as `Number(undefined)`.
+pub fn js_number(value: Option<&Value>) -> f64 {
+    match value {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(s)) => js_string_to_number(s),
+        Some(_) => f64::NAN,
+    }
+}
+
+/// A timestamp as a whole number of ms, or `None` where JS would hold NaN or a fraction.
+pub fn whole_ms(x: f64) -> Option<i64> {
+    (x.is_finite() && x.fract() == 0.0 && x.abs() < 9.0e15).then_some(x as i64)
+}
+
+/// JS `Number.prototype.toString` for any double, NaN and infinities included.
+pub fn js_to_string(x: f64) -> String {
+    if x.is_nan() {
+        "NaN".to_string()
+    } else if x.is_infinite() {
+        if x > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+    } else {
+        js_number_string(x)
+    }
+}
+
+/// MochiPrep's name for a timeframe, as the TS cache key writes it.
+pub fn timeframe_name(timeframe: Timeframe) -> &'static str {
+    match timeframe {
+        Timeframe::M1 => "1m",
+        Timeframe::M5 => "5m",
+        Timeframe::M15 => "15m",
+        Timeframe::H1 => "1h",
+        Timeframe::H4 => "4h",
+    }
+}
+
+pub fn unix_ms() -> i64 {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// What is known about one symbol so far, from any channel or poll. Absent fields are
+/// `undefined` in Node; how a present empty string counts is the exchange's own rule.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Partial {
+    pub bid: Option<String>,
+    pub ask: Option<String>,
+    pub last: Option<String>,
+    pub mark: Option<String>,
+    pub funding_rate: Option<String>,
+    /// `Number(fundingTime)`, NaN included.
+    pub next_funding_time: Option<f64>,
+    /// The event time, `Number(ts)`, NaN included.
+    pub ts: Option<f64>,
+}
+
+/// How one REST poll changes a symbol's [`Partial`]: applied under the feed's lock to what is
+/// known then. `None` keeps nothing.
+pub type Merge = Box<dyn FnOnce(Partial) -> Option<Partial> + Send>;
+
+/// One exchange's public market data: everything the shared driver cannot know.
+pub trait FeedProtocol: Default + Send + Sync + 'static {
+    /// The name `/api/state` shows for this feed.
+    const PROVIDER: &'static str;
+    /// The text frame that keeps the exchange from closing an idle socket.
+    const PING: &'static str;
+
+    /// The `args` of a `{"op":"subscribe"|"unsubscribe","args":[...]}` frame for one symbol.
+    fn subscription(&self, symbol: &str) -> Vec<Value>;
+
+    /// One text message from the socket: merges what it says into `partials` (only for a
+    /// symbol in `symbols`) and returns the quote it makes, if any.
+    fn on_message(
+        &self,
+        raw: &str,
+        symbols: &[String],
+        partials: &mut HashMap<String, Partial>,
+    ) -> Option<Quote>;
+
+    /// A quote from what is known, once enough is.
+    fn build_quote(&self, symbol: &str, partial: &Partial) -> Option<Quote>;
+
+    /// The REST requests for one symbol's quote. `None` (a failed request) skips the symbol
+    /// until the next poll.
+    fn poll(&self, rest: &Rest, symbol: &str) -> impl Future<Output = Option<Merge>> + Send;
+
+    /// Oldest first, at most the exchange's page.
+    fn candles(
+        &self,
+        rest: &Rest,
+        symbol: &str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<Candle>, String>> + Send;
+
+    /// Everything MochiPrep could trade on the exchange.
+    fn instruments(
+        &self,
+        rest: &Rest,
+    ) -> impl Future<Output = Result<Vec<InstrumentSpecification>, String>> + Send;
+
+    /// Closed one-minute bars for replay. An exchange without them never has this called: its
+    /// plugin refuses the request first (`serve::Exchange::NO_HISTORY`).
+    fn history_bars(
+        &self,
+        _rest: &Rest,
+        _symbol: &str,
+        _start: i64,
+        _minutes: usize,
+        _progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> impl Future<Output = Result<Vec<Candle>, String>> + Send {
+        async { Err(format!("{} serves no replay history", Self::PROVIDER)) }
+    }
+}
+
+// ---- transport ------------------------------------------------------------------------------
+
+/// A byte stream the WebSocket runs over: a TCP connection, or an in-memory pipe in tests.
+pub trait Connection: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Connection for T {}
+
+/// How the feed reaches the exchange. Errors are the text a failed `fetch` gives in Node.
+pub trait Transport: Send + Sync {
+    /// An anonymous GET: no credentials, no cookies.
+    fn get(&self, url: String) -> BoxFuture<'static, Result<HttpReply, String>>;
+    /// A connection to the host and port of `url`, over which the feed opens the WebSocket.
+    fn dial(&self, url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>>;
+}
+
+/// The real network, with rustls over the Mozilla root store.
+pub struct NetTransport {
+    client: reqwest::Client,
+}
+
+impl NetTransport {
+    pub fn new(tls: Arc<rustls::ClientConfig>) -> Self {
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls((*tls).clone())
+            // Node's fetch ignores proxy variables; so does this.
+            .no_proxy()
+            .build()
+            .expect("an HTTP client with a preconfigured TLS config always builds");
+        NetTransport { client }
+    }
+}
+
+impl Transport for NetTransport {
+    fn get(&self, url: String) -> BoxFuture<'static, Result<HttpReply, String>> {
+        let request = self.client.get(url);
+        Box::pin(async move {
+            // Node's undici says only "fetch failed", and so does this: the cause can include the
+            // URL, which is harmless here, but the text the web app shows stays the same.
+            let response = request
+                .send()
+                .await
+                .map_err(|_| "fetch failed".to_string())?;
+            let status = response.status().as_u16();
+            let body = response
+                .bytes()
+                .await
+                .map_err(|_| "fetch failed".to_string())?;
+            Ok(HttpReply {
+                status,
+                body: body.to_vec(),
+            })
+        })
+    }
+
+    fn dial(&self, url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>> {
+        Box::pin(async move {
+            let url = url::Url::parse(&url)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            let host = url
+                .host_str()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no host"))?
+                .to_string();
+            let port = url
+                .port_or_known_default()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no port"))?;
+            let stream = TcpStream::connect((host.as_str(), port)).await?;
+            stream.set_nodelay(true)?;
+            Ok(Box::new(stream) as Box<dyn Connection>)
+        })
+    }
+}
+
+/// The exchange's public REST host, for a [`FeedProtocol`]'s requests.
+pub struct Rest {
+    base: String,
+    transport: Arc<dyn Transport>,
+}
+
+impl Rest {
+    /// The JSON body of `GET {base}{path}` within 8 s. `exchange` names the exchange in the
+    /// error texts ("OKX HTTP 503"); the envelope inside is the protocol's to read.
+    pub async fn get_json(&self, path: &str, exchange: &str) -> Result<Value, String> {
+        let url = format!("{}{path}", self.base);
+        let reply = match timeout(HTTP_TIMEOUT, self.transport.get(url)).await {
+            Err(_) => return Err(TIMEOUT_TEXT.to_string()),
+            Ok(reply) => reply?,
+        };
+        if !(200..300).contains(&reply.status) {
+            return Err(format!("{exchange} HTTP {}", reply.status));
+        }
+        serde_json::from_slice(&reply.body)
+            .map_err(|_| format!("{exchange} sent a response that is not JSON"))
+    }
+}
+
+// ---- the feed -------------------------------------------------------------------------------
+
+type Socket = WebSocketStream<MaybeTlsStream<Box<dyn Connection>>>;
+
+struct State {
+    /// Tracked symbols in insertion order, like Node's Set.
+    symbols: Vec<String>,
+    partials: HashMap<String, Partial>,
+    candle_cache: HashMap<String, (Instant, Vec<Candle>)>,
+    instrument_cache: Option<(Instant, Vec<InstrumentSpecification>)>,
+    running: bool,
+    /// Moves on at every stop, so a REST poll still in flight from before it never lands.
+    generation: u64,
+    connection: FeedState,
+    detail: Option<String>,
+    /// Wall clock, for `status()`.
+    last_message_at: Option<i64>,
+    /// Monotonic, for the silence check.
+    last_message: Option<Instant>,
+    /// Reconnect attempts since the last successful open.
+    attempts: u32,
+    /// Text frames for the open socket. `None` while no socket is open.
+    outbox: Option<mpsc::UnboundedSender<String>>,
+    tasks: Vec<JoinHandle<()>>,
+    quote_tx: Option<mpsc::Sender<Quote>>,
+    status_tx: Option<mpsc::UnboundedSender<FeedStatus>>,
+}
+
+struct Shared<P> {
+    protocol: P,
+    rest: Rest,
+    ws_url: String,
+    tls: Arc<rustls::ClientConfig>,
+    state: Mutex<State>,
+}
+
+/// The data behind a poisoned lock is still consistent: no update panics halfway.
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One exchange's public market data. Dropping it stops the feed.
+pub struct PublicFeed<P: FeedProtocol> {
+    shared: Arc<Shared<P>>,
+}
+
+impl<P: FeedProtocol> PublicFeed<P> {
+    /// The real network, with rustls over the Mozilla roots for both REST and the WebSocket.
+    pub fn new(rest_base: &str, ws_url: &str) -> Self {
+        let tls = Arc::new(mochi_exchange::http::tls_config());
+        let transport = Arc::new(NetTransport::new(tls.clone()));
+        Self::build(rest_base, ws_url, transport, tls)
+    }
+
+    /// Any transport; tests use an in-memory one.
+    pub fn with_transport(rest_base: &str, ws_url: &str, transport: Arc<dyn Transport>) -> Self {
+        let tls = Arc::new(mochi_exchange::http::tls_config());
+        Self::build(rest_base, ws_url, transport, tls)
+    }
+
+    fn build(
+        rest_base: &str,
+        ws_url: &str,
+        transport: Arc<dyn Transport>,
+        tls: Arc<rustls::ClientConfig>,
+    ) -> Self {
+        let state = State {
+            symbols: DEFAULT_SYMBOLS.iter().map(|s| s.to_string()).collect(),
+            partials: HashMap::new(),
+            candle_cache: HashMap::new(),
+            instrument_cache: None,
+            running: false,
+            generation: 0,
+            connection: FeedState::Disconnected,
+            detail: None,
+            last_message_at: None,
+            last_message: None,
+            attempts: 0,
+            outbox: None,
+            tasks: Vec::new(),
+            quote_tx: None,
+            status_tx: None,
+        };
+        PublicFeed {
+            shared: Arc::new(Shared {
+                protocol: P::default(),
+                rest: Rest {
+                    base: rest_base.to_string(),
+                    transport,
+                },
+                ws_url: ws_url.to_string(),
+                tls,
+                state: Mutex::new(state),
+            }),
+        }
+    }
+
+    /// Every quote from now on, in arrival order (Node's `onQuote`). A second call replaces the
+    /// first receiver, which then ends.
+    pub fn quotes(&self) -> mpsc::Receiver<Quote> {
+        let (tx, rx) = mpsc::channel(QUOTE_QUEUE);
+        lock(&self.shared.state).quote_tx = Some(tx);
+        rx
+    }
+
+    /// Every status change from now on (Node's `onStatus`). Unbounded: changes are rare, and
+    /// each one matters to the web app's feed badge.
+    pub fn statuses(&self) -> mpsc::UnboundedReceiver<FeedStatus> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        lock(&self.shared.state).status_tx = Some(tx);
+        rx
+    }
+
+    /// Connects, polls REST once, and starts the 5 s poll timer. Must run inside tokio.
+    pub fn start(&self) {
+        let shared = &self.shared;
+        {
+            let mut state = lock(&shared.state);
+            if state.running {
+                return;
+            }
+            state.running = true;
+            set_connection::<P>(&mut state, FeedState::Connecting, None);
+        }
+        let connection = tokio::spawn(run_connection(shared.clone()));
+        let poller = tokio::spawn(run_poll_timer(shared.clone()));
+        lock(&shared.state).tasks = vec![connection, poller];
+        tokio::spawn(poll_rest(shared.clone()));
+    }
+
+    pub fn stop(&self) {
+        let mut state = lock(&self.shared.state);
+        state.running = false;
+        state.generation += 1;
+        for task in state.tasks.drain(..) {
+            task.abort();
+        }
+        // Dropping the outbox and the aborted task's socket closes the connection.
+        state.outbox = None;
+        set_connection::<P>(
+            &mut state,
+            FeedState::Disconnected,
+            Some("Feed stopped".into()),
+        );
+    }
+
+    pub fn track(&self, symbol: &str) {
+        let running = {
+            let mut state = lock(&self.shared.state);
+            if state.symbols.iter().any(|s| s == symbol) {
+                return;
+            }
+            state.symbols.push(symbol.to_string());
+            send_op(&self.shared, &state, "subscribe", symbol);
+            state.running
+        };
+        if running {
+            tokio::spawn(poll_rest(self.shared.clone()));
+        }
+    }
+
+    pub fn untrack(&self, symbol: &str) {
+        let mut state = lock(&self.shared.state);
+        send_op(&self.shared, &state, "unsubscribe", symbol);
+        state.symbols.retain(|s| s != symbol);
+        state.partials.remove(symbol);
+    }
+
+    /// The latest quote, or `None` until a complete ticker has arrived.
+    pub fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        let state = lock(&self.shared.state);
+        state
+            .partials
+            .get(symbol)
+            .and_then(|partial| self.shared.protocol.build_quote(symbol, partial))
+    }
+
+    pub fn status(&self) -> FeedStatus {
+        status_of::<P>(&lock(&self.shared.state))
+    }
+
+    /// Everything that arrives on the socket lands here (Node's `handleMessage`). Returns the
+    /// quote it makes, if any.
+    pub fn handle_message(&self, raw: &str) -> Option<Quote> {
+        handle_message(&self.shared, raw)
+    }
+
+    /// One REST poll of every tracked symbol, as the timer runs it.
+    pub async fn poll_rest(&self) {
+        poll_rest(self.shared.clone()).await;
+    }
+
+    /// Oldest first, cached for 3 s per symbol, timeframe and limit.
+    pub async fn get_candles(
+        &self,
+        symbol: &str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> Result<Vec<Candle>, String> {
+        let key = format!("{symbol}:{}:{limit}", timeframe_name(timeframe));
+        if let Some((at, candles)) = lock(&self.shared.state).candle_cache.get(&key) {
+            if at.elapsed() < CANDLE_CACHE {
+                return Ok(candles.clone());
+            }
+        }
+        let shared = &self.shared;
+        let candles = shared
+            .protocol
+            .candles(&shared.rest, symbol, timeframe, limit)
+            .await?;
+        lock(&shared.state)
+            .candle_cache
+            .insert(key, (Instant::now(), candles.clone()));
+        Ok(candles)
+    }
+
+    /// The exchange's closed one-minute bars of `symbol` from `start` for `minutes` minutes,
+    /// oldest first. `progress` hears how many of the minutes are done.
+    pub async fn history_bars(
+        &self,
+        symbol: &str,
+        start: i64,
+        minutes: usize,
+        progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<Vec<Candle>, String> {
+        let shared = &self.shared;
+        shared
+            .protocol
+            .history_bars(&shared.rest, symbol, start, minutes, progress)
+            .await
+    }
+
+    /// Everything MochiPrep could trade on the exchange, cached for 5 minutes. Pass `fresh` when
+    /// the result decides a real spec.
+    pub async fn list_instruments(
+        &self,
+        fresh: bool,
+    ) -> Result<Vec<InstrumentSpecification>, String> {
+        if !fresh {
+            if let Some((at, specs)) = &lock(&self.shared.state).instrument_cache {
+                if at.elapsed() < INSTRUMENT_CACHE {
+                    return Ok(specs.clone());
+                }
+            }
+        }
+        let shared = &self.shared;
+        let specs = shared.protocol.instruments(&shared.rest).await?;
+        lock(&shared.state).instrument_cache = Some((Instant::now(), specs.clone()));
+        Ok(specs)
+    }
+}
+
+impl<P: FeedProtocol> Drop for PublicFeed<P> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.shared.state);
+        // The tasks hold their own `Arc<Shared>`; clearing `running` stops one that is past
+        // its last await when the abort lands.
+        state.running = false;
+        state.outbox = None;
+        for task in state.tasks.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+fn status_of<P: FeedProtocol>(state: &State) -> FeedStatus {
+    FeedStatus {
+        source: DataSource::Live,
+        provider: P::PROVIDER.to_string(),
+        state: state.connection,
+        last_message_at: state.last_message_at,
+        detail: state.detail.clone(),
+    }
+}
+
+fn set_connection<P: FeedProtocol>(
+    state: &mut State,
+    connection: FeedState,
+    detail: Option<String>,
+) {
+    state.connection = connection;
+    state.detail = detail;
+    if let Some(tx) = &state.status_tx {
+        // A closed receiver means nobody listens any more, which is fine.
+        let _ = tx.send(status_of::<P>(state));
+    }
+}
+
+fn note_message(state: &mut State) {
+    state.last_message_at = Some(unix_ms());
+    state.last_message = Some(Instant::now());
+}
+
+/// Sends a (un)subscribe for one symbol if a socket is open; otherwise the next open's
+/// subscribe covers every tracked symbol.
+fn send_op<P: FeedProtocol>(shared: &Shared<P>, state: &State, op: &str, symbol: &str) {
+    if let Some(outbox) = &state.outbox {
+        let args = shared.protocol.subscription(symbol);
+        let _ = outbox.send(json!({ "op": op, "args": args }).to_string());
+    }
+}
+
+fn handle_message<P: FeedProtocol>(shared: &Shared<P>, raw: &str) -> Option<Quote> {
+    let mut guard = lock(&shared.state);
+    let state = &mut *guard;
+    note_message(state);
+    shared
+        .protocol
+        .on_message(raw, &state.symbols, &mut state.partials)
+}
+
+/// Hands a quote to whoever listens, waiting if the queue is full.
+async fn emit_quote<P>(shared: &Shared<P>, quote: Quote) {
+    let tx = lock(&shared.state).quote_tx.clone();
+    if let Some(tx) = tx {
+        let _ = tx.send(quote).await;
+    }
+}
+
+/// `pollRest`: every tracked symbol, all at once. A symbol whose requests do not all succeed is
+/// skipped until the next poll.
+async fn poll_rest<P: FeedProtocol>(shared: Arc<Shared<P>>) {
+    let (symbols, generation) = {
+        let state = lock(&shared.state);
+        (state.symbols.clone(), state.generation)
+    };
+    let polls = symbols.into_iter().map(|symbol| {
+        let shared = shared.clone();
+        async move {
+            let Some(merge) = shared.protocol.poll(&shared.rest, &symbol).await else {
+                return;
+            };
+            let (quote, tx) = {
+                let mut state = lock(&shared.state);
+                // A pair removed while the poll was in flight stays removed, and a feed stopped
+                // meanwhile takes nothing from it.
+                if !state.symbols.contains(&symbol) || state.generation != generation {
+                    return;
+                }
+                note_message(&mut state);
+                let current = state.partials.get(&symbol).cloned().unwrap_or_default();
+                let Some(next) = merge(current) else {
+                    return;
+                };
+                let quote = shared.protocol.build_quote(&symbol, &next);
+                state.partials.insert(symbol, next);
+                (quote, state.quote_tx.clone())
+            };
+            if let (Some(quote), Some(tx)) = (quote, tx) {
+                let _ = tx.send(quote).await;
+            }
+        }
+    });
+    join_all(polls).await;
+}
+
+/// Every 5 s, a REST poll while the socket is not CONNECTED. Polls are not awaited, as Node's
+/// `void this.pollRest()`: a slow one does not delay the next.
+async fn run_poll_timer<P: FeedProtocol>(shared: Arc<Shared<P>>) {
+    let mut timer = interval_at(Instant::now() + REST_POLL_EVERY, REST_POLL_EVERY);
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        let state = lock(&shared.state);
+        // As in `run_connection`: a tick that raced `stop()` must not poll.
+        if !state.running {
+            return;
+        }
+        if state.connection != FeedState::Connected {
+            drop(state);
+            tokio::spawn(poll_rest(shared.clone()));
+        }
+    }
+}
+
+/// Connect, serve the socket until it ends, wait out the backoff, and again, until stopped.
+async fn run_connection<P: FeedProtocol>(shared: Arc<Shared<P>>) {
+    loop {
+        let reason = match open_socket(&shared).await {
+            Ok(socket) => serve_socket(&shared, socket).await,
+            Err(reason) => reason.to_string(),
+        };
+        let delay = {
+            let mut state = lock(&shared.state);
+            if !state.running {
+                return;
+            }
+            set_connection::<P>(
+                &mut state,
+                FeedState::Degraded,
+                Some(format!("{reason}; reconnecting, REST polling meanwhile")),
+            );
+            let delay = backoff(state.attempts);
+            state.attempts += 1;
+            delay
+        };
+        sleep(delay).await;
+        let mut state = lock(&shared.state);
+        // `stop()` aborts this task, but on a multi-thread runtime it can land while the task is
+        // already past the sleep; checking under the lock means a stopped feed never redials.
+        if !state.running {
+            return;
+        }
+        set_connection::<P>(&mut state, FeedState::Connecting, None);
+    }
+}
+
+/// Dials and completes the handshake within [`HANDSHAKE_TIMEOUT_MS`], or says why not. On a
+/// timeout the half-open connection is dropped, which closes it.
+async fn open_socket<P>(shared: &Shared<P>) -> Result<Socket, &'static str> {
+    let open = async {
+        let stream = shared
+            .rest
+            .transport
+            .dial(shared.ws_url.clone())
+            .await
+            .map_err(|_| "WebSocket error")?;
+        let connector = Connector::Rustls(shared.tls.clone());
+        let (socket, _response) =
+            client_async_tls_with_config(shared.ws_url.as_str(), stream, None, Some(connector))
+                .await
+                .map_err(|_| "WebSocket error")?;
+        Ok(socket)
+    };
+    timeout(Duration::from_millis(HANDSHAKE_TIMEOUT_MS), open)
+        .await
+        .unwrap_or(Err("WebSocket handshake timed out"))
+}
+
+/// Runs an open socket until it closes, fails or falls silent. Returns why it ended.
+async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -> String {
+    let (outbox, mut frames) = mpsc::unbounded_channel();
+    {
+        // Under one lock: a pair tracked from here on is subscribed through the outbox, and
+        // every pair tracked before is in this first subscribe.
+        let mut state = lock(&shared.state);
+        // A socket that finished opening after `stop()` must not mark the feed CONNECTED or
+        // take the outbox; dropping it here closes it.
+        if !state.running {
+            return "Feed stopped".to_string();
+        }
+        state.attempts = 0;
+        note_message(&mut state);
+        let args: Vec<Value> = state
+            .symbols
+            .iter()
+            .flat_map(|s| shared.protocol.subscription(s))
+            .collect();
+        let _ = outbox.send(json!({ "op": "subscribe", "args": args }).to_string());
+        state.outbox = Some(outbox.clone());
+        set_connection::<P>(&mut state, FeedState::Connected, None);
+    }
+    let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let reason = loop {
+        tokio::select! {
+            message = socket.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(quote) = handle_message(shared, text.as_str()) {
+                        emit_quote(shared, quote).await;
+                    }
+                }
+                // Node sees a binary message as a message too (and fails to parse it).
+                Some(Ok(Message::Binary(_))) => note_message(&mut lock(&shared.state)),
+                // Protocol pings are answered by tungstenite; Node never sees them either.
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Ok(Message::Close(_))) | None => break "Connection closed",
+                Some(Err(_)) => break "WebSocket error",
+            },
+            Some(frame) = frames.recv() => {
+                if socket.send(Message::text(frame)).await.is_err() {
+                    break "WebSocket error";
+                }
+            }
+            _ = ping.tick() => {
+                let silent = lock(&shared.state)
+                    .last_message
+                    .is_some_and(|at| at.elapsed() > SILENCE_LIMIT);
+                if silent {
+                    // A dead peer may never take the close frame; do not wait on it for long.
+                    let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+                    break "Connection closed";
+                }
+                if socket.send(Message::text(P::PING)).await.is_err() {
+                    break "WebSocket error";
+                }
+            }
+        }
+    };
+    let mut state = lock(&shared.state);
+    if state
+        .outbox
+        .as_ref()
+        .is_some_and(|o| o.same_channel(&outbox))
+    {
+        state.outbox = None;
+    }
+    reason.to_string()
+}

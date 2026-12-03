@@ -12,19 +12,21 @@ import { buildCatalog, catalogSignature, packageAssetName, packageUrl } from './
 import { KNOWN_TRIPLES } from './triples.mjs';
 
 const okxManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url)), 'utf8');
+const bybitManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-bybit/manifest.json', import.meta.url)), 'utf8');
 const TAG = 'v0.1.1';
 
 /** A package for `target` signed as tauri signer would, by `key`, standing in for the updater key. */
-function officialPackage(key, target) {
-  const exe = Buffer.from(`plugin for ${target}`);
-  const manifest = signedManifestText(okxManifest, exe, target);
+function officialPackage(key, target, staticManifest = okxManifest) {
+  const exe = Buffer.from(`plugin for ${target} ${JSON.parse(staticManifest).id}`);
+  const manifest = signedManifestText(staticManifest, exe, target);
   const tauriSig = Buffer.from(sign(Buffer.from(manifest), key, 'timestamp:1764288000\tfile:manifest.json')).toString('base64');
   const officialKey = publicKeyText(key.publicKey, key.keyId);
-  return Buffer.from(buildPackage({ exe, staticManifest: okxManifest, target, tauriSig, officialKey }));
+  return Buffer.from(buildPackage({ exe, staticManifest, target, tauriSig, officialKey }));
 }
 
 function allPackages(key) {
-  return Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, officialPackage(key, target)]));
+  const of = (manifest) => Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, officialPackage(key, target, manifest)]));
+  return { okx: of(okxManifest), bybit: of(bybitManifest) };
 }
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -36,8 +38,14 @@ test('every target is listed with its versioned URL and sha256', () => {
   const catalog = JSON.parse(buildCatalog({ tag: TAG, packages, officialKey }));
   const manifest = JSON.parse(okxManifest);
   assert.equal(catalog.format, 1);
-  assert.equal(catalog.plugins.length, 1);
-  const [okx] = catalog.plugins;
+  assert.equal(catalog.plugins.length, 2);
+  const [okx, bybit] = catalog.plugins;
+  const bybitStatic = JSON.parse(bybitManifest);
+  assert.deepEqual(
+    { id: bybit.id, name: bybit.name, version: bybit.version, protocol_version: bybit.protocol_version },
+    { id: 'bybit', name: bybitStatic.name, version: bybitStatic.version, protocol_version: bybitStatic.protocol_version },
+  );
+  assert.deepEqual(Object.keys(bybit.targets).sort(), [...KNOWN_TRIPLES].sort());
   assert.deepEqual(
     { id: okx.id, name: okx.name, version: okx.version, protocol_version: okx.protocol_version },
     { id: 'okx', name: manifest.name, version: manifest.version, protocol_version: manifest.protocol_version },
@@ -46,8 +54,14 @@ test('every target is listed with its versioned URL and sha256', () => {
   for (const target of KNOWN_TRIPLES) {
     assert.deepEqual(okx.targets[target], {
       url: `https://github.com/rinnyanneko/MochiPrep/releases/download/${TAG}/okx-${target}.mochiplugin`,
-      sha256: sha256(packages[target]),
+      sha256: sha256(packages.okx[target]),
     });
+    assert.deepEqual(bybit.targets[target], {
+      url: `https://github.com/rinnyanneko/MochiPrep/releases/download/${TAG}/bybit-${target}.mochiplugin`,
+      sha256: sha256(packages.bybit[target]),
+    });
+    assert.equal(packageUrl(TAG, target, 'bybit'), bybit.targets[target].url);
+    assert.equal(packageAssetName(target, 'bybit'), `bybit-${target}.mochiplugin`);
     assert.equal(packageUrl(TAG, target), okx.targets[target].url);
     assert.equal(packageAssetName(target), `okx-${target}.mochiplugin`);
   }
@@ -57,18 +71,29 @@ test('a missing target fails', () => {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   const packages = allPackages(key);
-  delete packages['aarch64-apple-darwin'];
-  assert.throws(() => buildCatalog({ tag: TAG, packages, officialKey }), /aarch64-apple-darwin/);
+  delete packages.okx['aarch64-apple-darwin'];
+  assert.throws(() => buildCatalog({ tag: TAG, packages, officialKey }), /okx package for aarch64-apple-darwin/);
+  const noBybit = allPackages(key);
+  delete noBybit.bybit['aarch64-apple-darwin'];
+  assert.throws(() => buildCatalog({ tag: TAG, packages: noBybit, officialKey }), /bybit package for aarch64-apple-darwin/);
+  assert.throws(() => buildCatalog({ tag: TAG, packages: { okx: allPackages(key).okx }, officialKey }), /missing the bybit package/);
 });
 
 test('a package not signed by the official key, or built for another target, fails', () => {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   const other = generateKey();
-  const unofficial = { ...allPackages(key), 'x86_64-pc-windows-msvc': officialPackage(other, 'x86_64-pc-windows-msvc') };
-  assert.throws(() => buildCatalog({ tag: TAG, packages: unofficial, officialKey }), /x86_64-pc-windows-msvc.*official key/);
-  const swapped = { ...allPackages(key), 'x86_64-pc-windows-msvc': officialPackage(key, 'aarch64-pc-windows-msvc') };
+  const win = 'x86_64-pc-windows-msvc';
+  const unofficial = allPackages(key);
+  unofficial.bybit[win] = officialPackage(other, win, bybitManifest);
+  assert.throws(() => buildCatalog({ tag: TAG, packages: unofficial, officialKey }), /bybit-x86_64-pc-windows-msvc.*official key/);
+  const swapped = allPackages(key);
+  swapped.okx[win] = officialPackage(key, 'aarch64-pc-windows-msvc');
   assert.throws(() => buildCatalog({ tag: TAG, packages: swapped, officialKey }), /built for aarch64-pc-windows-msvc/);
+  // A Bybit package under OKX's name is not another plugin's to list.
+  const crossed = allPackages(key);
+  crossed.okx[win] = officialPackage(key, win, bybitManifest);
+  assert.throws(() => buildCatalog({ tag: TAG, packages: crossed, officialKey }), /okx-x86_64-pc-windows-msvc.*bybit plugin/);
 });
 
 test('a tag that is not vX.Y.Z fails', () => {

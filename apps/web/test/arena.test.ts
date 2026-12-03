@@ -70,6 +70,8 @@ describe('arenaView', () => {
     expect(arenaView({ source: 'LIVE', venue: 'OKX_LIVE' })).toBe('OKX');
     expect(arenaView({ source: 'LIVE', venue: 'OKX_DEMO' })).toBe('OKX');
     expect(arenaView({ source: 'LIVE', venue: 'PAPER' })).toBe('LIVE');
+    expect(arenaView({ source: 'LIVE', venue: 'BYBIT_LIVE' })).toBe('BYBIT');
+    expect(arenaView({ source: 'LIVE', venue: 'BYBIT_DEMO' })).toBe('BYBIT');
     expect(arenaView({ source: 'REPLAY', venue: 'PAPER' })).toBe('REPLAY');
   });
 });

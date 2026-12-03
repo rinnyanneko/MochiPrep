@@ -1,0 +1,28 @@
+[package]
+name = "mochi-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# The JSON Lines harness and in-memory feed sockets the exchange plugins' tests share.
+test-support = []
+
+[dependencies]
+# catch_unwind, so a failed session still answers its queued calls; the feed's socket.
+futures-util = { workspace = true }
+mochi-domain = { path = "../mochi-domain" }
+mochi-exchange = { path = "../mochi-exchange" }
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-util"] }
+tokio-tungstenite = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "io-util"] }

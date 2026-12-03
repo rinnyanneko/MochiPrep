@@ -1,6 +1,6 @@
 # How to get API keys
 
-This guide walks you through the keys MochiPrep can use. Paper trading without an agent needs no key at all. Get an AI key to run agents, and an OKX key to connect OKX.
+This guide walks you through the keys MochiPrep can use. Paper trading without an agent needs no key at all. Get an AI key to run agents, and an OKX or Bybit key to connect that exchange.
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
 
@@ -11,7 +11,7 @@ Provider dashboards change their menus from time to time. If what you see differ
 | Key | Without a master password | With a master password |
 | --- | --- | --- |
 | AI provider | Local SQLite, **unencrypted**, kept across restarts | Encrypted in SQLite, loaded when you unlock after a restart |
-| OKX | Backend memory only; enter it again after a restart | Same by default. Tick the box when connecting to save it encrypted; it reconnects after you unlock (a real account still has to be armed again) |
+| OKX, Bybit | Backend memory only; enter it again after a restart | Same by default. Tick the box when connecting to save it encrypted; it reconnects after you unlock (a real account still has to be armed again) |
 | Extra headers | Unencrypted | **Still unencrypted** |
 
 - Treat keys like passwords. Do not paste them into chats or screenshots, and never commit them to git.
@@ -122,6 +122,21 @@ Keep two things in mind:
 
 Consider opening a separate OKX sub-account that holds only money you can afford to lose, and create the key there. That limits the damage if the key leaks or the software makes a mistake.
 
+## Bybit
+
+> **Real money warning:** MochiPrep's Bybit order handling has only been tested against a simulated exchange. It has never placed an order on Bybit. Verify it on Demo Trading first, step by step, and read the [Bybit appendix](EXCHANGES.md#appendix-bybit).
+
+You get two values: the **API key** and the **Secret key**. Bybit's help center explains where its API key pages are, for Demo Trading and for a real account; its menus change, so follow Bybit's own page. The account must be a Unified Trading Account in Isolated Margin and one-way mode, or MochiPrep refuses the connection; see [before your first real order](EXCHANGES.md#before-your-first-real-order-1).
+
+When you create the key:
+
+- Choose **Contract Trade: Orders and Positions** only. A read-only key, or one without Contract Trade orders, cannot trade and is refused.
+- **Never tick Withdraw.** MochiPrep refuses any key that can withdraw.
+- Leave the **Wallet transfer** permissions (`AccountTransfer`, `SubMemberTransfer`, `SubMemberTransferList`) off if you can. A key with them still connects, but MochiPrep warns that it can transfer funds out of the account.
+- Bind the key to your IP address if you can.
+
+Create a Demo Trading key first and connect it with the **Demo** environment. Demo keys and real keys are not interchangeable. A real account connects with the **Live** environment, and real orders start only after you press **Arm** and type `TRADE REAL MONEY`.
+
 ## Troubleshooting
 
 | Message | Cause | Fix |
@@ -140,6 +155,7 @@ Consider opening a separate OKX sub-account that holds only money you can afford
 
 - [OKX API documentation](https://www.okx.com/docs-v5/en/)
 - [OKX API FAQ](https://www.okx.com/en-eu/help/api-faq)
+- [Bybit API documentation](https://bybit-exchange.github.io/docs/v5/intro)
 - [OpenAI: Where do I find my API key?](https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key)
 - [Claude: Get an API key](https://platform.claude.com/docs/en/get-api-key)
 - [DeepSeek API documentation](https://api-docs.deepseek.com/)

@@ -69,18 +69,22 @@ jobs:
         run: cargo build --locked --release -p mochi-server --target ${{ matrix.target }}
       - name: Stage backend as externalBin
         run: node scripts/stage-backend.mjs ${{ matrix.target }}
-      # The OKX plugin, which delivers OKX trading and the live feed. Packed unsigned first: no
-      # core ever starts an unsigned package, the memory gate signs it with a key of its own, and a
-      # build without the release key keeps it only as an artifact.
-      - name: Build OKX plugin
-        run: cargo build --locked --release -p mochi-exchange-okx --target ${{ matrix.target }}
-      - name: Package OKX plugin (unsigned)
+      # The exchange plugins: OKX, which delivers OKX trading and the live feed, and Bybit, which
+      # delivers Bybit trading and its quotes. Packed unsigned first: no core ever starts an
+      # unsigned package, the memory gate signs the OKX one with a key of its own, and a build
+      # without the release key keeps them only as artifacts. The Bybit plugin only starts when a
+      # Bybit account connects, so the memory gate measures OKX's.
+      - name: Build exchange plugins
+        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit --target ${{ matrix.target }}
+      - name: Package exchange plugins (unsigned)
         shell: bash
         run: |
           mkdir -p plugin-unsigned
-          node scripts/plugin-package.mjs --exe target/${{ matrix.target }}/release/mochi-exchange-okx${{ matrix.exe }} \
-            --manifest crates/mochi-exchange-okx/manifest.json --target ${{ matrix.target }} \
-            --unsigned --out plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
+          for id in okx bybit; do
+            node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}" \
+              --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }} \
+              --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
+          done
       # The numbers are for reference (the gate is checked on Windows x86_64 before a release), so
       # a flaky run must not block a release; in CI it still fails loudly.
       - name: Measure backend memory
@@ -96,78 +100,90 @@ jobs:
         if: ${{ !inputs.upload-release }}
         with:
           name: plugin-${{ matrix.target }}
-          path: plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
+          path: |
+            plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
+            plugin-unsigned/bybit-${{ matrix.target }}.mochiplugin
           if-no-files-found: error
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
       # before it packs. The text depends only on the executable, the manifest and the target.
-      - name: Sign OKX plugin
+      - name: Sign exchange plugins
         if: ${{ inputs.sign-updater }}
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          plugin=(--exe target/${{ matrix.target }}/release/mochi-exchange-okx${{ matrix.exe }}
-            --manifest crates/mochi-exchange-okx/manifest.json --target ${{ matrix.target }})
           mkdir -p plugin-signed
-          node scripts/plugin-package.mjs "${plugin[@]}" --write-manifest "$RUNNER_TEMP/okx-manifest.json"
-          pnpm tauri signer sign "$RUNNER_TEMP/okx-manifest.json"
-          node scripts/plugin-package.mjs "${plugin[@]}" --tauri-sig "$RUNNER_TEMP/okx-manifest.json.sig" \
-            --out plugin-signed/okx-${{ matrix.target }}.mochiplugin
+          for id in okx bybit; do
+            plugin=(--exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}"
+              --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }})
+            node scripts/plugin-package.mjs "${plugin[@]}" --write-manifest "$RUNNER_TEMP/$id-manifest.json"
+            pnpm tauri signer sign "$RUNNER_TEMP/$id-manifest.json"
+            node scripts/plugin-package.mjs "${plugin[@]}" --tauri-sig "$RUNNER_TEMP/$id-manifest.json.sig" \
+              --out "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
+          done
       # By release id, as the bundles are. The release workflow lists every leg's package in
       # plugins.json once all legs are done.
-      - name: Upload OKX plugin to the draft
+      - name: Upload exchange plugins to the draft
         if: ${{ inputs.upload-release }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ inputs.release-id }}
-          ASSET: plugin-signed/okx-${{ matrix.target }}.mochiplugin
         run: |
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           if [[ "$(gh api "$release" --jq .draft)" != true ]]; then
             echo "::error::Release $RELEASE_ID is not a draft."
             exit 1
           fi
-          name=${ASSET##*/}
-          assets=$(gh api "$release/assets?per_page=100" --paginate \
-            --jq '.[] | [.name, .state, .id, .digest] | @tsv')
-          # A retry reuses a successful upload and refuses to replace an asset with another build.
-          read -r state id digest <<< "$(awk -F '\t' -v name="$name" '$1 == name { print $2, $3, $4 }' <<< "$assets")"
-          case "$state" in
-            uploaded)
-              # node, not sha256sum: the macOS runners do not all have it.
-              checksum=$(node -e "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$ASSET")
-              if [[ "$digest" == "sha256:$checksum" ]]; then exit 0; fi
-              # A re-run signs again, and the signature carries its signing time, so the same
-              # build has other bytes. plugin-asset keeps the draft's package when its manifest
-              # and executable are this build's, and fails when they are not.
-              draft="$RUNNER_TEMP/draft-$name"
-              if ! curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/octet-stream" -o "$draft" \
-                "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$id"; then
-                echo "::error::Could not download the draft's $name (asset $id) to compare it with this build."
+          # Each package on its own: one that is already there ends its turn, not the step.
+          upload_plugin() {
+            # Local: the caller's loop variable is `id`, which `read` below would overwrite.
+            local ASSET name assets state id digest checksum draft
+            ASSET=$1
+            name=${ASSET##*/}
+            assets=$(gh api "$release/assets?per_page=100" --paginate \
+              --jq '.[] | [.name, .state, .id, .digest] | @tsv')
+            # A retry reuses a successful upload and refuses to replace an asset with another build.
+            read -r state id digest <<< "$(awk -F '\t' -v name="$name" '$1 == name { print $2, $3, $4 }' <<< "$assets")"
+            case "$state" in
+              uploaded)
+                # node, not sha256sum: the macOS runners do not all have it.
+                checksum=$(node -e "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$ASSET")
+                if [[ "$digest" == "sha256:$checksum" ]]; then return 0; fi
+                # A re-run signs again, and the signature carries its signing time, so the same
+                # build has other bytes. plugin-asset keeps the draft's package when its manifest
+                # and executable are this build's, and fails when they are not.
+                draft="$RUNNER_TEMP/draft-$name"
+                if ! curl -fsSL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/octet-stream" -o "$draft" \
+                  "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$id"; then
+                  echo "::error::Could not download the draft's $name (asset $id) to compare it with this build."
+                  exit 1
+                fi
+                if node scripts/plugin-asset.mjs --draft "$draft" --built "$ASSET"; then return 0; fi
+                echo "::error::The draft already has a different build of $name. Delete that asset from the draft to upload this one."
                 exit 1
-              fi
-              if node scripts/plugin-asset.mjs --draft "$draft" --built "$ASSET"; then exit 0; fi
-              echo "::error::The draft already has a different build of $name. Delete that asset from the draft to upload this one."
-              exit 1
-              ;;
-            starter)
-              # GitHub may leave an empty asset after a failed upload.
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
-              ;;
-            "") ;;
-            *)
-              echo "::error::Unexpected state '$state' for $name."
-              exit 1
-              ;;
-          esac
-          curl -fsS --proto '=https' -o /dev/null -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
-            --data-binary "@$ASSET" \
-            "https://uploads.github.com/$release/assets?name=$name"
+                ;;
+              starter)
+                # GitHub may leave an empty asset after a failed upload.
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+                ;;
+              "") ;;
+              *)
+                echo "::error::Unexpected state '$state' for $name."
+                exit 1
+                ;;
+            esac
+            curl -fsS --proto '=https' -o /dev/null -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$ASSET" \
+              "https://uploads.github.com/$release/assets?name=$name"
+          }
+          for id in okx bybit; do
+            upload_plugin "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
+          done
       # The release config enables updater artifacts, which need a signing key. Unsigned CI runs
       # turn them off with a second --config that Tauri merges over the first.
       - name: Write no-updater override

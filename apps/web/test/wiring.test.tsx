@@ -1,0 +1,183 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, DEFAULT_RISK_SETTINGS, type Agent, type ExchangeStatus } from '@mochiprep/shared';
+import { StatusRow, connectTargets, postConnect, reconnectTarget, type ConnectTarget } from '../src/components/ExchangeCard';
+import { PositionsTable } from '../src/components/trading';
+import { AgentForm } from '../src/pages/Agents';
+import { api } from '../src/lib/api';
+import { exchangeNames } from '../src/lib/venue';
+import { useApp, type AccountView } from '../src/store';
+
+// The store reads the page from the URL when it loads.
+vi.hoisted(() => {
+  vi.stubGlobal('location', { hash: '' });
+});
+
+const noop = () => undefined;
+// A server render reads the store's initial state, not what setState changed after it, so a test
+// that renders sets that state in place and puts it back afterwards.
+const seed = (patch: Partial<ReturnType<typeof useApp.getState>>) => Object.assign(useApp.getInitialState(), patch);
+const initial = { accounts: useApp.getInitialState().accounts, source: useApp.getInitialState().source };
+const unseed = () => seed(initial);
+const bybit: ConnectTarget = {
+  id: 'bybit',
+  name: 'Bybit',
+  connect: {
+    environments: ['demo', 'live'],
+    credentialFields: [
+      { name: 'api_key', label: 'API key', secret: true },
+      { name: 'secret_key', label: 'Secret key', secret: true },
+    ],
+    trailingStop: false,
+  },
+};
+const okx: ConnectTarget = { id: 'okx', name: 'OKX' };
+const status = (venue: ExchangeStatus['venue']): ExchangeStatus => ({
+  accountId: 'a1',
+  name: 'Main',
+  venue,
+  connected: false,
+  saved: true,
+  armed: false,
+  healthy: false,
+  lastSyncAt: null,
+  error: null,
+  limits: DEFAULT_LIVE_LIMITS,
+  plugin: { state: 'running' },
+});
+const account = (venue: AccountView['venue'], id = 'a1'): AccountView => ({
+  id,
+  name: 'Main',
+  source: 'LIVE',
+  venue,
+  exchangeUid: null,
+  liveLimits: null,
+  isDemo: venue.endsWith('_DEMO'),
+  initialBalance: '0',
+  walletBalance: '0',
+  usedMargin: '0',
+  realizedPnl: '0',
+  feesPaid: '0',
+  fundingPaid: '0',
+  config: DEFAULT_ACCOUNT_CONFIG,
+  createdAt: 0,
+  balance: {
+    accountId: id,
+    initialBalance: '0',
+    walletBalance: '0',
+    availableBalance: '0',
+    usedMargin: '0',
+    orderMargin: '0',
+    equity: '0',
+    realizedPnl: '0',
+    unrealizedPnl: '0',
+    feesPaid: '0',
+    fundingPaid: '0',
+  },
+});
+
+describe('Reconnect before the plugin list is known', () => {
+  it('opens no dialog for a Bybit row while the list loads, or when its plugin has no connect info', () => {
+    // Loading: only OKX is a target, so Bybit has none and no OKX-shaped dialog can open.
+    expect(reconnectTarget(status('BYBIT_DEMO'), connectTargets(null))).toBeNull();
+    // A plugin without its manifest's connect info is not a target either.
+    const list = { installed: [{ id: 'bybit', name: 'Bybit', version: '1', official: true, keyId: 'K', publisherKey: 'k', state: 'running' as const }], needed: [], catalog: { available: [] } };
+    expect(connectTargets(list)).toEqual([]);
+    expect(reconnectTarget(status('BYBIT_LIVE'), connectTargets(list))).toBeNull();
+    // OKX keeps its Reconnect before the list loads; Bybit's is offered once the manifest is known.
+    expect(reconnectTarget(status('OKX_DEMO'), connectTargets(null))).toEqual(okx);
+    expect(reconnectTarget(status('BYBIT_DEMO'), [bybit])).toBe(bybit);
+  });
+
+  it('shows a disabled Reconnect for such a row, and the usual one otherwise', () => {
+    const disabled = renderToStaticMarkup(<StatusRow status={status('BYBIT_DEMO')} onReconnect={noop} onArm={noop} reconnectReady={false} />);
+    expect(disabled).toMatch(/<button[^>]*\sdisabled=""[^>]*>(?:(?!<\/button>).)*Reconnect/s);
+    const ready = renderToStaticMarkup(<StatusRow status={status('OKX_DEMO')} onReconnect={noop} onArm={noop} />);
+    expect(ready).not.toMatch(/<button[^>]*\sdisabled=""/);
+    expect(ready).toContain('Reconnect');
+  });
+});
+
+describe('Connect submit', () => {
+  const post = vi.spyOn(api, 'post');
+  afterEach(() => post.mockReset());
+  const input = (values: Record<string, string>) => ({ name: 'Main', venue: 'BYBIT_DEMO' as const, values, limits: DEFAULT_RISK_SETTINGS, remember: false });
+
+  it('posts the Bybit credentials under fields, by the manifest names', async () => {
+    post.mockResolvedValue({});
+    await postConnect(bybit, input({ api_key: 'k', secret_key: 's' }));
+    expect(post).toHaveBeenCalledWith('/exchange/bybit/connect', {
+      name: 'Main',
+      environment: 'BYBIT_DEMO',
+      fields: { api_key: 'k', secret_key: 's' },
+      limits: DEFAULT_RISK_SETTINGS,
+      remember: false,
+    });
+  });
+
+  it('keeps the OKX legacy body: camelCase keys at the top level, no fields', async () => {
+    post.mockResolvedValue({});
+    await postConnect(okx, { ...input({ apiKey: 'k', secretKey: 's', passphrase: 'p' }), venue: 'OKX_DEMO' });
+    expect(post).toHaveBeenCalledWith('/exchange/okx/connect', {
+      name: 'Main',
+      environment: 'OKX_DEMO',
+      apiKey: 'k',
+      secretKey: 's',
+      passphrase: 'p',
+      limits: DEFAULT_RISK_SETTINGS,
+      remember: false,
+    });
+  });
+});
+
+describe('Agent form wiring', () => {
+  const agent = (accountId: string) =>
+    ({
+      id: 'g1', name: 'Kinako', providerId: 'p', model: 'm', symbols: ['BTCUSDT'], timeframe: '15m', strategy: '', accountId,
+      risk: DEFAULT_RISK_SETTINGS, intervalSec: 900, executionMode: 'SIGNAL', useNews: false, allowTrailingStop: true, running: false,
+    }) as unknown as Agent;
+  beforeEach(() => {
+    seed({ source: 'LIVE', accounts: [account('BYBIT_DEMO'), account('OKX_DEMO', 'a2')] });
+  });
+  afterEach(unseed);
+
+  it('passes trailing off to the settings for a Bybit account, and on for OKX', () => {
+    const forBybit = renderToStaticMarkup(<AgentForm agent={agent('a1')} onClose={noop} />);
+    expect(forBybit).not.toContain('Allow trailing stops');
+    expect(forBybit).not.toContain('Trail instead of take profit');
+    const forOkx = renderToStaticMarkup(<AgentForm agent={agent('a2')} onClose={noop} />);
+    expect(forOkx).toContain('Allow trailing stops');
+  });
+
+  it('keeps the picked pairs and says the list is not known while Bybit\'s list is unknown', () => {
+    const html = renderToStaticMarkup(<AgentForm agent={agent('a1')} onClose={noop} />);
+    expect(html).toContain('data-testid="pairs-unknown"');
+    expect(html).toContain('BTC');
+    expect(html).not.toContain('does not list');
+    expect(html).not.toMatch(/<button[^>]*\sdisabled=""[^>]*>(?:(?!<\/button>).)*Save/s);
+    expect(renderToStaticMarkup(<AgentForm agent={agent('a2')} onClose={noop} />)).not.toContain('pairs-unknown');
+  });
+});
+
+describe('Exchange names in texts', () => {
+  it('names the exchange, and leaves the OKX text as it was', () => {
+    expect(exchangeNames(['PAPER'])).toBe('OKX');
+    expect(exchangeNames([])).toBe('OKX');
+    expect(exchangeNames(['OKX_LIVE', 'OKX_DEMO'])).toBe('OKX');
+    expect(exchangeNames(['BYBIT_DEMO'])).toBe('Bybit');
+    expect(exchangeNames(['BYBIT_DEMO', 'OKX_LIVE'])).toBe('OKX and Bybit');
+    expect(exchangeNames(['BYBIT_DEMO'], true)).toBe('OKX and Bybit');
+  });
+
+  it('says "Close in Bybit" for an unclosable Bybit position and "Close in OKX" for OKX', () => {
+    const position = (accountId: string) =>
+      ({ id: 'p', accountId, symbol: 'BTCUSDT', side: 'LONG', quantity: '1', entryPrice: '1', markPrice: '1', liquidationPrice: null, margin: '1', leverage: 1, unrealizedPnl: '0', stopLoss: null, takeProfit: null, externalProtection: [], closeSupported: false }) as never;
+    seed({ accounts: [account('BYBIT_DEMO'), account('OKX_DEMO', 'a2')] });
+    try {
+      expect(renderToStaticMarkup(<PositionsTable positions={[position('a1')]} />)).toContain('Close in Bybit');
+      expect(renderToStaticMarkup(<PositionsTable positions={[position('a2')]} />)).toContain('Close in OKX');
+    } finally {
+      unseed();
+    }
+  });
+});

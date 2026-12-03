@@ -4,6 +4,7 @@ import type {
   AccountVenue,
   DecisionOutcome,
   DecisionRecord,
+  ExchangePluginList,
   Fill,
   LedgerEvent,
   Order,
@@ -16,8 +17,9 @@ import type {
 import { api } from '@/lib/api';
 import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { cn } from '@/lib/utils';
-import { attempt, useApp, useDateTime, useSourceAccounts } from '@/store';
+import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Table, type Tone } from './ui';
 
 export function AccountPicker({ allowAll, className }: { allowAll?: boolean; className?: string }) {
@@ -30,18 +32,18 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
       {allowAll && <option value="">All accounts</option>}
       {accounts.length === 0 && !allowAll && <option value="">No accounts yet</option>}
       {accounts.map((a) => (
-        <option key={a.id} value={a.id}>{a.name}{VENUE_SUFFIX[a.venue]}</option>
+        <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>
       ))}
     </Select>
   );
 }
 
-const VENUE_SUFFIX: Record<AccountVenue, string> = { PAPER: '', OKX_DEMO: ' (OKX demo)', OKX_LIVE: ' (REAL MONEY)' };
-
+/** OKX's live badge keeps its text; Bybit's are named for the exchange, with the live one in the real-money colour. */
 export function VenueBadge({ venue }: { venue: AccountVenue }) {
   if (venue === 'OKX_LIVE') return <Badge tone="down">Real money</Badge>;
-  if (venue === 'OKX_DEMO') return <Badge tone="info">OKX demo</Badge>;
-  return <Badge>Paper</Badge>;
+  if (venue === 'BYBIT_LIVE') return <Badge tone="down">Bybit</Badge>;
+  if (venue === 'PAPER') return <Badge>Paper</Badge>;
+  return <Badge tone="info">{demoLabel(venue)}</Badge>;
 }
 
 /** The account in view: the picked one if it belongs to this source, else the first. */
@@ -92,6 +94,11 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const [activation, setActivation] = useState(current?.activationPrice ?? '');
   const [saving, setSaving] = useState(false);
   const toast = useApp((s) => s.toast);
+  const tickOf = usePriceTicks();
+  const venue = useApp((s) => s.accounts.find((a) => a.id === position.accountId)?.venue ?? 'PAPER');
+  const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  // The core refuses a trailing stop on an exchange whose plugin cannot hold one, so it is not offered.
+  const canTrail = supportsTrailingStop(venue, plugins);
   const save = async () => {
     if (kind !== 'NONE' && !isDecimal(callback)) return toast('error', 'Enter the callback as a positive number');
     const trailingStop: TrailingStopSpec | null =
@@ -108,17 +115,20 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
     setSaving(false);
     if (!result) return;
     // On OKX an unanswered placement is resolved later; the dialog must not claim it is in force.
-    if (result.pending) toast('warn', 'Sent to OKX, awaiting confirmation. The old protection stays until OKX confirms.');
+    if (result.pending) {
+      const name = exchangeName(exchangeIdOf(venue) ?? 'okx');
+      toast('warn', `Sent to ${name}, awaiting confirmation. The old protection stays until ${name} confirms.`);
+    }
     onClose();
   };
   return (
-    <Dialog open onOpenChange={onClose} title={`Protection for ${position.symbol}`} description={`${position.side} ${qty(position.quantity)} from ${price(position.entryPrice, position.symbol)}. Leave a field empty to remove it.`}>
+    <Dialog open onOpenChange={onClose} title={`Protection for ${position.symbol}`} description={`${position.side} ${qty(position.quantity)} from ${price(position.entryPrice, position.symbol, tickOf(position.accountId, position.symbol))}. Leave a field empty to remove it.`}>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Stop loss"><Input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} /></Field>
         <Field label="Take profit"><Input inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setTargetEdited(true); }} /></Field>
       </div>
       <div className="mt-4 space-y-3">
-        <div className="flex items-center justify-between gap-3">
+        {canTrail && <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink-2">Trailing stop</span>
           <Segmented<TrailKind>
             label="Trailing stop kind"
@@ -126,8 +136,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
             onChange={(value) => { setKind(value); setTrailEdited(true); }}
             options={[{ value: 'NONE', label: 'None' }, { value: 'RATIO', label: 'Percent' }, { value: 'SPREAD', label: 'Price' }]}
           />
-        </div>
-        {kind !== 'NONE' && (
+        </div>}
+        {canTrail && kind !== 'NONE' && (
           <div className="grid grid-cols-2 gap-3">
             <Field label={kind === 'RATIO' ? 'Callback (%)' : 'Callback (USDT)'}>
               <Input aria-label="Trailing callback" inputMode="decimal" value={callback} onChange={(e) => { setCallback(e.target.value); setTrailEdited(true); }} />
@@ -138,7 +148,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
           </div>
         )}
         {position.externalProtection.length > 0 && (
-          <p className="text-xs text-ink-3">Orders marked External were placed on OKX itself, and MochiPrep never changes them. Cancel pending marks an old MochiPrep order that OKX has not yet confirmed cancelled; MochiPrep keeps retrying it.</p>
+          <p className="text-xs text-ink-3">Orders marked External were placed on {exchangeName(exchangeIdOf(venue) ?? 'okx')} itself, and MochiPrep never changes them. Cancel pending marks an old MochiPrep order that {exchangeName(exchangeIdOf(venue) ?? 'okx')} has not yet confirmed cancelled; MochiPrep keeps retrying it.</p>
         )}
       </div>
       <div className="mt-4 flex justify-end gap-2">
@@ -150,19 +160,19 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
 }
 
 /** Trailing trigger and the owner's own OKX-app orders, under the fixed stop and target. */
-function ProtectionExtras({ p }: { p: PositionView }) {
+function ProtectionExtras({ p, tick }: { p: PositionView; tick: string | undefined }) {
   const trail = p.trailingStop;
   if (!trail && p.externalProtection.length === 0) return null;
   return (
     <div className="mt-0.5 flex flex-wrap justify-end gap-1 text-[11px]">
       {trail && (
         <Badge tone="info" data-testid="trailing-trigger">
-          Trail {trail.triggerPrice ? price(trail.triggerPrice, p.symbol) : trailingText(trail)}
+          Trail {trail.triggerPrice ? price(trail.triggerPrice, p.symbol, tick) : trailingText(trail)}
         </Badge>
       )}
       {p.externalProtection.map((e, i) => (
         <Badge key={i} data-testid="external-protection" title={e.detail}>
-          {externalBadgeLabel(e, e.triggerPrice ? price(e.triggerPrice, p.symbol) : null)}
+          {externalBadgeLabel(e, e.triggerPrice ? price(e.triggerPrice, p.symbol, tick) : null)}
         </Badge>
       ))}
     </div>
@@ -171,6 +181,8 @@ function ProtectionExtras({ p }: { p: PositionView }) {
 
 export function PositionsTable({ positions, actions = true, editable = true, accountNames }: { positions: PositionView[]; actions?: boolean; editable?: boolean; accountNames?: Map<string, string> }) {
   const [editing, setEditing] = useState<PositionView | null>(null);
+  const tickOf = usePriceTicks();
+  const accounts = useApp((s) => s.accounts);
   const close = (p: PositionView, fraction: number) =>
     attempt(async () => {
       const result = await api.post<OrderResult>(`/positions/${p.accountId}/${p.symbol}/close`, { fraction, positionId: p.id, clientOrderId: `ui:${crypto.randomUUID()}` });
@@ -190,20 +202,20 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
             <td className="font-semibold">{p.symbol}</td>
             <td>{sideBadge(p.side)}{p.marginMode && <span className="ml-1 text-xs capitalize text-ink-3">{p.marginMode}</span>}</td>
             <td className="num">{qty(p.quantity)}</td>
-            <td className="num">{price(p.entryPrice, p.symbol)}</td>
-            <td className="num">{price(p.markPrice, p.symbol)}</td>
-            <td className="num text-warn">{price(p.liquidationPrice, p.symbol)}</td>
+            <td className="num">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num">{price(p.markPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-warn">{price(p.liquidationPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
             <td className="num">{money(p.margin)}</td>
             <td className="num">{p.leverage}x</td>
             <td className="num text-ink-2">
-              {p.stopLoss ? price(p.stopLoss, p.symbol) : '–'} / {p.takeProfit ? price(p.takeProfit, p.symbol) : '–'}
-              <ProtectionExtras p={p} />
+              {p.stopLoss ? price(p.stopLoss, p.symbol, tickOf(p.accountId, p.symbol)) : '–'} / {p.takeProfit ? price(p.takeProfit, p.symbol, tickOf(p.accountId, p.symbol)) : '–'}
+              <ProtectionExtras p={p} tick={tickOf(p.accountId, p.symbol)} />
             </td>
             <td className={cn('num font-semibold', pnlClass(p.unrealizedPnl))}>{signedMoney(p.unrealizedPnl)}</td>
             {actions && (
               <td>
                 {p.closeSupported === false ? (
-                  <div className="text-right text-xs text-ink-3">Close in OKX</div>
+                  <div className="text-right text-xs text-ink-3">Close in {exchangeName(exchangeIdOf(accounts.find((a) => a.id === p.accountId)?.venue ?? 'OKX_LIVE') ?? 'okx')}</div>
                 ) : <div className="flex justify-end gap-1">
                   {editable && <Button size="icon" variant="ghost" aria-label={`Edit stop and target for ${p.symbol}`} onClick={() => setEditing(p)}><Pencil /></Button>}
                   <Button size="sm" onClick={() => close(p, 0.5)}>Close 50%</Button>
@@ -230,6 +242,7 @@ function orderSize(order: Order, exchange: boolean): string {
 
 export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readonly<{ orders: Order[]; cancellable?: boolean; exchange: boolean; emptyText: string }>) {
   const dateTime = useDateTime();
+  const tickOf = usePriceTicks();
   return (
     <Table head={['Time', 'Symbol', 'Side', 'Type', 'Size', 'Price', 'Status', 'Order', ...(cancellable ? [''] : [])]} empty={orders.length === 0 && emptyText}>
       {orders.map((o) => (
@@ -239,7 +252,7 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
           <td className="font-semibold">{orderSide(o.side)}</td>
           <td>{ORDER_LABEL[o.type]}{o.reduceOnly ? <span className="text-ink-3"> · reduce</span> : ''}</td>
           <td className="num">{orderSize(o, exchange)}</td>
-          <td className="num">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol)}</td>
+          <td className="num">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol, tickOf(o.accountId, o.symbol))}</td>
           <td title={o.rejectReason ?? undefined}>
             <Badge tone={ORDER_TONE[o.status]}>{o.status}</Badge>
             {o.rejectReason && <span className="ml-2 text-xs text-ink-3">{o.rejectReason}</span>}
@@ -258,6 +271,7 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
 
 export function FillsTable({ fills, emptyText = 'No fills yet.' }: { fills: Fill[]; emptyText?: string }) {
   const dateTime = useDateTime();
+  const tickOf = usePriceTicks();
   return (
     <Table head={['Time', 'Symbol', 'Side', 'Size', 'Price', 'Fee', 'Realized PnL', 'Liquidity', 'Fill']} empty={fills.length === 0 && emptyText}>
       {fills.map((f) => (
@@ -266,7 +280,7 @@ export function FillsTable({ fills, emptyText = 'No fills yet.' }: { fills: Fill
           <td className="font-semibold">{f.symbol}</td>
           <td className="font-semibold">{orderSide(f.side)}</td>
           <td className="num">{qty(f.quantity)}</td>
-          <td className="num">{price(f.price, f.symbol)}</td>
+          <td className="num">{price(f.price, f.symbol, tickOf(f.accountId, f.symbol))}</td>
           <td className="num">{money(f.fee, 4)}</td>
           <td className={cn('num', pnlClass(f.realizedPnl))}>{signedMoney(f.realizedPnl)}</td>
           <td>{f.liquidity === 'LIQUIDATION' ? <Badge tone="down">Liquidation</Badge> : <span className="text-ink-2">{f.liquidity === 'MAKER' ? 'Maker' : 'Taker'}</span>}</td>
@@ -279,6 +293,7 @@ export function FillsTable({ fills, emptyText = 'No fills yet.' }: { fills: Fill
 
 export function ClosedPositionsTable({ positions }: { positions: Position[] }) {
   const dateTime = useDateTime();
+  const tickOf = usePriceTicks();
   return (
     <Table head={['Closed', 'Symbol', 'Side', 'Max size', 'Entry', 'Exit', 'Gross PnL', 'Fees', 'Funding', 'Net PnL', 'Result']} empty={positions.length === 0 && 'No closed positions yet.'}>
       {positions.map((p) => {
@@ -289,8 +304,8 @@ export function ClosedPositionsTable({ positions }: { positions: Position[] }) {
             <td className="font-semibold">{p.symbol}</td>
             <td>{sideBadge(p.side)}</td>
             <td className="num">{qty(p.maxQuantity)}</td>
-            <td className="num">{price(p.entryPrice, p.symbol)}</td>
-            <td className="num">{price(p.exitPrice, p.symbol)}</td>
+            <td className="num">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num">{price(p.exitPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
             <td className={cn('num', pnlClass(p.realizedPnl))}>{signedMoney(p.realizedPnl)}</td>
             <td className="num">{money(p.feesPaid)}</td>
             <td className="num">{signedMoney(Number(p.fundingPaid) * -1, 4)}</td>
@@ -389,6 +404,7 @@ const protectionText = (p: Protection) => `SL ${p.stopLoss ?? '–'} · TP ${p.t
 
 export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
   const dateTime = useDateTime();
+  const tick = usePriceTicks()(d.accountId, d.symbol);
   const [showRaw, setShowRaw] = useState(false);
   const ai = d.decision;
   return (
@@ -407,8 +423,8 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
         <Row label="Agent">{d.agentName}</Row>
         <Row label="Model">{d.model}</Row>
         <Row label="Symbol">{d.symbol} · {d.timeframe}</Row>
-        {d.snapshot && <Row label="Bid / Ask">{price(d.snapshot.bid, d.symbol)} / {price(d.snapshot.ask, d.symbol)}</Row>}
-        {d.snapshot && <Row label="Mark · funding">{price(d.snapshot.mark, d.symbol)} · {d.snapshot.fundingRate ? pct(Number(d.snapshot.fundingRate) * 100, 4) : 'n/a'}</Row>}
+        {d.snapshot && <Row label="Bid / Ask">{price(d.snapshot.bid, d.symbol, tick)} / {price(d.snapshot.ask, d.symbol, tick)}</Row>}
+        {d.snapshot && <Row label="Mark · funding">{price(d.snapshot.mark, d.symbol, tick)} · {d.snapshot.fundingRate ? pct(Number(d.snapshot.fundingRate) * 100, 4) : 'n/a'}</Row>}
         {d.indicators && <Row label="RSI · EMA20 · EMA50">{d.indicators.rsi14?.toFixed(1) ?? '–'} · {money(d.indicators.ema20)} · {money(d.indicators.ema50)}</Row>}
       </section>
 

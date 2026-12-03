@@ -12,11 +12,11 @@ use std::sync::Arc;
 use mochi_core::paper::PaperStore;
 use mochi_domain::jsnum::js_string_to_number;
 use mochi_domain::{
-    default_account_config, default_live_limits, AccountVenue, Environment,
+    default_account_config, default_live_limits, AccountVenue, Environment, ExchangeId,
     InstrumentSpecification, PaperAccount, RiskSettings, Topic, VaultStatus,
 };
 use mochi_exchange::engine::ExchangeEngine;
-use mochi_exchange::venue::{VenueAccountConfig, VenueAdapter};
+use mochi_exchange::venue::{AccountModeIssue, VenueAccountConfig, VenueAdapter};
 use mochi_plugin_host::PluginVenue;
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::rows;
@@ -26,12 +26,14 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::execution::{exchange_engine, exchange_of, ExchangeSession, SessionLink};
+use super::execution::{
+    exchange_engine, exchange_of, ExchangeSession, SessionLink, WeakRuntimeHandle,
+};
 use super::plugins::{display_name, PluginStateView};
 use super::redact::redact_secrets;
 use super::{internal_error, unix_ms, Runtime, RuntimeHandle};
 use crate::error::ApiError;
-use crate::validate::OkxConnectInput;
+use crate::validate::{credential_refusal, OkxConnectInput};
 
 /// The words that arm a real-money account. Typed, never stored, never implied by unlocking.
 pub const ARM_PHRASE: &str = "TRADE REAL MONEY";
@@ -61,6 +63,19 @@ pub struct ExchangeStatus {
     pub limits: RiskSettings,
     /// The state of the exchange's plugin. Not in Node, which had no plugins.
     pub plugin: PluginStateView,
+    /// The connected key can transfer funds out of the account (see [`TRANSFER_WARNING`]).
+    /// False while disconnected: only a connect reads the key's permissions. Left out when false,
+    /// so an OKX account's status stays exactly as it was (OKX keys never can).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_transfer: bool,
+}
+
+/// How texts name the exchange of `venue`; paper is never an exchange's, so it never reaches one.
+fn venue_name(venue: &AccountVenue) -> String {
+    exchange_of(venue).map_or_else(
+        || display_name(&ExchangeId::okx()),
+        |(e, _)| display_name(&e),
+    )
 }
 
 /// A connect to any exchange: its plugin's credential fields by name, wiped when dropped.
@@ -151,7 +166,8 @@ fn saved_key(input: &ExchangeConnect, manifest: &Manifest) -> Result<Zeroizing<S
 pub(super) type Secrets = Vec<Zeroizing<String>>;
 
 /// Why the account a key belongs to may not be connected, checked in Node's order (steps 2-5).
-/// `name` is the venue's, as the texts show it.
+/// `name` is the venue's, as the texts show it. The texts are the core's: a plugin only says
+/// which setting is wrong (`account_mode_issue`), and without one OKX's Spot mode text applies.
 fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
     if config.can_withdraw {
         return Some("This API key has withdrawal permission. Create a key without it.".into());
@@ -164,12 +180,37 @@ fn key_refusal(config: &VenueAccountConfig, name: &str) -> Option<String> {
             "Set {name} position mode to one-way (net) first. MochiPrep does not support hedge mode."
         ));
     }
-    if !config.account_mode_ok {
-        return Some(format!(
+    // An issue named refuses even if the plugin also called the mode fine: the safer reading.
+    match config.account_mode_issue {
+        Some(AccountModeIssue::NotUnified) => Some(format!(
+            "This {name} account is not a Unified Trading Account. MochiPrep trades {name} perpetuals only in a Unified Trading Account."
+        )),
+        Some(AccountModeIssue::NotIsolatedMargin) => Some(format!(
+            "Set this {name} account's margin mode to Isolated Margin first. MochiPrep does not support cross or portfolio margin on {name}."
+        )),
+        None if !config.account_mode_ok => Some(format!(
             "This {name} account is in Spot mode, which cannot trade perpetuals. Switch it to Futures mode."
-        ));
+        )),
+        None => None,
     }
-    None
+}
+
+/// What the owner should know about a key that connected: a key that can move funds out of the
+/// account (Bybit's transfer permissions) may trade, but it is said.
+pub const TRANSFER_WARNING: &str = "This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.";
+
+fn key_warnings(config: &VenueAccountConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if config.can_transfer {
+        warnings.push(TRANSFER_WARNING.to_string());
+    }
+    warnings
+}
+
+/// A connect that registered its session, with what the owner should be told about the key.
+pub struct Connected {
+    pub account: PaperAccount,
+    pub warnings: Vec<String>,
 }
 
 /// Step 6: every registered pair, added ones included, since sizing reads these values on every
@@ -218,6 +259,17 @@ impl RuntimeHandle {
         input: ExchangeConnect,
         expected_account_id: Option<String>,
     ) -> Result<PaperAccount, ApiError> {
+        self.connect(input, expected_account_id)
+            .await
+            .map(|connected| connected.account)
+    }
+
+    /// [`Self::connect_exchange`], with what the owner should be told about the key.
+    pub async fn connect(
+        &self,
+        input: ExchangeConnect,
+        expected_account_id: Option<String>,
+    ) -> Result<Connected, ApiError> {
         let handle = self.clone();
         tokio::spawn(async move { handle.connect_now(input, expected_account_id, None).await })
             .await
@@ -232,45 +284,79 @@ impl RuntimeHandle {
         input: ExchangeConnect,
         expected_account_id: Option<String>,
         epoch: Option<u64>,
-    ) -> Result<PaperAccount, ApiError> {
+    ) -> Result<Connected, ApiError> {
+        let (exchange, _) = exchange_of(&input.environment)
+            .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
+        // Another exchange's plugin is in use from the first step to the last, so it is never
+        // stopped as idle under a connect, and its idle time counts from when the last connect
+        // ended. OKX's plugin is never stopped, so its connects are as they were.
+        if exchange == ExchangeId::okx() {
+            return self.connect_steps(input, expected_account_id, epoch).await;
+        }
+        // Counted in the step that finds no idle stop of the plugin under way: a connect that
+        // arrives while one is waits for it, then starts the plugin anew.
+        let id = exchange.clone();
+        self.after_idle_stop(&exchange, move |r| r.note_connecting(&id, true))
+            .await?;
+        // Ended however the connect ends, a dropped request's included.
+        let _connecting = Connecting {
+            runtime: self.downgrade(),
+            exchange,
+        };
+        self.connect_steps(input, expected_account_id, epoch).await
+    }
+
+    async fn connect_steps(
+        &self,
+        input: ExchangeConnect,
+        expected_account_id: Option<String>,
+        epoch: Option<u64>,
+    ) -> Result<Connected, ApiError> {
         let (exchange, environment) = exchange_of(&input.environment)
             .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
         let remember = input.remember;
-        // 1. Before any network call: the plugin, then the vault.
+        let is_okx = exchange == ExchangeId::okx();
+        // 1. Before any network call: the plugin, then the vault. The quotes the engine checks
+        // orders against are the exchange's own: OKX's live feed, or the feed of the exchange's
+        // plugin, started here with it.
         let (gate, plugin, now, live, specs, epoch, vault) = self
-            .call(move |r| {
-                let plugin = r.plugins.venue(&exchange)?;
-                if remember && r.vault_status()? != VaultStatus::Unlocked {
-                    return Err(ApiError::bad_request(format!(
-                        "Set a master password and unlock it to save {} keys",
-                        display_name(&exchange)
-                    )));
+            .call({
+                let exchange = exchange.clone();
+                let fields = input.fields.clone();
+                move |r| {
+                    let plugin = r.plugins.venue(&exchange)?;
+                    if remember && r.vault_status()? != VaultStatus::Unlocked {
+                        return Err(ApiError::bad_request(format!(
+                            "Set a master password and unlock it to save {} keys",
+                            display_name(&exchange)
+                        )));
+                    }
+                    // Exactly the fields the plugin asks for, or nothing is started, sent or
+                    // saved.
+                    if let Some(text) = credential_refusal(&fields, &plugin.1) {
+                        return Err(ApiError::bad_request(text));
+                    }
+                    let epoch = epoch.unwrap_or(r.session_seq);
+                    #[cfg(feature = "test-seams")]
+                    let gate = r.test_hooks.connect_gate.take();
+                    #[cfg(not(feature = "test-seams"))]
+                    let gate = ();
+                    // OKX's registry is kept in step with its pairs; another exchange's is read
+                    // from its plugin below.
+                    let specs = is_okx.then(|| r.contract_specs(&exchange));
+                    Ok((
+                        gate,
+                        plugin,
+                        r.exchange_clock.clone(),
+                        r.exchange_feed(&exchange),
+                        specs,
+                        epoch,
+                        r.vault.generation,
+                    ))
                 }
-                let epoch = epoch.unwrap_or(r.session_seq);
-                #[cfg(feature = "test-seams")]
-                let gate = r.test_hooks.connect_gate.take();
-                #[cfg(not(feature = "test-seams"))]
-                let gate = ();
-                Ok((
-                    gate,
-                    plugin,
-                    r.exchange_clock.clone(),
-                    r.live(),
-                    r.contract_specs(&exchange),
-                    epoch,
-                    r.vault.generation,
-                ))
             })
             .await??;
         let (supervisor, manifest) = plugin;
-        // Every field the plugin asks for, or nothing is sent or saved.
-        if let Some(field) = manifest
-            .credential_fields
-            .iter()
-            .find(|field| !input.fields.contains_key(&field.name))
-        {
-            return Err(ApiError::bad_request(format!("{} is missing", field.label)));
-        }
         let secrets: Secrets = input.fields.values().cloned().collect();
         let saved = saved_key(&input, &manifest)?;
         // Starts the plugin if it is not running, and hands it the key.
@@ -286,6 +372,24 @@ impl RuntimeHandle {
             Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
         };
 
+        // Another exchange's contract specs come from its own plugin, read fresh now: the
+        // registry its engine sizes orders from and the contract check compares against.
+        let specs = match specs {
+            Some(specs) => specs,
+            None => {
+                let listed = match live.list_instruments(true).await {
+                    Ok(listed) => listed,
+                    Err(text) => return Err(self.refused(text, &secrets).await),
+                };
+                let exchange = exchange.clone();
+                self.call(move |r| {
+                    r.fill_exchange_registry(&exchange, listed);
+                    r.contract_specs(&exchange)
+                })
+                .await?
+            }
+        };
+
         // 2-6. The checks that ask the exchange: its account config first, then each contract.
         let config = match adapter.account_config().await {
             Ok(config) => config,
@@ -297,6 +401,8 @@ impl RuntimeHandle {
         if let Err(text) = contract_refusal(&*adapter, &specs).await {
             return Err(self.refused(text, &secrets).await);
         }
+        let warnings = key_warnings(&config);
+        let can_transfer = config.can_transfer;
         // A config without a uid gives the empty string.
         let uid = config.uid.unwrap_or_default();
         #[cfg(feature = "test-seams")]
@@ -334,6 +440,7 @@ impl RuntimeHandle {
         let engine = exchange_engine(
             self.downgrade(),
             &account.id,
+            exchange.clone(),
             adapter,
             now,
             live,
@@ -360,10 +467,12 @@ impl RuntimeHandle {
         let session = ExchangeSession {
             was_healthy: true,
             engine: engine.clone(),
+            exchange,
             environment,
             armed,
             secrets,
             link,
+            can_transfer,
         };
         // 10-12. Register, save or forget the key, and take the first balance.
         let remember = remember.then_some(vault);
@@ -375,7 +484,7 @@ impl RuntimeHandle {
                 // A failed sync settles nothing, so its pass number does not matter.
                 r.after_sync(&account_id, &engine, sync, 0);
             }
-            registered
+            registered.map(|account| Connected { account, warnings })
         })
         .await?
     }
@@ -386,6 +495,30 @@ impl RuntimeHandle {
         match self.call(move |r| r.api_error(text)).await {
             Ok(error) | Err(error) => error,
         }
+    }
+}
+
+/// A connect to another exchange under way: while it lives, that exchange's plugin is in use.
+struct Connecting {
+    runtime: WeakRuntimeHandle,
+    exchange: ExchangeId,
+}
+
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        // A stopped runtime, or none to run on, has nothing left to stop.
+        let (Some(runtime), Ok(tokio)) = (
+            self.runtime.upgrade(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let exchange = self.exchange.clone();
+        tokio.spawn(async move {
+            let _ = runtime
+                .call(move |r| r.note_connecting(&exchange, false))
+                .await;
+        });
     }
 }
 
@@ -408,9 +541,10 @@ impl Runtime {
             .find(|a| a.venue == environment && a.exchange_uid.as_deref() == Some(uid.as_str()));
         if let Some(expected) = &expected_account_id {
             if existing.as_ref().map(|a| &a.id) != Some(expected) {
-                return Err(ApiError::bad_request(
-                    "The saved API key now belongs to a different OKX account. Reconnect it by hand.",
-                ));
+                return Err(ApiError::bad_request(format!(
+                    "The saved API key now belongs to a different {} account. Reconnect it by hand.",
+                    venue_name(&environment)
+                )));
             }
         }
         match existing {
@@ -473,8 +607,9 @@ impl Runtime {
     ) -> Result<(), ApiError> {
         if self.session_changed_since(&account.id, epoch) {
             return Err(ApiError::bad_request(format!(
-                "{} was connected, disconnected or had its saved key changed while connecting to OKX. Connect it again if you want it.",
-                account.name
+                "{} was connected, disconnected or had its saved key changed while connecting to {}. Connect it again if you want it.",
+                account.name,
+                venue_name(&account.venue)
             )));
         }
         if let Some((exchange, _)) = exchange_of(&account.venue) {
@@ -543,7 +678,7 @@ impl Runtime {
                     tracing::warn!(error = %self.redact(&restore.to_string()), "could not restore account limits after a failed reconnect");
                 }
             }
-            self.pause_after_failed_replacement(&account.id);
+            self.pause_after_failed_replacement(&account.id, &venue_name(&account.venue));
             self.invalidate(CONNECTED);
             return Err(self.api_error(error));
         }
@@ -591,8 +726,8 @@ impl Runtime {
     /// The old session is gone and no new one registered, so the account is disconnected.
     /// Its agents stop as on a disconnect; a later reconnect never restarts them unasked.
     /// A pause that fails stays owed, which keeps them unscheduled until it succeeds.
-    fn pause_after_failed_replacement(&mut self, account_id: &str) {
-        match self.pause_account_agents(account_id, "OKX disconnected") {
+    fn pause_after_failed_replacement(&mut self, account_id: &str, exchange: &str) {
+        match self.pause_account_agents(account_id, &format!("{exchange} disconnected")) {
             Ok(()) => {
                 self.pause_owed.remove(account_id);
             }
@@ -606,7 +741,21 @@ impl Runtime {
     /// Node's `disconnectExchange`. Also forgets saved credentials, so a disconnected account
     /// does not return on the next unlock.
     pub fn disconnect_exchange(&mut self, account_id: &str) -> Result<(), ApiError> {
-        self.end_exchange_session(account_id, true, "OKX disconnected")
+        let reason = format!("{} disconnected", self.exchange_name_of(account_id));
+        self.end_exchange_session(account_id, true, &reason)
+    }
+
+    /// How texts name the exchange `account_id` trades on. OKX when the account cannot be read:
+    /// the only exchange before plugins, and a text is no reason to fail a disconnect.
+    pub(super) fn exchange_name_of(&self, account_id: &str) -> String {
+        self.exchanges
+            .get(account_id)
+            .map(|session| display_name(&session.exchange))
+            .or_else(|| {
+                let account = self.engine().store().get_account(account_id).ok()??;
+                Some(venue_name(&account.venue))
+            })
+            .unwrap_or_else(|| display_name(&ExchangeId::okx()))
     }
 
     /// Ends the account's session and pauses its agents with `reason`. `forget_key` also deletes
@@ -641,9 +790,10 @@ impl Runtime {
             return Err(ApiError::bad_request(format!("Type exactly: {ARM_PHRASE}")));
         }
         if !session.engine.healthy() {
-            return Err(ApiError::bad_request(
-                "Cannot arm until sync with OKX succeeds",
-            ));
+            return Err(ApiError::bad_request(format!(
+                "Cannot arm until sync with {} succeeds",
+                display_name(&session.exchange)
+            )));
         }
         session.armed.store(true, Ordering::SeqCst);
         self.invalidate(&[Topic::Exchange]);
@@ -720,8 +870,9 @@ impl Runtime {
         };
         if !session.engine.healthy() {
             return Err(ApiError::bad_request(format!(
-                "{} must sync with OKX before its agents can start",
-                account.name
+                "{} must sync with {} before its agents can start",
+                account.name,
+                display_name(&session.exchange)
             )));
         }
         // A suggestion places nothing, so analysis does not need real orders switched on.
@@ -801,6 +952,7 @@ impl Runtime {
                     .map(|error| self.redact(&error)),
                 limits: account.live_limits.unwrap_or_else(default_live_limits),
                 plugin,
+                can_transfer: session.is_some_and(|s| s.can_transfer),
             });
         }
         Ok(statuses)
@@ -824,9 +976,9 @@ impl Runtime {
 
 #[cfg(test)]
 mod key_refusal_tests {
-    use mochi_exchange::venue::VenueAccountConfig;
+    use mochi_exchange::venue::{AccountModeIssue, VenueAccountConfig};
 
-    use super::key_refusal;
+    use super::{key_refusal, key_warnings, TRANSFER_WARNING};
 
     fn ok() -> VenueAccountConfig {
         VenueAccountConfig {
@@ -836,6 +988,8 @@ mod key_refusal_tests {
             can_trade: true,
             one_way_mode: true,
             account_mode_ok: true,
+            can_transfer: false,
+            account_mode_issue: None,
         }
     }
 
@@ -890,6 +1044,44 @@ mod key_refusal_tests {
     #[test]
     fn a_good_key_is_not_refused() {
         assert_eq!(key_refusal(&ok(), "OKX"), None);
+    }
+
+    #[test]
+    fn an_account_mode_issue_picks_the_cores_text() {
+        let config = VenueAccountConfig {
+            account_mode_ok: false,
+            account_mode_issue: Some(AccountModeIssue::NotUnified),
+            ..ok()
+        };
+        assert_eq!(
+            key_refusal(&config, "Bybit").as_deref(),
+            Some("This Bybit account is not a Unified Trading Account. MochiPrep trades Bybit perpetuals only in a Unified Trading Account.")
+        );
+        let config = VenueAccountConfig {
+            account_mode_ok: false,
+            account_mode_issue: Some(AccountModeIssue::NotIsolatedMargin),
+            ..ok()
+        };
+        assert_eq!(
+            key_refusal(&config, "Bybit").as_deref(),
+            Some("Set this Bybit account's margin mode to Isolated Margin first. MochiPrep does not support cross or portfolio margin on Bybit.")
+        );
+        // An issue named is refused even if the mode was also called fine.
+        let config = VenueAccountConfig {
+            account_mode_issue: Some(AccountModeIssue::NotIsolatedMargin),
+            ..ok()
+        };
+        assert!(key_refusal(&config, "Bybit").is_some());
+    }
+
+    #[test]
+    fn only_a_transfer_key_warns() {
+        assert!(key_warnings(&ok()).is_empty());
+        let config = VenueAccountConfig {
+            can_transfer: true,
+            ..ok()
+        };
+        assert_eq!(key_warnings(&config), vec![TRANSFER_WARNING.to_string()]);
     }
 
     #[test]

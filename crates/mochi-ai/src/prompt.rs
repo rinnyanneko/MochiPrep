@@ -260,6 +260,20 @@ pub fn with_trailing_exit(system: String, on: bool) -> String {
     }
 }
 
+const NO_TRAILING_RULE: &str = "
+- Trailing stops are unavailable on this exchange. Never send a trailingStop.";
+
+/// The system prompt for an agent whose account's exchange cannot hold a trailing stop: the
+/// rules plus that one. Only added on such an exchange, so other prompts are unchanged; the core
+/// refuses a trailing stop there either way.
+pub fn with_no_venue_trailing(system: String, venue_trails: bool) -> String {
+    if venue_trails {
+        system
+    } else {
+        system + NO_TRAILING_RULE
+    }
+}
+
 /// The user prompt again, for a second try after the model's reply was refused: its reply and,
 /// per pair, why. The reasons come from the parser and the risk engine, not from the model, and
 /// the reply is the model's own text, so neither can speak for the user. Tags inside either are

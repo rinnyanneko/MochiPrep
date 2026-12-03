@@ -55,6 +55,9 @@ mochi-launcher-core = { path = "../mochi-launcher-core" }
 mochi-server = { path = ".", features = ["test-seams"] }
 # The OKX plugin, run in-process against the fake OKX, for the OKX tests.
 mochi-exchange-okx = { path = "../mochi-exchange-okx", features = ["fake"] }
+# The Bybit plugin, run in-process against the fake Bybit, for the Bybit tests. Never a normal
+# dependency: the server reaches Bybit only through the installed plugin.
+mochi-exchange-bybit = { path = "../mochi-exchange-bybit", features = ["fake"] }
 # Paused time for the timing tests; socket reads and writes for the SSE shutdown test.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tower = { workspace = true }

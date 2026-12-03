@@ -193,7 +193,7 @@ jobs:
       # For `tauri signer`, at the version the lockfile pins.
       - run: pnpm install --frozen-lockfile
       # The packages as the draft serves them, so each sha256 is of the bytes a download gets.
-      - name: Download the OKX plugin packages
+      - name: Download the plugin packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -202,7 +202,7 @@ jobs:
           mkdir packages
           while IFS=$'\t' read -r asset_id name; do
             case "$name" in
-              okx-*.mochiplugin)
+              okx-*.mochiplugin | bybit-*.mochiplugin)
                 curl -sSfL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
                   -o "packages/$name" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
                 ;;

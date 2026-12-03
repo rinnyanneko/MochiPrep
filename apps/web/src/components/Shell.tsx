@@ -25,6 +25,7 @@ import { DYOR_NOTICE } from '@/lib/notices';
 import { ReplayDataDialog } from '@/components/ReplayData';
 import type { ReplayDataView } from '@mochiprep/shared';
 import { cn } from '@/lib/utils';
+import { exchangeNames, isLiveVenue } from '@/lib/venue';
 import { attempt, disconnectBackend, useApp, useDateTime, useSourceSignals, type Page } from '@/store';
 import { Mochi, MOOD_LABEL, type MochiMood } from './Mochi';
 import { Badge, Button, Dialog, Segmented, Select, type Tone } from './ui';
@@ -60,7 +61,8 @@ function useMood(): MochiMood {
 
 function StopAllButton({ className, compact }: { className?: string; compact?: boolean }) {
   const agents = useApp((s) => s.agents);
-  const armed = useApp((s) => s.exchange.some((e) => e.venue === 'OKX_LIVE' && e.armed));
+  const armed = useApp((s) => s.exchange.some((e) => isLiveVenue(e.venue) && e.armed));
+  const venues = useApp((s) => s.exchange);
   const [confirming, setConfirming] = useState(false);
   const active = agents.filter((a) => a.running).length;
 
@@ -75,7 +77,7 @@ function StopAllButton({ className, compact }: { className?: string; compact?: b
       <Button variant="danger" size={compact ? 'sm' : 'md'} className={className} onClick={() => setConfirming(true)} disabled={active === 0 && !armed}>
         <OctagonX /> {compact ? 'Stop all' : 'Stop all agents'}{active > 0 ? ` (${active})` : ''}
       </Button>
-      <Dialog open={confirming} onOpenChange={setConfirming} title="Stop all agents?" description="Every running agent stops, real orders are disarmed, and the replay pauses. Open positions, their stops and resting orders stay in place, on OKX too.">
+      <Dialog open={confirming} onOpenChange={setConfirming} title="Stop all agents?" description={`Every running agent stops, real orders are disarmed, and the replay pauses. Open positions, their stops and resting orders stay in place, on ${exchangeNames(venues.map((e) => e.venue))} too.`}>
         <div className="flex justify-end gap-2">
           <Button onClick={() => setConfirming(false)}>Keep running</Button>
           <Button variant="danger" onClick={stopAll}>
@@ -256,7 +258,7 @@ function TopBar({ onStopped }: Readonly<{ onStopped: () => void }>) {
   const theme = useApp((s) => s.theme);
   const toggleTheme = useApp((s) => s.toggleTheme);
   const connected = useApp((s) => s.connected);
-  const armedReal = useApp((s) => s.exchange.filter((e) => e.venue === 'OKX_LIVE' && e.armed).length);
+  const armedReal = useApp((s) => s.exchange.filter((e) => isLiveVenue(e.venue) && e.armed).length);
   const anyExchange = useApp((s) => s.exchange.some((e) => e.connected));
   return (
     <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2">

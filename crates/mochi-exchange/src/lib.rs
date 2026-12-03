@@ -4,5 +4,6 @@
 //! exchange plugin; the OKX plugin answers with `mochi_okx::OkxAdapter`.
 
 pub mod engine;
+pub mod http;
 pub mod ids;
 pub mod venue;

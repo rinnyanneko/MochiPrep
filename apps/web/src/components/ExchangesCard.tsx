@@ -21,7 +21,7 @@ export const removeWarningText = (name: string): string =>
 
 /** The card's description. */
 export const EXCHANGES_DESCRIPTION =
-  'Each exchange runs as a separate plugin program. The official OKX plugin is signed by MochiPrep. It installs automatically on upgrade when you have OKX accounts; otherwise press Install.';
+  'Each exchange runs as a separate plugin program. The official OKX and Bybit plugins are signed by MochiPrep. The OKX plugin installs automatically on upgrade when you have OKX accounts; otherwise press Install.';
 
 export const missingPluginPositionsText = (name: string): string =>
   `Positions on ${name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on ${name} still work. Close positions on the ${name} website if needed.`;

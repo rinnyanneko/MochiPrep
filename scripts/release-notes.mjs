@@ -49,9 +49,9 @@ Method: the backend runs with the interface closed, idle for about 12 s, with th
 
 See [Install](${readme}#install). The installers are not OS code-signed for now (the updater artifacts are signed); see [Unsigned builds](${readme}#unsigned-builds) for what your OS will say and how to open them.
 
-## OKX
+## OKX and Bybit
 
-The OKX integration was tested only against a simulated exchange. It has not been tested against OKX Demo Trading or a real OKX account. Do not point it at real funds until you have tried it on Demo Trading yourself.
+The OKX and Bybit integrations were tested only against simulated exchanges. Neither has been tested against a real account, and not against OKX Demo Trading or Bybit Demo Trading, and Bybit has only ever run against a simulated exchange. Do not point either at real funds until you have tried it on Demo Trading yourself.
 `;
 }
 

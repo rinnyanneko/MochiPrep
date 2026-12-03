@@ -2,11 +2,11 @@
 
 *Your cute little AI trading companion.*
 
-MochiPrep is a local AI trading terminal for USDT-margined crypto perpetuals. You bring your own AI key, and AI agents trade for you on a simulated paper account, on OKX Demo Trading, or on a real OKX account. Everything runs on your own computer.
+MochiPrep is a local AI trading terminal for USDT-margined crypto perpetuals. You bring your own AI key, and AI agents trade for you on a simulated paper account, on OKX or Bybit Demo Trading, or on a real OKX or Bybit account. Everything runs on your own computer.
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades. Simulated results are not predictions of future performance.
 
-> **Real money:** OKX trading has only been tested against a simulated exchange, not OKX Demo Trading and not with real funds. Read [Exchanges and OKX](docs/EXCHANGES.md) before connecting a real account.
+> **Real money:** OKX and Bybit trading have only been tested against simulated exchanges, not Demo Trading and not with real funds (Bybit has never run against Bybit Demo Trading either). Read [Exchanges and exchange plugins](docs/EXCHANGES.md) before connecting a real account.
 
 ## Install
 
@@ -137,7 +137,7 @@ Ten pairs are built in: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, 
 
 ## Trading Arena
 
-The arena ranks agents side by side, in three views: **Historical replay**, **Live paper** (live prices, paper accounts) and **OKX** (Demo Trading and real accounts). Paper agents chart their account's equity. OKX agents chart their own P&L since they were made instead, since deposits and transfers move an exchange account's equity. An OKX agent that shares a pair with another agent on the same account has no P&L of its own.
+The arena ranks agents side by side, in four views: **Historical replay**, **Live paper** (live prices, paper accounts), **OKX** and **Bybit** (Demo Trading and real accounts). Paper agents chart their account's equity. Exchange agents chart their own P&L since they were made instead, since deposits and transfers move an exchange account's equity. An exchange agent that shares a pair with another agent on the same account has no P&L of its own. The Bybit view counts open positions only: closed Bybit positions cannot be rebuilt from Bybit's closed-PnL records, so they are not in its results.
 
 ## News
 
@@ -147,21 +147,26 @@ On Live OKX, an agent can read recent headlines from RSS feeds. Turn this on per
 
 Connect an account in **Settings**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md).
 
+## Trading on Bybit
+
+Install the Bybit plugin in **Settings > Exchanges**, then connect an account in **Settings**. The account must be a Unified Trading Account in Isolated Margin and one-way mode, and the key needs Contract Trade permission and must **not** have Withdraw permission. Trailing stops are not available on Bybit. Bybit has only been run against a simulated exchange, never Bybit Demo Trading or a real account; the list of what is unconfirmed is in the [Bybit appendix](docs/EXCHANGES.md#appendix-bybit).
+
 ## Your data
 
 - MochiPrep keeps its database and launcher settings in your operating system's application data folder. Only your user account should be able to read them. See [the launcher guide](docs/LAUNCHER.md#where-things-live).
 - **AI keys** are unencrypted unless you set a master password. Anyone who can read the database, including backups and copies, can read unencrypted keys. Do not keep the data folder in iCloud, Dropbox or other sync folders.
-- **OKX keys** are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
+- **Exchange keys** (OKX and Bybit) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
-- Requests leave your computer only to the AI provider you chose, to OKX when you use it, and to the news feeds you turned on.
+- Requests leave your computer only to the AI provider you chose, to OKX and to Bybit when you use them (the OKX public feed also serves live prices, the replay history and paper trading), and to the news feeds you turned on.
 
 ## Current limits
 
-- OKX is the only supported exchange. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
+- OKX and Bybit are the supported exchanges. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
 - OKX order handling has only been tested against a simulated exchange, not OKX Demo Trading and not a real account. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one 0.5% maintenance rate for every pair, while OKX uses tiers. Simulated liquidation is less accurate on small coins.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
+- Bybit has no trailing stops, and its closed positions are not counted in the Arena. Replay and paper trading use OKX prices.
 - Other exchanges are planned but not available.
 
 ## Memory
@@ -182,7 +187,7 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 ## Documentation
 
 - [How to get API keys](docs/API_KEYS.md)
-- [Exchanges and OKX](docs/EXCHANGES.md)
+- [Exchanges, OKX and Bybit](docs/EXCHANGES.md)
 - [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)
 - [The desktop launcher](docs/LAUNCHER.md)

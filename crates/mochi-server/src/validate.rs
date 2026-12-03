@@ -23,7 +23,10 @@ mod ai;
 mod exchange;
 mod vault;
 pub use ai::{AgentInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
-pub use exchange::{ArmInput, OkxConnectInput, PluginApproveInput, PluginInstallInput};
+pub use exchange::{
+    credential_refusal, exchange_connect, ArmInput, ExchangeConnectInput, OkxConnectInput,
+    PluginApproveInput, PluginInstallInput,
+};
 pub use vault::{VaultChangeInput, VaultCreateInput, VaultPasswordInput, VaultResetInput};
 
 /// Every message text, in one place so it can be audited against Zod and Fastify.

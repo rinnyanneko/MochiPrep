@@ -161,6 +161,8 @@ impl FromRow for VenueAlgo {
             callback_spread: text(row, "callbackSpread"),
             activation_price: text(row, "activePx"),
             move_trigger_price: text(row, "moveTriggerPx"),
+            parent_client_order_id: None,
+            leg: None,
         }
     }
 }
@@ -235,6 +237,8 @@ fn account_config_of(config: &Row) -> VenueAccountConfig {
         can_trade: permissions.contains(&"trade"),
         one_way_mode: config_text("posMode") == Some("net_mode"),
         account_mode_ok: config_text("acctLv") != Some("1"),
+        can_transfer: false,
+        account_mode_issue: None,
     }
 }
 

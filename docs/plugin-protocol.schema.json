@@ -524,6 +524,17 @@
               },
               "client_algo_id": {
                 "type": "string"
+              },
+              "attached": {
+                "description": "Sent only for an exchange whose attached legs have no client id of their own.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AttachedRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -775,6 +786,28 @@
           "conditional",
           "oco",
           "trailing"
+        ]
+      },
+      "AttachedRef": {
+        "description": "Which attached stop-loss or take-profit leg of an entry order to look up, for an exchange\nwhose legs have no client id of their own.",
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "parent_client_order_id": {
+            "description": "The client id of the entry order the leg is attached to.",
+            "type": "string"
+          },
+          "leg": {
+            "description": "`sl` or `tp`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "parent_client_order_id",
+          "leg"
         ]
       },
       "VenueCancelAlgo": {
@@ -1155,6 +1188,11 @@
             ],
             "format": "uint64",
             "minimum": 0
+          },
+          "attached_algo_ids": {
+            "description": "Attached stop-loss and take-profit legs carry client ids the core chose. False when the\nexchange names them itself; the core then matches them by (parent client id, leg).\nManifests written before this field exist decode as true, and true is left out when\nwritten, so an exchange that keeps our ids (OKX) says exactly what it said before.",
+            "type": "boolean",
+            "default": true
           }
         },
         "required": [

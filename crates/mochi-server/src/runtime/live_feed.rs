@@ -1,8 +1,9 @@
 //! The live market feed as the runtime sees it. Node's runtime holds an `OkxMarketData`; here
 //! that is the OKX plugin's feed ([`super::plugin_feed::PluginFeed`]). [`OfflineFeed`] never
 //! connects: tests use it, and so does the server with `MOCHIPREP_OFFLINE=1`. [`NeedsPluginFeed`]
-//! stands in while the OKX plugin is not installed.
+//! stands in while the OKX plugin is not installed. [`LiveFeeds`] holds each exchange's feed.
 
+use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use futures_util::future::BoxFuture;
@@ -10,6 +11,7 @@ use mochi_domain::{
     Candle, DataSource, ExchangeId, FeedState, FeedStatus, InstrumentSpecification, Quote,
     Timeframe,
 };
+use mochi_plugin_host::Supervisor;
 
 use super::plugins::needs_plugin;
 
@@ -177,6 +179,57 @@ impl LiveFeed for NeedsPluginFeed {
         _progress: &'a (dyn Fn(usize) + Send + Sync),
     ) -> FeedResult<'a, Vec<Candle>> {
         Box::pin(async { Err(self.refusal.clone()) })
+    }
+}
+
+/// Another exchange's live feed, with the plugin it runs on: a replaced or removed plugin's feed
+/// is stopped, and the next connect starts one on the new.
+pub(super) struct ExchangeFeed {
+    pub feed: Arc<dyn LiveFeed>,
+    pub serving: Arc<Supervisor>,
+}
+
+/// Each exchange's live feed, by exchange. OKX's is the one the paper engine and the replay
+/// downloads use, exactly as before there was another exchange; it is always there, though it
+/// may only say why it has no data. Every other exchange's exists while its plugin runs for its
+/// accounts, and its quotes never reach the paper engine.
+pub(super) struct LiveFeeds {
+    pub okx: Arc<dyn LiveFeed>,
+    others: HashMap<ExchangeId, ExchangeFeed>,
+}
+
+impl LiveFeeds {
+    pub fn new(okx: Arc<dyn LiveFeed>) -> Self {
+        LiveFeeds {
+            okx,
+            others: HashMap::new(),
+        }
+    }
+
+    /// `exchange`'s feed: OKX's always, another's while it runs.
+    pub fn get(&self, exchange: &ExchangeId) -> Option<Arc<dyn LiveFeed>> {
+        if *exchange == ExchangeId::okx() {
+            return Some(self.okx.clone());
+        }
+        self.others.get(exchange).map(|feed| feed.feed.clone())
+    }
+
+    /// Another exchange's running feed, with its plugin.
+    pub fn other(&self, exchange: &ExchangeId) -> Option<&ExchangeFeed> {
+        self.others.get(exchange)
+    }
+
+    pub fn insert(&mut self, exchange: ExchangeId, feed: ExchangeFeed) {
+        self.others.insert(exchange, feed);
+    }
+
+    pub fn remove(&mut self, exchange: &ExchangeId) -> Option<ExchangeFeed> {
+        self.others.remove(exchange)
+    }
+
+    /// Takes every other exchange's feed out.
+    pub fn drain_others(&mut self) -> Vec<ExchangeFeed> {
+        self.others.drain().map(|(_, feed)| feed).collect()
     }
 }
 
