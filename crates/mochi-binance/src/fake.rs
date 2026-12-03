@@ -321,6 +321,9 @@ pub struct FakeState {
     pub next_read_fault: Option<Fault>,
     /// The next algo is refused with `-2021` whatever the price.
     pub next_algo_would_fire: bool,
+    /// `userTrades` leaves out the account's newest this many trades, as if Binance's trade list
+    /// lagged behind its positions.
+    pub hide_newest_trades: usize,
     /// Binance's clock minus the real one.
     pub clock_skew_ms: i64,
     /// The USDT wallet balance (realised PnL and fees included, unrealised PnL not).
@@ -444,6 +447,7 @@ impl FakeState {
             next_write_fault: None,
             next_read_fault: None,
             next_algo_would_fire: false,
+            hide_newest_trades: 0,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
             notional_coef: None,
@@ -1614,9 +1618,13 @@ impl FakeState {
         let limit = parse("limit").unwrap_or(500).clamp(1, 1000);
         let order_id = parse("orderId");
         let oldest = now - 90 * DAY_MS;
+        let mut newest: Vec<i64> = self.trades.iter().map(|trade| trade.id).collect();
+        newest.sort_unstable_by(|a, b| b.cmp(a));
+        newest.truncate(self.hide_newest_trades);
         let mut rows: Vec<&TradeRow> = self
             .trades
             .iter()
+            .filter(|trade| !newest.contains(&trade.id))
             .filter(|trade| trade.symbol == symbol && trade.time >= oldest)
             .filter(|trade| order_id.is_none_or(|id| trade.order_id == id))
             .collect();

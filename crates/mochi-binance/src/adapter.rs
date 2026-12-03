@@ -11,6 +11,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -120,6 +121,9 @@ pub struct BinanceAdapter {
     trades: Mutex<HashMap<String, TradeSpan>>,
     position_trades: Mutex<HashMap<String, PositionTrade>>,
     algos: Mutex<Option<SharedAlgos>>,
+    /// Counts writes. A shared algo read is kept only if no write began or ended while it was in
+    /// flight, so a list missing a just-placed algo is never served.
+    writes: AtomicU64,
 }
 
 impl BinanceAdapter {
@@ -132,6 +136,7 @@ impl BinanceAdapter {
             trades: Mutex::new(HashMap::new()),
             position_trades: Mutex::new(HashMap::new()),
             algos: Mutex::new(None),
+            writes: AtomicU64::new(0),
         }
     }
 
@@ -173,8 +178,30 @@ impl BinanceAdapter {
     }
 
     /// A write may change the waiting algos (an order can make one fire): the next list is read.
+    /// Called before and after every write.
     fn forget_algos(&self) {
-        *self.algos.lock().expect("the algo read is never poisoned") = None;
+        let mut shared = self.algos.lock().expect("the algo read is never poisoned");
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        *shared = None;
+    }
+
+    /// Keeps a read made for `kind` for the other kind, unless a write happened since `started`
+    /// (the write count when the read began).
+    fn share_algos(&self, started: u64, kind: AlgoKind, rows: &[AlgoRow]) {
+        let mut shared = self.algos.lock().expect("the algo read is never poisoned");
+        *shared = (self.writes.load(Ordering::SeqCst) == started).then(|| SharedAlgos {
+            at: Instant::now(),
+            served: kind,
+            rows: rows.to_vec(),
+        });
+    }
+
+    /// Runs a write with the shared algo read dropped before it is sent and after it ends.
+    async fn write<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        self.forget_algos();
+        let result = call.await;
+        self.forget_algos();
+        result
     }
 
     fn cached_span(&self, symbol: &str) -> Option<(i64, i64)> {
@@ -842,10 +869,20 @@ impl BinanceAdapter {
                 break;
             }
         }
-        self.position_trades
-            .lock()
-            .expect("the position cache is never poisoned")
-            .insert(row.symbol.clone(), PositionTrade { key, trade_id });
+        // Binance may show a fill on the position before its trade list has it. Only an answer
+        // that has caught up with the row is kept: the pair's newest trade is as new as the row's
+        // update, or there is no trade at all and the row is older than the window. Otherwise the
+        // next sync reads again.
+        let caught_up = match trades.first() {
+            Some(newest) => newest.time >= row.update_time - CLOCK_SLACK_MS,
+            None => row.update_time < now - TRADE_WINDOW_MS,
+        };
+        if caught_up {
+            self.position_trades
+                .lock()
+                .expect("the position cache is never poisoned")
+                .insert(row.symbol.clone(), PositionTrade { key, trade_id });
+        }
         Ok(trade_id)
     }
 
@@ -1178,21 +1215,22 @@ impl VenueAdapter for BinanceAdapter {
         let symbol = symbol.to_string();
         Box::pin(async move {
             self.note(&symbol);
-            self.forget_algos();
-            self.client
-                .set_margin_type(&symbol, MarginType::Isolated)
-                .await?;
-            self.client.set_leverage(&symbol, leverage).await?;
-            Ok(())
+            self.write(async {
+                self.client
+                    .set_margin_type(&symbol, MarginType::Isolated)
+                    .await?;
+                self.client.set_leverage(&symbol, leverage).await?;
+                Ok(())
+            })
+            .await
         })
     }
 
     fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
         Box::pin(async move {
             self.note(&order.symbol);
-            self.forget_algos();
             let body = new_order_of(order)?;
-            let row = self.client.new_order(&body).await?;
+            let row = self.write(self.client.new_order(&body)).await?;
             self.remember(&row);
             Ok(row.order_id.to_string())
         })
@@ -1237,10 +1275,11 @@ impl VenueAdapter for BinanceAdapter {
         let symbol = symbol.to_string();
         let client_order_id = client_order_id.to_string();
         Box::pin(async move {
-            self.forget_algos();
-            self.client
-                .cancel_order(&symbol, OrderRef::Client(&client_order_id))
-                .await?;
+            self.write(
+                self.client
+                    .cancel_order(&symbol, OrderRef::Client(&client_order_id)),
+            )
+            .await?;
             Ok(())
         })
     }
@@ -1248,9 +1287,12 @@ impl VenueAdapter for BinanceAdapter {
     fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
         Box::pin(async move {
             self.note(&algo.symbol);
-            self.forget_algos();
             let body = new_algo_of(algo)?;
-            Ok(self.client.new_algo(&body).await?.algo_id.to_string())
+            Ok(self
+                .write(self.client.new_algo(&body))
+                .await?
+                .algo_id
+                .to_string())
         })
     }
 
@@ -1274,13 +1316,9 @@ impl VenueAdapter for BinanceAdapter {
             let rows = match shared {
                 Some(shared) => shared.rows,
                 None => {
+                    let started = self.writes.load(Ordering::SeqCst);
                     let rows = self.client.open_algos(None).await?;
-                    *self.algos.lock().expect("the algo read is never poisoned") =
-                        Some(SharedAlgos {
-                            at: Instant::now(),
-                            served: kind,
-                            rows: rows.clone(),
-                        });
+                    self.share_algos(started, kind, &rows);
                     rows
                 }
             };
@@ -1314,20 +1352,22 @@ impl VenueAdapter for BinanceAdapter {
     /// asks for; any other refusal or failure is an error.
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
         Box::pin(async move {
-            self.forget_algos();
-            for item in items {
-                let algo_id: i64 = item
-                    .exchange_algo_id
-                    .trim()
-                    .parse()
-                    .map_err(|_| invalid("A Binance algo id is a number"))?;
-                match self.client.cancel_algo(OrderRef::Id(algo_id)).await {
-                    Ok(()) => {}
-                    Err(error) if error.is_not_found() => {}
-                    Err(error) => return Err(error.into()),
+            self.write(async {
+                for item in items {
+                    let algo_id: i64 = item
+                        .exchange_algo_id
+                        .trim()
+                        .parse()
+                        .map_err(|_| invalid("A Binance algo id is a number"))?;
+                    match self.client.cancel_algo(OrderRef::Id(algo_id)).await {
+                        Ok(()) => {}
+                        Err(error) if error.is_not_found() => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
-            }
-            Ok(())
+                Ok(())
+            })
+            .await
         })
     }
 
@@ -1399,6 +1439,33 @@ mod tests {
         assert!(callback_percent("0").is_err());
         assert_eq!(ratio_of("1.5").as_deref(), Some("0.015"));
         assert_eq!(ratio_of(""), None);
+    }
+
+    /// A read that was in flight across a write is not kept: it may miss what the write placed.
+    #[cfg(feature = "fake")]
+    #[tokio::test]
+    async fn a_read_across_a_write_is_not_shared() {
+        let fake = crate::fake::FakeBinance::new();
+        let adapter = BinanceAdapter::new(fake.client());
+        let shared = |adapter: &BinanceAdapter| adapter.algos.lock().unwrap().is_some();
+
+        let started = adapter.writes.load(Ordering::SeqCst);
+        adapter.share_algos(started, AlgoKind::Conditional, &[]);
+        assert!(shared(&adapter));
+
+        // A write starts and ends while a read is in flight.
+        let started = adapter.writes.load(Ordering::SeqCst);
+        adapter.write(async {}).await;
+        adapter.share_algos(started, AlgoKind::Conditional, &[]);
+        assert!(!shared(&adapter));
+
+        // A read that begins after the write was sent and ends after the write's answer: the
+        // write's end still drops it.
+        let started = adapter
+            .write(async { adapter.writes.load(Ordering::SeqCst) })
+            .await;
+        adapter.share_algos(started, AlgoKind::Conditional, &[]);
+        assert!(!shared(&adapter));
     }
 
     #[test]

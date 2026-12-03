@@ -1166,3 +1166,35 @@ async fn unreadable_commission_is_unknown() {
     let found = adapter.get_order(BTC, "abc").await.unwrap().unwrap();
     assert_eq!(found.fee, text("0.375"));
 }
+
+/// Binance may show a fill on the position before its trade list has it. The older trade id is
+/// then not kept for the new position row: once the trade shows, the next read reports it.
+#[tokio::test]
+async fn position_trade_id_waits_for_the_trade_list() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "a", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    let first = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
+    assert_eq!(adapter.positions().await.unwrap()[0].trade_id, first);
+
+    // Two minutes on, a second fill moves the position, but the trade list does not show it yet.
+    fake.advance_time(120_000);
+    adapter.client().sync_time().await.unwrap();
+    fake.state().hide_newest_trades = 1;
+    adapter
+        .place_order(order(&adapter, "b", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    let lagging = adapter.positions().await.unwrap();
+    assert_eq!(lagging[0].size, text("0.02"));
+    assert_eq!(lagging[0].trade_id, first);
+
+    fake.state().hide_newest_trades = 0;
+    let caught_up = adapter.positions().await.unwrap();
+    let second = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
+    assert_ne!(second, first);
+    assert_eq!(caught_up[0].trade_id, second);
+}
