@@ -73,6 +73,12 @@ fn is_fill_stop(row: &Order) -> bool {
     leg_of(row) == Some(Leg::Sl) && row.id.contains(FILL_STOP_TAG)
 }
 
+/// A fill's stop row by id alone: a crossed stop turned into a market exit is no longer a leg
+/// row.
+pub(super) fn is_fill_stop_id(row: &Order) -> bool {
+    row.id.contains(FILL_STOP_TAG) && row.id.ends_with(&format!(":{}", Leg::Sl.tag()))
+}
+
 /// An open position, on an exchange without attached legs, with a fill that has no working
 /// exchange-held stop because its stop could not be placed: refused, never arrived, or refused
 /// again and again as already triggered. The owner accepted a short gap after each fill, not an
@@ -2966,7 +2972,7 @@ impl ExchangeEngine {
 
     /// Records that `row`, a fill's stop, does not guard its fill. Only an exchange without
     /// attached legs has such rows.
-    fn mark_unprotected(&self, row: &Order, reason: String) {
+    pub(super) fn mark_unprotected(&self, row: &Order, reason: String) {
         if self.deps.venue.capabilities().attached_protection {
             return;
         }
@@ -2992,13 +2998,25 @@ impl ExchangeEngine {
         );
     }
 
-    /// The records `mark_unprotected` keeps live only in memory, rebuilt once per engine from
-    /// the stored rows, so a restart does not hide a position its stops never reached. Read only:
-    /// it sends nothing. A fill's stop counts while a held position on its side remains and
-    /// nothing stored says a position on that side closed after the stop was written; positions
-    /// carry no opening time to bound it more tightly. The coverage check that follows clears
-    /// any position the live stops fully guard.
-    async fn rebuild_unprotected(&self, held: &HashMap<String, Held>) -> Result<(), EngineError> {
+    /// The records `mark_unprotected` keeps live only in memory, rebuilt from the stored rows by
+    /// each new engine, so a restart does not hide a position its stops never reached. Read
+    /// only: it sends nothing.
+    ///
+    /// A fill's failed stop counts while a position on its side is held and nothing stored says
+    /// a position on that side closed after the stop was written; positions carry no opening
+    /// time to bound it more tightly. A position the first reads leave out may be a lagging
+    /// list, so its symbol and side stay pending, and the rebuild runs again on each sync,
+    /// until the position is seen (and rebuilt) or is missing on two syncs and for
+    /// POSITION_MISSING_MS since the first miss, as `position_gone` reads it. The coverage
+    /// check that follows clears any position the live stops fully guard.
+    ///
+    /// Only the newest RECENT_ORDERS rows of the account are read, as the reconcile pass reads
+    /// them: a failed stop older than that is not rebuilt.
+    async fn rebuild_unprotected(
+        &self,
+        held: &HashMap<String, Held>,
+        at: i64,
+    ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         let account_id = self.deps.account_id.clone();
         let recent = self
@@ -3008,17 +3026,21 @@ impl ExchangeEngine {
         let never_arrived = algo_not_arrived(name);
         let unsent = EngineError::SessionRetired.to_string();
         let gone = format!("Gone from {name}");
-        let ended = |reason: &str| {
-            [POSITION_CLOSED, REMOVED, gone.as_str()].contains(&reason)
+        // Only a stop loss row retires with its position. Other legs are removed alone, and a
+        // leg gone from the pending list may simply have vanished, so neither says it closed.
+        // A stop loss the owner removed counts too: nothing is missing once the stop is gone.
+        let closed_with_position = |reason: &str| {
+            [POSITION_CLOSED, REMOVED].contains(&reason)
                 || reason.starts_with("Stop loss canceled: the position")
                 || reason.starts_with("Stop loss canceled: position changed side")
         };
-        // The newest stored sign, per symbol and closing side (true for sells, which close
-        // longs), that a position there closed.
         let mut closed: HashMap<(String, bool), i64> = HashMap::new();
-        for row in recent.iter().filter(|row| is_leg(row)) {
+        for row in recent.iter().filter(|row| leg_of(row) == Some(Leg::Sl)) {
             if row.status == OrderStatus::Canceled
-                && row.reject_reason.as_deref().is_some_and(ended)
+                && row
+                    .reject_reason
+                    .as_deref()
+                    .is_some_and(closed_with_position)
             {
                 let latest = closed
                     .entry((row.symbol.clone(), row.side == OrderSide::Sell))
@@ -3026,23 +3048,10 @@ impl ExchangeEngine {
                 *latest = (*latest).max(row.updated_at);
             }
         }
-        let mut found: Vec<UnprotectedFill> = Vec::new();
-        // By id: a crossed stop turned into a market exit is no longer a leg row.
-        let fill_stop = |row: &Order| {
-            row.id.contains(FILL_STOP_TAG) && row.id.ends_with(&format!(":{}", Leg::Sl.tag()))
-        };
-        for row in recent.iter().filter(|row| fill_stop(row)) {
-            let side = match row.side {
-                OrderSide::Sell => PositionSide::Long,
-                OrderSide::Buy => PositionSide::Short,
-            };
-            if held
-                .get(&venue.instrument_id(&row.symbol))
-                .is_none_or(|position| position.side != side)
-                || closed
-                    .get(&(row.symbol.clone(), row.side == OrderSide::Sell))
-                    .is_some_and(|at| *at >= row.created_at)
-            {
+        let mut found: Vec<((String, bool), UnprotectedFill)> = Vec::new();
+        for row in recent.iter().filter(|row| is_fill_stop_id(row)) {
+            let key = (row.symbol.clone(), row.side == OrderSide::Sell);
+            if closed.get(&key).is_some_and(|at| *at >= row.created_at) {
                 continue;
             }
             let why = row.reject_reason.clone().unwrap_or_default();
@@ -3057,33 +3066,86 @@ impl ExchangeEngine {
                 OrderStatus::Canceled if why == never_arrived => {
                     format!("The stop loss for a fill never reached {name}")
                 }
-                // Retired by a stop change or a close: nothing is missing.
-                OrderStatus::Canceled if why == REPLACED || ended(&why) => continue,
+                // Retired by a stop change or a close, or gone from the exchange after it was
+                // placed: none of these is a stop that never worked.
+                OrderStatus::Canceled
+                    if why == REPLACED || why == gone || closed_with_position(&why) =>
+                {
+                    continue
+                }
                 // Any other cancel is a crossed stop whose exit was refused or never sent.
                 OrderStatus::Canceled => {
                     format!("The exit for a stop loss already crossed was not sent: {why}")
                 }
                 _ => continue,
             };
-            found.push(UnprotectedFill {
-                symbol: row.symbol.clone(),
-                side,
-                reason,
-                since: row.updated_at,
-            });
+            let side = if key.1 {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            };
+            found.push((
+                key,
+                UnprotectedFill {
+                    symbol: row.symbol.clone(),
+                    side,
+                    reason,
+                    since: row.updated_at,
+                },
+            ));
         }
         // Newest first per symbol, as a live mark would have left it; `since` is the oldest.
-        found.sort_by_key(|record| std::cmp::Reverse(record.since));
+        found.sort_by_key(|(_, record)| std::cmp::Reverse(record.since));
+        let mut keys: Vec<(String, bool)> = found.iter().map(|(key, _)| key.clone()).collect();
+        keys.dedup();
+        keys.sort();
+        keys.dedup();
         let mut state = self.state();
-        for record in found {
-            let since = record.since;
-            let kept = state
-                .unprotected
-                .entry(record.symbol.clone())
-                .or_insert(record);
-            kept.since = kept.since.min(since);
+        for key in keys {
+            if state.rebuild_settled.contains(&key) {
+                continue;
+            }
+            let side = if key.1 {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            };
+            match held.get(&venue.instrument_id(&key.0)) {
+                Some(position) if position.side == side => {
+                    for (_, record) in found.iter().filter(|(k, _)| *k == key) {
+                        let kept = state
+                            .unprotected
+                            .entry(record.symbol.clone())
+                            .or_insert_with(|| record.clone());
+                        if kept.side == side {
+                            kept.since = kept.since.min(record.since);
+                        }
+                    }
+                    state.rebuild_misses.remove(&key);
+                    state.rebuild_settled.insert(key);
+                }
+                // Turned side: the position these stops were for is gone.
+                Some(_) => {
+                    state.rebuild_misses.remove(&key);
+                    state.rebuild_settled.insert(key);
+                }
+                None => {
+                    let miss = state.rebuild_misses.entry(key.clone()).or_insert(Miss {
+                        count: 0,
+                        since: at,
+                    });
+                    miss.count += 1;
+                    if miss.count >= 2 && at - miss.since >= POSITION_MISSING_MS {
+                        state.rebuild_misses.remove(&key);
+                        state.rebuild_settled.insert(key);
+                    }
+                }
+            }
         }
-        state.unprotected_rebuilt = true;
+        if state.rebuild_misses.is_empty() {
+            state.unprotected_rebuilt = true;
+            state.rebuild_settled.clear();
+        }
         Ok(())
     }
 
@@ -3854,7 +3916,7 @@ impl ExchangeEngine {
         // must not clear a record that nothing would mark again, its stop rows being final.
         if !venue.capabilities().attached_protection {
             if !self.state().unprotected_rebuilt {
-                self.rebuild_unprotected(held).await?;
+                self.rebuild_unprotected(held, at).await?;
             }
             let tracked: Vec<UnprotectedFill> =
                 self.state().unprotected.values().cloned().collect();

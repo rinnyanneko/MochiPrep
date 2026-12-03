@@ -9,7 +9,8 @@ use crate::venue::{
 use mochi_domain::{EquityPoint, Fill, Liquidity, Order, OrderStatus, PositionSide};
 
 use super::protection::{
-    is_reached_exit, position_trade_id, reached_exit_unconfirmed, record_attached, Held,
+    is_fill_stop_id, is_reached_exit, position_trade_id, reached_exit_unconfirmed, record_attached,
+    Held,
 };
 use super::{
     dec, is_leg, EngineError, ExchangeEngine, Registry, EQUITY_EVERY_MS, NEVER_ARRIVED_AFTER_MS,
@@ -222,6 +223,15 @@ impl ExchangeEngine {
                     super::order_unconfirmed(name)
                 };
                 self.expire_unconfirmed_order(order, reason, at).await?;
+                // A crossed stop's exit that never reached the exchange leaves its fill
+                // unguarded, as a refused one does.
+                if is_fill_stop_id(order) && order.status == OrderStatus::Canceled {
+                    let why = order.reject_reason.clone().unwrap_or_default();
+                    self.mark_unprotected(
+                        order,
+                        format!("The exit for a stop loss already crossed was not sent: {why}"),
+                    );
+                }
             }
             return Ok(());
         };

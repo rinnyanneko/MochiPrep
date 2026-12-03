@@ -416,6 +416,11 @@ struct State {
     unprotected_missing: HashMap<String, Miss>,
     /// Whether `unprotected` was rebuilt from the stored rows since this engine started.
     unprotected_rebuilt: bool,
+    /// While rebuilding: per symbol and closing side (true for sells) with stored failed stops,
+    /// the misses of a position not yet seen held.
+    rebuild_misses: HashMap<(String, bool), Miss>,
+    /// While rebuilding: the symbols and closing sides already rebuilt or found closed.
+    rebuild_settled: HashSet<(String, bool)>,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.

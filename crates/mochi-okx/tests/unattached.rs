@@ -1171,3 +1171,125 @@ async fn unattached_stop_lost_across_a_restart_is_reported() {
     );
     assert_eq!(h.post_count("order-algo"), 1);
 }
+
+/// A restart whose first position list leaves the position out still rebuilds the report once
+/// a later list shows it.
+#[tokio::test]
+async fn unattached_report_rebuilt_after_a_lagging_first_read() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    h.engine.place_order(order()).await.unwrap();
+    let before = h.unprotected().expect("reported");
+
+    let h = h.restart();
+    let position = h.okx.state().position.take();
+    h.advance(1);
+    h.sync().await;
+    assert!(h.unprotected().is_none());
+    h.okx.state().position = position;
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(before));
+}
+
+/// After a restart, a position confirmed closed by the same two-syncs-and-10-s rule is not
+/// reported.
+#[tokio::test]
+async fn unattached_report_not_rebuilt_for_a_closed_position() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    h.engine.place_order(order()).await.unwrap();
+    assert!(h.unprotected().is_some());
+    h.engine
+        .close_position(ACCOUNT, "BTCUSDT", 1.0, "close-before-restart")
+        .await
+        .unwrap();
+
+    let h = h.restart();
+    for _ in 0..2 {
+        h.advance(11);
+        h.sync().await;
+        assert!(h.unprotected().is_none());
+    }
+    // A new position on the same side has its own stop and nothing old is reported for it.
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+    assert!(h.unprotected().is_none());
+}
+
+/// Legs retired without their position say nothing about it closing: a take profit the owner
+/// removed alone, or a leg gone from the pending list. A fill whose stop was refused before
+/// them is still reported after a restart. (Removing the take profit alone through
+/// `set_protection` here would place the missing stop first, so the retired rows are written
+/// as the engine writes them.)
+#[tokio::test]
+async fn unattached_report_rebuilt_after_other_legs_retire() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    let request = OrderRequest {
+        take_profit: Some("76000".into()),
+        ..order()
+    };
+    h.engine.place_order(request).await.unwrap();
+    h.advance(1);
+    h.sync().await;
+    let before = h.unprotected().expect("reported");
+    let tp = {
+        let store = h.store.0.lock().unwrap();
+        let rows = store.0.list_orders(ACCOUNT, 500).unwrap();
+        rows.into_iter()
+            .find(|row| row.order_type == OrderType::TakeProfitMarket)
+            .expect("a take profit row")
+    };
+    h.advance(1);
+    for (suffix, reason) in [("removed", "Removed"), ("gone", "Gone from TESTX")] {
+        let mut retired = tp.clone();
+        retired.id = format!("{}-{suffix}", tp.id);
+        retired.client_order_id = format!("{}-{suffix}", tp.client_order_id);
+        retired.exchange_order_id = None;
+        retired.status = OrderStatus::Canceled;
+        retired.reject_reason = Some(reason.into());
+        retired.updated_at = h.clock.load(Ordering::SeqCst);
+        h.store.0.lock().unwrap().0.insert_order(&retired).unwrap();
+    }
+
+    let h = h.restart();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(before));
+}
+
+/// A crossed stop's reduce-only exit lost on the way and then expired leaves the position
+/// reported, after a restart too; the exit is never sent again.
+#[tokio::test]
+async fn unattached_lost_crossed_exit_is_reported() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    *h.last.lock().unwrap() = "73900".into();
+    h.okx.state().drop_next_request = true;
+    h.advance(1);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.order_type, OrderType::Market);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert!(h.unprotected().is_none());
+    h.advance(61);
+    h.sync().await;
+    assert_eq!(h.order_row(&id).status, OrderStatus::Canceled);
+    let reason = h.unprotected().expect("reported");
+    assert!(
+        reason.starts_with("The exit for a stop loss already crossed was not sent:"),
+        "{reason}"
+    );
+    assert_eq!(h.post_count("order"), 2);
+
+    let h = h.restart();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(reason));
+    assert_eq!(h.post_count("order"), 2);
+}
