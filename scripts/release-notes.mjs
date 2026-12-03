@@ -51,7 +51,7 @@ See [Install](${readme}#install). The installers are not OS code-signed for now 
 
 ## OKX, Bybit and Binance
 
-The OKX, Bybit and Binance integrations were tested only against simulated exchanges. None has been tested against a real account, and not against OKX Demo Trading, Bybit Demo Trading or Binance Demo, and Bybit and Binance have only ever run against a simulated exchange. Do not point any of them at real funds until you have tried it on Demo Trading yourself.
+The OKX, Bybit and Binance integrations were tested only against simulated exchanges. They have not been tested against a real account, OKX Demo Trading, Bybit Demo Trading or Binance Demo. Bybit and Binance have only ever run against a simulated exchange. Do not point any of them at real funds until you have tried it on Demo Trading yourself.
 `;
 }
 

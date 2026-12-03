@@ -75,8 +75,9 @@ pub struct NativeProtection {
     pub stop_loss: bool,
     pub take_profit: bool,
     pub trailing: bool,
-    /// The exchange's trailing stop can be given a spread (an activation price). False when it
-    /// cannot (Binance has only a callback rate). Absent decodes as true; true is left out.
+    /// The exchange's trailing stop can take its callback as a price distance (a spread), not
+    /// only as a ratio. False when it cannot (Binance's callbackRate is a percentage only).
+    /// Absent decodes as true; true is left out.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[schemars(extend("default" = true))]
     pub trailing_spread: bool,
@@ -95,8 +96,9 @@ pub struct FeedInfo {
     pub provider: String,
     /// Minutes of history one `history_bars` page holds.
     pub history_page: usize,
-    /// The feed's instrument list holds only some of the exchange's contracts, so a symbol
-    /// missing from it is not proof the exchange lacks it. Absent is false.
+    /// The feed's instrument specs may lack fields (maximum leverage, maintenance margin rate)
+    /// that only a signed per-account read supplies. The core then holds such a pair as pending,
+    /// not tradable, until a bracket read completes it. Absent is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instruments_partial: bool,
 }
