@@ -120,6 +120,9 @@ pub struct Partial {
     pub next_funding_time: Option<f64>,
     /// The event time, `Number(ts)`, NaN included.
     pub ts: Option<f64>,
+    /// Event times of the groups of streams whose clocks move separately, for an exchange that
+    /// splits its quote over sockets (Binance: book, market). Unused by the others.
+    pub group_ts: [Option<f64>; 2],
 }
 
 /// How one REST poll changes a symbol's [`Partial`]: applied under the feed's lock to what is
@@ -130,6 +133,13 @@ pub type Merge = Box<dyn FnOnce(Partial) -> Option<Partial> + Send>;
 pub trait FeedProtocol: Default + Send + Sync + 'static {
     /// The name `/api/state` shows for this feed.
     const PROVIDER: &'static str;
+    /// Whether a text message carries market data, as opposed to an acknowledgement or a
+    /// keep-alive answer. Only data counts as the socket being alive, so a socket that answers
+    /// pings but delivers nothing still goes silent. Every message counts by default.
+    fn is_data(&self, _raw: &str) -> bool {
+        true
+    }
+
     /// The text frame that keeps the exchange from closing an idle socket.
     const PING: &'static str;
 
@@ -622,8 +632,10 @@ fn send_op<P: FeedProtocol>(shared: &Shared<P>, state: &State, op: &str, symbol:
 fn handle_message<P: FeedProtocol>(shared: &Shared<P>, socket: usize, raw: &str) -> Option<Quote> {
     let mut guard = lock(&shared.state);
     let state = &mut *guard;
-    note_message(state);
-    state.socket_seen[socket] = Some(Instant::now());
+    if shared.protocol.is_data(raw) {
+        note_message(state);
+        state.socket_seen[socket] = Some(Instant::now());
+    }
     shared
         .protocol
         .on_message(raw, &state.symbols, &mut state.partials)

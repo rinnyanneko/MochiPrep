@@ -202,7 +202,7 @@ async fn quote_merges_three_streams() {
     assert!(!quote.mark_estimated);
     assert_eq!(quote.funding_rate.as_deref(), Some("0.0001"));
     assert_eq!(quote.next_funding_time, Some(1_767_254_400_000));
-    assert_eq!(quote.ts, 1_767_225_600_300);
+    assert_eq!(quote.ts, 1_767_225_600_100);
     assert_eq!(feed.status().provider, PROVIDER);
     assert_eq!(feed.status().state, FeedState::Connected);
 
@@ -246,10 +246,10 @@ async fn stale_stream_keeps_last_values() {
     )
     .await;
     let first = next_quote(&mut quotes).await;
-    assert_eq!(first.ts, 1_767_225_600_100);
+    assert_eq!(first.ts, 1_767_225_600_000);
 
     // Only the book moves: the last, mark and funding stay as the quiet streams left them, and
-    // a late event does not move the time back.
+    // so the quote ages with them: its time is the older group's, not the book's.
     send(
         &mut public,
         "btcusdt@bookTicker",
@@ -267,14 +267,14 @@ async fn stale_stream_keeps_last_values() {
     );
     assert_eq!(second.mark, "100.02");
     assert_eq!(second.funding_rate.as_deref(), Some("0.0001"));
-    assert_eq!(second.ts, 1_767_225_700_000);
+    assert_eq!(second.ts, 1_767_225_600_000);
     send(
         &mut public,
         "btcusdt@bookTicker",
         book("99.7", "100.3", 1_767_225_650_000),
     )
     .await;
-    assert_eq!(next_quote(&mut quotes).await.ts, 1_767_225_700_000);
+    assert_eq!(next_quote(&mut quotes).await.ts, 1_767_225_600_000);
     assert_eq!(feed.get_quote("BTCUSDT").unwrap().bid, "99.7");
 }
 
@@ -402,7 +402,7 @@ async fn rest_poll_makes_a_quote_while_the_socket_is_down() {
         ("99.9", "100.1", "100", "100.02")
     );
     assert_eq!(quote.next_funding_time, Some(1_767_254_400_000));
-    assert_eq!(quote.ts, 1_767_225_600_300);
+    assert_eq!(quote.ts, 1_767_225_600_100);
 }
 
 #[tokio::test(start_paused = true)]
@@ -425,16 +425,21 @@ async fn instruments_are_partial_with_funding_intervals() {
             symbol("BTCUSDT_260327", "BTC", "CURRENT_QUARTER", "TRADING", "USDT"),
             symbol("BTCUSDC", "BTC", "PERPETUAL", "TRADING", "USDC"),
             symbol("OLDUSDT", "OLD", "PERPETUAL", "SETTLING", "USDT"),
+            symbol("SOLUSDT", "SOL", "PERPETUAL", "TRADING", "USDT"),
+            symbol("XRPUSDT", "XRP", "PERPETUAL", "TRADING", "USDT"),
         ] }),
     );
     fake.route(
         "/fapi/v1/fundingInfo",
         json!([{ "symbol": "ETHUSDT", "adjustedFundingRateCap": "0.02",
-            "adjustedFundingRateFloor": "-0.02", "fundingIntervalHours": 4, "disclaimer": false }]),
+            "adjustedFundingRateFloor": "-0.02", "fundingIntervalHours": 4, "disclaimer": false },
+            { "symbol": "SOLUSDT", "fundingIntervalHours": 0.5 },
+            { "symbol": "XRPUSDT", "fundingIntervalHours": 48 }]),
     );
     let feed = BinancePublicFeed::with_transport(REST, WS, fake);
     let specs = feed.list_instruments(true).await.unwrap();
     let names: Vec<&str> = specs.iter().map(|s| s.symbol.as_str()).collect();
+    // SOL and XRP are adjusted with an interval outside 1-24 whole hours: left out, not 8 h.
     assert_eq!(names, ["BTCUSDT", "ETHUSDT"]);
     let btc = &specs[0];
     assert_eq!(
@@ -461,4 +466,96 @@ async fn instruments_are_partial_with_funding_intervals() {
         (btc.funding_interval_hours, specs[1].funding_interval_hours),
         (8, 4)
     );
+}
+
+/// A market socket that answers the keep-alive but delivers no stream data is silent: the quote
+/// does not take the book's time, and after the silence limit the feed degrades to REST.
+#[tokio::test(start_paused = true)]
+async fn a_market_socket_that_only_answers_pings_goes_silent() {
+    let (fake, mut dialled) = FakeBinance::new();
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let mut quotes = feed.quotes();
+    feed.start();
+    let (mut public, mut market) = accept_both(&mut dialled).await;
+    let _ = (next_text(&mut public).await, next_text(&mut market).await);
+    send(
+        &mut market,
+        "btcusdt@ticker",
+        ticker("100", 1_767_225_600_000),
+    )
+    .await;
+    send(
+        &mut market,
+        "btcusdt@markPrice@1s",
+        mark("100.02", "0.0001", 1_767_254_400_000, 1_767_225_600_000),
+    )
+    .await;
+    send(
+        &mut public,
+        "btcusdt@bookTicker",
+        book("99.9", "100.1", 1_767_225_600_100),
+    )
+    .await;
+    assert_eq!(next_quote(&mut quotes).await.ts, 1_767_225_600_000);
+
+    // From here the market socket only answers pings; the book keeps moving.
+    let mut event = 1_767_225_601_000i64;
+    let mut last_ts = 0;
+    let mut degraded = false;
+    for _ in 0..80 {
+        event += 1_000;
+        send(
+            &mut public,
+            "btcusdt@bookTicker",
+            book("99.9", "100.1", event),
+        )
+        .await;
+        let _ = next_quote(&mut quotes).await;
+        last_ts = feed.get_quote("BTCUSDT").unwrap().ts;
+        // The ping answer is not data.
+        let _ = market
+            .socket
+            .send(Message::text(r#"{"result":null,"id":2}"#))
+            .await;
+        sleep(Duration::from_secs(1)).await;
+        if feed.status().state != FeedState::Connected {
+            degraded = true;
+            break;
+        }
+    }
+    assert_eq!(
+        last_ts, 1_767_225_600_000,
+        "the quote did not age with the book"
+    );
+    assert!(
+        degraded,
+        "the silent market socket never tripped the silence limit"
+    );
+}
+
+/// The REST snapshot replaces what the sockets left, with the oldest of its own times.
+#[tokio::test(start_paused = true)]
+async fn rest_poll_time_is_the_oldest_answer_and_replaces_socket_time() {
+    let (fake, _dialled) = FakeBinance::new();
+    fake.route(
+        "/fapi/v1/ticker/bookTicker",
+        json!({ "bidPrice": "99.9", "askPrice": "100.1", "time": 1_767_225_600_500i64 }),
+    );
+    fake.route(
+        "/fapi/v1/ticker/price",
+        json!({ "price": "100", "time": 1_767_225_600_200i64 }),
+    );
+    fake.route(
+        "/fapi/v1/premiumIndex",
+        json!({ "markPrice": "100.02", "lastFundingRate": "0.0001",
+            "nextFundingTime": 1_767_254_400_000i64, "time": 1_767_225_600_300i64 }),
+    );
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    // A socket message far newer than the REST answers came first.
+    feed.handle_message(
+        &json!({ "stream": "btcusdt@bookTicker", "data": book("1", "2", 1_767_300_000_000) })
+            .to_string(),
+    );
+    feed.poll_rest().await;
+    assert_eq!(feed.get_quote("BTCUSDT").unwrap().ts, 1_767_225_600_200);
 }

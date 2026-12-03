@@ -118,8 +118,8 @@ fn text_field(row: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The later of two event times: a message that is late on its socket must not move a quote
-/// back, and a stream that has gone quiet leaves the time of the others.
+/// The later of two event times: a message that is late on its socket must not move a group
+/// back.
 fn latest(current: Option<f64>, event: Option<f64>) -> Option<f64> {
     match (current, event) {
         (Some(a), Some(b)) if a.is_finite() && b.is_finite() => Some(a.max(b)),
@@ -148,21 +148,45 @@ impl Stream {
     }
 }
 
+/// The two groups whose clocks move separately: the book (its own socket), and the market
+/// (mark, funding and last, on the other).
+const BOOK: usize = 0;
+const MARKET: usize = 1;
+
+/// The quote's time is the older group's: a quote whose book is fresh but whose last, mark and
+/// funding come from a quiet socket must age, not pass as fresh. Until both groups have been
+/// heard there is no time, and so no quote.
+fn quote_time(groups: [Option<f64>; 2]) -> Option<f64> {
+    match groups {
+        [Some(book), Some(market)] => Some(book.min(market)),
+        _ => None,
+    }
+}
+
 /// Merges one stream message into what is known: a field the message does not carry keeps its
-/// earlier value. `E` is the event time in ms.
+/// earlier value. `E` is the event time in ms, kept per group.
 fn merged(current: Partial, stream: Stream, row: &Value) -> Partial {
     let event = row.get("E").map(|e| js_number(Some(e)));
-    let ts = latest(current.ts, event);
+    let group = if stream == Stream::BookTicker {
+        BOOK
+    } else {
+        MARKET
+    };
+    let mut group_ts = current.group_ts;
+    group_ts[group] = latest(group_ts[group], event);
+    let ts = quote_time(group_ts);
     match stream {
         Stream::BookTicker => Partial {
             bid: text_field(row, "b").or(current.bid),
             ask: text_field(row, "a").or(current.ask),
             ts,
+            group_ts,
             ..current
         },
         Stream::Ticker => Partial {
             last: text_field(row, "c").or(current.last),
             ts,
+            group_ts,
             ..current
         },
         Stream::MarkPrice => Partial {
@@ -173,6 +197,7 @@ fn merged(current: Partial, stream: Stream, row: &Value) -> Partial {
                 .map(|t| js_number(Some(t)))
                 .or(current.next_funding_time),
             ts,
+            group_ts,
             ..current
         },
     }
@@ -207,7 +232,7 @@ fn filter_field(row: &Value, kind: &str, key: &str) -> Option<String> {
 /// each symbol Binance lists in `fundingInfo`; the rest are 8 h.
 pub fn parse_instrument(
     row: &Value,
-    funding_hours: &HashMap<String, u32>,
+    funding_hours: &HashMap<String, Option<u32>>,
 ) -> Option<InstrumentSpecification> {
     let is = |key: &str, want: &str| text_field(row, key).as_deref() == Some(want);
     if !(is("status", "TRADING") && is("contractType", "PERPETUAL") && is("quoteAsset", "USDT")) {
@@ -225,10 +250,11 @@ pub fn parse_instrument(
     let step = filter_field(row, "LOT_SIZE", "stepSize")?;
     let min_quantity = filter_field(row, "LOT_SIZE", "minQty")?;
     let price_tick = filter_field(row, "PRICE_FILTER", "tickSize")?;
-    let funding_interval_hours = funding_hours
-        .get(&symbol)
-        .copied()
-        .unwrap_or(DEFAULT_FUNDING_HOURS);
+    // A symbol Binance adjusted but gave no usable interval is left out: 8 h would misstate it.
+    let funding_interval_hours = match funding_hours.get(&symbol) {
+        None => DEFAULT_FUNDING_HOURS,
+        Some(hours) => (*hours)?,
+    };
     Some(InstrumentSpecification {
         symbol,
         market_type: "CRYPTO_PERP".to_string(),
@@ -267,6 +293,11 @@ impl FeedProtocol for BinanceFeed {
     /// answer shows the socket is alive, and it keeps an idle one from being closed.
     const PING: &'static str = r#"{"method":"LIST_SUBSCRIPTIONS","id":2}"#;
     const SOCKETS: usize = 2;
+
+    /// Acknowledgements and `LIST_SUBSCRIPTIONS` answers have no `stream`.
+    fn is_data(&self, raw: &str) -> bool {
+        serde_json::from_str::<Value>(raw).is_ok_and(|message| message.get("stream").is_some())
+    }
 
     fn subscription(&self, symbol: &str) -> Vec<Value> {
         (0..Self::SOCKETS)
@@ -335,13 +366,15 @@ impl FeedProtocol for BinanceFeed {
         if !(book.is_object() && price.is_object() && premium.is_object()) {
             return None;
         }
-        // The REST answers carry their own times; the latest is the quote's.
+        // The three answers are one snapshot that replaces what the sockets left. The OLDEST of
+        // their times is the quote's, for both groups, so it never looks fresher than its
+        // stalest part (and never takes a newer socket time).
         let ts = [&book, &price, &premium]
             .into_iter()
             .filter_map(|body| body.get("time").map(|t| js_number(Some(t))))
             .filter(|t| t.is_finite())
             .fold(None, |best: Option<f64>, t| {
-                Some(best.map_or(t, |b| b.max(t)))
+                Some(best.map_or(t, |b| b.min(t)))
             })
             .unwrap_or(unix_ms() as f64);
         Some(Box::new(move |current: Partial| {
@@ -355,7 +388,8 @@ impl FeedProtocol for BinanceFeed {
                     .get("nextFundingTime")
                     .map(|t| js_number(Some(t)))
                     .or(current.next_funding_time),
-                ts: latest(current.ts, Some(ts)),
+                ts: Some(ts),
+                group_ts: [Some(ts), Some(ts)],
             };
             Some(next)
         }))
@@ -386,12 +420,12 @@ impl FeedProtocol for BinanceFeed {
         );
         let info = info?;
         let funding = array_of(funding?, "funding intervals")?;
-        let funding_hours: HashMap<String, u32> = funding
+        let funding_hours: HashMap<String, Option<u32>> = funding
             .iter()
             .filter_map(|row| {
                 Some((
                     text_field(row, "symbol")?,
-                    whole_hours(row.get("fundingIntervalHours"))?,
+                    whole_hours(row.get("fundingIntervalHours")),
                 ))
             })
             .collect();

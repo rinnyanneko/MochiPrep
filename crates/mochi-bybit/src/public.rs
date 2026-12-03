@@ -128,6 +128,7 @@ fn merged(current: Partial, row: &Value, ts: Option<f64>) -> Partial {
             .map(|t| js_string_to_number(&t))
             .or(current.next_funding_time),
         ts: ts.or(current.ts),
+        ..Partial::default()
     }
 }
 
