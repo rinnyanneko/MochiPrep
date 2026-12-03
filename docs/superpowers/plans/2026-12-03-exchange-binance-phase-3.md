@@ -161,7 +161,9 @@ None of it has been run against Binance.
     - a Binance Arena view with the open-positions-only note;
     - the trailing control offers ratio only on Binance.
 
-## Owner questions (to settle before Task 1)
+## Owner decisions (2026-12-03)
+
+The owner chose the recommended answer to both questions: Demo keys without a permission endpoint connect with the warning (A), and the stop-after-fill gap is accepted and disclosed, with limit entries allowed (B).
 
 - **A. Demo key permissions.**
   - Binance documents `/sapi` (permissions, Portfolio Margin) only on `api.binance.com`. Demo keys may have no permission endpoint at all.
@@ -352,7 +354,7 @@ None of it has been run against Binance.
   - trading: `binance_unknown_order_resolved_by_lookup`, `binance_stop_would_fire_closes`, `binance_cross_position_blocks_entry`;
   - unlock: `binance_saved_key_reconnects_disarmed`;
   - unchanged paths: `okx_and_bybit_routes_unchanged`, by running the existing suites.
-  - Owner question A's outcome: `binance_demo_without_sapi_…`.
+  - Owner decision A: `binance_demo_without_sapi_connects_with_warning`, and `binance_live_without_sapi_refused`.
 - [ ] **Implement, then run** `cargo test --workspace`.
 - [ ] **Commit:** `Connect and trade Binance accounts through the Binance plugin`.
 
