@@ -482,9 +482,11 @@ impl RuntimeHandle {
                     Err(text) => return Err(self.refused(text, &secrets).await),
                 };
                 let exchange = exchange.clone();
+                // Pairs a partial listing left waiting for their brackets are checked too: this
+                // read is what completes them (ruling 2).
                 self.call(move |r| {
                     r.fill_exchange_registry(&exchange, listed);
-                    r.contract_specs(&exchange)
+                    r.known_specs(&exchange)
                 })
                 .await?
             }

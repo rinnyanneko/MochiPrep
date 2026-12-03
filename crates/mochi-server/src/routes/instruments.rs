@@ -25,7 +25,9 @@ pub fn router() -> Router<AppState> {
 
 /// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`. With `?exchange=bybit`,
 /// that exchange's own registry instead, by symbol: the pairs its accounts and agents can trade
-/// there, with its own contract specs. Empty until an account of it has connected.
+/// there, with its own contract specs. Empty until an account of it has connected. A pair its
+/// partial listing left waiting for a bracket read is not in it, never shown with a guessed
+/// leverage or margin rate.
 async fn list(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,

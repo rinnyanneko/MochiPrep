@@ -944,8 +944,9 @@ impl VenueAdapter for BinanceAdapter {
     }
 
     /// Rulings 1, 2 and 11 and owner decision A. Binance documents `/sapi` only on the live spot
-    /// host: on Demo, a 404 there means the permissions cannot be read, and the key connects with
-    /// them marked unverified (Demo funds are not real). On Live the same 404 is an error.
+    /// host, so a 404 there means the permissions cannot be read. In every environment that is
+    /// reported as `permissions_unverified`, never decided here: the core connects a Demo key
+    /// with a warning (Demo funds are not real) and refuses a Live one.
     fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
         Box::pin(async move {
             let demo = self.client.env() == BinanceEnv::Demo;

@@ -2,7 +2,7 @@
 //! the saved key, with the real Binance plugin (`mochi_exchange_binance::serve`) run in this
 //! process over pipes (the `test-seams` source). Binance itself is the fake: trading against
 //! `FakeBinance`, public data against the small in-memory REST below. No real host is ever
-//! reached.
+//! reached. Agents, market data and the partial specs Binance lists publicly are here too.
 
 use std::collections::HashMap;
 use std::io;
@@ -18,12 +18,20 @@ use mochi_ai::{AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderKind
 use mochi_binance::fake::{FakeBinance, FakeState, Fault, Recorded, API_KEY, SECRET_KEY};
 use mochi_binance::public::{self, BoxFuture, Connection};
 use mochi_binance::{HttpReply, HttpRequest, Transport};
-use mochi_domain::{ExchangeId, VaultStatus};
+use mochi_domain::default_risk_settings;
+use mochi_domain::{
+    Candle, DataSource, ExchangeId, FeedState, FeedStatus, Quote, ServerEvent, Timeframe, Topic,
+    VaultStatus,
+};
 use mochi_exchange_binance::mochi_binance;
 use mochi_exchange_binance::{manifest, serve, BinancePluginOptions};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
+use mochi_server::runtime::agents::CycleTrigger;
+use mochi_server::runtime::live_feed::FeedResult;
+use mochi_server::runtime::{LiveFeed, PluginStatus};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
+use mochi_store::rows;
 use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -56,13 +64,43 @@ fn wall_clock() -> i64 {
         .as_millis() as i64
 }
 
-/// Binance's public REST: the fake's own instrument and funding lists, and book, price and mark
-/// answers at this test's prices, stamped now. The WebSocket never connects, so the feed polls
-/// REST.
+/// The close of every Binance candle: neither Binance's quote nor OKX's price, so a prompt shows
+/// which feed its candles came from.
+const BINANCE_CLOSE: &str = "74321";
+/// The OKX feed's price and candle close in the tests that have one.
+const OKX_PRICE: &str = "70000";
+const FIFTEEN_MINUTES: i64 = 15 * 60_000;
+
+/// 60 closed 15-minute bars up to now, oldest first, as Binance's klines send them.
+fn binance_klines() -> Value {
+    let last = wall_clock() / FIFTEEN_MINUTES * FIFTEEN_MINUTES;
+    let rows: Vec<Value> = (1..=60)
+        .rev()
+        .map(|n| {
+            let open = last - n * FIFTEEN_MINUTES;
+            json!([
+                open,
+                BINANCE_CLOSE,
+                "74400",
+                "74300",
+                BINANCE_CLOSE,
+                "5",
+                open + FIFTEEN_MINUTES - 1
+            ])
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+/// Binance's public REST: the fake's own instrument and funding lists, book, price and mark
+/// answers at this test's prices, stamped now, and [`binance_klines`]. The WebSocket never
+/// connects, so the feed polls REST.
 struct PublicBinance {
     binance: Arc<FakeBinance>,
     /// The price every public answer gives a pair; unset pairs are 100.
     prices: Mutex<HashMap<String, String>>,
+    /// Every URL asked for, in order.
+    urls: Mutex<Vec<String>>,
 }
 
 impl PublicBinance {
@@ -78,6 +116,7 @@ impl PublicBinance {
 
 impl public::Transport for PublicBinance {
     fn get(&self, url: String) -> BoxFuture<'static, Result<public::HttpReply, String>> {
+        self.urls.lock().unwrap().push(url.clone());
         let symbol = url
             .split_once("symbol=")
             .map(|(_, rest)| rest.split('&').next().unwrap_or_default().to_string())
@@ -92,6 +131,8 @@ impl public::Transport for PublicBinance {
             json!({ "symbol": symbol, "bidPrice": price, "bidQty": "1", "askPrice": price, "askQty": "1", "time": time })
         } else if url.contains("/fapi/v1/ticker/price") {
             json!({ "symbol": symbol, "price": price, "time": time })
+        } else if url.contains("/fapi/v1/klines") {
+            binance_klines()
         } else if url.contains("/fapi/v1/premiumIndex") {
             json!({
                 "symbol": symbol, "markPrice": price, "indexPrice": price,
@@ -165,22 +206,85 @@ fn plugin(trading: &Arc<Trading>, public: &Arc<PublicBinance>) -> PluginSource {
     }))
 }
 
-/// Agents are not run here; a provider is still needed to boot.
-struct Model;
+// ---- OKX market data, for the tests that need both exchanges' ------------------------------
+
+/// OKX's live feed in these tests: a fresh quote at [`OKX_PRICE`] for any pair, and 60 closed
+/// 15-minute candles closing there.
+struct OkxFeed;
+
+impl LiveFeed for OkxFeed {
+    fn track(&self, _: &str) {}
+    fn untrack(&self, _: &str) {}
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        Some(Quote {
+            source: DataSource::Live,
+            symbol: symbol.into(),
+            bid: OKX_PRICE.into(),
+            ask: OKX_PRICE.into(),
+            last: OKX_PRICE.into(),
+            mark: OKX_PRICE.into(),
+            mark_estimated: false,
+            funding_rate: None,
+            next_funding_time: None,
+            ts: wall_clock(),
+        })
+    }
+    fn status(&self) -> FeedStatus {
+        FeedStatus {
+            source: DataSource::Live,
+            provider: "OKX public".into(),
+            state: FeedState::Connected,
+            last_message_at: None,
+            detail: None,
+        }
+    }
+    fn candles<'a>(&'a self, _: &'a str, _: Timeframe, _: usize) -> FeedResult<'a, Vec<Candle>> {
+        let last = wall_clock() / FIFTEEN_MINUTES * FIFTEEN_MINUTES;
+        let close: f64 = OKX_PRICE.parse().unwrap();
+        let candles = (1..=60)
+            .rev()
+            .map(|n| Candle {
+                time: last - n * FIFTEEN_MINUTES,
+                open: close,
+                high: close,
+                low: close,
+                close,
+                volume: 1.,
+                closed: true,
+            })
+            .collect();
+        Box::pin(async move { Ok(candles) })
+    }
+}
+
+/// The model the agents ask: answers `answer`, and keeps every request.
+struct Model {
+    answer: Mutex<String>,
+    requests: Mutex<Vec<AiRequest>>,
+}
 
 impl AiProvider for Model {
     fn kind(&self) -> ProviderKind {
         ProviderKind::Openai
     }
-    fn complete<'a>(&'a self, _: &'a AiRequest) -> CompletionFuture<'a> {
+    fn complete<'a>(&'a self, request: &'a AiRequest) -> CompletionFuture<'a> {
         Box::pin(async move {
+            self.requests.lock().unwrap().push(request.clone());
             Ok(AiResponse {
-                text: String::new(),
+                text: self.answer.lock().unwrap().clone(),
                 input_tokens: None,
                 output_tokens: None,
             })
         })
     }
+}
+
+fn decision(symbol: &str, action: &str, stop: Option<f64>, take: Option<f64>) -> Value {
+    json!({
+        "symbol": symbol, "action": action, "orderType": "MARKET", "entryPrice": null,
+        "stopLoss": stop, "takeProfit": take, "reason": "test", "confidence": 0.8,
+        "expiresAt": null,
+    })
 }
 
 struct World {
@@ -189,24 +293,44 @@ struct World {
     binance: Arc<FakeBinance>,
     trading: Arc<Trading>,
     public: Arc<PublicBinance>,
+    model: Arc<Model>,
+    /// Kept open so the runtime's OKX quote channel stays up in a world with [`OkxFeed`].
+    _okx_quotes: Option<tokio::sync::mpsc::Sender<Quote>>,
     rt: RuntimeHandle,
     state: AppState,
 }
 
-/// A runtime on a database file, with the Binance plugin when `with_plugin`, market data from the
-/// exchanges' plugins as online.
-fn boot(path: &Path, plugin_source: PluginSource, with_plugin: bool) -> RuntimeHandle {
+/// A runtime on a database file, with the Binance plugin when `with_plugin`. Without `okx_feed`
+/// market data comes from the exchanges' plugins, as online, and there is no OKX plugin; with it
+/// OKX's quotes and candles come from [`OkxFeed`] and Binance's still from its plugin.
+fn boot(
+    path: &Path,
+    plugin_source: PluginSource,
+    with_plugin: bool,
+    model: &Arc<Model>,
+    okx_feed: bool,
+) -> (RuntimeHandle, Option<tokio::sync::mpsc::Sender<Quote>>) {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
     options.kdf = FAST;
-    options.plugin_feed = true;
-    options.provider_factory = Some(Arc::new(|_, _| Ok(Arc::new(Model))));
+    let mut okx_quotes = None;
+    if okx_feed {
+        let (quotes, receiver) = tokio::sync::mpsc::channel(16);
+        options.live = Arc::new(OkxFeed);
+        options.live_quotes = Some(receiver);
+        options.exchange_feeds_without_okx_plugin = true;
+        okx_quotes = Some(quotes);
+    } else {
+        options.plugin_feed = true;
+    }
+    let model = model.clone();
+    options.provider_factory = Some(Arc::new(move |_, _| Ok(model.clone())));
     if with_plugin {
         options
             .plugin_sources
             .insert("binance".into(), (plugin_source, manifest()));
     }
-    RuntimeHandle::start(options).unwrap()
+    (RuntimeHandle::start(options).unwrap(), okx_quotes)
 }
 
 impl World {
@@ -216,6 +340,15 @@ impl World {
 
     /// A world whose fake Binance is first changed by `patch`.
     async fn with(patch: impl FnOnce(&mut FakeState)) -> Self {
+        Self::build(patch, false).await
+    }
+
+    /// A world with OKX market data too (see [`OkxFeed`]).
+    async fn with_okx() -> Self {
+        Self::build(|_| {}, true).await
+    }
+
+    async fn build(patch: impl FnOnce(&mut FakeState), okx_feed: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         let binance = FakeBinance::new();
@@ -237,8 +370,13 @@ impl World {
         let public = Arc::new(PublicBinance {
             binance: binance.clone(),
             prices: Mutex::new(prices),
+            urls: Mutex::new(Vec::new()),
         });
-        let rt = boot(&path, plugin(&trading, &public), true);
+        let model = Arc::new(Model {
+            answer: Mutex::new(decision("BTCUSDT", "HOLD", None, None).to_string()),
+            requests: Mutex::new(Vec::new()),
+        });
+        let (rt, okx_quotes) = boot(&path, plugin(&trading, &public), true, &model, okx_feed);
         let state = AppState::new(Arc::new(config()), rt.clone());
         World {
             _dir: dir,
@@ -246,6 +384,8 @@ impl World {
             binance,
             trading,
             public,
+            model,
+            _okx_quotes: okx_quotes,
             rt,
             state,
         }
@@ -253,7 +393,8 @@ impl World {
 
     async fn restart(&mut self) {
         self.rt.shutdown().await;
-        self.rt = boot(&self.path, plugin(&self.trading, &self.public), true);
+        let source = plugin(&self.trading, &self.public);
+        (self.rt, self._okx_quotes) = boot(&self.path, source, true, &self.model, false);
         self.state = AppState::new(Arc::new(config()), self.rt.clone());
     }
 
@@ -370,6 +511,89 @@ impl World {
             })
             .await
             .unwrap()
+    }
+
+    /// Agent `agent` on `account`, trading `symbols`, with its provider and key.
+    async fn add_agent(&self, account: &str, symbols: &[&str]) {
+        let account = account.to_string();
+        let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
+        self.rt
+            .call(move |r| {
+                let provider = json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1});
+                rows::insert_provider(r.connection(), &serde_json::from_value(provider).unwrap())
+                    .unwrap();
+                r.set_key("provider", "agent-provider-key").unwrap();
+                rows::insert_agent(
+                    r.connection(),
+                    &rows::Agent {
+                        id: "agent".into(),
+                        name: "agent".into(),
+                        provider_id: "provider".into(),
+                        model: "test".into(),
+                        symbol: symbols[0].clone(),
+                        symbols,
+                        timeframe: "15m".into(),
+                        strategy: "test".into(),
+                        account_id: account,
+                        risk: serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),
+                        interval_sec: 900,
+                        execution_mode: "SIGNAL".into(),
+                        use_news: false,
+                        allow_trailing_stop: false,
+                        status: "IDLE".into(),
+                        running: false,
+                        next_run_at: None,
+                        last_run_at: None,
+                        status_detail: None,
+                        consecutive_errors: 0,
+                        is_demo: false,
+                        created_at: 1,
+                    },
+                )
+                .unwrap();
+            })
+            .await
+            .unwrap();
+    }
+
+    fn answer(&self, text: String) {
+        *self.model.answer.lock().unwrap() = text;
+    }
+
+    /// One cycle of agent `agent`: its first record.
+    async fn cycle(&self) -> Value {
+        self.rt
+            .run_cycle("agent", CycleTrigger::RunOnce)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The user prompts the model was sent, in order.
+    fn prompts(&self) -> Vec<String> {
+        let requests = self.model.requests.lock().unwrap();
+        requests.iter().map(|r| r.user.clone()).collect()
+    }
+
+    async fn plugin_state(&self) -> PluginStatus {
+        self.rt
+            .call(|r| r.plugins().state(&ExchangeId::new("binance").unwrap()))
+            .await
+            .unwrap()
+    }
+
+    /// Waits until the Binance plugin is in `state`.
+    async fn wait_for_plugin(&self, state: PluginStatus) {
+        for _ in 0..400 {
+            if self.plugin_state().await == state {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!(
+            "the Binance plugin is {:?}, not {state:?}",
+            self.plugin_state().await
+        );
     }
 
     /// Syncs `account` until `done` holds, for up to `secs` seconds.
@@ -565,7 +789,7 @@ async fn binance_live_without_sapi_refused() {
 /// Ruling 7, two accounts: the registry keeps the lower leverage and the higher maintenance
 /// margin either account reported, whichever connects last.
 #[tokio::test]
-async fn binance_brackets_keep_the_stricter_account() {
+async fn two_accounts_keep_safer_bracket() {
     let w = World::new().await;
     w.connect_demo().await;
     let tighter = json!([{
@@ -695,17 +919,32 @@ async fn binance_cross_position_blocks_entry() {
 }
 
 /// A fill whose stop Binance refused for good is shown on the account's status, so the owner
-/// sees the position has no exchange-held stop.
+/// sees the position has no exchange-held stop: straight after the order, with no sync between.
 #[tokio::test]
 async fn binance_unprotected_fill_shows_on_status() {
     let w = World::new().await;
     let id = w.connect_demo().await;
     w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
     w.trading.refuse_next_algo.store(true, Ordering::SeqCst);
+    // Past the connect's own invalidation, so only the order's can be heard below.
+    w.binance_quote("BTCUSDT").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut events = w.rt.subscribe();
     let (status, filled) = w.order(&id, "bare").await;
     assert_eq!(status, 200, "{filled}");
     assert_eq!(filled["order"]["status"], "FILLED", "{filled}");
-    w.rt.sync_okx_for_test(&id).await.unwrap();
+    // No sync ran: the web app is told at once, and the status reads the engine live.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ServerEvent::Invalidate { topics }) = events.recv().await {
+                if topics.contains(&Topic::Exchange) {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the exchange status was invalidated after the order");
     let statuses = w.statuses().await;
     let unprotected = statuses[0]["unprotectedFills"]
         .as_array()
@@ -718,6 +957,214 @@ async fn binance_unprotected_fill_shows_on_status() {
         "Binance refused the stop loss for a fill: Binance -1111: injected"
     );
     assert!(unprotected[0]["since"].as_i64().unwrap() > 0);
+    w.rt.shutdown().await;
+}
+
+// ---- market data and partial specs ------------------------------------------------------------
+
+/// The risk check `id` of a record.
+fn risk_check(record: &Value, id: &str) -> Value {
+    record["risk"]["checks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no risk checks: {record}"))
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("no {id} check: {record}"))
+        .clone()
+}
+
+/// A Binance account is checked against Binance's quotes, never OKX's, though OKX's are fresh.
+/// An agent: a stop between the two prices passes against Binance's 75000 ask (OKX's 70000 would
+/// refuse it), and a take profit between them is refused (OKX's would pass it). An order: its
+/// 74000 stop is below Binance's ask, so `pre_trade_refusal` lets it through, where OKX's 70000
+/// would have refused it as on the wrong side.
+#[tokio::test]
+async fn binance_refusal_uses_binance_quotes() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.binance_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"]).await;
+
+    w.answer(decision("BTCUSDT", "LONG", Some(72000.), None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["snapshot"]["ask"], "75000", "{record}");
+    let stop = risk_check(&record, "stop-loss");
+    assert_eq!(stop["passed"], true, "{stop}");
+    assert_eq!(stop["detail"], "stop 72000 vs entry 75000 for LONG");
+    // Sized by Binance's contract: the account's 100 USDT notional limit buys 0.00133 BTC, which
+    // Binance's 0.001 BTC step takes down to 0.001.
+    assert_eq!(record["risk"]["sized"]["quantity"], "0.001", "{record}");
+
+    w.answer(decision("BTCUSDT", "LONG", Some(60000.), Some(72000.)).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    let take = risk_check(&record, "take-profit");
+    assert_eq!(take["passed"], false, "{take}");
+    assert_eq!(take["detail"], "target 72000 vs entry 75000 for LONG");
+
+    let (status, filled) = w.order(&id, "checked").await;
+    assert_eq!(status, 200, "{filled}");
+    assert_eq!(filled["order"]["status"], "FILLED", "{filled}");
+    w.rt.shutdown().await;
+}
+
+/// A Binance agent's prompt is built from Binance's candles, not OKX's.
+#[tokio::test]
+async fn binance_agent_reads_binance_candles() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.binance_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"]).await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "HOLD", "{record}");
+    let prompt = w.prompts().pop().unwrap();
+    assert!(prompt.contains(BINANCE_CLOSE), "{prompt}");
+    assert!(!prompt.contains(OKX_PRICE), "{prompt}");
+    let urls = w.public.urls.lock().unwrap().clone();
+    assert!(
+        urls.iter()
+            .any(|u| u.contains("/fapi/v1/klines") && u.contains("symbol=BTCUSDT")),
+        "{urls:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+const SOL_PENDING: &str =
+    "Binance has not reported SOLUSDT's leverage brackets yet. Reconnect a Binance account to read them.";
+
+/// Ruling 2: Binance's public list has no leverage or maintenance margin, so a pair whose bracket
+/// read gave neither is listed but not tradable: out of the registry, refused for an order, a
+/// chart or an agent, never sized, until a connect reads its brackets.
+#[tokio::test]
+async fn binance_partial_spec_not_tradable() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let id = w.connect_demo().await;
+    w.binance_quote("BTCUSDT").await;
+    assert!(w.spec("BTCUSDT").await.is_some());
+    assert_eq!(w.spec("SOLUSDT").await, None);
+
+    let (status, listed) = w
+        .send("GET", "/api/instruments?exchange=binance", None)
+        .await;
+    assert_eq!(status, 200, "{listed}");
+    let symbols: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|spec| spec["symbol"].as_str().unwrap())
+        .collect();
+    assert!(symbols.contains(&"BTCUSDT"), "{symbols:?}");
+    assert!(!symbols.contains(&"SOLUSDT"), "{symbols:?}");
+    let (_, quotes) = w
+        .send(
+            "GET",
+            "/api/market/quotes?source=LIVE&exchange=binance",
+            None,
+        )
+        .await;
+    assert!(
+        quotes
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|quote| quote["symbol"] != "SOLUSDT"),
+        "{quotes}"
+    );
+    let refused = (400, json!({ "error": SOL_PENDING }));
+    let candles =
+        "/api/market/candles?source=LIVE&symbol=SOLUSDT&timeframe=15m&limit=60&exchange=binance";
+    assert_eq!(w.send("GET", candles, None).await, refused);
+
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": id, "clientOrderId": "sol", "symbol": "SOLUSDT",
+                "side": "BUY", "type": "MARKET", "quantity": "1", "leverage": 3,
+                "stopLoss": "140",
+            })),
+        )
+        .await;
+    assert_eq!((status, answer), refused);
+    assert!(w.requests("POST", ORDER).is_empty());
+
+    w.add_agent(&id, &["SOLUSDT"]).await;
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "DATA_ERROR", "{record}");
+    assert_eq!(
+        record["outcomeDetail"],
+        "Binance has not reported SOLUSDT's leverage brackets yet, so this agent skips it"
+    );
+    assert!(w.prompts().is_empty(), "the model was never asked");
+    let account = id.clone();
+    let refusal =
+        w.rt.call(move |r| r.assert_agent_refs("provider", &account, &["SOLUSDT".into()]))
+            .await
+            .unwrap()
+            .unwrap_err();
+    assert_eq!(refusal.message(), SOL_PENDING);
+
+    // The next connect reads SOLUSDT's brackets, and that completes it.
+    w.binance.state().brackets.insert(
+        "SOLUSDT".into(),
+        vec![json!({
+            "bracket": 1, "initialLeverage": 75, "notionalCap": 10_000, "notionalFloor": 0,
+            "maintMarginRatio": 0.005, "cum": 0.0,
+        })],
+    );
+    w.connect_demo().await;
+    let sol = w.spec("SOLUSDT").await.expect("SOLUSDT is tradable now");
+    assert_eq!(
+        (sol.max_leverage, sol.maintenance_margin_rate.as_str()),
+        (75, "0.005")
+    );
+    w.rt.shutdown().await;
+}
+
+/// The Binance plugin runs only while something uses it: a refused connect leaves it idle and it
+/// stops; a connected account keeps it; once that disconnects it stops again, and the next
+/// connect starts it anew.
+#[tokio::test]
+async fn binance_plugin_stops_when_idle() {
+    let w = World::with(|s| s.withdraw = true).await;
+    w.rt.set_idle_shutdown_for_test(Duration::from_millis(300))
+        .await
+        .unwrap();
+    let (status, _) = w.connect("BINANCE_LIVE", false).await;
+    assert_eq!(status, 400);
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.wait_for_plugin(PluginStatus::Stopped).await;
+    assert!(w
+        .rt
+        .exchange_quote_for_test("binance", "BTCUSDT")
+        .await
+        .unwrap()
+        .is_none());
+
+    w.binance.state().withdraw = false;
+    let id = w.connect_demo().await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.binance_quote("BTCUSDT").await;
+
+    let (status, body) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/binance/{id}/disconnect"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.wait_for_plugin(PluginStatus::Stopped).await;
+
+    w.connect_demo().await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    w.binance_quote("BTCUSDT").await;
     w.rt.shutdown().await;
 }
 

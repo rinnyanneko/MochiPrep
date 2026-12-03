@@ -326,8 +326,9 @@ impl Runtime {
         }
     }
 
-    /// Why an agent on `account` skips `symbol`: its exchange does not list it (ruling 7). OKX's
-    /// pairs and paper accounts are as before: every registered pair is OKX's own.
+    /// Why an agent on `account` skips `symbol`: its exchange does not list it (ruling 7), or
+    /// lists it with a spec still waiting for its brackets, which is not tradable yet (ruling 2).
+    /// OKX's pairs and paper accounts are as before: every registered pair is OKX's own.
     pub(super) fn unlisted(&self, account: &PaperAccount, symbol: &str) -> Option<String> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
@@ -336,11 +337,15 @@ impl Runtime {
         let listed = self
             .contract_registry(&exchange)
             .is_some_and(|registry| registry.get(symbol).is_some());
+        let name = super::plugins::display_name(&exchange);
         (!listed).then(|| {
-            format!(
-                "{} does not list {symbol}, so this agent skips it",
-                super::plugins::display_name(&exchange)
-            )
+            if self.awaits_brackets(&exchange, symbol) {
+                format!(
+                    "{name} has not reported {symbol}'s leverage brackets yet, so this agent skips it"
+                )
+            } else {
+                format!("{name} does not list {symbol}, so this agent skips it")
+            }
         })
     }
 

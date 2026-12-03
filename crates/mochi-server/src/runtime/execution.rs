@@ -633,11 +633,29 @@ impl ExchangeExecution {
             Err(error) => Err(self.refused(error).await),
         }
     }
+
+    /// An order submit. A fill whose stop could not be placed is on the account's status at once,
+    /// so the web app hears of it now rather than at the next sync.
+    async fn submit(
+        &self,
+        submit: impl std::future::Future<Output = Result<OrderResult, EngineError>>,
+    ) -> Result<OrderResult, ApiError> {
+        let before = self.engine.unprotected_fills();
+        let result = submit.await;
+        if self.engine.unprotected_fills() != before {
+            // A runtime that stopped has no web app to tell.
+            let _ = self
+                .runtime
+                .call(|r| r.invalidate(&[Topic::Exchange]))
+                .await;
+        }
+        self.answer(result).await
+    }
 }
 
 impl ExecutionEngine for ExchangeExecution {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
-        Box::pin(async move { self.answer(self.engine.place_order(request).await).await })
+        Box::pin(async move { self.submit(self.engine.place_order(request)).await })
     }
 
     fn reduce_position(
@@ -646,7 +664,7 @@ impl ExecutionEngine for ExchangeExecution {
         position_id: String,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            self.answer(self.engine.reduce_position(request, position_id).await)
+            self.submit(self.engine.reduce_position(request, position_id))
                 .await
         })
     }
