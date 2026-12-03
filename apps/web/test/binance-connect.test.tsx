@@ -153,23 +153,26 @@ describe('Binance account row', () => {
 
 describe('Held take profit on Binance', () => {
   const order = (patch: Partial<Order>): Order =>
-    ({ id: 'o1', accountId: 'a1', symbol: 'BTCUSDT', side: 'SELL', type: 'TAKE_PROFIT_MARKET', status: 'OPEN', quantity: '0.001', price: null, triggerPrice: '80000', avgFillPrice: null, reduceOnly: true, createdAt: 0, rejectReason: null, ...patch }) as Order;
-  const table = (orders: Order[], stopMissing?: Set<string>) =>
-    renderToStaticMarkup(<OrdersTable orders={orders} exchange emptyText="none" stopMissing={stopMissing} />);
+    ({ id: 'o1', accountId: 'a1', symbol: 'BTCUSDT', side: 'SELL', type: 'TAKE_PROFIT_MARKET', status: 'OPEN', quantity: '0.001', price: null, triggerPrice: '80000', avgFillPrice: null, reduceOnly: true, createdAt: 0, rejectReason: null, exchangeOrderId: null, ...patch }) as Order;
+  const table = (orders: Order[]) => renderToStaticMarkup(<OrdersTable orders={orders} exchange emptyText="none" />);
 
-  it('labels an open take profit or trailing row while its position has a fill without a stop', () => {
-    const missing = new Set(['BTCUSDT']);
-    expect(table([order({})], missing)).toContain(WAITING_FOR_STOP);
-    expect(table([order({ type: 'TRAILING_STOP_MARKET' })], missing)).toContain(WAITING_FOR_STOP);
+  it('labels a take profit or trailing row the server marks held while its entry is still filling', () => {
+    expect(table([order({ waitsForStop: true })])).toContain(WAITING_FOR_STOP);
+    expect(table([order({ type: 'TRAILING_STOP_MARKET', waitsForStop: true })])).toContain(WAITING_FOR_STOP);
   });
 
-  it('leaves stops, other pairs, closed rows and every other account unlabelled', () => {
-    const missing = new Set(['BTCUSDT']);
-    expect(table([order({ type: 'STOP_MARKET' })], missing)).not.toContain(WAITING_FOR_STOP);
-    expect(table([order({ symbol: 'ETHUSDT' })], missing)).not.toContain(WAITING_FOR_STOP);
-    expect(table([order({ status: 'FILLED' })], missing)).not.toContain(WAITING_FOR_STOP);
+  it('leaves a live take profit unlabelled, even beside an unprotected fill of its pair', () => {
+    // The fill's stop failed, so the account row warns; the take profit itself is on Binance.
+    const live = order({ exchangeOrderId: '1000123' });
+    expect(table([live])).not.toContain(WAITING_FOR_STOP);
+    expect(table([order({ id: 'o2', type: 'STOP_MARKET', status: 'REJECTED', rejectReason: 'Binance -1111: injected' }), live])).not.toContain(WAITING_FOR_STOP);
+  });
+
+  it('leaves stops, closed rows and unmarked rows unlabelled', () => {
+    expect(table([order({ type: 'STOP_MARKET', waitsForStop: true })])).not.toContain(WAITING_FOR_STOP);
+    expect(table([order({ status: 'FILLED', waitsForStop: true })])).not.toContain(WAITING_FOR_STOP);
+    expect(table([order({ status: 'CANCELED', waitsForStop: true })])).not.toContain(WAITING_FOR_STOP);
     expect(table([order({})])).not.toContain(WAITING_FOR_STOP);
-    expect(table([order({})], new Set())).not.toContain(WAITING_FOR_STOP);
   });
 });
 

@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use mochi_core::ledger::audit_ledger;
 use mochi_core::paper::{CreateAccountArgs, PaperStore, StoreFailure};
 use mochi_domain::{AccountVenue, DataSource, Topic};
+use mochi_exchange::engine::{holds_back_targets, stop_row_awaited};
 use serde_json::{json, Value};
 
 use crate::error::ApiError;
@@ -232,9 +233,49 @@ async fn orders(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
-        store_json(runtime, runtime.engine().store().list_orders(id, limit))
+        let store = runtime.engine().store();
+        let rows = store
+            .list_orders(id, limit)
+            .map_err(|e| runtime.api_error(e))?;
+        let held = held_for_stop(store, &rows).map_err(|e| runtime.api_error(e))?;
+        let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        if let Some(list) = value.as_array_mut() {
+            for index in held {
+                if let Some(row) = list.get_mut(index).and_then(Value::as_object_mut) {
+                    row.insert("waitsForStop".into(), Value::Bool(true));
+                }
+            }
+        }
+        Ok(value)
     })
     .await
+}
+
+/// The indexes of `rows` that are a take profit or trailing stop the engine holds back while
+/// their entry's stop loss waits for the entry to finish filling. The web labels them, since they
+/// show Open but are not on the exchange. Only an exchange without attached legs (Binance) writes
+/// that stop row, so OKX and Bybit rows never get the field and their JSON stays as it was. The
+/// stop row is read from the store when the page leaves it out.
+fn held_for_stop(
+    store: &impl PaperStore,
+    rows: &[mochi_domain::Order],
+) -> Result<Vec<usize>, StoreFailure> {
+    let mut held = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(stop_id) = stop_row_awaited(row) else {
+            continue;
+        };
+        let holds = match rows.iter().find(|other| other.id == stop_id) {
+            Some(stop) => holds_back_targets(stop),
+            None => store
+                .get_order(&stop_id)?
+                .is_some_and(|stop| holds_back_targets(&stop)),
+        };
+        if holds {
+            held.push(index);
+        }
+    }
+    Ok(held)
 }
 
 async fn fills(

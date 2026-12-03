@@ -250,6 +250,12 @@ export interface Order {
   decisionId: string | null;
   createdAt: number;
   updatedAt: number;
+  /**
+   * Set only by the orders read, on a take profit or trailing stop an exchange that places
+   * protection after the fill (Binance) does not hold yet: it is sent once its entry is done and
+   * each fill's stop has been sent. Absent on every other row.
+   */
+  waitsForStop?: true;
 }
 
 export interface OrderResult {

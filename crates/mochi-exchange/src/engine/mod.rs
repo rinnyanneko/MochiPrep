@@ -11,7 +11,8 @@ mod history;
 pub use history::OpenPositionResult;
 mod protection;
 pub use protection::{
-    CheckedProtection, ProtectionOrderOptions, ProtectionRetention, UnprotectedFill,
+    holds_back_targets, stop_row_awaited, CheckedProtection, ProtectionOrderOptions,
+    ProtectionRetention, UnprotectedFill,
 };
 mod refusal;
 mod sync;

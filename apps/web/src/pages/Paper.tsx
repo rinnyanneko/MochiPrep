@@ -613,9 +613,6 @@ export function PaperPage() {
   const { data: ledger } = useQuery(() => (id ? api.get<LedgerEvent[]>(`/accounts/${id}/ledger?limit=300`) : Promise.resolve([])), [id], ['orders', 'positions']);
 
   const open = (orders ?? []).filter((o) => o.status === 'OPEN');
-  const unprotected = useApp((s) => s.exchange.find((status) => status.accountId === id)?.unprotectedFills);
-  // The pairs whose take profit or trailing stop the exchange holds back until the stop is placed.
-  const stopMissing = new Set((unprotected ?? []).map((fill) => fill.symbol));
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
       <AccountPicker />
@@ -694,10 +691,10 @@ export function PaperPage() {
           ]}
         >
           {tab === 'positions' && <PositionsTable positions={positions ?? []} editable={!exchange} />}
-          {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText="No pending orders." stopMissing={stopMissing} />}
+          {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText="No pending orders." />}
           {tab === 'fills' && <FillsTable fills={fills ?? []} />}
           {tab === 'closed' && <ClosedPositionsTable positions={closed ?? []} />}
-          {tab === 'all' && <OrdersTable orders={orders ?? []} exchange={exchange} emptyText="No orders yet." stopMissing={stopMissing} />}
+          {tab === 'all' && <OrdersTable orders={orders ?? []} exchange={exchange} emptyText="No orders yet." />}
           {tab === 'ledger' && !exchange && <LedgerTable events={ledger ?? []} />}
         </Tabs>
       </Card>

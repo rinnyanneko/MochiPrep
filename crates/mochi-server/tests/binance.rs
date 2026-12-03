@@ -966,6 +966,102 @@ async fn binance_unprotected_fill_shows_on_status() {
     w.rt.shutdown().await;
 }
 
+/// A protection edit that covers an unprotected fill clears the account row's warning at once:
+/// the web app is told by the edit, with no sync between.
+#[tokio::test]
+async fn binance_protection_edit_clears_the_warning_at_once() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    w.trading.refuse_next_algo.store(true, Ordering::SeqCst);
+    let (status, filled) = w.order(&id, "bare").await;
+    assert_eq!(status, 200, "{filled}");
+    assert_eq!(filled["order"]["status"], "FILLED", "{filled}");
+    let unprotected = |statuses: &[Value]| {
+        statuses[0]["unprotectedFills"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    assert_eq!(unprotected(&w.statuses().await), 1);
+    // Past the order's own invalidation, so only the edit's can be heard below.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut events = w.rt.subscribe();
+    let (status, edited) = w
+        .send(
+            "PUT",
+            &format!("/api/positions/{id}/BTCUSDT/protection"),
+            Some(json!({ "stopLoss": "73000", "takeProfit": null })),
+        )
+        .await;
+    assert_eq!(status, 200, "{edited}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ServerEvent::Invalidate { topics }) = events.recv().await {
+                if topics.contains(&Topic::Exchange) {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the exchange status was invalidated after the edit");
+    assert_eq!(unprotected(&w.statuses().await), 0);
+    w.rt.shutdown().await;
+}
+
+/// The orders read marks a take profit Binance does not hold yet, `waitsForStop`, exactly while
+/// the engine holds it back: while its limit entry rests, and no longer once the entry is done and
+/// the take profit is placed. (`unattached.rs` in mochi-okx covers a partly filled entry.)
+#[tokio::test]
+async fn binance_held_take_profit_is_marked_while_the_entry_fills() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    w.binance_quote("BTCUSDT").await;
+    let (status, placed) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": id, "clientOrderId": "resting", "symbol": "BTCUSDT",
+                "side": "BUY", "type": "LIMIT", "quantity": "0.001", "price": "73000",
+                "leverage": 3, "stopLoss": "72000", "takeProfit": "76000",
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{placed}");
+    assert_eq!(placed["order"]["status"], "OPEN", "{placed}");
+    let entry = placed["order"]["id"].as_str().unwrap().to_string();
+    let marked = || async {
+        let (_, orders) = w
+            .send("GET", &format!("/api/accounts/{id}/orders"), None)
+            .await;
+        orders
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o.get("waitsForStop").is_some())
+            .map(|o| {
+                assert_eq!(o["waitsForStop"], true, "{o}");
+                o["id"].as_str().unwrap().to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    let target = format!("{entry}:deferred:tp");
+    assert_eq!(marked().await, std::slice::from_ref(&target));
+
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    assert_eq!(marked().await, std::slice::from_ref(&target));
+
+    let client = World::param(&w.requests("POST", ORDER)[0], "newClientOrderId").unwrap();
+    w.binance.fill_resting(&client, "0.001");
+    // The fill's stop, then the take profit.
+    w.sync_until(&id, 20, |w| w.requests("POST", ALGO).len() >= 2)
+        .await;
+    assert!(marked().await.is_empty());
+    w.rt.shutdown().await;
+}
+
 /// Binance trails by a ratio only, so a trailing agent there is told never to send SPREAD, and
 /// does not waste its one retry on the core's refusal. Without trailing the rule is left out.
 #[tokio::test]

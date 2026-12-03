@@ -14,7 +14,8 @@ use mochi_domain::{
     PaperAccount, PositionView, Protection, Topic,
 };
 use mochi_exchange::engine::{
-    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnsentOrder,
+    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
+    UnsentOrder,
 };
 use mochi_exchange::venue::{BoxFuture as VenueFuture, VenueAdapter};
 #[cfg(feature = "test-seams")]
@@ -642,6 +643,14 @@ impl ExchangeExecution {
     ) -> Result<OrderResult, ApiError> {
         let before = self.engine.unprotected_fills();
         let result = submit.await;
+        self.tell_if_unprotected_changed(before).await;
+        self.answer(result).await
+    }
+
+    /// Invalidates the exchange status when a submit or a protection edit changed the fills
+    /// without a working stop (`before` is the list it started from), so the account row's
+    /// warning shows or clears now rather than at the next sync.
+    async fn tell_if_unprotected_changed(&self, before: Vec<UnprotectedFill>) {
         if self.engine.unprotected_fills() != before {
             // A runtime that stopped has no web app to tell.
             let _ = self
@@ -649,7 +658,6 @@ impl ExchangeExecution {
                 .call(|r| r.invalidate(&[Topic::Exchange]))
                 .await;
         }
-        self.answer(result).await
     }
 }
 
@@ -741,6 +749,8 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
+            // An edit can place a stop that covers an unprotected fill, or have one refused.
+            let before = self.engine.unprotected_fills();
             let result = self
                 .engine
                 .set_protection_order(
@@ -758,6 +768,7 @@ impl ExecutionEngine for ExchangeExecution {
                     },
                 )
                 .await;
+            self.tell_if_unprotected_changed(before).await;
             match result {
                 Ok(result) => Ok(result),
                 Err(error) => {

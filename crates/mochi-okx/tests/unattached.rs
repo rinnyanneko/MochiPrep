@@ -13,7 +13,8 @@ use mochi_domain::{
     Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
 };
 use mochi_exchange::engine::{
-    EngineDeps, ExchangeEngine, ProtectionOrderOptions, Rows, StoreAccess, StoreWork,
+    holds_back_targets, stop_row_awaited, EngineDeps, ExchangeEngine, ProtectionOrderOptions, Rows,
+    StoreAccess, StoreWork,
 };
 use mochi_exchange::venue::{
     AlgoKind, AttachedRef, Capabilities, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance,
@@ -571,6 +572,55 @@ async fn unattached_stop_before_tp() {
         assert_eq!(protection.take_profit.as_deref(), Some("76000"));
         assert!(protection.trailing_stop.is_some());
     }
+}
+
+/// `stop_row_awaited` and `holds_back_targets`, which the web's "Waiting for the stop" label is
+/// built from, name a take profit and trailing stop as held exactly while the engine holds them:
+/// while a limit entry is still filling, even with a part filled and its stop sent, and no longer
+/// once the entry is done and they are placed.
+#[tokio::test]
+async fn unattached_targets_held_while_the_entry_fills() {
+    let h = connect().await;
+    h.okx.state().rest_limit_orders = true;
+    let request = OrderRequest {
+        take_profit: Some("76000".into()),
+        trailing_stop: Some(trailing(TrailingKind::Ratio, "0.01")),
+        ..limit()
+    };
+    let entry = h.engine.place_order(request).await.unwrap().order;
+    let held = |h: &Harness| {
+        [
+            format!("{}:deferred:tp", entry.id),
+            format!("{}:trail", entry.id),
+        ]
+        .map(|id| {
+            let row = h.order_row(&id);
+            stop_row_awaited(&row).is_some_and(|stop| holds_back_targets(&h.order_row(&stop)))
+        })
+    };
+    assert_eq!(
+        stop_row_awaited(&h.order_row(&format!("{}:deferred:tp", entry.id))),
+        Some(format!("{}:sl", entry.id))
+    );
+    assert_eq!(held(&h), [true, true]);
+
+    // A part fills and gets its stop: the entry is still open, so both still wait.
+    h.okx.state().partially_fill_resting("0.1");
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.algo_placed().len(), 1);
+    assert_eq!(held(&h), [true, true]);
+
+    h.okx.state().fill_resting();
+    for _ in 0..3 {
+        h.advance(1);
+        h.sync().await;
+    }
+    assert_eq!(held(&h), [false, false]);
+    let target = h.order_row(&format!("{}:deferred:tp", entry.id));
+    assert!(target.exchange_order_id.is_some(), "{target:?}");
+    // A stop row is never itself labelled.
+    assert!(stop_row_awaited(&h.fill_stops(&entry)[0]).is_none());
 }
 
 /// A stop whose answer was lost is never sent again: sync finds it by its id and puts it in

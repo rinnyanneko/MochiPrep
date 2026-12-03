@@ -901,6 +901,19 @@ async fn contract_carries_bracket() {
     }
 }
 
+/// A connect checks each pair back to back: one `exchangeInfo` read serves them all, while each
+/// pair's bracket is still read for that pair.
+#[tokio::test]
+async fn contract_reads_exchange_info_once_per_connect() {
+    let (fake, adapter) = setup();
+    for symbol in [BTC, SOL, BTC] {
+        adapter.contract(symbol).await.unwrap();
+    }
+    assert!(adapter.contract("NOPEUSDT").await.is_err());
+    assert_eq!(sent(&fake, "GET", "/fapi/v1/exchangeInfo"), 1);
+    assert_eq!(sent(&fake, "GET", "/fapi/v1/leverageBracket"), 3);
+}
+
 // ---- positions and balance --------------------------------------------------------------------
 
 #[tokio::test]

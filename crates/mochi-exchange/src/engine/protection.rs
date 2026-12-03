@@ -195,6 +195,31 @@ pub(super) fn is_deferred(row: &Order) -> bool {
     )
 }
 
+/// The id of the [`DEFERRED_SL`] row an open, unsent take profit or trailing stop would wait for:
+/// `submit_deferred_protection` sends neither while that row is open, which is until its entry is
+/// done and each fill's stop has been sent. `None` for any other row. Only an exchange without
+/// attached legs (Binance) writes that row, so on OKX and Bybit the wait never applies.
+pub fn stop_row_awaited(row: &Order) -> Option<String> {
+    if row.status != OrderStatus::Open
+        || row
+            .exchange_order_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        || !is_deferred(row)
+    {
+        return None;
+    }
+    let leg = leg_of(row).filter(|leg| *leg != Leg::Sl)?;
+    let parent = deferred_parent_id(row, leg)?;
+    Some(format!("{parent}:{}", Leg::Sl.tag()))
+}
+
+/// Whether `row` is an entry's stop loss still waiting for the entry to finish filling: the row
+/// that holds that entry's take profit and trailing stop back (see [`stop_row_awaited`]).
+pub fn holds_back_targets(row: &Order) -> bool {
+    row.status == OrderStatus::Open && row.reject_reason.as_deref() == Some(DEFERRED_SL)
+}
+
 pub(super) fn defer_tp(entry: &Order) -> bool {
     !entry.reduce_only
         && entry
@@ -3097,7 +3122,6 @@ impl ExchangeEngine {
         // Newest first per symbol, as a live mark would have left it; `since` is the oldest.
         found.sort_by_key(|(_, record)| std::cmp::Reverse(record.since));
         let mut keys: Vec<(String, bool)> = found.iter().map(|(key, _)| key.clone()).collect();
-        keys.dedup();
         keys.sort();
         keys.dedup();
         let mut state = self.state();
@@ -3173,6 +3197,11 @@ impl ExchangeEngine {
         let Some(quote) = (self.deps.get_quote)(&row.symbol) else {
             return Ok(());
         };
+        // `quote.ts` is the exchange's event time and `updated_at` this machine's clock, and a
+        // quote carries no local receive time. With the exchange's clock behind, a fresh quote
+        // only waits longer. With it ahead, a quote seen just before the refusal can decide, and
+        // either outcome stays guarded: a close is reduce-only, and a stop placed again while
+        // the price is still past it is refused again and reported as an unprotected fill.
         if quote.ts <= row.updated_at
             || (self.now() - quote.ts) as f64 / 1000.0 > limits.max_quote_age_sec
         {

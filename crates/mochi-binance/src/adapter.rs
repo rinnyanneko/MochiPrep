@@ -12,7 +12,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mochi_decimal::Dec;
@@ -55,6 +55,9 @@ const MAX_CACHED_TRADES: usize = 10_000;
 /// kind. The engine asks for the conditional and the trailing list back to back on each sync
 /// (every 5 s), so a read is shared within one sync and never across two.
 const ALGO_SHARE: Duration = Duration::from_secs(2);
+/// How long one `exchangeInfo` read (every pair, weight 1) answers `contract`. A connect checks
+/// each pair back to back, so one read serves them all; past this a later check reads afresh.
+const EXCHANGE_INFO_SHARE: Duration = Duration::from_secs(60);
 /// "Invalid symbol.": a pair Binance does not list, which has no trades to read.
 const INVALID_SYMBOL: i64 = -1121;
 /// Binance's documented maximum `callbackRate`, in percent (since 2026-10-23). No minimum is
@@ -130,6 +133,8 @@ pub struct BinanceAdapter {
     trades: Mutex<HashMap<String, TradeSpan>>,
     position_trades: Mutex<HashMap<String, PositionTrade>>,
     algos: Mutex<Option<SharedAlgos>>,
+    /// The last `exchangeInfo` read and when it was made (see [`EXCHANGE_INFO_SHARE`]).
+    exchange_info: Mutex<Option<(Instant, Arc<Vec<SymbolSpec>>)>>,
     /// Counts writes. A shared algo read is kept only if no write began or ended while it was in
     /// flight, so a list missing a just-placed algo is never served.
     writes: AtomicU64,
@@ -145,6 +150,7 @@ impl BinanceAdapter {
             trades: Mutex::new(HashMap::new()),
             position_trades: Mutex::new(HashMap::new()),
             algos: Mutex::new(None),
+            exchange_info: Mutex::new(None),
             writes: AtomicU64::new(0),
         }
     }
@@ -184,6 +190,28 @@ impl BinanceAdapter {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX) + self.client.time_offset_ms()
+    }
+
+    /// Binance's pair list, from a read made within [`EXCHANGE_INFO_SHARE`] or afresh. A failed
+    /// read is not kept.
+    async fn exchange_info(&self) -> Result<Arc<Vec<SymbolSpec>>, VenueError> {
+        let kept = self
+            .exchange_info
+            .lock()
+            .expect("the exchangeInfo read is never poisoned")
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < EXCHANGE_INFO_SHARE)
+            .map(|(_, specs)| specs.clone());
+        if let Some(specs) = kept {
+            return Ok(specs);
+        }
+        let specs = Arc::new(self.client.exchange_info().await?);
+        *self
+            .exchange_info
+            .lock()
+            .expect("the exchangeInfo read is never poisoned") =
+            Some((Instant::now(), specs.clone()));
+        Ok(specs)
     }
 
     /// A write may change the waiting algos (an order can make one fire): the next list is read.
@@ -1002,11 +1030,11 @@ impl VenueAdapter for BinanceAdapter {
         let symbol = symbol.to_string();
         Box::pin(async move {
             let spec = self
-                .client
                 .exchange_info()
                 .await?
-                .into_iter()
+                .iter()
                 .find(|spec| spec.symbol == symbol && is_usdt_perpetual(spec))
+                .cloned()
                 .ok_or_else(|| {
                     VenueError::Invalid(format!(
                         "Binance does not list {symbol} as a USDT perpetual"

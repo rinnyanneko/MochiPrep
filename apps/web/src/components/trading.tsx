@@ -253,15 +253,15 @@ function orderSize(order: Order, exchange: boolean): string {
 export const WAITING_FOR_STOP = 'Waiting for the stop';
 
 /**
- * Whether an order is a take profit or trailing stop the exchange does not hold yet: an exchange
- * that places protection after the fill (Binance) holds them back while a fill of the position
- * has no stop, though they show Open.
+ * Whether an order is a take profit or trailing stop the exchange does not hold yet, though it
+ * shows Open. The server marks it (`waitsForStop`) from the engine's own hold: an exchange that
+ * places protection after the fill (Binance) sends it once its entry is done and each fill's stop
+ * has been sent. A stop that failed is the account row's unprotected-fill warning instead.
  */
-export const waitsForStop = (order: Order, stopMissing: ReadonlySet<string> | undefined): boolean =>
-  order.status === 'OPEN' && (order.type === 'TAKE_PROFIT_MARKET' || order.type === 'TRAILING_STOP_MARKET') && !!stopMissing?.has(order.symbol);
+export const waitsForStop = (order: Order): boolean =>
+  order.status === 'OPEN' && (order.type === 'TAKE_PROFIT_MARKET' || order.type === 'TRAILING_STOP_MARKET') && order.waitsForStop === true;
 
-/** `stopMissing` are the pairs whose position has a fill without its stop (`unprotectedFills`). */
-export function OrdersTable({ orders, cancellable, exchange, emptyText, stopMissing }: Readonly<{ orders: Order[]; cancellable?: boolean; exchange: boolean; emptyText: string; stopMissing?: ReadonlySet<string> }>) {
+export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readonly<{ orders: Order[]; cancellable?: boolean; exchange: boolean; emptyText: string }>) {
   const dateTime = useDateTime();
   const tickOf = usePriceTicks();
   return (
@@ -276,8 +276,8 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText, stopMiss
           <td className="num">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol, tickOf(o.accountId, o.symbol))}</td>
           <td title={o.rejectReason ?? undefined}>
             <Badge tone={ORDER_TONE[o.status]}>{o.status}</Badge>
-            {waitsForStop(o, stopMissing) && (
-              <span className="ml-1" title="Not placed on the exchange yet: it waits until every fill of this position has its stop.">
+            {waitsForStop(o) && (
+              <span className="ml-1" title="Not placed on the exchange yet: it is sent once the entry is done and each fill's stop has been sent.">
                 <Badge tone="warn" data-testid="waiting-for-stop">{WAITING_FOR_STOP}</Badge>
               </span>
             )}
