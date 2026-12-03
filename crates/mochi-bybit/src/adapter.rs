@@ -814,6 +814,7 @@ impl VenueAdapter for BybitAdapter {
                 } else {
                     None
                 },
+                permissions_unverified: false,
             })
         })
     }

@@ -852,6 +852,12 @@ async fn api_restrictions_and_account_reads() {
         canned.position_mode().await,
         Err(BinanceError::Unknown(_))
     ));
+    // A Portfolio Margin flag that is missing is unreadable, never "not Portfolio Margin".
+    let (canned, _) = canned_client(vec![json_reply(200, r#"{"vipLevel":0}"#)]);
+    assert!(matches!(
+        canned.account_info_pm().await,
+        Err(BinanceError::Unknown(_))
+    ));
 }
 
 #[tokio::test]

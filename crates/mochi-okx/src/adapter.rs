@@ -239,6 +239,7 @@ fn account_config_of(config: &Row) -> VenueAccountConfig {
         account_mode_ok: config_text("acctLv") != Some("1"),
         can_transfer: false,
         account_mode_issue: None,
+        permissions_unverified: false,
     }
 }
 

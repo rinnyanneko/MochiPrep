@@ -51,6 +51,7 @@ More optional fields, each left out when at its default, so a plugin that does n
 - `capabilities.native_protection.trailing_spread` (default `true`): the exchange's trailing stop accepts a spread (an activation price). `false` means it has only a callback rate.
 - `feed.instruments_partial` (default `false`): the feed's instrument list covers only some of the exchange's contracts, so a symbol missing from it is not proof that the exchange lacks it.
 - `max_leverage` (a whole number) and `maintenance_margin_rate` (a decimal string ratio) in the `contract` answer, both absent when the exchange does not report them.
+- `permissions_unverified` (default `false`) in the `account_config` answer: the exchange has no endpoint that reports the key's permissions (Binance Demo), so `can_withdraw`, `can_transfer` and `can_trade` were not read. Only a demo environment may answer it, and the core warns that it could not check the key.
 
 ## Values the core reads
 

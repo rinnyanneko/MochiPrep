@@ -1160,7 +1160,8 @@ impl BinanceClient {
             .ok_or_else(|| BinanceError::Unknown("Binance answered without a readable uid".into()))
     }
 
-    /// `GET /sapi/v1/account/info` on the spot host: whether Portfolio Margin is on.
+    /// `GET /sapi/v1/account/info` on the spot host: whether Portfolio Margin is on. Connect
+    /// refuses a Portfolio Margin account, so a missing flag is unreadable, never "off".
     pub async fn account_info_pm(&self) -> Result<SpotAccountInfo, BinanceError> {
         let answer = self
             .get(Host::Spot, "/sapi/v1/account/info", Vec::new())
@@ -1175,7 +1176,10 @@ impl BinanceClient {
             is_margin_enabled: flag(&answer, "isMarginEnabled"),
             is_future_enabled: flag(&answer, "isFutureEnabled"),
             is_options_enabled: flag(&answer, "isOptionsEnabled"),
-            is_portfolio_margin_retail_enabled: flag(&answer, "isPortfolioMarginRetailEnabled"),
+            is_portfolio_margin_retail_enabled: flag_strict(
+                &answer,
+                "isPortfolioMarginRetailEnabled",
+            )?,
         })
     }
 

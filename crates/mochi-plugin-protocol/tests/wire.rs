@@ -463,3 +463,29 @@ fn phase_3_fields_round_trip() {
         contract
     );
 }
+
+/// Owner decision A of phase 3: a key whose permissions could not be read says so. The field is
+/// left out when false, so every answer an older plugin or core knows stays the same bytes.
+#[test]
+fn permissions_unverified_round_trips() {
+    let plain = VenueAccountConfig::default();
+    assert!(!serde_json::to_string(&plain)
+        .unwrap()
+        .contains("permissions_unverified"));
+    let unverified = VenueAccountConfig {
+        can_trade: true,
+        permissions_unverified: true,
+        ..VenueAccountConfig::default()
+    };
+    let json = serde_json::to_string(&unverified).unwrap();
+    assert!(json.contains(r#""permissions_unverified":true"#));
+    assert_eq!(
+        serde_json::from_str::<VenueAccountConfig>(&json).unwrap(),
+        unverified
+    );
+    let old: VenueAccountConfig = serde_json::from_str(
+        r#"{"can_withdraw":false,"can_trade":true,"one_way_mode":true,"account_mode_ok":true}"#,
+    )
+    .unwrap();
+    assert!(!old.permissions_unverified);
+}

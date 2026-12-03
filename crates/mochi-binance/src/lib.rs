@@ -3,8 +3,10 @@
 //! Bybit, it has only been run against its fake: see the Binance UNCONFIRMED list in
 //! docs/EXCHANGES.md.
 
+pub mod adapter;
 pub mod client;
 #[cfg(feature = "fake")]
 pub mod fake;
 
+pub use adapter::BinanceAdapter;
 pub use client::*;

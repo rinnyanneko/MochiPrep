@@ -996,6 +996,7 @@ mod key_refusal_tests {
             account_mode_ok: true,
             can_transfer: false,
             account_mode_issue: None,
+            permissions_unverified: false,
         }
     }
 

@@ -241,6 +241,11 @@ pub struct VenueAccountConfig {
     /// the refusal text; absent keeps the OKX "Spot mode" text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_mode_issue: Option<AccountModeIssue>,
+    /// The exchange has no endpoint that reports this key's permissions (Binance Demo has no
+    /// `/sapi`), so `can_withdraw`, `can_transfer` and `can_trade` were not read. Only a demo
+    /// environment, whose funds are not real, may answer this; the core warns about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permissions_unverified: bool,
 }
 
 /// The account-mode problems the core has texts for.
