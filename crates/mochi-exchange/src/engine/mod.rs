@@ -10,7 +10,9 @@
 mod history;
 pub use history::OpenPositionResult;
 mod protection;
-pub use protection::{CheckedProtection, ProtectionOrderOptions, ProtectionRetention};
+pub use protection::{
+    CheckedProtection, ProtectionOrderOptions, ProtectionRetention, UnprotectedFill,
+};
 mod refusal;
 mod sync;
 mod views;
@@ -408,6 +410,8 @@ struct State {
     /// instIds where the last sync saw our algos live with no position: leftovers still being
     /// cancelled.
     leftovers: HashSet<String>,
+    /// Per symbol, a position whose fill has no working stop (exchanges without attached legs).
+    unprotected: HashMap<String, protection::UnprotectedFill>,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.
