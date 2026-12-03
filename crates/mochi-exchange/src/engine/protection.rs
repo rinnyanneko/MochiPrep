@@ -1507,7 +1507,9 @@ impl ExchangeEngine {
                 REPLACED
             } else {
                 // The owner chose no stop; there is nothing left to report as missing.
-                self.state().unprotected.remove(&symbol);
+                let mut state = self.state();
+                state.unprotected.remove(&symbol);
+                state.unprotected_missing.remove(&symbol);
                 REMOVED
             };
             for mut row in crossed {
@@ -2990,6 +2992,101 @@ impl ExchangeEngine {
         );
     }
 
+    /// The records `mark_unprotected` keeps live only in memory, rebuilt once per engine from
+    /// the stored rows, so a restart does not hide a position its stops never reached. Read only:
+    /// it sends nothing. A fill's stop counts while a held position on its side remains and
+    /// nothing stored says a position on that side closed after the stop was written; positions
+    /// carry no opening time to bound it more tightly. The coverage check that follows clears
+    /// any position the live stops fully guard.
+    async fn rebuild_unprotected(&self, held: &HashMap<String, Held>) -> Result<(), EngineError> {
+        let venue = self.deps.venue.as_ref();
+        let account_id = self.deps.account_id.clone();
+        let recent = self
+            .rows(move |rows| Ok(rows.list_orders(&account_id, RECENT_ORDERS)?))
+            .await?;
+        let name = venue.name();
+        let never_arrived = algo_not_arrived(name);
+        let unsent = EngineError::SessionRetired.to_string();
+        let gone = format!("Gone from {name}");
+        let ended = |reason: &str| {
+            [POSITION_CLOSED, REMOVED, gone.as_str()].contains(&reason)
+                || reason.starts_with("Stop loss canceled: the position")
+                || reason.starts_with("Stop loss canceled: position changed side")
+        };
+        // The newest stored sign, per symbol and closing side (true for sells, which close
+        // longs), that a position there closed.
+        let mut closed: HashMap<(String, bool), i64> = HashMap::new();
+        for row in recent.iter().filter(|row| is_leg(row)) {
+            if row.status == OrderStatus::Canceled
+                && row.reject_reason.as_deref().is_some_and(ended)
+            {
+                let latest = closed
+                    .entry((row.symbol.clone(), row.side == OrderSide::Sell))
+                    .or_insert(i64::MIN);
+                *latest = (*latest).max(row.updated_at);
+            }
+        }
+        let mut found: Vec<UnprotectedFill> = Vec::new();
+        // By id: a crossed stop turned into a market exit is no longer a leg row.
+        let fill_stop = |row: &Order| {
+            row.id.contains(FILL_STOP_TAG) && row.id.ends_with(&format!(":{}", Leg::Sl.tag()))
+        };
+        for row in recent.iter().filter(|row| fill_stop(row)) {
+            let side = match row.side {
+                OrderSide::Sell => PositionSide::Long,
+                OrderSide::Buy => PositionSide::Short,
+            };
+            if held
+                .get(&venue.instrument_id(&row.symbol))
+                .is_none_or(|position| position.side != side)
+                || closed
+                    .get(&(row.symbol.clone(), row.side == OrderSide::Sell))
+                    .is_some_and(|at| *at >= row.created_at)
+            {
+                continue;
+            }
+            let why = row.reject_reason.clone().unwrap_or_default();
+            let reason = match row.status {
+                // Written back unsent when its session retired; the fill waits for a new stop.
+                OrderStatus::Rejected if why == unsent => continue,
+                // A crossed stop turned into a market exit that was refused.
+                OrderStatus::Rejected if row.order_type == OrderType::Market => {
+                    format!("The exit for a stop loss already crossed was not sent: {why}")
+                }
+                OrderStatus::Rejected => format!("{name} refused the stop loss for a fill: {why}"),
+                OrderStatus::Canceled if why == never_arrived => {
+                    format!("The stop loss for a fill never reached {name}")
+                }
+                // Retired by a stop change or a close: nothing is missing.
+                OrderStatus::Canceled if why == REPLACED || ended(&why) => continue,
+                // Any other cancel is a crossed stop whose exit was refused or never sent.
+                OrderStatus::Canceled => {
+                    format!("The exit for a stop loss already crossed was not sent: {why}")
+                }
+                _ => continue,
+            };
+            found.push(UnprotectedFill {
+                symbol: row.symbol.clone(),
+                side,
+                reason,
+                since: row.updated_at,
+            });
+        }
+        // Newest first per symbol, as a live mark would have left it; `since` is the oldest.
+        found.sort_by_key(|record| std::cmp::Reverse(record.since));
+        let mut state = self.state();
+        for record in found {
+            let since = record.since;
+            let kept = state
+                .unprotected
+                .entry(record.symbol.clone())
+                .or_insert(record);
+            kept.since = kept.since.min(since);
+        }
+        state.unprotected_rebuilt = true;
+        Ok(())
+    }
+
     /// Open positions whose fill has no working exchange-held stop because its stop could not
     /// be placed (see [`UnprotectedFill`]), by symbol. Empty on an exchange with attached legs.
     pub fn unprotected_fills(&self) -> Vec<UnprotectedFill> {
@@ -3751,25 +3848,46 @@ impl ExchangeEngine {
             }
         }
 
-        // A position left without a working stop stays reported until it closes (missing long
-        // enough not to be a lagging list), turns side, or the live stops guard all of it.
+        // A position left without a working stop stays reported until it closes, turns side, or
+        // the live stops guard all of it. Closed means missing on two syncs and for
+        // POSITION_MISSING_MS since the first miss, as position_gone reads it: one lagging list
+        // must not clear a record that nothing would mark again, its stop rows being final.
         if !venue.capabilities().attached_protection {
+            if !self.state().unprotected_rebuilt {
+                self.rebuild_unprotected(held).await?;
+            }
             let tracked: Vec<UnprotectedFill> =
                 self.state().unprotected.values().cloned().collect();
             for record in tracked {
                 let clear = match held.get(&venue.instrument_id(&record.symbol)) {
-                    None => at - record.since >= POSITION_MISSING_MS,
-                    Some(position) if position.side != record.side => true,
-                    Some(position) => groups.iter().any(|(_, members)| {
-                        let first = &rows[members[0].0];
-                        first.symbol == record.symbol
-                            && leg_of(first) == Some(Leg::Sl)
-                            && group_claim(members, &rows, &registry)
-                                .is_some_and(|claim| claim.gte(&position.contracts))
-                    }),
+                    None => {
+                        let mut state = self.state();
+                        let miss = state
+                            .unprotected_missing
+                            .entry(record.symbol.clone())
+                            .or_insert(Miss {
+                                count: 0,
+                                since: at,
+                            });
+                        miss.count += 1;
+                        miss.count >= 2 && at - miss.since >= POSITION_MISSING_MS
+                    }
+                    Some(position) => {
+                        self.state().unprotected_missing.remove(&record.symbol);
+                        position.side != record.side
+                            || groups.iter().any(|(_, members)| {
+                                let first = &rows[members[0].0];
+                                first.symbol == record.symbol
+                                    && leg_of(first) == Some(Leg::Sl)
+                                    && group_claim(members, &rows, &registry)
+                                        .is_some_and(|claim| claim.gte(&position.contracts))
+                            })
+                    }
                 };
                 if clear {
-                    self.state().unprotected.remove(&record.symbol);
+                    let mut state = self.state();
+                    state.unprotected.remove(&record.symbol);
+                    state.unprotected_missing.remove(&record.symbol);
                 }
             }
         }

@@ -176,6 +176,8 @@ struct Harness {
     /// The quote's last price.
     last: Arc<Mutex<String>>,
     armed: Arc<AtomicBool>,
+    /// Shared by every engine over this store, so a restart never reuses a row id.
+    ids: Arc<AtomicU64>,
 }
 
 fn account() -> PaperAccount {
@@ -226,7 +228,30 @@ async fn connect() -> Harness {
     let armed = Arc::new(AtomicBool::new(true));
     let last = Arc::new(Mutex::new("75000".to_string()));
     let ids = Arc::new(AtomicU64::new(0));
-    let engine = ExchangeEngine::new(EngineDeps {
+    let engine = engine_over(&venue, &store, &clock, &last, &armed, &ids);
+    engine.sync().await.unwrap();
+    Harness {
+        okx,
+        venue,
+        engine,
+        store,
+        clock,
+        last,
+        armed,
+        ids,
+    }
+}
+
+fn engine_over(
+    venue: &Arc<Unattached>,
+    store: &Arc<Local>,
+    clock: &Arc<AtomicI64>,
+    last: &Arc<Mutex<String>>,
+    armed: &Arc<AtomicBool>,
+    ids: &Arc<AtomicU64>,
+) -> Arc<ExchangeEngine> {
+    let ids = ids.clone();
+    ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
         venue: venue.clone(),
         store: store.clone(),
@@ -259,17 +284,7 @@ async fn connect() -> Harness {
         new_id: Arc::new(move |prefix: &str| {
             format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
         }),
-    });
-    engine.sync().await.unwrap();
-    Harness {
-        okx,
-        venue,
-        engine,
-        store,
-        clock,
-        last,
-        armed,
-    }
+    })
 }
 
 static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
@@ -318,6 +333,27 @@ const SPREAD_REFUSED: &str =
 impl Harness {
     async fn sync(&self) {
         self.engine.sync().await.unwrap();
+    }
+
+    /// A new process over the same store and exchange: nothing is carried over in memory.
+    fn restart(&self) -> Harness {
+        Harness {
+            okx: self.okx.clone(),
+            venue: self.venue.clone(),
+            engine: engine_over(
+                &self.venue,
+                &self.store,
+                &self.clock,
+                &self.last,
+                &self.armed,
+                &self.ids,
+            ),
+            store: self.store.clone(),
+            clock: self.clock.clone(),
+            last: self.last.clone(),
+            armed: self.armed.clone(),
+            ids: self.ids.clone(),
+        }
     }
 
     fn advance(&self, seconds: i64) {
@@ -987,4 +1023,151 @@ async fn unattached_stops_are_never_matched_by_parent() {
     assert!(h.order_row(&id).exchange_order_id.is_some());
     assert!(h.venue.attached_calls.lock().unwrap().is_empty());
     assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+}
+
+/// A lagging position list that leaves out a position for one sync does not clear its report,
+/// even long after the report began; only the real close does.
+#[tokio::test]
+async fn unattached_report_survives_a_lagging_position_list() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    h.engine.place_order(order()).await.unwrap();
+    assert!(h.unprotected().is_some());
+    h.advance(11);
+    h.sync().await;
+    assert!(h.unprotected().is_some());
+
+    let position = h.okx.state().position.take();
+    h.advance(11);
+    h.sync().await;
+    h.okx.state().position = position;
+    assert!(h.unprotected().is_some());
+    h.advance(11);
+    h.sync().await;
+    assert!(h.unprotected().is_some());
+    // A single miss again: the earlier one was reset by the read that showed the position.
+    let position = h.okx.state().position.take();
+    h.advance(11);
+    h.sync().await;
+    h.okx.state().position = position;
+    assert!(h.unprotected().is_some());
+
+    h.engine
+        .close_position(ACCOUNT, "BTCUSDT", 1.0, "close-lagging")
+        .await
+        .unwrap();
+    assert!(h.okx.state().position.is_none());
+    h.advance(1);
+    h.sync().await;
+    assert!(h.unprotected().is_some());
+    h.advance(11);
+    h.sync().await;
+    assert!(h.unprotected().is_none());
+}
+
+/// A restart rebuilds the report from the stored rows, without sending anything.
+#[tokio::test]
+async fn unattached_report_survives_a_restart() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    h.engine.place_order(order()).await.unwrap();
+    let before = h.unprotected().expect("reported");
+    let calls = h.calls().len();
+
+    let h = h.restart();
+    assert!(h.unprotected().is_none());
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(before));
+    assert!(h.calls()[calls..]
+        .iter()
+        .all(|call| call.starts_with("GET ")));
+    assert_eq!(h.algo_placed().len(), 1);
+}
+
+/// After a restart, a position its live stops fully guard is not reported, however its
+/// earlier stop fared.
+#[tokio::test]
+async fn unattached_covered_position_not_reported_after_a_restart() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    h.engine.place_order(order()).await.unwrap();
+    h.engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                stop_loss: Some("74500".into()),
+                take_profit: None,
+                trailing_stop: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    h.advance(1);
+    h.sync().await;
+    assert!(h.unprotected().is_none());
+
+    let h = h.restart();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.stop_loss().as_deref(), Some("74500"));
+    assert!(h.unprotected().is_none());
+}
+
+/// A stop the exchange refused as crossed, whose reduce-only exit is then refused too, leaves
+/// the position reported, and still after a restart.
+#[tokio::test]
+async fn unattached_refused_crossed_exit_is_reported() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    *h.last.lock().unwrap() = "73900".into();
+    h.okx.state().reject_next = Some(Refusal::new("51008", "Insufficient margin"));
+    h.advance(1);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.order_type, OrderType::Market);
+    assert_eq!(row.status, OrderStatus::Rejected);
+    assert!(h.okx.state().position.is_some());
+    let reason = h.unprotected().expect("reported");
+    assert!(
+        reason.starts_with("The exit for a stop loss already crossed was not sent:"),
+        "{reason}"
+    );
+
+    let h = h.restart();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(reason));
+}
+
+/// A stop whose request was lost when the process stopped is looked up by the next process,
+/// expired once its window passes, and reported; it is never sent again.
+#[tokio::test]
+async fn unattached_stop_lost_across_a_restart_is_reported() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    assert!(h
+        .order_row(&id)
+        .reject_reason
+        .is_some_and(|reason| reason.starts_with("Awaiting confirmation")));
+
+    let h = h.restart();
+    h.advance(30);
+    h.sync().await;
+    assert!(h.unprotected().is_none());
+    h.advance(31);
+    h.sync().await;
+    assert_eq!(h.order_row(&id).status, OrderStatus::Canceled);
+    assert_eq!(
+        h.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+    assert_eq!(h.post_count("order-algo"), 1);
 }

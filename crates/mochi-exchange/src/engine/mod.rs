@@ -412,6 +412,10 @@ struct State {
     leftovers: HashSet<String>,
     /// Per symbol, a position whose fill has no working stop (exchanges without attached legs).
     unprotected: HashMap<String, protection::UnprotectedFill>,
+    /// Per symbol in `unprotected`: consecutive syncs that found no position, and since when.
+    unprotected_missing: HashMap<String, Miss>,
+    /// Whether `unprotected` was rebuilt from the stored rows since this engine started.
+    unprotected_rebuilt: bool,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.
