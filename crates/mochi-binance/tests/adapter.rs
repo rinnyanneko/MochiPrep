@@ -1030,3 +1030,139 @@ async fn unreadable_positions_and_balances_are_unknown() {
     let adapter = canned_adapter(&[r#"[{"asset":"BNB","balance":"0","availableBalance":"0"}]"#]);
     assert_eq!(adapter.balance().await.unwrap(), None);
 }
+
+// ---- fix round 1: request weight, system trades, unreadable fees ------------------------------
+
+/// What the engine's steady state costs: a history pass every minute, and on each 5 s sync the
+/// conditional and trailing lists back to back plus the positions. A quiet pass reads at most one
+/// `userTrades` window per listed pair (weight 5 each), the two algo lists share one
+/// `openAlgoOrders` read (weight 40 without a symbol), and an unchanged position reads no trades.
+#[tokio::test]
+async fn quiet_passes_reuse_reads() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "e", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    let trades = |fake: &FakeBinance| sent(fake, "GET", "/fapi/v1/userTrades");
+
+    let first = adapter.execution_history(None).await.unwrap();
+    let before = trades(&fake);
+    let second = adapter.execution_history(None).await.unwrap();
+    // BTC, ETH and SOL are the listed pairs the session knows; the unlisted default pairs were
+    // learned on the first pass and are skipped.
+    let listed = 3;
+    assert!(
+        trades(&fake) - before <= listed,
+        "{} windows read",
+        trades(&fake) - before
+    );
+    assert_eq!(first, second);
+
+    // A trade made since is never lost to the cache.
+    adapter
+        .place_order(closing(&adapter, "x", OrderSide::Sell, "0.005"))
+        .await
+        .unwrap();
+    let third = adapter.execution_history(None).await.unwrap();
+    assert_eq!(third.len(), first.len() + 1);
+
+    // Positions: the second read of an unchanged position reads no trades.
+    adapter.positions().await.unwrap();
+    let before = trades(&fake);
+    adapter.positions().await.unwrap();
+    assert_eq!(trades(&fake), before);
+
+    // Back-to-back algo lists share one read; the same kind twice reads twice.
+    adapter
+        .place_algo(stop(&adapter, "e:sl", OrderSide::Sell, "70000", false))
+        .await
+        .unwrap();
+    let reads = |fake: &FakeBinance| sent(fake, "GET", "/fapi/v1/openAlgoOrders");
+    let before = reads(&fake);
+    assert_eq!(
+        adapter
+            .pending_algos(AlgoKind::Conditional)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(adapter
+        .pending_algos(AlgoKind::Trailing)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(reads(&fake), before + 1);
+    adapter.pending_algos(AlgoKind::Conditional).await.unwrap();
+    adapter.pending_algos(AlgoKind::Conditional).await.unwrap();
+    assert_eq!(reads(&fake), before + 3);
+
+    // A write between the two lists is never answered from the earlier read.
+    adapter.pending_algos(AlgoKind::Conditional).await.unwrap();
+    adapter
+        .place_algo(trailing(&adapter, "e:trail", "0.01", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        adapter
+            .pending_algos(AlgoKind::Trailing)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(reads(&fake), before + 5);
+}
+
+/// A position's trade id is its last ordinary trade: a partial liquidation after it is passed
+/// over (the engine reads liquidation fills as negative ids).
+#[tokio::test]
+async fn position_trade_id_skips_system_trades() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "e", OrderSide::Buy, "0.02"))
+        .await
+        .unwrap();
+    let ours = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
+    fake.liquidate_partly(BTC, "0.01");
+    let fills = adapter.recent_fills(BTC).await.unwrap();
+    assert!(strict_text(&fills[0].trade_id).starts_with('-'));
+
+    let positions = adapter.positions().await.unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].size, text("0.01"));
+    assert_eq!(positions[0].trade_id, ours);
+}
+
+/// A USDT commission that does not read is unreadable, never a fee of 0.
+#[tokio::test]
+async fn unreadable_commission_is_unknown() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let order = format!(
+        r#"{{"orderId":7,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"abc","executedQty":"0.01","avgPrice":"75000","reduceOnly":false,"time":{t},"updateTime":{u}}}"#,
+        t = now - 2000,
+        u = now - 1000
+    );
+    let trade = |commission: &str| {
+        format!(
+            r#"[{{"id":9,"orderId":7,"symbol":"BTCUSDT","side":"BUY","qty":"0.01","price":"75000","realizedPnl":"0","commission":"{commission}","commissionAsset":"USDT","time":{t}}}]"#,
+            t = now - 1500
+        )
+    };
+    let unreadable = trade("x");
+    let adapter = canned_adapter(&[&order, &unreadable]);
+    assert!(matches!(
+        adapter.get_order(BTC, "abc").await,
+        Err(VenueError::Unknown(_))
+    ));
+    let readable = trade("0.375");
+    let adapter = canned_adapter(&[&order, &readable]);
+    let found = adapter.get_order(BTC, "abc").await.unwrap().unwrap();
+    assert_eq!(found.fee, text("0.375"));
+}

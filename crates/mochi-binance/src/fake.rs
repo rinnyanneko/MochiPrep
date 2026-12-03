@@ -1833,6 +1833,19 @@ impl FakeBinance {
         state.system_close(symbol, &format!("autoclose-{now}"));
     }
 
+    /// Closes part of a position as a tiered liquidation does: an IOC limit order of Binance's
+    /// own, `clientOrderId` `autoclose-<time>`, reduce-only. The rest of the position stays.
+    pub fn liquidate_partly(&self, symbol: &str, qty: &str) {
+        let mut state = self.state();
+        let amount = state.amount(symbol);
+        if amount.is_zero() {
+            return;
+        }
+        let side = if amount.is_negative() { "BUY" } else { "SELL" };
+        let client_id = format!("autoclose-{}", state.now());
+        state.system_order(symbol, side, &dec(qty), &client_id, "LIMIT", true);
+    }
+
     /// Closes the whole position as auto-deleveraging does, `clientOrderId` `adl_autoclose`
     /// (UNCONFIRMED: the prefix is the documented part).
     pub fn auto_deleverage(&self, symbol: &str) {

@@ -12,7 +12,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mochi_decimal::Dec;
 use mochi_domain::{OrderSide, DEFAULT_SYMBOLS};
@@ -26,7 +26,7 @@ use mochi_exchange::venue::{
 
 use crate::client::{
     AlgoOrderType, AlgoRow, BinanceClient, BinanceEnv, BinanceError, MarginType, NewAlgo, NewOrder,
-    OrderRef, OrderRow, Side, SymbolSpec, Trade, TradeRange,
+    OrderRef, OrderRow, PositionRisk, Side, SymbolSpec, Trade, TradeRange,
 };
 
 /// The page sizes the engine pages by. Binance's `userTrades` takes up to 1000 rows, but each
@@ -48,6 +48,12 @@ const MAX_PAGES: usize = 20;
 /// Binance stamps fills by its own clock, which ours (corrected by `sync_time`) may trail a
 /// little: a window that ends "now" reaches this far ahead so the newest fill is never cut.
 const CLOCK_SLACK_MS: i64 = 60_000;
+/// The most trades kept per pair in the session's trade cache; past it the oldest are dropped.
+const MAX_CACHED_TRADES: usize = 10_000;
+/// How long one `openAlgoOrders` read (weight 40 without a symbol) may answer the other algo
+/// kind. The engine asks for the conditional and the trailing list back to back on each sync
+/// (every 5 s), so a read is shared within one sync and never across two.
+const ALGO_SHARE: Duration = Duration::from_secs(2);
 /// "Invalid symbol.": a pair Binance does not list, which has no trades to read.
 const INVALID_SYMBOL: i64 = -1121;
 /// Binance's documented maximum `callbackRate`, in percent (since 2026-10-23). No minimum is
@@ -77,6 +83,28 @@ impl OrderFacts {
     }
 }
 
+/// The trades of one pair over `[from, to]`, all of them, oldest first. Only a range that ended
+/// more than [`CLOCK_SLACK_MS`] ago is kept: a trade is immutable, and such a range gains no new
+/// ones, so it is never read from Binance again in this session.
+struct TradeSpan {
+    from: i64,
+    to: i64,
+    trades: Vec<Trade>,
+}
+
+/// A position's last ordinary trade, kept while the position row is unchanged.
+struct PositionTrade {
+    key: (i64, String, String),
+    trade_id: Option<i64>,
+}
+
+/// One `openAlgoOrders` read, kept for the other algo kind (see [`ALGO_SHARE`]).
+struct SharedAlgos {
+    at: Instant,
+    served: AlgoKind,
+    rows: Vec<AlgoRow>,
+}
+
 pub struct BinanceAdapter {
     client: BinanceClient,
     /// By (symbol, orderId): Binance's order ids are per pair.
@@ -84,6 +112,14 @@ pub struct BinanceAdapter {
     /// Every pair this session has named: `userTrades` needs a symbol, so the account history
     /// reads each of them (ruling 6).
     symbols: Mutex<BTreeSet<String>>,
+    /// Default pairs Binance answered `-1121` for: the history skips them for the session.
+    unlisted: Mutex<BTreeSet<String>>,
+    /// Per pair, the settled trades already read. `userTrades` weighs 5 and a quiet account's
+    /// history walks 13 windows per pair, so without it each history pass (every minute) would
+    /// read them all again.
+    trades: Mutex<HashMap<String, TradeSpan>>,
+    position_trades: Mutex<HashMap<String, PositionTrade>>,
+    algos: Mutex<Option<SharedAlgos>>,
 }
 
 impl BinanceAdapter {
@@ -92,6 +128,10 @@ impl BinanceAdapter {
             client,
             facts: Mutex::new(HashMap::new()),
             symbols: Mutex::new(DEFAULT_SYMBOLS.iter().map(|s| s.to_string()).collect()),
+            unlisted: Mutex::new(BTreeSet::new()),
+            trades: Mutex::new(HashMap::new()),
+            position_trades: Mutex::new(HashMap::new()),
+            algos: Mutex::new(None),
         }
     }
 
@@ -130,6 +170,84 @@ impl BinanceAdapter {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX) + self.client.time_offset_ms()
+    }
+
+    /// A write may change the waiting algos (an order can make one fire): the next list is read.
+    fn forget_algos(&self) {
+        *self.algos.lock().expect("the algo read is never poisoned") = None;
+    }
+
+    fn cached_span(&self, symbol: &str) -> Option<(i64, i64)> {
+        self.trades
+            .lock()
+            .expect("the trade cache is never poisoned")
+            .get(symbol)
+            .map(|span| (span.from, span.to))
+    }
+
+    fn cached_trades(&self, symbol: &str, from: i64, to: i64) -> Vec<Trade> {
+        self.trades
+            .lock()
+            .expect("the trade cache is never poisoned")
+            .get(symbol)
+            .map(|span| {
+                span.trades
+                    .iter()
+                    .filter(|trade| trade.time >= from && trade.time <= to)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keeps the trades of a fully read range `[from, to]`. A range that touches the kept one
+    /// joins it; a newer range that does not replaces it, since every read starts from now. Past
+    /// [`MAX_CACHED_TRADES`] the oldest whole milliseconds are dropped, so the span never covers
+    /// a millisecond it holds only part of.
+    fn keep_span(&self, symbol: &str, from: i64, to: i64, read: &[Trade]) {
+        if to < from {
+            return;
+        }
+        let inside: Vec<Trade> = read
+            .iter()
+            .filter(|trade| trade.time >= from && trade.time <= to)
+            .cloned()
+            .collect();
+        let mut cache = self
+            .trades
+            .lock()
+            .expect("the trade cache is never poisoned");
+        let span = match cache.remove(symbol) {
+            Some(mut span)
+                if from <= span.to.saturating_add(1) && to.saturating_add(1) >= span.from =>
+            {
+                let known: BTreeSet<i64> = span.trades.iter().map(|trade| trade.id).collect();
+                span.trades.extend(
+                    inside
+                        .into_iter()
+                        .filter(|trade| !known.contains(&trade.id)),
+                );
+                span.from = span.from.min(from);
+                span.to = span.to.max(to);
+                span
+            }
+            Some(span) if span.to >= to => span,
+            _ => TradeSpan {
+                from,
+                to,
+                trades: inside,
+            },
+        };
+        let mut span = span;
+        span.trades.sort_by_key(|trade| (trade.time, trade.id));
+        if span.trades.len() > MAX_CACHED_TRADES {
+            let cut = span.trades[span.trades.len() - MAX_CACHED_TRADES].time;
+            span.trades.retain(|trade| trade.time > cut);
+            span.from = cut + 1;
+        }
+        if span.from <= span.to {
+            cache.insert(symbol.to_string(), span);
+        }
     }
 }
 
@@ -363,29 +481,29 @@ fn newest_first(trades: &mut [Trade]) {
 
 // ---- orders -------------------------------------------------------------------------------------
 
-/// What an order's trades add to its row: its fee, its realised PnL and its last trade.
-fn order_of(row: &OrderRow, trades: &[Trade]) -> VenueOrder {
+/// What an order's trades add to its row: its fee, its realised PnL and its last trade. A USDT
+/// commission or a realised PnL that does not read is unreadable, never left out: the engine would
+/// book a missing one as 0.
+fn order_of(row: &OrderRow, trades: &[Trade]) -> Result<VenueOrder, VenueError> {
     let facts = OrderFacts::of(row);
     let last = trades.iter().max_by_key(|trade| (trade.time, trade.id));
-    // A commission paid in BNB (the fee discount) is not USDT: the fee is then left out rather
-    // than summed across assets.
-    let fee = trades
-        .iter()
-        .try_fold(zero(), |sum, trade| {
-            (trade.commission_asset == SETTLE_ASSET)
-                .then(|| dec_of(&trade.commission))
-                .flatten()
-                .map(|fee| sum.add(&fee))
-        })
-        .filter(|_| !trades.is_empty());
-    // Binance's realizedPnl is before fees, as OKX's order pnl is.
-    let realized = trades
-        .iter()
-        .try_fold(zero(), |sum, trade| {
-            dec_of(&trade.realized_pnl).map(|pnl| sum.add(&pnl))
-        })
-        .filter(|_| !trades.is_empty());
-    VenueOrder {
+    let mut fee = Some(zero());
+    let mut realized = zero();
+    for trade in trades {
+        if trade.commission_asset == SETTLE_ASSET {
+            let commission = required(&trade.commission, "commission")?;
+            fee = fee.map(|sum| sum.add(&commission));
+        } else {
+            // A commission paid in BNB (the fee discount) is not USDT: the order's fee is then
+            // left out rather than summed across assets (on the UNCONFIRMED list).
+            fee = None;
+        }
+        // Binance's realizedPnl is before fees, as OKX's order pnl is.
+        realized = realized.add(&required(&trade.realized_pnl, "realised PnL")?);
+    }
+    let fee = fee.filter(|_| !trades.is_empty());
+    let realized = (!trades.is_empty()).then_some(realized);
+    Ok(VenueOrder {
         exchange_order_id: text(row.order_id.to_string()),
         state: text(order_state(&row.status)),
         // Kept on a cancel or expiry: such an order may have filled in part.
@@ -397,7 +515,7 @@ fn order_of(row: &OrderRow, trades: &[Trade]) -> VenueOrder {
             .and_then(|trade| trade_id_of(trade, Some(&facts)))
             .and_then(text),
         fill_ms: last.map(|trade| trade.time.to_string()).and_then(text),
-    }
+    })
 }
 
 // ---- requests -----------------------------------------------------------------------------------
@@ -579,7 +697,9 @@ impl BinanceAdapter {
     }
 
     /// The trades of `symbol` at or before `end` that pass `keep`, a window at a time back to
-    /// `oldest`, until at least `want` are found. Newest first.
+    /// `oldest`, until at least `want` are found. Newest first. A range the session already read
+    /// and that has settled comes from the cache; only the rest is read, so a quiet pass costs
+    /// one window per pair (the part since the cached span).
     async fn trades_back(
         &self,
         symbol: &str,
@@ -588,17 +708,30 @@ impl BinanceAdapter {
         want: usize,
         keep: impl Fn(&Trade) -> bool,
     ) -> Result<Vec<Trade>, BinanceError> {
+        let settled = self.now_ms() - CLOCK_SLACK_MS;
         let mut rows = Vec::new();
-        let mut end = end;
-        while end >= oldest && rows.len() < want {
-            let start = (end - TRADE_WINDOW_MS).max(oldest);
-            rows.extend(
-                self.window_trades(symbol, start, end)
-                    .await?
-                    .into_iter()
-                    .filter(|trade| keep(trade)),
-            );
-            end = start - 1;
+        let mut cursor = end;
+        while cursor >= oldest && rows.len() < want {
+            let span = self.cached_span(symbol);
+            if let Some((from, _)) = span.filter(|(from, to)| *from <= cursor && cursor <= *to) {
+                let low = from.max(oldest);
+                rows.extend(
+                    self.cached_trades(symbol, low, cursor)
+                        .into_iter()
+                        .filter(|trade| keep(trade)),
+                );
+                cursor = low - 1;
+                continue;
+            }
+            let mut start = (cursor - TRADE_WINDOW_MS).max(oldest);
+            // Read only down to the cached span; the loop then continues inside it.
+            if let Some((_, to)) = span.filter(|(_, to)| *to >= start && *to < cursor) {
+                start = to + 1;
+            }
+            let read = self.window_trades(symbol, start, cursor).await?;
+            self.keep_span(symbol, start, cursor.min(settled), &read);
+            rows.extend(read.into_iter().filter(|trade| keep(trade)));
+            cursor = start - 1;
         }
         newest_first(&mut rows);
         Ok(rows)
@@ -675,13 +808,45 @@ impl BinanceAdapter {
             .collect())
     }
 
-    /// The pair's newest trade within a window, for a position's last trade id.
-    async fn latest_trade_id(&self, symbol: &str) -> Result<Option<i64>, BinanceError> {
+    /// A position's last trade: in one-way mode every fill on the pair changes the position, so
+    /// it is the pair's newest ordinary trade of the last week. A liquidation or ADL fill is not
+    /// an ordinary trade (the engine reads those as negative ids), and a fill whose order Binance
+    /// has forgotten cannot be told apart, so both are passed over. Kept while the position row
+    /// (update time, amount, entry) is unchanged, so a 5 s sync reads no trades for it.
+    async fn position_trade_id(&self, row: &PositionRisk) -> Result<Option<i64>, BinanceError> {
+        let key = (
+            row.update_time,
+            row.position_amt.clone(),
+            row.entry_price.clone(),
+        );
+        if let Some(kept) = self
+            .position_trades
+            .lock()
+            .expect("the position cache is never poisoned")
+            .get(&row.symbol)
+            .filter(|kept| kept.key == key)
+        {
+            return Ok(kept.trade_id);
+        }
         let now = self.now_ms() + CLOCK_SLACK_MS;
         let trades = self
-            .trades_back(symbol, now, now - TRADE_WINDOW_MS, 1, |_| true)
+            .trades_back(&row.symbol, now, now - TRADE_WINDOW_MS, usize::MAX, |_| {
+                true
+            })
             .await?;
-        Ok(trades.first().map(|trade| trade.id))
+        let mut trade_id = None;
+        for trade in &trades {
+            let facts = self.facts_of(&trade.symbol, trade.order_id).await?;
+            if facts.is_some_and(|facts| !is_system(&facts.client_order_id)) {
+                trade_id = Some(trade.id);
+                break;
+            }
+        }
+        self.position_trades
+            .lock()
+            .expect("the position cache is never poisoned")
+            .insert(row.symbol.clone(), PositionTrade { key, trade_id });
+        Ok(trade_id)
     }
 
     /// Wallet balance plus the unrealised PnL of every USDT-margined position.
@@ -879,9 +1044,7 @@ impl VenueAdapter for BinanceAdapter {
                 if !dec_of(&config.leverage).is_some_and(|leverage| leverage.gt(&zero())) {
                     return Err(unreadable("leverage"));
                 }
-                // One-way mode: every fill on the pair changes the position, so its newest trade
-                // is the position's last trade. None when the pair traded nothing in a week.
-                let trade_id = self.latest_trade_id(&row.symbol).await?;
+                let trade_id = self.position_trade_id(&row).await?;
                 positions.push(VenuePosition {
                     symbol: text(&row.symbol),
                     size: text(&row.position_amt),
@@ -940,14 +1103,27 @@ impl VenueAdapter for BinanceAdapter {
                 bill_id_of(trade).is_some_and(|id| after.is_none_or(|after| id < after))
             };
             let mut trades = Vec::new();
+            let unlisted = self
+                .unlisted
+                .lock()
+                .expect("the unlisted set is never poisoned")
+                .clone();
             for symbol in self.session_symbols().await? {
+                if unlisted.contains(&symbol) {
+                    continue;
+                }
                 match self
                     .trades_back(&symbol, end, oldest, EXECUTION_HISTORY_PAGE, below)
                     .await
                 {
                     Ok(rows) => trades.extend(rows),
                     // A default pair Binance does not list has no trades.
-                    Err(error) if is_unlisted(&error) => {}
+                    Err(error) if is_unlisted(&error) => {
+                        self.unlisted
+                            .lock()
+                            .expect("the unlisted set is never poisoned")
+                            .insert(symbol);
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -1002,6 +1178,7 @@ impl VenueAdapter for BinanceAdapter {
         let symbol = symbol.to_string();
         Box::pin(async move {
             self.note(&symbol);
+            self.forget_algos();
             self.client
                 .set_margin_type(&symbol, MarginType::Isolated)
                 .await?;
@@ -1013,6 +1190,7 @@ impl VenueAdapter for BinanceAdapter {
     fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
         Box::pin(async move {
             self.note(&order.symbol);
+            self.forget_algos();
             let body = new_order_of(order)?;
             let row = self.client.new_order(&body).await?;
             self.remember(&row);
@@ -1047,7 +1225,7 @@ impl VenueAdapter for BinanceAdapter {
             } else {
                 Vec::new()
             };
-            Ok(Some(order_of(&row, &trades)))
+            Ok(Some(order_of(&row, &trades)?))
         })
     }
 
@@ -1059,6 +1237,7 @@ impl VenueAdapter for BinanceAdapter {
         let symbol = symbol.to_string();
         let client_order_id = client_order_id.to_string();
         Box::pin(async move {
+            self.forget_algos();
             self.client
                 .cancel_order(&symbol, OrderRef::Client(&client_order_id))
                 .await?;
@@ -1069,13 +1248,16 @@ impl VenueAdapter for BinanceAdapter {
     fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
         Box::pin(async move {
             self.note(&algo.symbol);
+            self.forget_algos();
             let body = new_algo_of(algo)?;
             Ok(self.client.new_algo(&body).await?.algo_id.to_string())
         })
     }
 
     /// Waiting algos: stops and take profits in the conditional list, trailing stops in their
-    /// own, as OKX lists them. Binance has no OCO.
+    /// own, as OKX lists them. Binance has no OCO. Both lists come from one `openAlgoOrders` read
+    /// (weight 40 for every pair): a read made for one kind answers the next call for the other
+    /// kind once, within [`ALGO_SHARE`] and with no write between; any other call reads afresh.
     fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
         Box::pin(async move {
             let trailing = match kind {
@@ -1083,10 +1265,26 @@ impl VenueAdapter for BinanceAdapter {
                 AlgoKind::Trailing => true,
                 AlgoKind::Oco => return Ok(Vec::new()),
             };
-            Ok(self
-                .client
-                .open_algos(None)
-                .await?
+            let shared = self
+                .algos
+                .lock()
+                .expect("the algo read is never poisoned")
+                .take()
+                .filter(|shared| shared.served != kind && shared.at.elapsed() < ALGO_SHARE);
+            let rows = match shared {
+                Some(shared) => shared.rows,
+                None => {
+                    let rows = self.client.open_algos(None).await?;
+                    *self.algos.lock().expect("the algo read is never poisoned") =
+                        Some(SharedAlgos {
+                            at: Instant::now(),
+                            served: kind,
+                            rows: rows.clone(),
+                        });
+                    rows
+                }
+            };
+            Ok(rows
                 .iter()
                 .filter(|row| is_trailing(row) == trailing)
                 .inspect(|row| self.note(&row.symbol))
@@ -1116,6 +1314,7 @@ impl VenueAdapter for BinanceAdapter {
     /// asks for; any other refusal or failure is an error.
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
         Box::pin(async move {
+            self.forget_algos();
             for item in items {
                 let algo_id: i64 = item
                     .exchange_algo_id
