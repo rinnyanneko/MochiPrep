@@ -56,7 +56,8 @@ export function supportsTrailingSpread(venue: AccountVenue, plugins: ExchangePlu
 /**
  * What to tell the owner when the venue's exchange places a new position's stop only after the
  * fill, from its plugin's manifest: null for paper and for an exchange that holds the stop from
- * the first fill (OKX, Bybit).
+ * the first fill (OKX, Bybit). The web's own text, from the connect note (owner decision B): the
+ * server sends no copy. Pinned in apps/web/test/binance-connect.test.tsx.
  */
 export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginList | null): string | null {
   const id = exchangeIdOf(venue);

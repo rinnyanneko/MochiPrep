@@ -966,6 +966,45 @@ async fn binance_unprotected_fill_shows_on_status() {
     w.rt.shutdown().await;
 }
 
+/// Binance trails by a ratio only, so a trailing agent there is told never to send SPREAD, and
+/// does not waste its one retry on the core's refusal. Without trailing the rule is left out.
+#[tokio::test]
+async fn binance_trailing_agent_is_told_ratio_only() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.add_agent(&id, &["BTCUSDT"]).await;
+    w.binance_quote("BTCUSDT").await;
+    let system = |w: &World| {
+        w.model
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .system
+            .clone()
+    };
+    const RULE: &str = "
+- Only kind RATIO is available on this exchange. Never send kind SPREAD.";
+    w.cycle().await;
+    assert!(!system(&w).contains(RULE), "{}", system(&w));
+    w.rt.call(|r| {
+        r.connection()
+            .execute(
+                "UPDATE agents SET allow_trailing_stop=1 WHERE id='agent'",
+                [],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    w.cycle().await;
+    let prompt = system(&w);
+    assert!(prompt.contains("\"trailingStop\""), "{prompt}");
+    assert!(prompt.ends_with(RULE), "{prompt}");
+    w.rt.shutdown().await;
+}
+
 /// An agent on the pair sees the fill without its stop, so it can close or protect it: only the
 /// side, the redacted reason and the note reach the model, never the account's key.
 #[tokio::test]

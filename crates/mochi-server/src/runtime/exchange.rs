@@ -1107,7 +1107,25 @@ mod key_refusal_tests {
     use mochi_decimal::Dec;
     use mochi_domain::Environment;
 
-    use super::{key_refusal, key_warnings, Bracket, TRANSFER_WARNING};
+    use super::{
+        key_refusal, key_warnings, permissions_unverified_warning, Bracket, TRANSFER_WARNING,
+    };
+
+    /// The web shows these texts on the account row from its own copies
+    /// (`TRANSFER_WARNING` and `permissionsUnverifiedWarning` in apps/web/src/components/ExchangeCard.tsx,
+    /// pinned to the same literals by apps/web/test/binance-connect.test.tsx), so a change here
+    /// must change them too.
+    #[test]
+    fn web_copied_texts_are_pinned() {
+        assert_eq!(
+            TRANSFER_WARNING,
+            "This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could."
+        );
+        assert_eq!(
+            permissions_unverified_warning("Binance"),
+            "Binance Demo cannot report this key's permissions. Demo funds are not real."
+        );
+    }
 
     fn ok() -> VenueAccountConfig {
         VenueAccountConfig {

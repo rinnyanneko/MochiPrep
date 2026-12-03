@@ -1557,6 +1557,10 @@ async fn a_part_way_agent_protection_refusal_records_what_is_in_force() {
         record["protectionAfter"],
         json!({"stopLoss": "74500", "takeProfit": null, "trailingStop": null})
     );
+    // OKX trails by a spread too, so its trailing agent is never told RATIO only.
+    let shown = w.seen.lock().unwrap().last().unwrap().clone();
+    assert!(shown.contains("kind SPREAD means"), "{shown}");
+    assert!(!shown.contains("Only kind RATIO"), "{shown}");
     w.rt.shutdown().await;
 }
 

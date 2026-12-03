@@ -479,7 +479,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
 
   return (
     <Card className="space-y-3 p-4" data-testid="order-ticket">
-      {exitOnly && <p role="status" className="text-xs text-warn" data-testid="ticket-not-tradable">{notTradable} Only reduce-only exits are offered.</p>}
+      {exitOnly && <p role="status" className="text-xs text-warn" data-testid="ticket-not-tradable">{notTradable} Only reduce-only exits are offered. No price data until {venueName} reports the leverage brackets.</p>}
       {!boundReduction && <div className="grid grid-cols-2 gap-1 rounded-md bg-surface-2 p-1">
         <Button size="sm" variant={side === 'BUY' ? 'long' : 'ghost'} aria-pressed={side === 'BUY'} onClick={() => setSide('BUY')}>Long</Button>
         <Button size="sm" variant={side === 'SELL' ? 'short' : 'ghost'} aria-pressed={side === 'SELL'} onClick={() => setSide('SELL')}>Short</Button>

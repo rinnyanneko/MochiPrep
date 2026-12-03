@@ -24,9 +24,9 @@ use crate::{
 use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
-    indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message, with_refusal,
-    with_trailing_exit, AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
-    UnprotectedFillNote,
+    indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message,
+    with_ratio_only_trailing, with_refusal, with_trailing_exit, AiProvider, AiRequest, AiResponse,
+    MarketContext, ProviderError, UnprotectedFillNote,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -594,9 +594,12 @@ impl Runtime {
         let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails;
         let base = AiRequest {
             model: c.agent.model.clone(),
-            system: with_no_venue_trailing(
-                with_trailing_exit(build_system_prompt(trailing), trail),
-                venue_trails,
+            system: with_ratio_only_trailing(
+                with_no_venue_trailing(
+                    with_trailing_exit(build_system_prompt(trailing), trail),
+                    venue_trails,
+                ),
+                !trailing || self.venue_trails_spread(&c.agent.account_id),
             ),
             user: build_user_prompt(&context, trailing),
             context: Some(context),
@@ -1379,9 +1382,12 @@ impl Runtime {
         let venue_trails = self.venue_trails(&agent.account_id);
         let trailing = (agent.allow_trailing_stop || trail) && venue_trails;
         let prompt = BatchPrompt {
-            system: with_no_venue_trailing(
-                with_trailing_exit(build_multi_system_prompt(trailing), trail),
-                venue_trails,
+            system: with_ratio_only_trailing(
+                with_no_venue_trailing(
+                    with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                    venue_trails,
+                ),
+                !trailing || self.venue_trails_spread(&agent.account_id),
             ),
             contexts,
             news,

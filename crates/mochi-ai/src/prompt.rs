@@ -289,6 +289,20 @@ pub fn with_no_venue_trailing(system: String, venue_trails: bool) -> String {
     }
 }
 
+const RATIO_ONLY_RULE: &str = "
+- Only kind RATIO is available on this exchange. Never send kind SPREAD.";
+
+/// The system prompt for an agent allowed trailing stops on an exchange that trails by a ratio
+/// only (Binance): the rules plus that one, so a SPREAD answer does not waste the one retry. Only
+/// added there, so other prompts are unchanged; the core refuses a SPREAD there either way.
+pub fn with_ratio_only_trailing(system: String, spread_ok: bool) -> String {
+    if spread_ok {
+        system
+    } else {
+        system + RATIO_ONLY_RULE
+    }
+}
+
 /// The user prompt again, for a second try after the model's reply was refused: its reply and,
 /// per pair, why. The reasons come from the parser and the risk engine, not from the model, and
 /// the reply is the model's own text, so neither can speak for the user. Tags inside either are

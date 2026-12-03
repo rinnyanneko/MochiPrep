@@ -20,10 +20,14 @@ import { MissingPluginNotice } from './ExchangesCard';
 import { VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
 
-/** The server's text (`TRANSFER_WARNING` in runtime/exchange.rs) for a key that can move funds out of the account. */
+/** The server's text (`TRANSFER_WARNING` in runtime/exchange.rs, pinned by its `web_copied_texts_are_pinned`) for a key that can move funds out of the account. */
 export const TRANSFER_WARNING = 'This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.';
 
-/** The server's text (`permissions_unverified_warning` in runtime/exchange.rs) for a Demo key whose permissions the exchange could not report. */
+/**
+ * The server's text (`permissions_unverified_warning` in runtime/exchange.rs) for a Demo key whose
+ * permissions the exchange could not report. Pinned to the same literal on both sides: Rust's
+ * `web_copied_texts_are_pinned` and apps/web/test/binance-connect.test.tsx.
+ */
 export const permissionsUnverifiedWarning = (name: string): string => `${name} Demo cannot report this key's permissions. Demo funds are not real.`;
 
 /** What the account row says about a fill left without its exchange-held stop. */

@@ -135,7 +135,9 @@ describe('Binance account row', () => {
 
   it('shows the Demo permissions warning the server gives', () => {
     const html = row(status({ permissionsUnverified: true }));
+    // The same literal Rust's `web_copied_texts_are_pinned` holds the server to.
     expect(html).toContain('Binance Demo cannot report this key\'s permissions. Demo funds are not real.');
+    expect(TRANSFER_WARNING).toBe('This key can transfer funds out of this account. MochiPrep never transfers, but anyone holding the key could.');
     expect(row(status({ permissionsUnverified: true, connected: false }))).not.toContain('cannot report');
   });
 
@@ -145,7 +147,7 @@ describe('Binance account row', () => {
       expect(html).not.toContain('no working stop');
       expect(html).not.toContain('cannot report');
     }
-    expect(row(status({ venue: 'BYBIT_LIVE', canTransfer: true }))).toContain(TRANSFER_WARNING.replaceAll("'", "'"));
+    expect(row(status({ venue: 'BYBIT_LIVE', canTransfer: true }))).toContain(TRANSFER_WARNING);
   });
 });
 
@@ -189,6 +191,8 @@ describe('Pending Binance pair in the order ticket', () => {
     const html = ticket('SOLUSDT');
     expect(html).toContain(SOL);
     expect(html).toContain('data-testid="ticket-not-tradable"');
+    // The server sends no quote or candles for it, so the empty price is explained.
+    expect(html).toContain('No price data until Binance reports the leverage brackets.');
     // Reduce only is on and locked, so no Long or Short entry is offered.
     expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*checked=""\/> Reduce only/);
     expect(html).not.toContain('>Long<');
