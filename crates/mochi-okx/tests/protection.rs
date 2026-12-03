@@ -26,6 +26,10 @@ use mochi_okx::{
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::{json, Value};
 
+mod common;
+
+use common::engine::{armed_of, ids_of, market_buy, now_of, NEXT_KEY};
+
 const ACCOUNT: &str = "acct_okx";
 /// 2027-01-15T08:00:00Z: far from a UTC day boundary.
 const START: i64 = 1_800_000_000_000;
@@ -200,17 +204,9 @@ async fn connect(extra: Vec<InstrumentSpecification>) -> Harness {
                 })
             })
         },
-        now: {
-            let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        is_armed: {
-            let armed = armed.clone();
-            Arc::new(move || armed.load(Ordering::SeqCst))
-        },
-        new_id: Arc::new(move |prefix: &str| {
-            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
-        }),
+        now: now_of(&clock),
+        is_armed: armed_of(&armed),
+        new_id: ids_of(ids),
     });
     engine.sync().await.unwrap();
     Harness {
@@ -225,26 +221,9 @@ async fn connect(extra: Vec<InstrumentSpecification>) -> Harness {
     }
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
-
 /// Node's `order(accountId, overrides)`: a small BTC long with a stop at 74000.
 fn order() -> OrderRequest {
-    OrderRequest {
-        account_id: ACCOUNT.into(),
-        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
-        symbol: "BTCUSDT".into(),
-        side: OrderSide::Buy,
-        order_type: EntryOrderType::Market,
-        quantity: "0.001".into(),
-        price: None,
-        leverage: 3,
-        reduce_only: None,
-        stop_loss: Some("74000".into()),
-        take_profit: None,
-        trailing_stop: None,
-        agent_id: None,
-        decision_id: None,
-    }
+    market_buy(ACCOUNT, "0.001", Some("74000"))
 }
 
 fn stop(price: &str) -> Protection {

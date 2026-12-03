@@ -11,34 +11,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::Request;
-use http_body_util::BodyExt;
-use mochi_ai::{AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderKind};
 use mochi_binance::fake::{FakeBinance, FakeState, Fault, Recorded, API_KEY, SECRET_KEY};
 use mochi_binance::public::{self, BoxFuture, Connection};
 use mochi_binance::{HttpReply, HttpRequest, Transport};
-use mochi_domain::{default_instrument, default_risk_settings};
-use mochi_domain::{
-    Candle, DataSource, ExchangeId, FeedState, FeedStatus, Quote, ServerEvent, Timeframe, Topic,
-    VaultStatus,
-};
+use mochi_domain::default_instrument;
+use mochi_domain::{ExchangeId, Quote, ServerEvent, Topic, VaultStatus};
 use mochi_exchange_binance::mochi_binance;
 use mochi_exchange_binance::{manifest, serve, BinancePluginOptions};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
-use mochi_server::runtime::agents::CycleTrigger;
-use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{LiveFeed, PluginStatus};
-use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
-use mochi_store::rows;
+use mochi_server::runtime::PluginStatus;
+use mochi_server::{AppState, RuntimeHandle, RuntimeOptions};
 use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::io::BufReader;
-use tower::ServiceExt;
 
-const HOST: &str = "localhost:8787";
+#[path = "support/exchange_harness.rs"]
+mod exchange_harness;
+
+use exchange_harness::{decision, wall_clock, Model, OkxFeed, FIFTEEN_MINUTES, OKX_PRICE};
+
 const REST: &str = "https://binance.test";
 const WS: &str = "wss://binance.test";
 const PASSWORD: &str = "mochi-master-password";
@@ -57,19 +50,9 @@ const ALGO: &str = "/fapi/v1/algoOrder";
 const ORDER: &str = "/fapi/v1/order";
 const RESTRICTIONS: &str = "/sapi/v1/account/apiRestrictions";
 
-fn wall_clock() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-}
-
 /// The close of every Binance candle: neither Binance's quote nor OKX's price, so a prompt shows
 /// which feed its candles came from.
 const BINANCE_CLOSE: &str = "74321";
-/// The OKX feed's price and candle close in the tests that have one.
-const OKX_PRICE: &str = "70000";
-const FIFTEEN_MINUTES: i64 = 15 * 60_000;
 
 /// 60 closed 15-minute bars up to now, oldest first, as Binance's klines send them.
 fn binance_klines() -> Value {
@@ -206,87 +189,6 @@ fn plugin(trading: &Arc<Trading>, public: &Arc<PublicBinance>) -> PluginSource {
     }))
 }
 
-// ---- OKX market data, for the tests that need both exchanges' ------------------------------
-
-/// OKX's live feed in these tests: a fresh quote at [`OKX_PRICE`] for any pair, and 60 closed
-/// 15-minute candles closing there.
-struct OkxFeed;
-
-impl LiveFeed for OkxFeed {
-    fn track(&self, _: &str) {}
-    fn untrack(&self, _: &str) {}
-    fn get_quote(&self, symbol: &str) -> Option<Quote> {
-        Some(Quote {
-            source: DataSource::Live,
-            symbol: symbol.into(),
-            bid: OKX_PRICE.into(),
-            ask: OKX_PRICE.into(),
-            last: OKX_PRICE.into(),
-            mark: OKX_PRICE.into(),
-            mark_estimated: false,
-            funding_rate: None,
-            next_funding_time: None,
-            ts: wall_clock(),
-        })
-    }
-    fn status(&self) -> FeedStatus {
-        FeedStatus {
-            source: DataSource::Live,
-            provider: "OKX public".into(),
-            state: FeedState::Connected,
-            last_message_at: None,
-            detail: None,
-        }
-    }
-    fn candles<'a>(&'a self, _: &'a str, _: Timeframe, _: usize) -> FeedResult<'a, Vec<Candle>> {
-        let last = wall_clock() / FIFTEEN_MINUTES * FIFTEEN_MINUTES;
-        let close: f64 = OKX_PRICE.parse().unwrap();
-        let candles = (1..=60)
-            .rev()
-            .map(|n| Candle {
-                time: last - n * FIFTEEN_MINUTES,
-                open: close,
-                high: close,
-                low: close,
-                close,
-                volume: 1.,
-                closed: true,
-            })
-            .collect();
-        Box::pin(async move { Ok(candles) })
-    }
-}
-
-/// The model the agents ask: answers `answer`, and keeps every request.
-struct Model {
-    answer: Mutex<String>,
-    requests: Mutex<Vec<AiRequest>>,
-}
-
-impl AiProvider for Model {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Openai
-    }
-    fn complete<'a>(&'a self, request: &'a AiRequest) -> CompletionFuture<'a> {
-        Box::pin(async move {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(AiResponse {
-                text: self.answer.lock().unwrap().clone(),
-                input_tokens: None,
-                output_tokens: None,
-            })
-        })
-    }
-}
-
-fn decision(symbol: &str, action: &str, stop: Option<f64>, take: Option<f64>) -> Value {
-    json!({
-        "symbol": symbol, "action": action, "orderType": "MARKET", "entryPrice": null,
-        "stopLoss": stop, "takeProfit": take, "reason": "test", "confidence": 0.8,
-        "expiresAt": null,
-    })
-}
-
 struct World {
     _dir: TempDir,
     path: PathBuf,
@@ -372,10 +274,9 @@ impl World {
             prices: Mutex::new(prices),
             urls: Mutex::new(Vec::new()),
         });
-        let model = Arc::new(Model {
-            answer: Mutex::new(decision("BTCUSDT", "HOLD", None, None).to_string()),
-            requests: Mutex::new(Vec::new()),
-        });
+        let model = Arc::new(Model::answering(
+            decision("BTCUSDT", "HOLD", None, None).to_string(),
+        ));
         let (rt, okx_quotes) = boot(&path, plugin(&trading, &public), true, &model, okx_feed);
         let state = AppState::new(Arc::new(config()), rt.clone());
         World {
@@ -399,25 +300,7 @@ impl World {
     }
 
     async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", HOST)
-            .header("authorization", format!("Bearer {}", self.state.token));
-        if body.is_some() {
-            builder = builder.header("content-type", "application/json");
-        }
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let response = app(self.state.clone())
-            .oneshot(builder.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        exchange_harness::send(&self.state, method, path, body).await
     }
 
     async fn connect(&self, environment: &str, remember: bool) -> (u16, Value) {
@@ -520,86 +403,30 @@ impl World {
 
     /// [`Self::add_agent`] in execution `mode`.
     async fn add_agent_in(&self, account: &str, symbols: &[&str], mode: &str) {
-        let mode = mode.to_string();
-        let account = account.to_string();
-        let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
-        self.rt
-            .call(move |r| {
-                let provider = json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1});
-                rows::insert_provider(r.connection(), &serde_json::from_value(provider).unwrap())
-                    .unwrap();
-                r.set_key("provider", "agent-provider-key").unwrap();
-                rows::insert_agent(
-                    r.connection(),
-                    &rows::Agent {
-                        id: "agent".into(),
-                        name: "agent".into(),
-                        provider_id: "provider".into(),
-                        model: "test".into(),
-                        symbol: symbols[0].clone(),
-                        symbols,
-                        timeframe: "15m".into(),
-                        strategy: "test".into(),
-                        account_id: account,
-                        risk: serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),
-                        interval_sec: 900,
-                        execution_mode: mode,
-                        use_news: false,
-                        allow_trailing_stop: false,
-                        status: "IDLE".into(),
-                        running: false,
-                        next_run_at: None,
-                        last_run_at: None,
-                        status_detail: None,
-                        consecutive_errors: 0,
-                        is_demo: false,
-                        created_at: 1,
-                    },
-                )
-                .unwrap();
-            })
-            .await
-            .unwrap();
+        exchange_harness::add_agent(&self.rt, account, symbols, mode).await;
     }
 
     fn answer(&self, text: String) {
-        *self.model.answer.lock().unwrap() = text;
+        self.model.answer(text);
     }
 
     /// One cycle of agent `agent`: its first record.
     async fn cycle(&self) -> Value {
-        self.rt
-            .run_cycle("agent", CycleTrigger::RunOnce)
-            .await
-            .unwrap()
-            .unwrap()
+        exchange_harness::cycle(&self.rt).await
     }
 
     /// The user prompts the model was sent, in order.
     fn prompts(&self) -> Vec<String> {
-        let requests = self.model.requests.lock().unwrap();
-        requests.iter().map(|r| r.user.clone()).collect()
+        self.model.prompts()
     }
 
     async fn plugin_state(&self) -> PluginStatus {
-        self.rt
-            .call(|r| r.plugins().state(&ExchangeId::new("binance").unwrap()))
-            .await
-            .unwrap()
+        exchange_harness::plugin_state(&self.rt, "binance").await
     }
 
     /// Waits until the Binance plugin is in `state`.
     async fn wait_for_plugin(&self, state: PluginStatus) {
-        for _ in 0..400 {
-            if self.plugin_state().await == state {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!(
-            "the Binance plugin is {:?}, not {state:?}",
-            self.plugin_state().await
-        );
+        exchange_harness::wait_for_plugin(&self.rt, "binance", "Binance", state).await;
     }
 
     /// Syncs `account` until `done` holds, for up to `secs` seconds.

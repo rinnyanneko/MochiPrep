@@ -125,6 +125,29 @@ pub struct Partial {
     pub group_ts: [Option<f64>; 2],
 }
 
+/// A quote once bid, ask, last and a timestamp are all known. Without a mark price the mark is
+/// the bid/ask mid, flagged `mark_estimated`. A present empty string counts as missing, as on
+/// Binance and Bybit; OKX keeps its own rule.
+pub fn build_quote(symbol: &str, p: &Partial) -> Option<Quote> {
+    let text = |v: &Option<String>| v.as_ref().filter(|t| !t.is_empty()).cloned();
+    let (bid, ask, last) = (text(&p.bid)?, text(&p.ask)?, text(&p.last)?);
+    let ts = p.ts.filter(|ts| *ts != 0.0).and_then(whole_ms)?;
+    let mark = text(&p.mark);
+    let mid = (js_string_to_number(&bid) + js_string_to_number(&ask)) / 2.0;
+    Some(Quote {
+        source: DataSource::Live,
+        symbol: symbol.to_string(),
+        mark_estimated: mark.is_none(),
+        mark: mark.unwrap_or_else(|| js_to_string(mid)),
+        bid,
+        ask,
+        last,
+        funding_rate: text(&p.funding_rate),
+        next_funding_time: p.next_funding_time.filter(|t| *t != 0.0).and_then(whole_ms),
+        ts,
+    })
+}
+
 /// How one REST poll changes a symbol's [`Partial`]: applied under the feed's lock to what is
 /// known then. `None` keeps nothing.
 pub type Merge = Box<dyn FnOnce(Partial) -> Option<Partial> + Send>;

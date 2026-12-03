@@ -31,6 +31,8 @@ use tempfile::TempDir;
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 
+#[path = "support/exchange_harness.rs"]
+mod exchange_harness;
 #[path = "support/okx_plugin.rs"]
 mod okx_plugin;
 
@@ -386,25 +388,7 @@ impl World {
     }
 
     async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", HOST)
-            .header("authorization", format!("Bearer {}", self.state.token));
-        if body.is_some() {
-            builder = builder.header("content-type", "application/json");
-        }
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let response = app(self.state.clone())
-            .oneshot(builder.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        exchange_harness::send(&self.state, method, path, body).await
     }
 
     fn placed(&self) -> usize {

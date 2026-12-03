@@ -8,41 +8,27 @@ use std::sync::{Arc, Mutex};
 
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
-    default_account_config, default_live_limits, AccountVenue, DataSource, EntryOrderType,
-    InstrumentSpecification, Order, OrderRequest, OrderSide, OrderStatus, OrderType, PaperAccount,
-    Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
+    default_live_limits, DataSource, EntryOrderType, Order, OrderRequest, OrderStatus, OrderType,
+    PaperAccount, Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
 };
 use mochi_exchange::engine::{
-    holds_back_targets, stop_row_awaited, EngineDeps, ExchangeEngine, ProtectionOrderOptions, Rows,
-    StoreAccess, StoreWork,
+    holds_back_targets, stop_row_awaited, EngineDeps, ExchangeEngine, ProtectionOrderOptions,
 };
 use mochi_exchange::venue::{
-    AlgoKind, AttachedRef, Capabilities, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance,
-    VenueBill, VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError, VenueFill,
-    VenueOrder, VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
+    AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueError,
 };
 use mochi_okx::fake::{self, FakeOkx, Refusal};
 use mochi_okx::{to_algo_cl_ord_id, BoxFuture, OkxAdapter, OkxClient, Venue};
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::Value;
 
+#[macro_use]
+mod common;
+
+use common::engine::{armed_of, ids_of, market_buy, now_of, testx_account, Local};
+
 const ACCOUNT: &str = "acct_unattached";
 const START: i64 = 1_800_000_000_000;
-
-struct Local(Mutex<(SqlitePaperStore, Vec<InstrumentSpecification>)>);
-
-impl StoreAccess for Local {
-    fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
-        {
-            let inner = self.0.lock().unwrap();
-            work(&Rows {
-                store: &inner.0,
-                instruments: &inner.1,
-            });
-        }
-        Box::pin(async {})
-    }
-}
 
 /// OKX declaring Binance's capabilities: no attached legs, trailing stops by ratio only.
 struct Unattached {
@@ -68,56 +54,20 @@ impl VenueAdapter for Unattached {
         capabilities.attached_algo_ids = !self.names_attached.load(Ordering::SeqCst);
         capabilities
     }
-    fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
-        self.inner.account_config()
-    }
-    fn contract(&self, symbol: &str) -> BoxFuture<'_, Result<VenueContract, VenueError>> {
-        self.inner.contract(symbol)
-    }
-    fn balance(&self) -> BoxFuture<'_, Result<Option<VenueBalance>, VenueError>> {
-        self.inner.balance()
-    }
-    fn positions(&self) -> BoxFuture<'_, Result<Vec<VenuePosition>, VenueError>> {
-        self.inner.positions()
-    }
-    fn positions_history(
-        &self,
-        after: Option<i64>,
-    ) -> BoxFuture<'_, Result<Vec<VenueClosedPosition>, VenueError>> {
-        self.inner.positions_history(after)
-    }
-    fn execution_history(
-        &self,
-        after: Option<u64>,
-    ) -> BoxFuture<'_, Result<Vec<VenueBill>, VenueError>> {
-        self.inner.execution_history(after)
-    }
-    fn recent_fills(&self, symbol: &str) -> BoxFuture<'_, Result<Vec<VenueFill>, VenueError>> {
-        self.inner.recent_fills(symbol)
-    }
-    fn set_leverage(&self, symbol: &str, leverage: u32) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.set_leverage(symbol, leverage)
-    }
-    fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
-        self.inner.place_order(order)
-    }
-    fn get_order(
-        &self,
-        symbol: &str,
-        client_order_id: &str,
-    ) -> BoxFuture<'_, Result<Option<VenueOrder>, VenueError>> {
-        self.inner.get_order(symbol, client_order_id)
-    }
-    fn cancel_order(
-        &self,
-        symbol: &str,
-        client_order_id: &str,
-    ) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.cancel_order(symbol, client_order_id)
-    }
-    fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
-        self.inner.place_algo(algo)
-    }
+    pass_to_inner!(
+        account_config,
+        contract,
+        balance,
+        positions,
+        positions_history,
+        execution_history,
+        recent_fills,
+        set_leverage,
+        place_order,
+        get_order,
+        cancel_order,
+        place_algo,
+    );
     fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
         Box::pin(async move {
             let listed = self.inner.pending_algos(kind).await?;
@@ -145,27 +95,15 @@ impl VenueAdapter for Unattached {
         self.attached_calls.lock().unwrap().push(attached);
         self.inner.get_algo(client_algo_id)
     }
-    fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.cancel_algos(items)
-    }
-    fn client_order_id(&self, order_id: &str) -> String {
-        self.inner.client_order_id(order_id)
-    }
-    fn client_algo_id(&self, order_id: &str) -> String {
-        self.inner.client_algo_id(order_id)
-    }
-    fn instrument_id(&self, symbol: &str) -> String {
-        self.inner.instrument_id(symbol)
-    }
-    fn recent_fills_page(&self) -> usize {
-        self.inner.recent_fills_page()
-    }
-    fn execution_history_page(&self) -> usize {
-        self.inner.execution_history_page()
-    }
-    fn positions_history_page(&self) -> usize {
-        self.inner.positions_history_page()
-    }
+    pass_to_inner!(
+        cancel_algos,
+        client_order_id,
+        client_algo_id,
+        instrument_id,
+        recent_fills_page,
+        execution_history_page,
+        positions_history_page,
+    );
 }
 
 struct Harness {
@@ -182,28 +120,16 @@ struct Harness {
 }
 
 fn account() -> PaperAccount {
-    PaperAccount {
-        id: ACCOUNT.into(),
-        name: "TESTX".into(),
-        source: DataSource::Live,
-        venue: AccountVenue::okx_live(),
-        exchange_uid: Some("42".into()),
+    testx_account(
+        ACCOUNT,
         // Two lots, so a limit entry can fill in parts.
-        live_limits: Some(RiskSettings {
+        RiskSettings {
             require_stop_loss: false,
             max_notional: 1000.0,
             ..default_live_limits()
-        }),
-        is_demo: false,
-        initial_balance: "1000".into(),
-        wallet_balance: "0".into(),
-        used_margin: "0".into(),
-        realized_pnl: "0".into(),
-        fees_paid: "0".into(),
-        funding_paid: "0".into(),
-        config: default_account_config(),
-        created_at: START,
-    }
+        },
+        START,
+    )
 }
 
 async fn connect() -> Harness {
@@ -251,7 +177,6 @@ fn engine_over(
     armed: &Arc<AtomicBool>,
     ids: &Arc<AtomicU64>,
 ) -> Arc<ExchangeEngine> {
-    let ids = ids.clone();
     ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
         venue: venue.clone(),
@@ -274,40 +199,15 @@ fn engine_over(
                 })
             })
         },
-        now: {
-            let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        is_armed: {
-            let armed = armed.clone();
-            Arc::new(move || armed.load(Ordering::SeqCst))
-        },
-        new_id: Arc::new(move |prefix: &str| {
-            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
-        }),
+        now: now_of(clock),
+        is_armed: armed_of(armed),
+        new_id: ids_of(ids.clone()),
     })
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
-
 /// A market buy of 0.002 BTC, 0.2 contracts on the fake.
 fn order() -> OrderRequest {
-    OrderRequest {
-        account_id: ACCOUNT.into(),
-        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
-        symbol: "BTCUSDT".into(),
-        side: OrderSide::Buy,
-        order_type: EntryOrderType::Market,
-        quantity: "0.002".into(),
-        price: None,
-        leverage: 3,
-        reduce_only: None,
-        stop_loss: Some("74000".into()),
-        take_profit: None,
-        trailing_stop: None,
-        agent_id: None,
-        decision_id: None,
-    }
+    market_buy(ACCOUNT, "0.002", Some("74000"))
 }
 
 fn limit() -> OrderRequest {

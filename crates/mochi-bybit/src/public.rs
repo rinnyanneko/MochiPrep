@@ -12,18 +12,16 @@
 use std::collections::HashMap;
 
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{Candle, DataSource, InstrumentSpecification, Quote, Timeframe};
-use mochi_plugin_sdk::feed::{
-    js_number, js_to_string, unix_ms, whole_ms, FeedProtocol, Merge, Rest,
-};
+use mochi_domain::{Candle, InstrumentSpecification, Quote, Timeframe};
+use mochi_plugin_sdk::feed::{js_number, unix_ms, whole_ms, FeedProtocol, Merge, Rest};
 use serde_json::Value;
 
 use crate::client::{PUBLIC_REST, PUBLIC_WS_LINEAR};
 
 pub use mochi_plugin_sdk::feed::{
-    backoff, BoxFuture, Connection, HttpReply, NetTransport, Partial, Transport, CANDLE_CACHE,
-    HANDSHAKE_TIMEOUT_MS, HTTP_TIMEOUT, INSTRUMENT_CACHE, MAX_BACKOFF, PING_EVERY, REST_POLL_EVERY,
-    SILENCE_LIMIT,
+    backoff, build_quote, BoxFuture, Connection, HttpReply, NetTransport, Partial, Transport,
+    CANDLE_CACHE, HANDSHAKE_TIMEOUT_MS, HTTP_TIMEOUT, INSTRUMENT_CACHE, MAX_BACKOFF, PING_EVERY,
+    REST_POLL_EVERY, SILENCE_LIMIT,
 };
 
 pub const REST_BASE: &str = PUBLIC_REST;
@@ -46,16 +44,6 @@ pub fn interval(timeframe: Timeframe) -> &'static str {
         Timeframe::M15 => "15",
         Timeframe::H1 => "60",
         Timeframe::H4 => "240",
-    }
-}
-
-fn period_ms(timeframe: Timeframe) -> i64 {
-    match timeframe {
-        Timeframe::M1 => 60_000,
-        Timeframe::M5 => 5 * 60_000,
-        Timeframe::M15 => 15 * 60_000,
-        Timeframe::H1 => 60 * 60_000,
-        Timeframe::H4 => 240 * 60_000,
     }
 }
 
@@ -83,28 +71,6 @@ pub fn parse_candles(rows: &[Value], period_ms: i64, now_ms: i64) -> Result<Vec<
     }
     candles.sort_by_key(|candle| candle.time);
     Ok(candles)
-}
-
-/// A quote once bid, ask, last and a timestamp are all known. Without a mark price the mark is
-/// the bid/ask mid, flagged `mark_estimated`.
-pub fn build_quote(symbol: &str, p: &Partial) -> Option<Quote> {
-    let text = |v: &Option<String>| v.as_ref().filter(|t| !t.is_empty()).cloned();
-    let (bid, ask, last) = (text(&p.bid)?, text(&p.ask)?, text(&p.last)?);
-    let ts = p.ts.filter(|ts| *ts != 0.0).and_then(whole_ms)?;
-    let mark = text(&p.mark);
-    let mid = (js_string_to_number(&bid) + js_string_to_number(&ask)) / 2.0;
-    Some(Quote {
-        source: DataSource::Live,
-        symbol: symbol.to_string(),
-        mark_estimated: mark.is_none(),
-        mark: mark.unwrap_or_else(|| js_to_string(mid)),
-        bid,
-        ask,
-        last,
-        funding_rate: text(&p.funding_rate),
-        next_funding_time: p.next_funding_time.filter(|t| *t != 0.0).and_then(whole_ms),
-        ts,
-    })
 }
 
 fn text_field(row: &Value, key: &str) -> Option<String> {
@@ -306,7 +272,7 @@ impl FeedProtocol for BybitFeed {
         );
         let result = get(rest, &path).await?;
         let rows = list_of(&result)?;
-        parse_candles(&rows, period_ms(timeframe), unix_ms())
+        parse_candles(&rows, timeframe.ms(), unix_ms())
     }
 
     /// Sorted by symbol.
