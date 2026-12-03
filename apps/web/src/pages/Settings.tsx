@@ -2,6 +2,7 @@ import { KeyRound, Pencil, Plug, Plus, ShieldCheck, Trash2, X } from 'lucide-rea
 import { ExchangeCard } from '@/components/ExchangeCard';
 import { ExchangesCard } from '@/components/ExchangesCard';
 import { NewsSourcesCard } from '@/components/NewsPanel';
+import { DesktopSettings } from '@/components/LauncherControls';
 import { PairsCard } from '@/components/PairsCard';
 import { useMemo, useState } from 'react';
 import type { ProviderKind, ProviderView } from '@mochiprep/shared';
@@ -246,6 +247,7 @@ export function SettingsPage() {
     <>
       <PageTitle title="Settings" />
       <div className="space-y-4">
+        <DesktopSettings />
         <Card>
           <CardHeader
             title="AI providers"

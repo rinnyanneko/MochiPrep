@@ -137,7 +137,13 @@ fn build_interface(app: &AppHandle, port: u16) -> Result<(), Box<dyn std::error:
                 .remote(origin)
                 .webview(INTERFACE)
                 .permission("allow-interface-status")
-                .permission("allow-interface-quit"),
+                .permission("allow-interface-quit")
+                .permission("allow-interface-get-settings")
+                .permission("allow-interface-save-settings")
+                .permission("allow-interface-check-update")
+                .permission("allow-interface-install-update")
+                .permission("allow-interface-restart")
+                .permission("allow-interface-disarm"),
         )?;
         ports.insert(port);
     }
@@ -192,16 +198,65 @@ async fn check_interface(window: &WebviewWindow, app: &AppHandle) -> Result<(), 
 pub async fn interface_status(
     window: WebviewWindow,
     app: AppHandle,
-) -> Result<Option<String>, String> {
+) -> Result<crate::updater::UpdateView, String> {
     check_interface(&window, &app).await?;
-    let state = app.state::<AppState>();
-    if !lock(&state.settings).check_updates {
-        return Ok(None);
+    Ok(crate::updater::view(&app))
+}
+
+#[tauri::command]
+pub async fn interface_get_settings(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<crate::settings_window::SettingsView, String> {
+    check_interface(&window, &app).await?;
+    Ok(crate::settings_window::get_settings(app))
+}
+
+#[tauri::command]
+pub async fn interface_save_settings(
+    window: WebviewWindow,
+    app: AppHandle,
+    changes: crate::settings_window::SettingsChanges,
+) -> Result<crate::settings_window::SettingsView, String> {
+    check_interface(&window, &app).await?;
+    crate::settings_window::save(app, changes)
+}
+
+#[tauri::command]
+pub async fn interface_check_update(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    check_interface(&window, &app).await?;
+    crate::updater::refresh(&app)
+}
+
+#[tauri::command]
+pub async fn interface_install_update(
+    window: WebviewWindow,
+    app: AppHandle,
+    candidate: String,
+) -> Result<(), String> {
+    check_interface(&window, &app).await?;
+    if let Err(error) = crate::updater::apply_update(&app, &candidate).await {
+        // The interface is closed by the install flow before it stops the backend.
+        if app.get_webview_window(INTERFACE).is_none() {
+            app::show_error(&app, "Update failed", &error);
+        }
+        return Err(error);
     }
-    let version = lock(&state.update)
-        .as_ref()
-        .map(|update| update.offer.version.clone());
-    Ok(version)
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn interface_restart(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    check_interface(&window, &app).await?;
+    app::restart(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn interface_disarm(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    check_interface(&window, &app).await?;
+    app::disarm_all(&app).await;
+    Ok(())
 }
 
 #[tauri::command]

@@ -61,8 +61,15 @@ function checkedSignature(name, content) {
  * Throws one error naming every platform whose bundle or signature is missing, so a partial
  * release never gets a manifest that silently leaves a platform without updates.
  */
-export function buildManifest({ tag, assets, signatures, pubDate = new Date(), notes }) {
+export function buildManifest({ tag, assets, signatures, pubDate, notes, commit }) {
   const version = versionOfTag(tag);
+  const baseUrl = `${RELEASES_URL}/download/${encodeURIComponent(tag)}/`;
+  return manifest({ version, assets, signatures, pubDate, commit, baseUrl,
+    notes: notes ?? `MochiPrep ${tag}: see ${RELEASES_URL}/tag/${tag}`, label: `release ${tag}` });
+}
+
+export function manifest({ version, assets, signatures, pubDate = new Date(), notes, commit, baseUrl, label, requireVersion = false }) {
+  if (commit !== undefined && !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Invalid commit SHA');
   const present = new Set(assets);
   const missing = [];
   const entries = new Map();
@@ -76,10 +83,17 @@ export function buildManifest({ tag, assets, signatures, pubDate = new Date(), n
       continue;
     }
     // A tag URL, never the draft's `untagged-…` one, which stops working once the owner publishes.
-    const url = `${RELEASES_URL}/download/${encodeURIComponent(tag)}/${encodeURIComponent(bundle.asset)}`;
-    entries.set(platform, { signature: checkedSignature(sigName, signatures[sigName]), url });
+    const url = new URL(encodeURIComponent(bundle.asset), baseUrl).href;
+    const signature = checkedSignature(sigName, signatures[sigName]);
+    if (requireVersion) {
+      const comment = Buffer.from(signature, 'base64').toString('utf8').split(/\r?\n/)[2];
+      const signedVersion = comment?.replace(/^trusted comment: /, '').split('\t')
+        .find((field) => field.startsWith('version:'))?.slice('version:'.length);
+      if (signedVersion !== version) throw new Error(`${sigName} does not sign version ${version}`);
+    }
+    entries.set(platform, { signature, url });
   }
-  if (missing.length) throw new Error(`release ${tag} is missing updater bundles:\n  ${missing.join('\n  ')}`);
+  if (missing.length) throw new Error(`${label} is missing updater bundles:\n  ${missing.join('\n  ')}`);
 
   const platforms = {};
   for (const arch of ['x86_64', 'aarch64']) {
@@ -106,7 +120,8 @@ export function buildManifest({ tag, assets, signatures, pubDate = new Date(), n
   }
   return {
     version,
-    notes: notes ?? `MochiPrep ${tag}: see ${RELEASES_URL}/tag/${tag}`,
+    ...(commit === undefined ? {} : { commit }),
+    notes,
     pub_date: pubDate.toISOString(),
     platforms,
   };
@@ -116,7 +131,7 @@ function parseArgs(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!['--tag', '--assets', '--sigs', '--out'].includes(arg) || argv[i + 1] === undefined) {
+    if (!['--tag', '--assets', '--sigs', '--out', '--commit'].includes(arg) || argv[i + 1] === undefined) {
       throw new Error(`unexpected argument ${arg}`);
     }
     i += 1;
@@ -136,7 +151,7 @@ if (isMain(import.meta.url)) {
     for (const name of assets.filter((asset) => asset.endsWith('.sig'))) {
       signatures[name] = readFileSync(path.join(options.sigs, name), 'utf8');
     }
-    const json = `${JSON.stringify(buildManifest({ tag: options.tag, assets, signatures }), null, 2)}\n`;
+    const json = `${JSON.stringify(buildManifest({ tag: options.tag, assets, signatures, commit: options.commit }), null, 2)}\n`;
     if (options.out) writeFileSync(options.out, json);
     else process.stdout.write(json);
   } catch (error) {

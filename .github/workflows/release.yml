@@ -160,7 +160,7 @@ jobs:
                 ;;
             esac
           done < assets.tsv
-      - run: node scripts/updater-manifest.mjs --tag "$GITHUB_REF_NAME" --assets assets.txt --sigs sigs --out latest.json
+      - run: node scripts/updater-manifest.mjs --tag "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)" --assets assets.txt --sigs sigs --out latest.json
       # The launcher reads releases/latest/download/latest.json, so the name must be exactly that.
       - name: Upload latest.json to the draft
         run: |

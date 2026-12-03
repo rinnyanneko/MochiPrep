@@ -13,6 +13,7 @@ use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
 
 fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let launcher = tauri::Builder::default()
         // First, so a second launch exits before any other plugin or the setup runs.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -37,7 +38,13 @@ fn main() {
             panel::panel_state,
             panel::panel_action,
             windows::interface_status,
-            windows::interface_quit
+            windows::interface_quit,
+            windows::interface_get_settings,
+            windows::interface_save_settings,
+            windows::interface_check_update,
+            windows::interface_install_update,
+            windows::interface_restart,
+            windows::interface_disarm,
         ])
         .setup(|app| app::setup(app.handle()))
         .build(tauri::generate_context!())

@@ -153,10 +153,12 @@ test('the CLI reads asset names and .sig files and writes latest.json', () => {
     for (const [name, content] of Object.entries(signaturesOf(releaseAssets))) writeFileSync(join(dir, name), content);
     const script = fileURLToPath(new URL('./updater-manifest.mjs', import.meta.url));
     const out = join(dir, 'latest.json');
-    const ok = spawnSync(process.execPath, [script, '--tag', TAG, '--assets', join(dir, 'assets.txt'), '--sigs', dir, '--out', out], { encoding: 'utf8' });
+    const commit = 'a'.repeat(40);
+    const ok = spawnSync(process.execPath, [script, '--tag', TAG, '--commit', commit, '--assets', join(dir, 'assets.txt'), '--sigs', dir, '--out', out], { encoding: 'utf8' });
     assert.equal(ok.status, 0, ok.stderr);
     const manifest = JSON.parse(readFileSync(out, 'utf8'));
     assert.equal(manifest.version, '0.1.0');
+    assert.equal(manifest.commit, commit);
     assert.equal(manifest.platforms['windows-x86_64'].url, `${base}MochiPrep_0.1.0_x64-setup.exe`);
 
     writeFileSync(join(dir, 'partial.txt'), releaseAssets.filter((a) => !a.includes('aarch64.app')).join('\n'));
@@ -167,4 +169,46 @@ test('the CLI reads asset names and .sig files and writes latest.json', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Dev uses the next Stable patch base and publishes commit-addressed bundles without tags', async () => {
+  const { devVersion, buildDevManifest } = await import('./dev-update.mjs');
+  const commit = 'a'.repeat(40);
+  const version = devVersion('v0.1.1', '42');
+  assert.equal(version, '0.1.2-dev.42');
+  assert.throws(() => devVersion('v0.1.1', '042'));
+  const assets = releaseAssets.map((name) => name.replace('0.1.0', version));
+  const signatures = Object.fromEntries(
+    Object.entries(signaturesOf(assets)).map(([name, signature]) => [
+      name,
+      Buffer.from(Buffer.from(signature, 'base64').toString().replace('\nFAKEGLOBAL', `\tversion:${version}\nFAKEGLOBAL`)).toString('base64'),
+    ]),
+  );
+  const candidate = { version, commit, attempt: '1', baseUrl: 'https://updates.example.com/', assets, signatures };
+  const manifest = buildDevManifest(candidate);
+  assert.equal(manifest.commit, commit);
+  assert.equal(manifest.platforms['windows-x86_64-msi'].url,
+    'https://updates.example.com/dev/builds/' + commit + '/0.1.2-dev.42/1/MochiPrep_0.1.2-dev.42_x64_en-US.msi');
+  const rerun = buildDevManifest({ ...candidate, attempt: '2' });
+  assert.equal(rerun.version, manifest.version);
+  assert.match(rerun.platforms['windows-x86_64-msi'].url, /\/0\.1\.2-dev\.42\/2\//);
+  assert.throws(() => buildDevManifest({ ...candidate, assets: assets.filter((name) => !name.endsWith('arm64_en-US.msi.sig')) }), /windows-aarch64-msi/);
+  assert.throws(() => buildDevManifest({ ...candidate, signatures: signaturesOf(assets) }), /does not sign version/);
+});
+
+test('Stable may publish a checked commit while old manifests may omit it', () => {
+  const inputs = { tag: TAG, assets: releaseAssets, signatures: signaturesOf(releaseAssets) };
+  const commit = 'b'.repeat(40);
+  assert.equal(buildManifest({ ...inputs, commit }).commit, commit);
+  assert.equal(complete().commit, undefined);
+  assert.throws(() => buildManifest({ ...inputs, commit: 'unsafe/path' }), /commit SHA/);
+});
+
+test('an older Dev job and a rerun of the published commit cannot move the feed', async () => {
+  const { shouldPublish } = await import('./dev-update.mjs');
+  const current = { version: '0.1.2-dev.42', commit: 'a'.repeat(40) };
+  assert.equal(shouldPublish(current, { version: '0.1.2-dev.41', commit: 'b'.repeat(40) }), false);
+  assert.equal(shouldPublish(current, { ...current, version: '0.1.2-dev.43' }), false);
+  assert.equal(shouldPublish(current, { version: '0.1.2-dev.43', commit: 'b'.repeat(40) }), true);
+  assert.equal(shouldPublish(current, { version: '1.0.1-dev.44', commit: 'c'.repeat(40) }), true);
 });
