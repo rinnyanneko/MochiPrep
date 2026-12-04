@@ -1042,7 +1042,20 @@ async fn unreadable_positions_and_balances_are_unknown() {
         Err(VenueError::Unknown(_))
     ));
 
-    let wallet = r#"[{"asset":"USDT","balance":"100","availableBalance":"90"}]"#;
+    // Without the wallet's update time two snapshots cannot be told apart.
+    for update_time in ["", r#","updateTime":"x""#, r#","updateTime":0"#] {
+        let wallet =
+            format!(r#"[{{"asset":"USDT","balance":"100","availableBalance":"90"{update_time}}}]"#);
+        let positions = r#"[]"#;
+        let adapter = canned_adapter(&[&wallet, positions, &wallet]);
+        assert!(matches!(
+            adapter.balance().await,
+            Err(VenueError::Unknown(_))
+        ));
+    }
+
+    let wallet =
+        r#"[{"asset":"USDT","balance":"100","availableBalance":"90","updateTime":1700000000000}]"#;
     let bad_upl = r#"[{"symbol":"BTCUSDT","positionAmt":"0.01","unRealizedProfit":"x","marginAsset":"USDT"}]"#;
     let adapter = canned_adapter(&[wallet, bad_upl]);
     assert!(matches!(

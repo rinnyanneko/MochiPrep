@@ -458,7 +458,7 @@ impl FakeState {
             hide_newest_trades: 0,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
-            wallet_update: 0,
+            wallet_update: unix_ms(),
             notional_coef: None,
             requests: Vec::new(),
             symbols: vec![

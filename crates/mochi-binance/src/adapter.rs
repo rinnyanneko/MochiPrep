@@ -1138,8 +1138,16 @@ impl VenueAdapter for BinanceAdapter {
             let Some(mut before) = usdt(self.client.balance().await?) else {
                 return Ok(None);
             };
+            // The wallet's last-change time is what tells two snapshots apart, so a missing one
+            // is unreadable rather than a zero that would match another missing one.
+            let changed_at = |asset: &crate::client::AssetBalance| {
+                (asset.update_time > 0)
+                    .then_some(asset.update_time)
+                    .ok_or_else(|| unreadable("wallet update time"))
+            };
             required(&before.balance, "wallet balance")?;
             required(&before.available_balance, "available balance")?;
+            changed_at(&before)?;
             for _ in 0..CONSISTENT_READS {
                 let unrealized = self.unrealized_usdt().await?;
                 let Some(after) = usdt(self.client.balance().await?) else {
@@ -1150,7 +1158,7 @@ impl VenueAdapter for BinanceAdapter {
                 // positions read leave it unchanged. Binance's `updateTime` is the asset's last
                 // change, so an equal pair means nothing settled in between.
                 let unchanged = required(&before.balance, "wallet balance")?.eq_value(&wallet)
-                    && before.update_time == after.update_time;
+                    && changed_at(&before)? == changed_at(&after)?;
                 if unchanged {
                     let available = required(&after.available_balance, "available balance")?;
                     return Ok(Some(VenueBalance {
