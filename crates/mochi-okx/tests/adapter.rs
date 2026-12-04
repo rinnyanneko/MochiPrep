@@ -319,6 +319,7 @@ async fn account_config_reads_the_connect_fields() {
             account_mode_ok: true,
             can_transfer: false,
             account_mode_issue: None,
+            permissions_unverified: false,
         }
     );
     {

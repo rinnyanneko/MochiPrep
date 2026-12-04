@@ -52,6 +52,13 @@ pub struct Capabilities {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[schemars(extend("default" = true))]
     pub attached_algo_ids: bool,
+    /// The exchange attaches stop-loss and take-profit legs to the entry order itself. False
+    /// when it has no such bracket (Binance): the core then places the protective orders after
+    /// the entry fills and treats an entry without them as unprotected until they exist.
+    /// Absent decodes as true and true is left out when written, like `attached_algo_ids`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[schemars(extend("default" = true))]
+    pub attached_protection: bool,
 }
 
 fn default_true() -> bool {
@@ -68,6 +75,12 @@ pub struct NativeProtection {
     pub stop_loss: bool,
     pub take_profit: bool,
     pub trailing: bool,
+    /// The exchange's trailing stop can take its callback as a price distance (a spread), not
+    /// only as a ratio. False when it cannot (Binance's callbackRate is a percentage only).
+    /// Absent decodes as true; true is left out.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[schemars(extend("default" = true))]
+    pub trailing_spread: bool,
 }
 
 /// The most rows each paged call returns; a shorter page is the last.
@@ -83,6 +96,11 @@ pub struct FeedInfo {
     pub provider: String,
     /// Minutes of history one `history_bars` page holds.
     pub history_page: usize,
+    /// The feed's instrument specs may lack fields (maximum leverage, maintenance margin rate)
+    /// that only a signed per-account read supplies. The core then holds such a pair as pending,
+    /// not tradable, until a bracket read completes it. Absent is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instruments_partial: bool,
 }
 
 /// How the exchange's own instrument id follows from a symbol. The engine asks synchronously, so

@@ -9,7 +9,8 @@ use crate::venue::{
 use mochi_domain::{EquityPoint, Fill, Liquidity, Order, OrderStatus, PositionSide};
 
 use super::protection::{
-    is_reached_exit, position_trade_id, reached_exit_unconfirmed, record_attached, Held,
+    is_fill_stop_id, is_reached_exit, position_trade_id, reached_exit_unconfirmed, record_attached,
+    Held,
 };
 use super::{
     dec, is_leg, EngineError, ExchangeEngine, Registry, EQUITY_EVERY_MS, NEVER_ARRIVED_AFTER_MS,
@@ -222,6 +223,15 @@ impl ExchangeEngine {
                     super::order_unconfirmed(name)
                 };
                 self.expire_unconfirmed_order(order, reason, at).await?;
+                // A crossed stop's exit that never reached the exchange leaves its fill
+                // unguarded, as a refused one does.
+                if is_fill_stop_id(order) && order.status == OrderStatus::Canceled {
+                    let why = order.reject_reason.clone().unwrap_or_default();
+                    self.mark_unprotected(
+                        order,
+                        format!("The exit for a stop loss already crossed was not sent: {why}"),
+                    );
+                }
             }
             return Ok(());
         };
@@ -247,8 +257,12 @@ impl ExchangeEngine {
         } else {
             None
         };
-        let attached =
-            row.status != OrderStatus::Open && filled.gt(&super::zero()) && !row.reduce_only;
+        // An exchange that takes no attached legs holds none for this entry: its legs were
+        // recorded as deferred when it was sent, and are placed by the engine.
+        let attached = row.status != OrderStatus::Open
+            && filled.gt(&super::zero())
+            && !row.reduce_only
+            && self.deps.venue.capabilities().attached_protection;
         // A final status is only saved with its fill: only OPEN orders are synced, so a filled
         // order without its fill row would drop out of the ledger, History and Arena for good.
         // The order stays as it was and is looked up again on the next sync.

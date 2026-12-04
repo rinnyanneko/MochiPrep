@@ -11,6 +11,7 @@ import type {
   ExchangeStatus,
   FeedStatus,
   InstrumentSpecification,
+  PendingInstrument,
   PaperAccount,
   ProviderView,
   Quote,
@@ -410,6 +411,32 @@ export const useExchangeInstruments = (
   // account has connected (after a restart with the vault locked, say). Treat it as not known yet.
   const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
   return { specs, error, reload };
+};
+
+/**
+ * The pairs another exchange lists but has not reported leverage brackets for (Binance), by pair,
+ * each with the server's text for why it cannot open a position. A held position on one still
+ * exits. Empty for paper, OKX and any exchange without such pairs. A failed load says why in
+ * `error`, and `reload` tries again.
+ */
+export const usePendingInstruments = (
+  exchange: string | undefined,
+): { pending: Readonly<Record<SymbolId, PendingInstrument>>; error: string | null; reload(): void } => {
+  // `useQuery` keeps the last result while a new request runs and after a failed one, so each
+  // result carries its exchange: another venue's pairs must never size this venue's exit ticket.
+  const { data, error, reload } = useQuery(
+    () =>
+      exchange
+        ? api.get<PendingInstrument[]>(`/instruments/pending?exchange=${exchange}`).then((pairs) => ({ exchange, pairs }))
+        : Promise.resolve({ exchange, pairs: [] as PendingInstrument[] }),
+    [exchange],
+    ['instruments', 'exchange'],
+  );
+  const pending = useMemo(
+    () => (data && data.exchange === exchange ? Object.fromEntries(data.pairs.map((pair) => [pair.symbol, pair])) : {}),
+    [data, exchange],
+  );
+  return { pending, error: exchange ? error : null, reload };
 };
 
 /** The pairs another exchange lists. Null until known (or while its list is empty); OKX and paper use `useSymbols`. */

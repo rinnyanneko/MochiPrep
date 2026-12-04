@@ -53,12 +53,13 @@ pub(super) const IDLE_SHUTDOWN: Duration = Duration::from_secs(60);
 /// to be tried again. A stop takes far less: it ends the plugin's link.
 const STOP_WAIT: Duration = Duration::from_secs(15);
 
-/// How texts name an exchange: OKX and Bybit are spelled as their owners do, any other by its
-/// id. Fixed here rather than read from a manifest, since a missing plugin has none.
+/// How texts name an exchange: OKX, Bybit and Binance are spelled as their owners do, any other
+/// by its id. Fixed here rather than read from a manifest, since a missing plugin has none.
 pub fn display_name(exchange: &ExchangeId) -> String {
     match exchange.as_str() {
         "okx" => "OKX".to_string(),
         "bybit" => "Bybit".to_string(),
+        "binance" => "Binance".to_string(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -169,6 +170,19 @@ pub struct PluginConnectView {
     pub credential_fields: Vec<mochi_plugin_protocol::manifest::CredentialField>,
     /// The exchange can hold a trailing stop for us (`native_protection.trailing`).
     pub trailing_stop: bool,
+    /// Its trailing stop can take a spread, not only a ratio (`native_protection.trailing_spread`).
+    /// Left out when true, so OKX's and Bybit's lists stay exactly as they were.
+    #[serde(skip_serializing_if = "is_true")]
+    pub trailing_spread: bool,
+    /// The exchange holds an entry's stop from its first fill (`attached_protection`). False where
+    /// the stop is placed after the fill, so the web can say a new position is briefly
+    /// unprotected. Left out when true, as above.
+    #[serde(skip_serializing_if = "is_true")]
+    pub attached_protection: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl PluginConnectView {
@@ -177,6 +191,8 @@ impl PluginConnectView {
             environments: manifest.environments.clone(),
             credential_fields: manifest.credential_fields.clone(),
             trailing_stop: manifest.capabilities.native_protection.trailing,
+            trailing_spread: manifest.capabilities.native_protection.trailing_spread,
+            attached_protection: manifest.capabilities.attached_protection,
         }
     }
 }
@@ -419,6 +435,18 @@ impl ExchangePlugins {
                 });
                 Ok((supervisor.clone(), plugin.manifest.clone()))
             }
+        }
+    }
+
+    /// Whether `supervisor` is still the one `exchange`'s plugin runs through. A plugin replaced
+    /// or removed meanwhile gets a new one, so a connect that read through the old one is stale.
+    pub(super) fn is_current(&self, exchange: &ExchangeId, supervisor: &Arc<Supervisor>) -> bool {
+        match self.plugins.get(exchange) {
+            Some(Slot::Ready(plugin)) => plugin
+                .supervisor
+                .get()
+                .is_some_and(|current| Arc::ptr_eq(current, supervisor)),
+            _ => false,
         }
     }
 
@@ -1585,6 +1613,30 @@ mod tests {
     #[test]
     fn idle_plugins_stop_after_a_minute() {
         assert_eq!(IDLE_SHUTDOWN, Duration::from_secs(60));
+    }
+
+    /// Only an exchange whose trailing stop takes no spread, or whose stop follows the fill, says
+    /// so; OKX's and Bybit's connect info keeps exactly its old keys.
+    #[test]
+    fn connect_view_says_only_what_is_missing() {
+        let view =
+            |manifest: &Manifest| serde_json::to_value(PluginConnectView::of(manifest)).unwrap();
+        let binance = view(&mochi_exchange_binance::manifest());
+        assert_eq!(binance["trailingStop"], true);
+        assert_eq!(binance["trailingSpread"], false);
+        assert_eq!(binance["attachedProtection"], false);
+        for manifest in [
+            mochi_exchange_okx::manifest(),
+            mochi_exchange_bybit::manifest(),
+        ] {
+            let json = view(&manifest);
+            let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                ["environments", "credentialFields", "trailingStop"],
+                "{json}"
+            );
+        }
     }
 
     #[test]

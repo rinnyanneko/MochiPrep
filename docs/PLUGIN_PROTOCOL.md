@@ -2,7 +2,7 @@
 
 This page is for people who write an exchange plugin. Owners should read [Exchanges and exchange plugins](EXCHANGES.md).
 
-A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol`. The exact JSON shapes are in [`plugin-protocol.schema.json`](plugin-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date. The OKX plugin (`crates/mochi-exchange-okx`) is the working example, and the Bybit plugin (`crates/mochi-exchange-bybit`) is a second one: it declares no trailing stops and `attached_algo_ids: false`.
+A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol`. The exact JSON shapes are in [`plugin-protocol.schema.json`](plugin-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date. The OKX plugin (`crates/mochi-exchange-okx`) is the working example, and the Bybit plugin (`crates/mochi-exchange-bybit`) is a second one: it declares no trailing stops and `attached_algo_ids: false`. The Binance plugin (`crates/mochi-exchange-binance`) is a third: it declares `attached_protection: false`, `trailing_spread: false` and `instruments_partial: true` (its public specs lack the leverage brackets a signed read supplies).
 
 The current protocol version is 1. A plugin that answers a different version is refused.
 
@@ -43,7 +43,15 @@ Money, prices and sizes in `venue` calls and answers are decimal strings, never 
 
 The `hello` answer is the plugin's manifest: `id` (lowercase), `name`, `version`, `protocol_version`, `environments`, `credential_fields` (each with `name`, `label` and `secret`), `capabilities`, `domains` (the sites the plugin says it connects to, shown to the owner), `instrument_ids` (a rule that turns a symbol into the exchange's own id, so MochiPrep needs no call to ask), `pages` (the page size of each paged call) and an optional `feed`. See `crates/mochi-exchange-okx/manifest.json`.
 
-Optional fields added after the first release, all safe to leave out: `capabilities.attached_algo_ids` (default `true`; `false` means attached stop-loss and take-profit legs get ids from the exchange, so the plugin reports each with `parent_client_order_id` and `leg` (`sl` or `tp`) and the core looks one up with `get_algo`'s `attached`), `can_transfer` and `account_mode_issue` (`not_unified` or `not_isolated_margin`) in the `account_config` answer.
+Optional fields added after the first release, all safe to leave out: `capabilities.attached_algo_ids` (default `true`; `false` means attached stop-loss and take-profit legs get ids from the exchange, so the plugin reports each with `parent_client_order_id` and `leg` (`sl` or `tp`) and the core looks one up with `get_algo`'s `attached`), `can_transfer` and `account_mode_issue` (`not_unified`, `not_isolated_margin`, `multi_assets` or `portfolio_margin`) in the `account_config` answer.
+
+More optional fields, each left out when at its default, so a plugin that does not know them keeps working unchanged:
+
+- `capabilities.attached_protection` (default `true`): the exchange attaches stop-loss and take-profit legs to the entry order itself. `false` means it has no such bracket, so the core places the protective orders after the entry fills.
+- `capabilities.native_protection.trailing_spread` (default `true`): the exchange's trailing stop can take its callback as a price distance (a spread), not only as a ratio. `false` means it cannot (Binance's callbackRate is a percentage only).
+- `feed.instruments_partial` (default `false`): the feed's instrument specs may lack fields (maximum leverage, maintenance margin rate) that only a signed per-account read supplies. The core then holds such a pair as pending, not tradable, until a bracket read completes it.
+- `max_leverage` (a whole number) and `maintenance_margin_rate` (a decimal string ratio) in the `contract` answer, both absent when the exchange does not report them.
+- `permissions_unverified` (default `false`) in the `account_config` answer: the exchange has no endpoint that reports the key's permissions (Binance Demo), so `can_withdraw`, `can_transfer` and `can_trade` were not read. Only a demo environment may answer it, and the core warns that it could not check the key.
 
 ## Values the core reads
 

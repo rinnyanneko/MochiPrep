@@ -93,12 +93,12 @@ export function gateFailures(report) {
 }
 
 // The exchange plugins, by the id in `mochi-exchange-<id>`, the program each one runs as.
-export const PLUGIN_IDS = ['okx', 'bybit'];
+export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
 
 /**
  * The ids in PLUGIN_IDS with no process among `plugins`. A plugin only runs while an account of
- * its exchange is connected, so Bybit is usually "not running" here; that is reported, not a gate
- * failure, and a running one is measured and gated like any other plugin process.
+ * its exchange is connected, so Bybit and Binance are usually "not running" here; that is reported,
+ * not a gate failure, and a running one is measured and gated like any other plugin process.
  */
 export function pluginsNotRunning(plugins) {
   return PLUGIN_IDS.filter((id) => !plugins.some((plugin) => (plugin.id ?? pluginId(plugin.name, '')) === id));

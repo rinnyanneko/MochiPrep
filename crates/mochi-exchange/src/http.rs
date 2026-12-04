@@ -23,10 +23,43 @@ const SENSITIVE: &[&str] = &[
     "ok-access-passphrase",
     "x-bapi-api-key",
     "x-bapi-sign",
+    "x-mbx-apikey",
 ];
 
+/// Binance signs in the request itself, not a header: the `signature` parameter of the query (a
+/// `GET` or `DELETE`) or of the form body (a `POST`). `Debug` shows it as this instead.
+const REDACTED: &str = "<redacted>";
+
+/// `text` with the value of every `signature=` parameter replaced, so no debug output shows a
+/// signature. Text without one (every OKX and Bybit request) comes back unchanged.
+fn redact_signature(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, part) in text.split('&').enumerate() {
+        if index > 0 {
+            out.push('&');
+        }
+        // The first part of a URL is `path?name=value`: the parameter starts after the `?`.
+        let (head, param) = match part.rsplit_once('?') {
+            Some((head, param)) => (Some(head), param),
+            None => (None, part),
+        };
+        if let Some(head) = head {
+            out.push_str(head);
+            out.push('?');
+        }
+        match param.strip_prefix("signature=") {
+            Some(_) => {
+                out.push_str("signature=");
+                out.push_str(REDACTED);
+            }
+            None => out.push_str(param),
+        }
+    }
+    out
+}
+
 /// A signed request. The key, passphrase and signature headers are wiped on drop and never shown
-/// by `Debug`.
+/// by `Debug`, nor is a `signature` parameter in the URL or body.
 pub struct HttpRequest {
     pub method: &'static str,
     pub url: String,
@@ -50,9 +83,9 @@ impl fmt::Debug for HttpRequest {
         let names: Vec<&str> = self.headers.iter().map(|(name, _)| *name).collect();
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("url", &self.url)
+            .field("url", &redact_signature(&self.url))
             .field("headers", &names)
-            .field("body", &self.body)
+            .field("body", &self.body.as_deref().map(redact_signature))
             .finish()
     }
 }
@@ -117,7 +150,7 @@ impl Default for NetTransport {
 impl Transport for NetTransport {
     fn send(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpReply, String>> {
         let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .expect("the client only sends GET and POST");
+            .expect("the clients only send GET, POST and DELETE");
         let mut builder = self.client.request(method, request.url.as_str());
         for (name, value) in &request.headers {
             // An unusable value fails the send as an unreachable host does.
@@ -164,4 +197,54 @@ pub fn tls_config() -> rustls::ClientConfig {
         .expect("ring supports the default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(url: &str, body: Option<&str>) -> HttpRequest {
+        HttpRequest {
+            method: "GET",
+            url: url.to_string(),
+            headers: vec![("X-MBX-APIKEY", "key-value".to_string())],
+            body: body.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn debug_hides_a_signature_parameter() {
+        let shown = format!(
+            "{:?}",
+            request(
+                "https://fapi.binance.com/fapi/v1/order?symbol=BTCUSDT&timestamp=1&signature=abc123",
+                Some("symbol=BTCUSDT&signature=def456"),
+            )
+        );
+        assert!(
+            !shown.contains("abc123") && !shown.contains("def456"),
+            "{shown}"
+        );
+        assert!(!shown.contains("key-value"), "{shown}");
+        assert!(shown.contains("symbol=BTCUSDT&timestamp=1&signature=<redacted>"));
+        // A signature as the only parameter, right after the `?`.
+        let shown = format!("{:?}", request("https://h/p?signature=abc123", None));
+        assert!(
+            shown.contains("https://h/p?signature=<redacted>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn debug_leaves_other_requests_unchanged() {
+        let url = "https://www.okx.com/api/v5/trade/order?instId=BTC-USDT-SWAP&ordId=1";
+        let body = r#"{"category":"linear","symbol":"BTCUSDT","qty":"0.01"}"#;
+        assert_eq!(redact_signature(url), url);
+        assert_eq!(redact_signature(body), body);
+    }
+
+    #[test]
+    fn the_binance_key_header_is_sensitive() {
+        assert!(SENSITIVE.contains(&"x-mbx-apikey"));
+    }
 }

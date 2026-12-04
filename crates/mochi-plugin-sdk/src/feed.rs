@@ -120,6 +120,32 @@ pub struct Partial {
     pub next_funding_time: Option<f64>,
     /// The event time, `Number(ts)`, NaN included.
     pub ts: Option<f64>,
+    /// Event times of the streams whose clocks move separately, for an exchange that splits its
+    /// quote over several streams (Binance: book, mark, last). Unused by the others.
+    pub group_ts: [Option<f64>; 3],
+}
+
+/// A quote once bid, ask, last and a timestamp are all known. Without a mark price the mark is
+/// the bid/ask mid, flagged `mark_estimated`. A present empty string counts as missing, as on
+/// Binance and Bybit; OKX keeps its own rule.
+pub fn build_quote(symbol: &str, p: &Partial) -> Option<Quote> {
+    let text = |v: &Option<String>| v.as_ref().filter(|t| !t.is_empty()).cloned();
+    let (bid, ask, last) = (text(&p.bid)?, text(&p.ask)?, text(&p.last)?);
+    let ts = p.ts.filter(|ts| *ts != 0.0).and_then(whole_ms)?;
+    let mark = text(&p.mark);
+    let mid = (js_string_to_number(&bid) + js_string_to_number(&ask)) / 2.0;
+    Some(Quote {
+        source: DataSource::Live,
+        symbol: symbol.to_string(),
+        mark_estimated: mark.is_none(),
+        mark: mark.unwrap_or_else(|| js_to_string(mid)),
+        bid,
+        ask,
+        last,
+        funding_rate: text(&p.funding_rate),
+        next_funding_time: p.next_funding_time.filter(|t| *t != 0.0).and_then(whole_ms),
+        ts,
+    })
 }
 
 /// How one REST poll changes a symbol's [`Partial`]: applied under the feed's lock to what is
@@ -130,11 +156,39 @@ pub type Merge = Box<dyn FnOnce(Partial) -> Option<Partial> + Send>;
 pub trait FeedProtocol: Default + Send + Sync + 'static {
     /// The name `/api/state` shows for this feed.
     const PROVIDER: &'static str;
+    /// Whether a text message carries market data, as opposed to an acknowledgement or a
+    /// keep-alive answer. Only data counts as the socket being alive, so a socket that answers
+    /// pings but delivers nothing still goes silent. Every message counts by default.
+    fn is_data(&self, _raw: &str) -> bool {
+        true
+    }
+
     /// The text frame that keeps the exchange from closing an idle socket.
     const PING: &'static str;
 
+    /// How many WebSockets the feed keeps open. An exchange that splits its public streams over
+    /// several endpoints (Binance) sets this above one; every other exchange has one.
+    const SOCKETS: usize = 1;
+
     /// The `args` of a `{"op":"subscribe"|"unsubscribe","args":[...]}` frame for one symbol.
     fn subscription(&self, symbol: &str) -> Vec<Value>;
+
+    /// The URL of socket `socket` (from 0), given the base the feed was built with. One socket
+    /// dials the base as it is.
+    fn socket_url(&self, base: &str, _socket: usize) -> String {
+        base.to_string()
+    }
+
+    /// The `args` socket `socket` takes for one symbol; none when that socket carries nothing
+    /// for it. One socket takes all of [`FeedProtocol::subscription`].
+    fn socket_subscription(&self, _socket: usize, symbol: &str) -> Vec<Value> {
+        self.subscription(symbol)
+    }
+
+    /// The text frame that (un)subscribes `args`; `op` is `subscribe` or `unsubscribe`.
+    fn frame(&self, op: &str, args: Vec<Value>) -> String {
+        json!({ "op": op, "args": args }).to_string()
+    }
 
     /// One text message from the socket: merges what it says into `partials` (only for a
     /// symbol in `symbols`) and returns the quote it makes, if any.
@@ -286,7 +340,8 @@ struct State {
     candle_cache: HashMap<String, (Instant, Vec<Candle>)>,
     instrument_cache: Option<(Instant, Vec<InstrumentSpecification>)>,
     running: bool,
-    /// Moves on at every stop, so a REST poll still in flight from before it never lands.
+    /// Moves on at every stop, so a REST poll or a task still running from before it never
+    /// lands: every task carries the generation it was started in.
     generation: u64,
     connection: FeedState,
     detail: Option<String>,
@@ -294,10 +349,15 @@ struct State {
     last_message_at: Option<i64>,
     /// Monotonic, for the silence check.
     last_message: Option<Instant>,
-    /// Reconnect attempts since the last successful open.
-    attempts: u32,
-    /// Text frames for the open socket. `None` while no socket is open.
-    outbox: Option<mpsc::UnboundedSender<String>>,
+    /// Per socket: reconnect attempts since its last successful open.
+    attempts: Vec<u32>,
+    /// Per socket: text frames for the open socket. `None` while it is not open.
+    outboxes: Vec<Option<mpsc::UnboundedSender<String>>>,
+    /// Per socket: whether it is open and subscribed. The feed is CONNECTED when all are.
+    socket_up: Vec<bool>,
+    /// Per socket: when it last received anything, for the silence check of a feed with
+    /// several sockets (one dead socket must not hide behind a live one or a REST poll).
+    socket_seen: Vec<Option<Instant>>,
     tasks: Vec<JoinHandle<()>>,
     quote_tx: Option<mpsc::Sender<Quote>>,
     status_tx: Option<mpsc::UnboundedSender<FeedStatus>>,
@@ -352,8 +412,10 @@ impl<P: FeedProtocol> PublicFeed<P> {
             detail: None,
             last_message_at: None,
             last_message: None,
-            attempts: 0,
-            outbox: None,
+            attempts: vec![0; P::SOCKETS],
+            outboxes: vec![None; P::SOCKETS],
+            socket_up: vec![false; P::SOCKETS],
+            socket_seen: vec![None; P::SOCKETS],
             tasks: Vec::new(),
             quote_tx: None,
             status_tx: None,
@@ -388,20 +450,24 @@ impl<P: FeedProtocol> PublicFeed<P> {
         rx
     }
 
-    /// Connects, polls REST once, and starts the 5 s poll timer. Must run inside tokio.
+    /// Connects, polls REST once, and starts the 5 s poll timer. Must run inside tokio. A
+    /// feed already running is left as it is.
     pub fn start(&self) {
         let shared = &self.shared;
-        {
+        let generation = {
             let mut state = lock(&shared.state);
             if state.running {
                 return;
             }
             state.running = true;
             set_connection::<P>(&mut state, FeedState::Connecting, None);
-        }
-        let connection = tokio::spawn(run_connection(shared.clone()));
-        let poller = tokio::spawn(run_poll_timer(shared.clone()));
-        lock(&shared.state).tasks = vec![connection, poller];
+            state.generation
+        };
+        let mut tasks: Vec<JoinHandle<()>> = (0..P::SOCKETS)
+            .map(|socket| tokio::spawn(run_connection(shared.clone(), socket, generation)))
+            .collect();
+        tasks.push(tokio::spawn(run_poll_timer(shared.clone(), generation)));
+        install_tasks(&shared.state, generation, tasks);
         tokio::spawn(poll_rest(shared.clone()));
     }
 
@@ -412,8 +478,9 @@ impl<P: FeedProtocol> PublicFeed<P> {
         for task in state.tasks.drain(..) {
             task.abort();
         }
-        // Dropping the outbox and the aborted task's socket closes the connection.
-        state.outbox = None;
+        // Dropping the outboxes and the aborted tasks' sockets closes the connections.
+        state.outboxes.iter_mut().for_each(|outbox| *outbox = None);
+        state.socket_up.iter_mut().for_each(|up| *up = false);
         set_connection::<P>(
             &mut state,
             FeedState::Disconnected,
@@ -459,7 +526,7 @@ impl<P: FeedProtocol> PublicFeed<P> {
     /// Everything that arrives on the socket lands here (Node's `handleMessage`). Returns the
     /// quote it makes, if any.
     pub fn handle_message(&self, raw: &str) -> Option<Quote> {
-        handle_message(&self.shared, raw)
+        handle_message(&self.shared, 0, raw)
     }
 
     /// One REST poll of every tracked symbol, as the timer runs it.
@@ -533,10 +600,29 @@ impl<P: FeedProtocol> Drop for PublicFeed<P> {
         // The tasks hold their own `Arc<Shared>`; clearing `running` stops one that is past
         // its last await when the abort lands.
         state.running = false;
-        state.outbox = None;
+        state.outboxes.iter_mut().for_each(|outbox| *outbox = None);
         for task in state.tasks.drain(..) {
             task.abort();
         }
+    }
+}
+
+/// Whether a task started in `generation` still belongs to the running feed. A `stop()` and a
+/// `start()` can both land while an older task is past its last await (on a multi-thread
+/// runtime an abort is not instant); `running` alone would let that task act for the new run.
+fn is_current(state: &State, generation: u64) -> bool {
+    state.running && state.generation == generation
+}
+
+/// Keeps the tasks of a run, unless the feed was stopped (and perhaps started again) while they
+/// were being spawned: they are then aborted, and the newer run's tasks stay.
+fn install_tasks(state: &Mutex<State>, generation: u64, tasks: Vec<JoinHandle<()>>) {
+    let mut state = lock(state);
+    if is_current(&state, generation) {
+        state.tasks = tasks;
+    } else {
+        drop(state);
+        tasks.iter().for_each(JoinHandle::abort);
     }
 }
 
@@ -563,24 +649,38 @@ fn set_connection<P: FeedProtocol>(
     }
 }
 
+fn note_socket_message<P>(shared: &Shared<P>, socket: usize) {
+    let mut state = lock(&shared.state);
+    note_message(&mut state);
+    state.socket_seen[socket] = Some(Instant::now());
+}
+
 fn note_message(state: &mut State) {
     state.last_message_at = Some(unix_ms());
     state.last_message = Some(Instant::now());
 }
 
-/// Sends a (un)subscribe for one symbol if a socket is open; otherwise the next open's
-/// subscribe covers every tracked symbol.
+/// Sends a (un)subscribe for one symbol on each open socket; a socket not open takes it from
+/// its next open's subscribe, which covers every tracked symbol. A socket with nothing for the
+/// symbol is sent nothing, except when it is the only socket, as it always was.
 fn send_op<P: FeedProtocol>(shared: &Shared<P>, state: &State, op: &str, symbol: &str) {
-    if let Some(outbox) = &state.outbox {
-        let args = shared.protocol.subscription(symbol);
-        let _ = outbox.send(json!({ "op": op, "args": args }).to_string());
+    for (socket, outbox) in state.outboxes.iter().enumerate() {
+        let Some(outbox) = outbox else { continue };
+        let args = shared.protocol.socket_subscription(socket, symbol);
+        if args.is_empty() && P::SOCKETS > 1 {
+            continue;
+        }
+        let _ = outbox.send(shared.protocol.frame(op, args));
     }
 }
 
-fn handle_message<P: FeedProtocol>(shared: &Shared<P>, raw: &str) -> Option<Quote> {
+fn handle_message<P: FeedProtocol>(shared: &Shared<P>, socket: usize, raw: &str) -> Option<Quote> {
     let mut guard = lock(&shared.state);
     let state = &mut *guard;
-    note_message(state);
+    if shared.protocol.is_data(raw) {
+        note_message(state);
+        state.socket_seen[socket] = Some(Instant::now());
+    }
     shared
         .protocol
         .on_message(raw, &state.symbols, &mut state.partials)
@@ -633,14 +733,14 @@ async fn poll_rest<P: FeedProtocol>(shared: Arc<Shared<P>>) {
 
 /// Every 5 s, a REST poll while the socket is not CONNECTED. Polls are not awaited, as Node's
 /// `void this.pollRest()`: a slow one does not delay the next.
-async fn run_poll_timer<P: FeedProtocol>(shared: Arc<Shared<P>>) {
+async fn run_poll_timer<P: FeedProtocol>(shared: Arc<Shared<P>>, generation: u64) {
     let mut timer = interval_at(Instant::now() + REST_POLL_EVERY, REST_POLL_EVERY);
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
         let state = lock(&shared.state);
         // As in `run_connection`: a tick that raced `stop()` must not poll.
-        if !state.running {
+        if !is_current(&state, generation) {
             return;
         }
         if state.connection != FeedState::Connected {
@@ -651,50 +751,68 @@ async fn run_poll_timer<P: FeedProtocol>(shared: Arc<Shared<P>>) {
 }
 
 /// Connect, serve the socket until it ends, wait out the backoff, and again, until stopped.
-async fn run_connection<P: FeedProtocol>(shared: Arc<Shared<P>>) {
+async fn run_connection<P: FeedProtocol>(shared: Arc<Shared<P>>, socket: usize, generation: u64) {
     loop {
-        let reason = match open_socket(&shared).await {
-            Ok(socket) => serve_socket(&shared, socket).await,
+        let reason = match open_socket(&shared, socket).await {
+            Ok(stream) => serve_socket(&shared, socket, stream, generation).await,
             Err(reason) => reason.to_string(),
         };
-        let delay = {
-            let mut state = lock(&shared.state);
-            if !state.running {
-                return;
-            }
-            set_connection::<P>(
-                &mut state,
-                FeedState::Degraded,
-                Some(format!("{reason}; reconnecting, REST polling meanwhile")),
-            );
-            let delay = backoff(state.attempts);
-            state.attempts += 1;
-            delay
+        let Some(delay) = socket_ended(&shared, socket, generation, &reason) else {
+            return;
         };
         sleep(delay).await;
         let mut state = lock(&shared.state);
         // `stop()` aborts this task, but on a multi-thread runtime it can land while the task is
         // already past the sleep; checking under the lock means a stopped feed never redials.
-        if !state.running {
+        if !is_current(&state, generation) {
             return;
         }
-        set_connection::<P>(&mut state, FeedState::Connecting, None);
+        // With another socket still open the feed stays as it is: DEGRADED until all are back.
+        if !state.socket_up.iter().any(|up| *up) {
+            set_connection::<P>(&mut state, FeedState::Connecting, None);
+        }
     }
+}
+
+/// A socket of the run `generation` closed or failed to open: the feed is DEGRADED, and the
+/// backoff before the next dial is returned. `None` when that run is over, which changes nothing.
+fn socket_ended<P: FeedProtocol>(
+    shared: &Shared<P>,
+    socket: usize,
+    generation: u64,
+    reason: &str,
+) -> Option<Duration> {
+    let mut state = lock(&shared.state);
+    if !is_current(&state, generation) {
+        return None;
+    }
+    set_connection::<P>(
+        &mut state,
+        FeedState::Degraded,
+        Some(format!("{reason}; reconnecting, REST polling meanwhile")),
+    );
+    let delay = backoff(state.attempts[socket]);
+    state.attempts[socket] += 1;
+    Some(delay)
 }
 
 /// Dials and completes the handshake within [`HANDSHAKE_TIMEOUT_MS`], or says why not. On a
 /// timeout the half-open connection is dropped, which closes it.
-async fn open_socket<P>(shared: &Shared<P>) -> Result<Socket, &'static str> {
+async fn open_socket<P: FeedProtocol>(
+    shared: &Shared<P>,
+    socket: usize,
+) -> Result<Socket, &'static str> {
+    let url = shared.protocol.socket_url(&shared.ws_url, socket);
     let open = async {
         let stream = shared
             .rest
             .transport
-            .dial(shared.ws_url.clone())
+            .dial(url.clone())
             .await
             .map_err(|_| "WebSocket error")?;
         let connector = Connector::Rustls(shared.tls.clone());
         let (socket, _response) =
-            client_async_tls_with_config(shared.ws_url.as_str(), stream, None, Some(connector))
+            client_async_tls_with_config(url.as_str(), stream, None, Some(connector))
                 .await
                 .map_err(|_| "WebSocket error")?;
         Ok(socket)
@@ -705,7 +823,12 @@ async fn open_socket<P>(shared: &Shared<P>) -> Result<Socket, &'static str> {
 }
 
 /// Runs an open socket until it closes, fails or falls silent. Returns why it ended.
-async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -> String {
+async fn serve_socket<P: FeedProtocol>(
+    shared: &Shared<P>,
+    index: usize,
+    mut socket: Socket,
+    generation: u64,
+) -> String {
     let (outbox, mut frames) = mpsc::unbounded_channel();
     {
         // Under one lock: a pair tracked from here on is subscribed through the outbox, and
@@ -713,19 +836,25 @@ async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -
         let mut state = lock(&shared.state);
         // A socket that finished opening after `stop()` must not mark the feed CONNECTED or
         // take the outbox; dropping it here closes it.
-        if !state.running {
+        if !is_current(&state, generation) {
             return "Feed stopped".to_string();
         }
-        state.attempts = 0;
+        state.attempts[index] = 0;
         note_message(&mut state);
+        state.socket_seen[index] = Some(Instant::now());
         let args: Vec<Value> = state
             .symbols
             .iter()
-            .flat_map(|s| shared.protocol.subscription(s))
+            .flat_map(|s| shared.protocol.socket_subscription(index, s))
             .collect();
-        let _ = outbox.send(json!({ "op": "subscribe", "args": args }).to_string());
-        state.outbox = Some(outbox.clone());
-        set_connection::<P>(&mut state, FeedState::Connected, None);
+        if !args.is_empty() || P::SOCKETS == 1 {
+            let _ = outbox.send(shared.protocol.frame("subscribe", args));
+        }
+        state.outboxes[index] = Some(outbox.clone());
+        state.socket_up[index] = true;
+        if state.socket_up.iter().all(|up| *up) {
+            set_connection::<P>(&mut state, FeedState::Connected, None);
+        }
     }
     let mut ping = interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -733,12 +862,12 @@ async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -
         tokio::select! {
             message = socket.next() => match message {
                 Some(Ok(Message::Text(text))) => {
-                    if let Some(quote) = handle_message(shared, text.as_str()) {
+                    if let Some(quote) = handle_message(shared, index, text.as_str()) {
                         emit_quote(shared, quote).await;
                     }
                 }
                 // Node sees a binary message as a message too (and fails to parse it).
-                Some(Ok(Message::Binary(_))) => note_message(&mut lock(&shared.state)),
+                Some(Ok(Message::Binary(_))) => note_socket_message(shared, index),
                 // Protocol pings are answered by tungstenite; Node never sees them either.
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
                 Some(Ok(Message::Close(_))) | None => break "Connection closed",
@@ -750,9 +879,12 @@ async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -
                 }
             }
             _ = ping.tick() => {
-                let silent = lock(&shared.state)
-                    .last_message
-                    .is_some_and(|at| at.elapsed() > SILENCE_LIMIT);
+                let silent = {
+                    let state = lock(&shared.state);
+                    // One socket: any message the feed noted, as before. Several: this socket's own.
+                    let seen = if P::SOCKETS == 1 { state.last_message } else { state.socket_seen[index] };
+                    seen.is_some_and(|at| at.elapsed() > SILENCE_LIMIT)
+                };
                 if silent {
                     // A dead peer may never take the close frame; do not wait on it for long.
                     let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
@@ -765,12 +897,114 @@ async fn serve_socket<P: FeedProtocol>(shared: &Shared<P>, mut socket: Socket) -
         }
     };
     let mut state = lock(&shared.state);
-    if state
-        .outbox
+    if state.outboxes[index]
         .as_ref()
         .is_some_and(|o| o.same_channel(&outbox))
     {
-        state.outbox = None;
+        state.outboxes[index] = None;
+        state.socket_up[index] = false;
     }
     reason.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Quiet;
+
+    impl FeedProtocol for Quiet {
+        const PROVIDER: &'static str = "quiet";
+        const PING: &'static str = "ping";
+
+        fn subscription(&self, symbol: &str) -> Vec<Value> {
+            vec![json!(symbol)]
+        }
+
+        fn on_message(
+            &self,
+            _raw: &str,
+            _symbols: &[String],
+            _partials: &mut HashMap<String, Partial>,
+        ) -> Option<Quote> {
+            None
+        }
+
+        fn build_quote(&self, _symbol: &str, _partial: &Partial) -> Option<Quote> {
+            None
+        }
+
+        async fn poll(&self, _rest: &Rest, _symbol: &str) -> Option<Merge> {
+            None
+        }
+
+        async fn candles(
+            &self,
+            _rest: &Rest,
+            _symbol: &str,
+            _timeframe: Timeframe,
+            _limit: usize,
+        ) -> Result<Vec<Candle>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn instruments(&self, _rest: &Rest) -> Result<Vec<InstrumentSpecification>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Never answers: every socket stays dialling and every poll pending.
+    struct Silent;
+
+    impl Transport for Silent {
+        fn get(&self, _url: String) -> BoxFuture<'static, Result<HttpReply, String>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn dial(&self, _url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// A task of an earlier run that is past its last await when `stop()` and `start()` land
+    /// changes nothing for the new run: neither its status nor its tasks.
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_run_does_not_touch_the_next() {
+        let feed =
+            PublicFeed::<Quiet>::with_transport("http://x.test", "ws://x.test", Arc::new(Silent));
+        feed.start();
+        let first = lock(&feed.shared.state).generation;
+        feed.stop();
+        feed.start();
+        assert_eq!(feed.status().state, FeedState::Connecting);
+        let running = lock(&feed.shared.state).tasks.len();
+        assert_eq!(running, 2);
+
+        // The first run's socket ends now: the new run stays CONNECTING.
+        assert_eq!(
+            socket_ended(&feed.shared, 0, first, "Connection closed"),
+            None
+        );
+        assert_eq!(feed.status().state, FeedState::Connecting);
+        assert_eq!(lock(&feed.shared.state).attempts[0], 0);
+
+        // The first run's tasks arriving late are aborted, never kept over the new run's.
+        let late = tokio::spawn(std::future::pending::<()>());
+        let watch = late.abort_handle();
+        install_tasks(&feed.shared.state, first, vec![late]);
+        assert_eq!(lock(&feed.shared.state).tasks.len(), running);
+        tokio::task::yield_now().await;
+        assert!(watch.is_finished());
+
+        // The current run's socket still degrades the feed.
+        let current = lock(&feed.shared.state).generation;
+        assert!(socket_ended(&feed.shared, 0, current, "Connection closed").is_some());
+        assert_eq!(feed.status().state, FeedState::Degraded);
+
+        // A second start while running is a no-op: the same tasks stay.
+        feed.start();
+        assert_eq!(lock(&feed.shared.state).tasks.len(), running);
+        assert_eq!(lock(&feed.shared.state).generation, current);
+    }
 }

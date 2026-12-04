@@ -37,7 +37,8 @@ pub(crate) fn other_exchange(query: Option<&str>) -> Result<Option<ExchangeId>, 
 
 /// Oldest first. The pair must be tradable on that source, as for an order. Live candles come
 /// from OKX REST (at most 300, cached 3 s), awaited outside the runtime task; another exchange's
-/// from its own feed, for a pair in its registry.
+/// from its own feed, for a pair in its registry: one a partial listing left waiting for its
+/// brackets is refused, as for an order.
 async fn candles(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -56,13 +57,9 @@ async fn candles(
                     if source == DataSource::Replay {
                         return Err(ApiError::bad_request(format!("{name} has no replay data")));
                     }
-                    if !runtime
-                        .contract_registry(&exchange)
-                        .is_some_and(|registry| registry.get(&symbol).is_some())
-                    {
-                        return Err(ApiError::bad_request(format!(
-                            "{name} does not list {symbol}"
-                        )));
+                    // A pair waiting for its brackets is not listed yet (ruling 2).
+                    if let Some(text) = runtime.not_tradable_on(&exchange, &symbol) {
+                        return Err(ApiError::bad_request(text));
                     }
                     runtime.live_feed_of(&exchange).ok_or_else(|| {
                         ApiError::bad_request(format!(

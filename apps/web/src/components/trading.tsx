@@ -17,7 +17,7 @@ import type {
 import { api } from '@/lib/api';
 import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
-import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { cn } from '@/lib/utils';
 import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Table, type Tone } from './ui';
@@ -38,10 +38,11 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
   );
 }
 
-/** OKX's live badge keeps its text; Bybit's are named for the exchange, with the live one in the real-money colour. */
+/** OKX's live badge keeps its text; another exchange's are named for it, with the live one in the real-money colour. */
 export function VenueBadge({ venue }: { venue: AccountVenue }) {
   if (venue === 'OKX_LIVE') return <Badge tone="down">Real money</Badge>;
   if (venue === 'BYBIT_LIVE') return <Badge tone="down">Bybit</Badge>;
+  if (venue === 'BINANCE_LIVE') return <Badge tone="down">Binance</Badge>;
   if (venue === 'PAPER') return <Badge>Paper</Badge>;
   return <Badge tone="info">{demoLabel(venue)}</Badge>;
 }
@@ -82,6 +83,12 @@ const isDecimal = (v: string) => /^\d+(\.\d+)?$/.test(v.trim());
 
 type TrailKind = TrailingStopSpec['kind'] | 'NONE';
 
+/** The trailing kinds the dialog offers: Price (a spread) only where the exchange can trail by one. */
+export function trailKindOptions(canSpread: boolean): { value: TrailKind; label: string }[] {
+  const options: { value: TrailKind; label: string }[] = [{ value: 'NONE', label: 'None' }, { value: 'RATIO', label: 'Percent' }];
+  return canSpread ? [...options, { value: 'SPREAD', label: 'Price' }] : options;
+}
+
 function ProtectionDialog({ position, onClose }: { position: PositionView; onClose(): void }) {
   const [stop, setStop] = useState(position.stopLoss ?? '');
   const [target, setTarget] = useState(position.takeProfit ?? '');
@@ -99,6 +106,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   // The core refuses a trailing stop on an exchange whose plugin cannot hold one, so it is not offered.
   const canTrail = supportsTrailingStop(venue, plugins);
+  // Nor a price spread where the exchange trails by a ratio only (Binance).
+  const canSpread = supportsTrailingSpread(venue, plugins);
   const save = async () => {
     if (kind !== 'NONE' && !isDecimal(callback)) return toast('error', 'Enter the callback as a positive number');
     const trailingStop: TrailingStopSpec | null =
@@ -134,7 +143,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
             label="Trailing stop kind"
             value={kind}
             onChange={(value) => { setKind(value); setTrailEdited(true); }}
-            options={[{ value: 'NONE', label: 'None' }, { value: 'RATIO', label: 'Percent' }, { value: 'SPREAD', label: 'Price' }]}
+            options={trailKindOptions(canSpread)}
           />
         </div>}
         {canTrail && kind !== 'NONE' && (
@@ -234,11 +243,27 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
 const ORDER_LABEL: Record<Order['type'], string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_MARKET: 'Stop loss', TAKE_PROFIT_MARKET: 'Take profit', TRAILING_STOP_MARKET: 'Trailing stop' };
 const ORDER_TONE: Record<Order['status'], Tone> = { OPEN: 'info', FILLED: 'up', CANCELED: 'neutral', REJECTED: 'down' };
 
-/** Exchange orders show the size OKX was sent; a paper close sizes itself from the position. */
-function orderSize(order: Order, exchange: boolean): string {
-  if (exchange) return order.quantity;
+/**
+ * Exchange orders show the size the exchange was sent; a paper close sizes itself from the
+ * position. A per-fill stop (`:fill:` in its id) is a close-position order that covers only its
+ * fill, so it shows that quantity, never "Position".
+ */
+export function orderSize(order: Order, exchange: boolean): string {
+  if (exchange || order.clientOrderId?.includes(':fill:')) return order.quantity;
   return order.closePosition ? 'Position' : qty(order.quantity);
 }
+
+/** The text on a take-profit or trailing order held back until its position's stop is placed. */
+export const WAITING_FOR_STOP = 'Waiting for the stop';
+
+/**
+ * Whether an order is a take profit or trailing stop the exchange does not hold yet, though it
+ * shows Open. The server marks it (`waitsForStop`) from the engine's own hold: an exchange that
+ * places protection after the fill (Binance) sends it once its entry is done and each fill's stop
+ * has been sent. A stop that failed is the account row's unprotected-fill warning instead.
+ */
+export const waitsForStop = (order: Order): boolean =>
+  order.status === 'OPEN' && (order.type === 'TAKE_PROFIT_MARKET' || order.type === 'TRAILING_STOP_MARKET') && order.waitsForStop === true;
 
 export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readonly<{ orders: Order[]; cancellable?: boolean; exchange: boolean; emptyText: string }>) {
   const dateTime = useDateTime();
@@ -255,6 +280,11 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
           <td className="num">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol, tickOf(o.accountId, o.symbol))}</td>
           <td title={o.rejectReason ?? undefined}>
             <Badge tone={ORDER_TONE[o.status]}>{o.status}</Badge>
+            {waitsForStop(o) && (
+              <span className="ml-1" title="Not placed on the exchange yet: it is sent once the entry is done and each fill's stop has been sent.">
+                <Badge tone="warn" data-testid="waiting-for-stop">{WAITING_FOR_STOP}</Badge>
+              </span>
+            )}
             {o.rejectReason && <span className="ml-2 text-xs text-ink-3">{o.rejectReason}</span>}
           </td>
           <td className="num text-ink-3">{shortId(o.id)}</td>

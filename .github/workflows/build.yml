@@ -78,18 +78,18 @@ jobs:
         run: cargo build --locked --release -p mochi-server --target ${{ matrix.target }}
       - name: Stage backend as externalBin
         run: node scripts/stage-backend.mjs ${{ matrix.target }}
-      # The exchange plugins: OKX, which delivers OKX trading and the live feed, and Bybit, which
-      # delivers Bybit trading and its quotes. Packed unsigned first: no core ever starts an
-      # unsigned package, the memory gate signs the OKX one with a key of its own, and a build
-      # without the release key keeps them only as artifacts. The Bybit plugin only starts when a
-      # Bybit account connects, so the memory gate measures OKX's.
+      # The exchange plugins: OKX, which delivers OKX trading and the live feed, and Bybit and
+      # Binance, which deliver their own trading and quotes. Packed unsigned first: no core ever
+      # starts an unsigned package, the memory gate signs the OKX one with a key of its own, and a
+      # build without the release key keeps them only as artifacts. The Bybit and Binance plugins
+      # only start when an account of theirs connects, so the memory gate measures OKX's.
       - name: Build exchange plugins
-        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit --target ${{ matrix.target }}
+        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance --target ${{ matrix.target }}
       - name: Package exchange plugins (unsigned)
         shell: bash
         run: |
           mkdir -p plugin-unsigned
-          for id in okx bybit; do
+          for id in okx bybit binance; do
             node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}" \
               --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }} \
               --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
@@ -114,6 +114,7 @@ jobs:
           path: |
             plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
             plugin-unsigned/bybit-${{ matrix.target }}.mochiplugin
+            plugin-unsigned/binance-${{ matrix.target }}.mochiplugin
           if-no-files-found: error
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
@@ -126,7 +127,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           mkdir -p plugin-signed
-          for id in okx bybit; do
+          for id in okx bybit binance; do
             plugin=(--exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}"
               --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }})
             node scripts/plugin-package.mjs "${plugin[@]}" --write-manifest "$RUNNER_TEMP/$id-manifest.json"
@@ -192,7 +193,7 @@ jobs:
               --data-binary "@$ASSET" \
               "https://uploads.github.com/$release/assets?name=$name"
           }
-          for id in okx bybit; do
+          for id in okx bybit binance; do
             upload_plugin "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
           done
       # The release config enables updater artifacts, which need a signing key. Unsigned CI runs

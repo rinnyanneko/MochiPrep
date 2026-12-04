@@ -13,6 +13,7 @@ import { KNOWN_TRIPLES } from './triples.mjs';
 
 const okxManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url)), 'utf8');
 const bybitManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-bybit/manifest.json', import.meta.url)), 'utf8');
+const binanceManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-binance/manifest.json', import.meta.url)), 'utf8');
 const TAG = 'v0.1.1';
 
 /** A package for `target` signed as tauri signer would, by `key`, standing in for the updater key. */
@@ -26,7 +27,7 @@ function officialPackage(key, target, staticManifest = okxManifest) {
 
 function allPackages(key) {
   const of = (manifest) => Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, officialPackage(key, target, manifest)]));
-  return { okx: of(okxManifest), bybit: of(bybitManifest) };
+  return { okx: of(okxManifest), bybit: of(bybitManifest), binance: of(binanceManifest) };
 }
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -38,9 +39,15 @@ test('every target is listed with its versioned URL and sha256', () => {
   const catalog = JSON.parse(buildCatalog({ tag: TAG, packages, officialKey }));
   const manifest = JSON.parse(okxManifest);
   assert.equal(catalog.format, 1);
-  assert.equal(catalog.plugins.length, 2);
-  const [okx, bybit] = catalog.plugins;
+  assert.equal(catalog.plugins.length, 3);
+  const [okx, bybit, binance] = catalog.plugins;
   const bybitStatic = JSON.parse(bybitManifest);
+  const binanceStatic = JSON.parse(binanceManifest);
+  assert.deepEqual(
+    { id: binance.id, name: binance.name, version: binance.version, protocol_version: binance.protocol_version },
+    { id: 'binance', name: binanceStatic.name, version: binanceStatic.version, protocol_version: binanceStatic.protocol_version },
+  );
+  assert.deepEqual(Object.keys(binance.targets).sort(), [...KNOWN_TRIPLES].sort());
   assert.deepEqual(
     { id: bybit.id, name: bybit.name, version: bybit.version, protocol_version: bybit.protocol_version },
     { id: 'bybit', name: bybitStatic.name, version: bybitStatic.version, protocol_version: bybitStatic.protocol_version },
@@ -60,6 +67,12 @@ test('every target is listed with its versioned URL and sha256', () => {
       url: `https://github.com/rinnyanneko/MochiPrep/releases/download/${TAG}/bybit-${target}.mochiplugin`,
       sha256: sha256(packages.bybit[target]),
     });
+    assert.deepEqual(binance.targets[target], {
+      url: `https://github.com/rinnyanneko/MochiPrep/releases/download/${TAG}/binance-${target}.mochiplugin`,
+      sha256: sha256(packages.binance[target]),
+    });
+    assert.equal(packageUrl(TAG, target, 'binance'), binance.targets[target].url);
+    assert.equal(packageAssetName(target, 'binance'), `binance-${target}.mochiplugin`);
     assert.equal(packageUrl(TAG, target, 'bybit'), bybit.targets[target].url);
     assert.equal(packageAssetName(target, 'bybit'), `bybit-${target}.mochiplugin`);
     assert.equal(packageUrl(TAG, target), okx.targets[target].url);
@@ -77,6 +90,9 @@ test('a missing target fails', () => {
   delete noBybit.bybit['aarch64-apple-darwin'];
   assert.throws(() => buildCatalog({ tag: TAG, packages: noBybit, officialKey }), /bybit package for aarch64-apple-darwin/);
   assert.throws(() => buildCatalog({ tag: TAG, packages: { okx: allPackages(key).okx }, officialKey }), /missing the bybit package/);
+  const noBinance = allPackages(key);
+  delete noBinance.binance;
+  assert.throws(() => buildCatalog({ tag: TAG, packages: noBinance, officialKey }), /missing the binance package/);
 });
 
 test('a package not signed by the official key, or built for another target, fails', () => {
@@ -94,6 +110,9 @@ test('a package not signed by the official key, or built for another target, fai
   const crossed = allPackages(key);
   crossed.okx[win] = officialPackage(key, win, bybitManifest);
   assert.throws(() => buildCatalog({ tag: TAG, packages: crossed, officialKey }), /okx-x86_64-pc-windows-msvc.*bybit plugin/);
+  const crossedBinance = allPackages(key);
+  crossedBinance.binance[win] = officialPackage(key, win, bybitManifest);
+  assert.throws(() => buildCatalog({ tag: TAG, packages: crossedBinance, officialKey }), /binance-x86_64-pc-windows-msvc.*bybit plugin/);
 });
 
 test('a tag that is not vX.Y.Z fails', () => {

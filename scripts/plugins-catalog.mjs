@@ -6,7 +6,7 @@
 //   node scripts/plugins-catalog.mjs --tag vX.Y.Z --packages <dir> --out plugins.json
 //   node scripts/plugins-catalog.mjs --catalog plugins.json --tauri-sig plugins.json.sig --out plugins.json.minisig
 //
-// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`) for every shipped target. Each package must be signed by
+// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`, `binance-...`) for every shipped target. Each package must be signed by
 // the official key (the updater key) and built for its own target, so a catalog never lists a
 // package the core would refuse. The URLs name the tag, not `latest`: a catalog then never points
 // at another release's packages.
@@ -23,7 +23,7 @@ import { oneLine, readCliFile, writeCliFile } from './cli-paths.mjs';
 export const CATALOG_FORMAT = 1;
 
 /** The plugins the official catalog lists, in the order it lists them. */
-export const PLUGIN_IDS = ['okx', 'bybit'];
+export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
 
 /** The release asset of plugin `id`'s package for `triple`. */
 export function packageAssetName(triple, id = 'okx') {

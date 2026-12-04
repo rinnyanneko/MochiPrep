@@ -1,6 +1,6 @@
 import { Plus, RotateCcw, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { INSTRUMENTS, TIMEFRAMES, type Fill, type InstrumentSpecification, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
+import { INSTRUMENTS, TIMEFRAMES, type Fill, type InstrumentSpecification, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
 import { ChartTradeSummary, MarketChart } from '@/components/charts';
 import { useTradeOverlay } from '@/components/useTradeOverlay';
 import { PageTitle } from '@/components/Shell';
@@ -11,7 +11,7 @@ import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, marketExchangeOf, useApp, useExchangeInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
 
 function CreateAccount() {
@@ -215,13 +215,19 @@ function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications
  * The ticket for the pair in view. `specs` are the account's own exchange's contract
  * specifications (the shared registry for paper and OKX), null while they load: a pair without
  * one gets no ticket, since sizing it with another exchange's step and minimum would be wrong.
- * `specsError` says why they could not be loaded, and `onRetrySpecs` loads them again.
+ * `specsError` says why they could not be loaded, and `onRetrySpecs` loads them again. `pending`
+ * are the pairs the exchange lists but has not reported leverage brackets for: one gets an
+ * exit-only ticket with the server's text, since a held position there must still close.
  */
-export function TradeTicket({ account, symbol, positions, specs, specsError, onRetrySpecs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null; specsError?: string | null; onRetrySpecs?(): void }>) {
+export function TradeTicket({ account, symbol, positions, specs, specsError, onRetrySpecs, pending }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; specs: Specifications | null; specsError?: string | null; onRetrySpecs?(): void; pending?: Readonly<Record<SymbolId, PendingInstrument>> }>) {
   const instrument = specs?.[symbol];
   // An empty list is the registry not being known yet (the exchange has not connected), not a venue that lists nothing.
   const known = !!specs && Object.keys(specs).length > 0;
   if (specs && instrument) return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={instrument} specs={specs} />;
+  const waiting = pending?.[symbol];
+  if (waiting) {
+    return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={waiting} specs={{ ...(specs ?? {}), [symbol]: waiting }} notTradable={waiting.notTradable} />;
+  }
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   if (!specs && specsError) {
     return (
@@ -244,7 +250,8 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
   );
 }
 
-function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; instrument: InstrumentSpecification; specs: Specifications }>) {
+/** `notTradable` makes the ticket exit-only: the pair cannot open a position, so only a reduce-only order is offered, with that text. */
+function OrderTicket({ account, symbol, positions, instrument, specs, notTradable }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; instrument: InstrumentSpecification; specs: Specifications; notTradable?: string }>) {
   const quote = useQuote(account.source, symbol, marketExchangeOf(account.venue));
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   const [side, setSide] = useRemembered<'BUY' | 'SELL'>(`ticket.${account.id}.side`, 'BUY', oneOf(['BUY', 'SELL'] as const));
@@ -255,7 +262,10 @@ function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly
   const [leverage, setLeverage] = useRemembered(`ticket.${account.id}.leverage`, 3, (v): v is number => isInteger(v) && v >= 1 && v <= 20);
   const [stop, setStop] = useState('');
   const [target, setTarget] = useState('');
-  const [reduceOnly, setReduceOnly] = useState(false);
+  const [reduceOnlyPicked, setReduceOnly] = useState(false);
+  // An entry on a pair that cannot open one is refused by the server; exits stay possible.
+  const exitOnly = notTradable !== undefined;
+  const reduceOnly = exitOnly || reduceOnlyPicked;
   const [positionId, setPositionId] = useState('');
   const [reduceQuantity, setReduceQuantity] = useState('');
   const exchange = account.venue !== 'PAPER';
@@ -469,6 +479,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly
 
   return (
     <Card className="space-y-3 p-4" data-testid="order-ticket">
+      {exitOnly && <p role="status" className="text-xs text-warn" data-testid="ticket-not-tradable">{notTradable} Only reduce-only exits are offered. No price data until {venueName} reports the leverage brackets.</p>}
       {!boundReduction && <div className="grid grid-cols-2 gap-1 rounded-md bg-surface-2 p-1">
         <Button size="sm" variant={side === 'BUY' ? 'long' : 'ghost'} aria-pressed={side === 'BUY'} onClick={() => setSide('BUY')}>Long</Button>
         <Button size="sm" variant={side === 'SELL' ? 'short' : 'ghost'} aria-pressed={side === 'SELL'} onClick={() => setSide('SELL')}>Short</Button>
@@ -509,7 +520,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs }: Readonly
         </div>
       )}
       <label className="flex items-center gap-2 text-xs text-ink-2">
-        <input type="checkbox" checked={reduceOnly} onChange={(e) => changeReduceOnly(e.target.checked)} className="accent-[var(--accent)]" /> Reduce only
+        <input type="checkbox" checked={reduceOnly} disabled={exitOnly} onChange={(e) => changeReduceOnly(e.target.checked)} className="accent-[var(--accent)]" /> Reduce only
       </label>
       <div className="space-y-0.5 rounded-md bg-surface-2 p-2.5 text-xs">
         <div className="flex justify-between"><span className="text-ink-3">Quantity</span><span className="num">{valid ? `${displayedQuantity} ${instrument.baseCurrency}` : '–'}</span></div>
@@ -580,9 +591,11 @@ export function PaperPage() {
   const marketExchange = marketExchangeOf(account?.venue);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
   const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
+  // Pairs waiting for their brackets are listed too, so a position held on one can be exited.
+  const { pending, error: pendingError, reload: reloadPending } = usePendingInstruments(marketExchange);
   const sharedSymbols = useSymbols();
   const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
-  const symbols = marketExchange ? (exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']) : sharedSymbols;
+  const symbols = marketExchange ? [...new Set([...(exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']), ...Object.keys(pending)])] : sharedSymbols;
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
@@ -623,7 +636,7 @@ export function PaperPage() {
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
-  const tick = specs?.[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
+  const tick = specs?.[symbol]?.priceTick ?? pending[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
   // An exchange account has no ledger tab.
   const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
   return (
@@ -662,7 +675,15 @@ export function PaperPage() {
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
           <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
         </Card>
-        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={reloadSpecs} />
+        <div className="flex flex-col gap-3">
+          {marketExchange && pendingError && (
+            <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down" data-testid="pending-instruments-error">
+              Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}
+              <Button size="sm" onClick={reloadPending}>Retry</Button>
+            </p>
+          )}
+          <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
+        </div>
       </div>
       <Card className="mt-3">
         <Tabs

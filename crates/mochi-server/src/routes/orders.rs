@@ -62,11 +62,17 @@ async fn place(
     let body = validate::read_body(&headers, &body)?;
     let input: PlaceOrderInput = validate::parse_input(Schema::PlaceOrder, body.as_ref())?;
     let (account_id, symbol) = (input.order.account_id.clone(), input.order.symbol.clone());
+    // Only an order marked reduce-only is an exit: a `positionId` alone may still add.
+    let exit = input.order.reduce_only == Some(true);
     let target = state
         .runtime
         .call(move |runtime| {
             let account = runtime.require_account(&account_id)?;
-            runtime.assert_tradable_on(&account, &symbol)?;
+            if exit {
+                runtime.assert_exit_on(&account, &symbol)?;
+            } else {
+                runtime.assert_tradable_on(&account, &symbol)?;
+            }
             runtime.execution(&account)
         })
         .await??;

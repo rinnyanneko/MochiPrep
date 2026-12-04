@@ -451,6 +451,22 @@ impl Runtime {
         self.account_trails(&account)
     }
 
+    /// Whether `account_id`'s exchange can trail by a price spread, not only a ratio
+    /// (`native_protection.trailing_spread`). Paper, and an exchange whose manifest is not known,
+    /// keep the spread, as their prompts always offered it.
+    pub(super) fn venue_trails_spread(&self, account_id: &str) -> bool {
+        let Ok(account) = self.require_account(account_id) else {
+            return true;
+        };
+        match super::execution::exchange_of(&account.venue) {
+            None => true,
+            Some((exchange, _)) => self
+                .plugins
+                .manifest(&exchange)
+                .is_none_or(|manifest| manifest.capabilities.native_protection.trailing_spread),
+        }
+    }
+
     /// The display name of the exchange `account` trades on; OKX for paper, whose texts named
     /// OKX before there was another exchange.
     pub(super) fn exchange_name(&self, account: &PaperAccount) -> String {
@@ -483,6 +499,29 @@ impl Runtime {
         ),
         ApiError,
     > {
+        // Ruling 2: an entry on a pair waiting for its brackets would be sized on a leverage and
+        // margin rate nobody reported. Refused before sizing; exits and protection go on.
+        if matches!(d.action, AiAction::Long | AiAction::Short) {
+            let exchange = Self::market_exchange(account);
+            if self.awaits_brackets(&exchange, &a.symbol) {
+                let detail = self
+                    .not_tradable_on(&exchange, &a.symbol)
+                    .unwrap_or_default();
+                let label = "Pair tradable".to_string();
+                let result = RiskResult {
+                    approved: false,
+                    rejection_reasons: vec![format!("{label}: {detail}")],
+                    checks: vec![mochi_domain::RiskCheck {
+                        id: "tradable".into(),
+                        label,
+                        passed: false,
+                        detail,
+                    }],
+                    sized: None,
+                };
+                return Ok((result, None));
+            }
+        }
         let risk: RiskSettings =
             serde_json::from_str(a.risk.get()).map_err(|e| self.api_error(e))?;
         let daily = self.venue_daily_risk(target, &a.account_id)?;

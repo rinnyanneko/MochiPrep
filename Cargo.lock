@@ -2521,6 +2521,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-binance"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "hmac",
+ "mochi-binance",
+ "mochi-decimal",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-bybit"
 version = "0.1.1"
 dependencies = [
@@ -2588,6 +2609,22 @@ dependencies = [
  "tokio",
  "webpki-roots 1.0.11",
  "zeroize",
+]
+
+[[package]]
+name = "mochi-exchange-binance"
+version = "0.1.1"
+dependencies = [
+ "futures-util",
+ "mochi-binance",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-binance",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -2771,6 +2808,7 @@ dependencies = [
  "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
+ "mochi-exchange-binance",
  "mochi-exchange-bybit",
  "mochi-exchange-okx",
  "mochi-launcher-core",

@@ -207,26 +207,67 @@ impl FakeState {
     /// that Split TP attachments only appear after a complete fill.
     pub fn cancel_resting_after_partial_fill(&mut self, contracts: &str) {
         let mut entry = self.resting.remove(0);
-        entry.insert("sz".into(), json!(contracts));
-        if entry
-            .get("attachAlgoOrds")
-            .and_then(Value::as_array)
-            .is_some_and(|legs| legs.len() > 1)
-        {
-            entry.remove("attachAlgoOrds");
-        }
-        fill(self, &entry);
         let key = text(entry.get("clOrdId")).unwrap();
+        let before = self.partial_fill_of(&key);
+        entry.insert("sz".into(), json!(contracts));
+        strip_split_targets(&mut entry);
+        fill(self, &entry);
+        let order = self.orders.get_mut(&key).unwrap();
+        // `accFillSz` is the order's whole fill, as OKX reports it: an earlier part counts too.
+        let total = before.add(&number(order.get("accFillSz")));
+        order.insert("state".into(), json!("canceled"));
+        order.insert("accFillSz".into(), json!(total.to_fixed()));
+    }
+
+    /// Fills `contracts` of the oldest resting limit order and leaves the rest resting, as a
+    /// market that only briefly reaches its price would: OKX then lists it `partially_filled`.
+    pub fn partially_fill_resting(&mut self, contracts: &str) {
+        let mut part = self.resting[0].clone();
+        let key = text(part.get("clOrdId")).unwrap();
+        let before = self.partial_fill_of(&key);
+        part.insert("sz".into(), json!(contracts));
+        // Split targets appear only once the whole order has filled; they stay on the resting
+        // order for its last fill.
+        strip_split_targets(&mut part);
+        fill(self, &part);
+        let order = self.orders.get_mut(&key).unwrap();
+        if order.get("state") == Some(&json!("canceled")) {
+            // A reduce-only order with nothing left to reduce: OKX cancels it, nothing filled.
+            self.resting.remove(0);
+            return;
+        }
+        // What executed, which a reduce-only order caps at the position it can still reduce.
+        let executed = number(order.get("accFillSz"));
+        order.insert("state".into(), json!("partially_filled"));
+        order.insert("accFillSz".into(), json!(before.add(&executed).to_fixed()));
+        let rest = number(self.resting[0].get("sz")).sub(&executed);
+        self.resting[0].insert("sz".into(), json!(rest.to_fixed()));
+    }
+
+    /// What a partially filled order already filled, zero for any other.
+    fn partial_fill_of(&self, cl_ord_id: &str) -> Dec {
         self.orders
-            .get_mut(&key)
-            .unwrap()
-            .insert("state".into(), json!("canceled"));
+            .get(cl_ord_id)
+            .filter(|order| order.get("state") == Some(&json!("partially_filled")))
+            .map_or_else(
+                || Dec::from_js_number(0.0),
+                |order| number(order.get("accFillSz")),
+            )
     }
 
     /// Fills every resting limit order, oldest first, as the market reaching their prices would.
+    /// An order already partly filled reports its whole fill, as OKX's `accFillSz` does.
     pub fn fill_resting(&mut self) {
         for order in std::mem::take(&mut self.resting) {
+            let key = text(order.get("clOrdId")).unwrap_or_default();
+            let before = self.partial_fill_of(&key);
             fill(self, &order);
+            if before.gt(&Dec::from_js_number(0.0)) {
+                let total = before.add(&number(order.get("sz")));
+                if let Some(filled) = self.orders.get_mut(&key) {
+                    filled.insert("accFillSz".into(), json!(total.to_fixed()));
+                }
+            }
         }
     }
 }
@@ -787,6 +828,18 @@ fn reducible(state: &FakeState, order: &Value) -> Dec {
         }
     } else {
         Dec::from_js_number(0.0)
+    }
+}
+
+/// Drops Split TP attachments (more than one leg) from an execution that does not complete the
+/// order: OKX only places them once the whole order has filled.
+fn strip_split_targets(order: &mut Row) {
+    if order
+        .get("attachAlgoOrds")
+        .and_then(Value::as_array)
+        .is_some_and(|legs| legs.len() > 1)
+    {
+        order.remove("attachAlgoOrds");
     }
 }
 

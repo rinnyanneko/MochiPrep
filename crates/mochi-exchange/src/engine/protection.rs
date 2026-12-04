@@ -44,6 +44,18 @@ const POSITION_CLOSED: &str = "Position closed";
 pub(super) fn algo_not_arrived(venue: &str) -> String {
     format!("{venue} has no record of this algo")
 }
+/// Why a fill whose stop waits as [`STOP_CROSSED`] is reported, live and when rebuilt.
+fn crossed_refused(venue: &str) -> String {
+    format!(
+        "{venue} refused the stop loss for a fill as already triggered; it waits for a fresh quote"
+    )
+}
+
+/// Why a fill whose stop is gone from the exchange is reported, live and when rebuilt.
+fn stop_gone(venue: &str) -> String {
+    format!("The stop loss for a fill is no longer on {venue}, while its position is still held")
+}
+
 /// Stored as a reached target's reason and matched as text when recovering it.
 pub(super) fn reached_exit_unconfirmed(venue: &str) -> String {
     format!("{venue} has no record of this market take profit; check its outcome in {venue}")
@@ -53,6 +65,47 @@ pub(super) fn reached_exit_unconfirmed(venue: &str) -> String {
 const DEFERRED_TRAILING: &str = "Pending entry fill: trailing stop not yet sent";
 
 const DEFERRED_TP: &str = "Pending entry fill: take profit not yet sent";
+/// The stop loss of an entry on an exchange that takes no attached legs. The row itself is never
+/// sent: each fill gets a stop of its own (see `place_fill_stops`), and while the row is open its
+/// `filled_quantity` is how much of the entry already has one, written with that stop's row in
+/// one transaction so a fill never gets two.
+const DEFERRED_SL: &str = "Pending entry fill: stop loss not yet sent";
+/// A fill's stop the exchange refused because its trigger was already crossed. Nothing holds the
+/// position then, so it is not dropped: a fresh quote decides between closing the position and
+/// placing the stop again.
+const STOP_CROSSED: &str = "Pending fresh quote: stop loss was already crossed when sent";
+/// How a [`DEFERRED_SL`] row ends once its entry is done and every fill has its stop.
+const FILL_STOPS_SENT: &str = "Sent as a stop for each fill";
+/// Marks a fill's own stop row: `{entry}:fill:{unique}:sl`. Ending in `:sl`, sync reads it as a
+/// per-fill row, sized to its fill alone.
+const FILL_STOP_TAG: &str = ":fill:";
+
+/// A fill's stop row on an exchange without attached legs.
+fn is_fill_stop(row: &Order) -> bool {
+    leg_of(row) == Some(Leg::Sl) && row.id.contains(FILL_STOP_TAG)
+}
+
+/// A fill's stop row by id alone: a crossed stop turned into a market exit is no longer a leg
+/// row.
+pub(super) fn is_fill_stop_id(row: &Order) -> bool {
+    row.id.contains(FILL_STOP_TAG) && row.id.ends_with(&format!(":{}", Leg::Sl.tag()))
+}
+
+/// An open position, on an exchange without attached legs, with a fill that has no working
+/// exchange-held stop because its stop could not be placed: refused, never arrived, or refused
+/// again and again as already triggered. The owner accepted a short gap after each fill, not an
+/// unseen one. Never resending stays, so this only makes the state visible; it clears when the
+/// position closes or a later stop (an edit, a cover) guards the whole position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnprotectedFill {
+    pub symbol: String,
+    /// The side of the position it belongs to.
+    pub side: PositionSide,
+    /// Why, in words the owner can act on.
+    pub reason: String,
+    /// When it was first seen.
+    pub since: i64,
+}
 const DEFERRED_POSITION_ADJUSTED: &str =
     "Pending protection: awaiting position adjustment evidence";
 
@@ -144,8 +197,39 @@ fn attached_parents(
 pub(super) fn is_deferred(row: &Order) -> bool {
     matches!(
         row.reject_reason.as_deref(),
-        Some(DEFERRED_TRAILING | DEFERRED_TP | DEFERRED_POSITION_ADJUSTED)
+        Some(
+            DEFERRED_TRAILING
+                | DEFERRED_TP
+                | DEFERRED_POSITION_ADJUSTED
+                | DEFERRED_SL
+                | STOP_CROSSED
+        )
     )
+}
+
+/// The id of the [`DEFERRED_SL`] row an open, unsent take profit or trailing stop would wait for:
+/// `submit_deferred_protection` sends neither while that row is open, which is until its entry is
+/// done and each fill's stop has been sent. `None` for any other row. Only an exchange without
+/// attached legs (Binance) writes that row, so on OKX and Bybit the wait never applies.
+pub fn stop_row_awaited(row: &Order) -> Option<String> {
+    if row.status != OrderStatus::Open
+        || row
+            .exchange_order_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        || !is_deferred(row)
+    {
+        return None;
+    }
+    let leg = leg_of(row).filter(|leg| *leg != Leg::Sl)?;
+    let parent = deferred_parent_id(row, leg)?;
+    Some(format!("{parent}:{}", Leg::Sl.tag()))
+}
+
+/// Whether `row` is an entry's stop loss still waiting for the entry to finish filling: the row
+/// that holds that entry's take profit and trailing stop back (see [`stop_row_awaited`]).
+pub fn holds_back_targets(row: &Order) -> bool {
+    row.status == OrderStatus::Open && row.reject_reason.as_deref() == Some(DEFERRED_SL)
 }
 
 pub(super) fn defer_tp(entry: &Order) -> bool {
@@ -172,11 +256,27 @@ pub(super) fn defer_trailing(entry: &Order) -> bool {
         .any(|p| !p.is_empty())
 }
 
+/// Records the legs `entry` does not send attached, as rows sync places once the entry fills.
+/// `attached` is whether the exchange takes legs on an entry at all. One that does not (Binance)
+/// gets every requested leg this way, its stop loss as [`DEFERRED_SL`]: the position then has no
+/// exchange-held stop between the fill and the stop's placement, a gap the owner accepted.
 pub(super) fn record_deferred_protection(
     rows: &dyn LiveRows,
     entry: &Order,
+    attached: bool,
 ) -> Result<(), EngineError> {
-    if !defer_trailing(entry) && !defer_tp(entry) {
+    let set = |price: &Option<String>| price.as_deref().is_some_and(|p| !p.is_empty());
+    let opening = !entry.reduce_only;
+    let (defer_sl, defer_target, defer_trail) = if attached {
+        (false, defer_tp(entry), defer_trailing(entry))
+    } else {
+        (
+            opening && set(&entry.attached_stop_loss),
+            opening && set(&entry.attached_take_profit),
+            opening && entry.attached_trailing_stop.is_some(),
+        )
+    };
+    if !defer_sl && !defer_target && !defer_trail {
         return Ok(());
     }
     let source = Source {
@@ -193,13 +293,15 @@ pub(super) fn record_deferred_protection(
         decision_id: entry.decision_id.clone(),
     };
     let target = Protection {
-        stop_loss: None,
+        stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
     };
+    // The stop first: sync handles rows oldest first, then in insertion order.
     for (defer, leg, marker) in [
-        (defer_tp(entry), Leg::Tp, DEFERRED_TP),
-        (defer_trailing(entry), Leg::Trail, DEFERRED_TRAILING),
+        (defer_sl, Leg::Sl, DEFERRED_SL),
+        (defer_target, Leg::Tp, DEFERRED_TP),
+        (defer_trail, Leg::Trail, DEFERRED_TRAILING),
     ] {
         if defer {
             let mut row = protection_row(
@@ -917,6 +1019,28 @@ fn group_claim(members: &[(usize, VenueAlgo)], rows: &[Order], registry: &Regist
     Some(claim)
 }
 
+/// The contracts a group's live rows are confirmed to guard, counted as `group_claim` counts
+/// them but taking the smaller of the exchange's `sz` and the row's own size, as `covers` does:
+/// a row recording more than the exchange holds must not read as protection. `None` when either
+/// size of any row does not read, so an unconfirmed size never clears a report.
+fn group_coverage(
+    members: &[(usize, VenueAlgo)],
+    rows: &[Order],
+    registry: &Registry,
+) -> Option<Dec> {
+    let mut coverage = super::zero();
+    for (i, algo) in members {
+        let (listed, own) = sizes(&rows[*i], algo, registry);
+        let size = listed?.min(&own?);
+        coverage = if is_per_fill(&rows[*i]) {
+            coverage.add(&size)
+        } else {
+            size
+        };
+    }
+    Some(coverage)
+}
+
 /// A stop must sit below the price for a long and above it for a short; a target the other way
 /// round. Node's texts.
 fn wrong_side_refusal(
@@ -1163,7 +1287,30 @@ impl ExchangeEngine {
                     .transpose()?
             },
         };
-        if let Some(refusal) = self.protection_refusal(&position, &before, &target, &context)? {
+        let closing_side = if position.position.side == PositionSide::Long {
+            OrderSide::Sell
+        } else {
+            OrderSide::Buy
+        };
+        // A fill's stop refused as crossed is not in force, so the effective stop can read as
+        // none while it still waits to be placed or to close the position. Leaving the stop
+        // empty then removes it, under the same arming and stop-required rules as removing a
+        // stop in force.
+        let crossed_level = if before.stop_loss.is_none() && target.stop_loss.is_none() {
+            self.crossed_stops(&symbol, closing_side)
+                .await?
+                .into_iter()
+                .find_map(|row| row.trigger_price)
+        } else {
+            None
+        };
+        let checked_before = Protection {
+            stop_loss: crossed_level.clone().or_else(|| before.stop_loss.clone()),
+            ..before.clone()
+        };
+        if let Some(refusal) =
+            self.protection_refusal(&position, &checked_before, &target, &context)?
+        {
             return Err(EngineError::Message(refusal));
         }
 
@@ -1191,6 +1338,9 @@ impl ExchangeEngine {
                     changed.push(leg);
                 }
             }
+        }
+        if crossed_level.is_some() && !changed.contains(&Leg::Sl) {
+            changed.push(Leg::Sl);
         }
         let new_stop = target
             .stop_loss
@@ -1421,6 +1571,23 @@ impl ExchangeEngine {
             }
         }
 
+        if changed.contains(&Leg::Sl) {
+            // A fill's stop refused as crossed still carries the old level, which this change
+            // supersedes: once the new stop is accepted, or the stop removed, it is retired.
+            let crossed = self.crossed_stops(&symbol, closing_side).await?;
+            let reason = if target.stop_loss.is_some() {
+                REPLACED
+            } else {
+                // The owner chose no stop; there is nothing left to report as missing.
+                let mut state = self.state();
+                state.unprotected.remove(&symbol);
+                state.unprotected_missing.remove(&symbol);
+                REMOVED
+            };
+            for mut row in crossed {
+                self.close_row(&mut row, reason).await?;
+            }
+        }
         // Keep the unsent trailing stop until any new protection has succeeded.
         retired_deferred |= self.retire_deferred(removed_trailing).await?;
         if !retain.trailing_stop && target.trailing_stop.is_some() {
@@ -1440,6 +1607,29 @@ impl ExchangeEngine {
             pending: !confirmed && !changed.is_empty(),
             retired_deferred,
         })
+    }
+
+    /// The open fill stops on `symbol` that the exchange refused as already crossed, closing
+    /// `closing_side`'s position.
+    async fn crossed_stops(
+        &self,
+        symbol: &str,
+        closing_side: OrderSide,
+    ) -> Result<Vec<Order>, EngineError> {
+        let account = self.deps.account_id.clone();
+        let symbol = symbol.to_string();
+        self.rows(move |rows| {
+            Ok(rows
+                .list_open_orders(&account)?
+                .into_iter()
+                .filter(|row| {
+                    row.symbol == symbol
+                        && row.side == closing_side
+                        && row.reject_reason.as_deref() == Some(STOP_CROSSED)
+                })
+                .collect())
+        })
+        .await
     }
 
     async fn check_protection_position(
@@ -1694,11 +1884,15 @@ impl ExchangeEngine {
     /// [`super::refusal::unsupported_protection`] for the one leg `row` places.
     fn unheld_leg(&self, row: &Order) -> Option<String> {
         let leg = leg_of(row)?;
+        // A trailing row without a spec is refused by the client before anything is signed, so
+        // only its kind matters here.
+        let trailing = (leg == Leg::Trail)
+            .then(|| spec_of(row).map_or(mochi_domain::TrailingKind::Ratio, |spec| spec.kind));
         super::refusal::unsupported_protection(
             self.deps.venue.as_ref(),
             leg == Leg::Sl,
             leg == Leg::Tp,
-            leg == Leg::Trail,
+            trailing,
         )
     }
 
@@ -1717,15 +1911,20 @@ impl ExchangeEngine {
         // Read only for a venue that lacks a kind, so a venue holding all of them (OKX) meets
         // every later check exactly as before.
         let held = self.deps.venue.capabilities().native_protection;
-        if !(held.stop_loss && held.take_profit && held.trailing) {
+        if !(held.stop_loss && held.take_profit && held.trailing && held.trailing_spread) {
             let placing = |leg: Leg| -> Result<bool, EngineError> {
                 Ok(leg.is_set(target) && !same_leg(leg, before, target)?)
+            };
+            let trailing = if placing(Leg::Trail)? {
+                target.trailing_stop.as_ref().map(|spec| spec.kind)
+            } else {
+                None
             };
             if let Some(refusal) = super::refusal::unsupported_protection(
                 self.deps.venue.as_ref(),
                 placing(Leg::Sl)?,
                 placing(Leg::Tp)?,
-                placing(Leg::Trail)?,
+                trailing,
             ) {
                 return Ok(Some(refusal));
             }
@@ -2171,6 +2370,23 @@ impl ExchangeEngine {
                 .close_row(row, "Deferred protection canceled: entry did not fill")
                 .await;
         }
+        let attached = venue.capabilities().attached_protection;
+        if !attached
+            && parent
+                .attached_stop_loss
+                .as_deref()
+                .is_some_and(|p| !p.is_empty())
+        {
+            // The stop goes first: nothing else is sent while a fill still waits for its stop.
+            let id = format!("{}:{}", parent.id, Leg::Sl.tag());
+            let stop = self.rows(move |rows| Ok(rows.get_order(&id)?)).await?;
+            if stop.is_some_and(|stop| {
+                stop.status == OrderStatus::Open
+                    && stop.reject_reason.as_deref() == Some(DEFERRED_SL)
+            }) {
+                return Ok(());
+            }
+        }
         let inst_id = venue.instrument_id(&row.symbol);
         let confirming = self.now().saturating_sub(parent.updated_at) < POSITION_MISSING_MS;
         let context = self.context().await?;
@@ -2203,15 +2419,19 @@ impl ExchangeEngine {
             .venue
             .get_order(&row.symbol, &parent_client_id)
             .await?;
-        let needs_replacement_stop =
-            if parent.status == OrderStatus::Canceled && parent.attached_stop_loss.is_some() {
-                // Single attached stops also apply to a partial fill when the remainder is
-                // canceled. Confirm the fixed stop appeared before placing optional exits.
-                let stop = self.lookup_algo(&format!("{}:sl", parent.id)).await?;
-                !stop.as_ref().is_some_and(is_alive)
-            } else {
-                false
-            };
+        // Only an attached stop can be missing after a partial fill: on an exchange without
+        // attached legs each fill's stop is the engine's own, sent before this.
+        let needs_replacement_stop = if attached
+            && parent.status == OrderStatus::Canceled
+            && parent.attached_stop_loss.is_some()
+        {
+            // Single attached stops also apply to a partial fill when the remainder is
+            // canceled. Confirm the fixed stop appeared before placing optional exits.
+            let stop = self.lookup_algo(&format!("{}:sl", parent.id)).await?;
+            !stop.as_ref().is_some_and(is_alive)
+        } else {
+            false
+        };
         // Read fresh after the parent/stop calls, which may have outlived the earlier snapshot.
         snapshot.update_positions(PositionSnapshot::new(
             venue,
@@ -2540,7 +2760,7 @@ impl ExchangeEngine {
                     return Ok(());
                 }
                 return self
-                    .submit_reached_target(row, unsent, &inst_id, registry, side, snapshot)
+                    .submit_reached_target(row, unsent, &inst_id, registry, side, snapshot, leg)
                     .await;
             }
         }
@@ -2617,8 +2837,526 @@ impl ExchangeEngine {
         self.save(row.clone()).await
     }
 
-    /// The target already triggered on a fresh quote. Convert its unsent intent to a normal
-    /// reduce-only market order so sync uses regular order lookup, even after a lost response.
+    /// Sends a stop for the part of `parent` that filled since its last one, on an exchange that
+    /// takes no attached legs: what OKX does itself with an attached stop. Called as soon as an
+    /// entry's outcome shows a fill, and by every sync while its stop is pending, so a limit
+    /// entry filling over several syncs gets a stop per fill; sync's cover merges them.
+    pub(super) async fn place_fill_stops(
+        &self,
+        parent: &Order,
+        registry: &Registry,
+    ) -> Result<(), EngineError> {
+        if self.deps.venue.capabilities().attached_protection || parent.reduce_only {
+            return Ok(());
+        }
+        let id = format!("{}:{}", parent.id, Leg::Sl.tag());
+        let pending = self.rows(move |rows| Ok(rows.get_order(&id)?)).await?;
+        let Some(mut pending) = pending.filter(|row| {
+            row.status == OrderStatus::Open && row.reject_reason.as_deref() == Some(DEFERRED_SL)
+        }) else {
+            return Ok(());
+        };
+        self.send_fill_stops(&mut pending, parent, registry).await
+    }
+
+    /// A deferred stop row met by sync: an entry's pending stop, or a fill's stop the exchange
+    /// refused as already crossed.
+    async fn submit_deferred_stop(
+        &self,
+        row: &mut Order,
+        registry: &Registry,
+        snapshot: &mut PositionSnapshot,
+        writes: VenueWrites,
+    ) -> Result<(), EngineError> {
+        if row.reject_reason.as_deref() == Some(STOP_CROSSED) {
+            if !writes.submit_deferred() {
+                return Ok(());
+            }
+            return self.resolve_crossed_stop(row, registry, snapshot).await;
+        }
+        let parent_id = deferred_parent_id(row, Leg::Sl)
+            .ok_or_else(|| EngineError::message("Invalid deferred protection id"))?
+            .to_string();
+        let parent = self
+            .rows(move |rows| Ok(rows.get_order(&parent_id)?))
+            .await?;
+        let Some(parent) = parent else {
+            return self
+                .close_row(row, "Deferred protection canceled: parent missing")
+                .await;
+        };
+        self.send_fill_stops(row, &parent, registry).await
+    }
+
+    /// `pending` is `parent`'s [`DEFERRED_SL`] row. The new stop's row and the coverage it adds
+    /// are written together before anything is sent, so the stop is sent at most once: an
+    /// unknown outcome is resolved by lookup on a later sync, like any other row.
+    async fn send_fill_stops(
+        &self,
+        pending: &mut Order,
+        parent: &Order,
+        registry: &Registry,
+    ) -> Result<(), EngineError> {
+        let filled = dec(&parent.filled_quantity)?;
+        let covered = dec(&pending.filled_quantity)?;
+        let done = parent.status != OrderStatus::Open;
+        let now = self.now();
+        let mut stop = None;
+        let part = filled.sub(&covered);
+        if part.gt(&super::zero()) {
+            let source = Source {
+                account_id: parent.account_id.clone(),
+                symbol: parent.symbol.clone(),
+                side: match parent.side {
+                    OrderSide::Buy => PositionSide::Long,
+                    OrderSide::Sell => PositionSide::Short,
+                },
+                quantity: part.to_fixed(),
+                leverage: parent.leverage,
+                agent_id: parent.agent_id.clone(),
+                decision_id: parent.decision_id.clone(),
+            };
+            let level = Protection {
+                stop_loss: pending.trigger_price.clone(),
+                take_profit: None,
+                trailing_stop: None,
+            };
+            let id = format!(
+                "{}{FILL_STOP_TAG}{}:{}",
+                parent.id,
+                (self.deps.new_id)("stop"),
+                Leg::Sl.tag()
+            );
+            let row = protection_row(id, &source, Leg::Sl, &level, now);
+            // Fills come in whole lots; a part below one could not be held anyway.
+            if to_contracts(&row, registry)?.gt(&super::zero()) {
+                stop = Some(row);
+            }
+        }
+        if stop.is_none() && !done {
+            return Ok(());
+        }
+        let mut updated = pending.clone();
+        updated.updated_at = now;
+        if stop.is_some() {
+            updated.filled_quantity = filled.to_fixed();
+        }
+        if done {
+            updated.status = OrderStatus::Canceled;
+            updated.reject_reason = Some(if filled.gt(&super::zero()) {
+                FILL_STOPS_SENT.into()
+            } else {
+                "Deferred protection canceled: entry did not fill".into()
+            });
+        }
+        // Nothing is written for a session that may no longer send.
+        self.check_dispatch()?;
+        let (observed, written, inserted) = (pending.clone(), updated.clone(), stop.clone());
+        let current = self
+            .rows(move |rows| {
+                let mut current = None;
+                rows.transaction(&mut || {
+                    current = rows.get_order(&written.id)?;
+                    if current.as_ref() == Some(&observed) {
+                        if let Some(stop) = &inserted {
+                            rows.insert_order(stop)?;
+                        }
+                        rows.save_order(&written)?;
+                    }
+                    Ok(())
+                })?;
+                Ok(current)
+            })
+            .await?;
+        if current.as_ref() != Some(&*pending) {
+            // Another session moved this row first, and owns whatever it sent.
+            if let Some(current) = current {
+                *pending = current;
+            }
+            return Ok(());
+        }
+        let prior = std::mem::replace(pending, updated);
+        let Some(mut stop) = stop else {
+            return Ok(());
+        };
+        match self.send_stop(&mut stop, registry).await {
+            Err(error @ EngineError::SessionRetired) => {
+                // Known unsent: the fill goes back to the pending stop, for the next session.
+                let (written, restored, unsent) = (pending.clone(), prior.clone(), stop.clone());
+                let reason = error.to_string();
+                let at = self.now();
+                let reverted = self
+                    .rows(move |rows| {
+                        let mut reverted = false;
+                        rows.transaction(&mut || {
+                            reverted = false;
+                            if rows.get_order(&written.id)?.as_ref() == Some(&written)
+                                && rows.get_order(&unsent.id)?.as_ref() == Some(&unsent)
+                            {
+                                let mut never_sent = unsent.clone();
+                                never_sent.status = OrderStatus::Rejected;
+                                never_sent.reject_reason = Some(reason.clone());
+                                never_sent.updated_at = at;
+                                rows.save_order(&never_sent)?;
+                                rows.save_order(&restored)?;
+                                reverted = true;
+                            }
+                            Ok(())
+                        })?;
+                        Ok(reverted)
+                    })
+                    .await?;
+                if reverted {
+                    *pending = prior;
+                }
+                Err(error)
+            }
+            other => other,
+        }
+    }
+
+    /// Sends one stop row already written to the store, and records the answer. A stop the
+    /// exchange refused as already crossed becomes [`STOP_CROSSED`]; any other refusal is final,
+    /// and an unknown outcome is only ever looked up.
+    async fn send_stop(&self, row: &mut Order, registry: &Registry) -> Result<(), EngineError> {
+        if let Some(refusal) = self.unheld_leg(row) {
+            return self.reject_stop(row, refusal).await;
+        }
+        let body = match algo_body(row, registry, self.deps.venue.as_ref()) {
+            Ok(body) => body,
+            Err(error) => return self.reject_stop(row, error.to_string()).await,
+        };
+        self.check_dispatch()?;
+        match self.deps.venue.place_algo(body).await {
+            Ok(id) => {
+                row.exchange_order_id = Some(id);
+                row.reject_reason = None;
+            }
+            Err(VenueError::Rejection {
+                kind: Some(RejectKind::TriggerWouldFireNow),
+                ..
+            }) => {
+                // Reported at once: until a fresh quote decides, the fill has no exchange-held
+                // stop, and a quote feed that stops would otherwise leave that unsaid.
+                self.mark_unprotected(row, crossed_refused(self.deps.venue.name()));
+                row.reject_reason = Some(STOP_CROSSED.into());
+            }
+            Err(rejection @ VenueError::Rejection { .. }) => {
+                return self.reject_stop(row, rejection.to_string()).await;
+            }
+            Err(error) => row.reject_reason = Some(format!("Awaiting confirmation: {error}")),
+        }
+        row.updated_at = self.now();
+        self.save(row.clone()).await
+    }
+
+    async fn reject_stop(&self, row: &mut Order, reason: String) -> Result<(), EngineError> {
+        self.mark_unprotected(
+            row,
+            format!(
+                "{} refused the stop loss for a fill: {reason}",
+                self.deps.venue.name()
+            ),
+        );
+        row.status = OrderStatus::Rejected;
+        row.reject_reason = Some(reason);
+        row.updated_at = self.now();
+        self.save(row.clone()).await
+    }
+
+    /// Records that `row`, a fill's stop, does not guard its fill. Only an exchange without
+    /// attached legs has such rows.
+    pub(super) fn mark_unprotected(&self, row: &Order, reason: String) {
+        if self.deps.venue.capabilities().attached_protection {
+            return;
+        }
+        let side = match row.side {
+            OrderSide::Sell => PositionSide::Long,
+            OrderSide::Buy => PositionSide::Short,
+        };
+        let now = self.now();
+        let mut state = self.state();
+        let since = state
+            .unprotected
+            .get(&row.symbol)
+            .filter(|known| known.side == side)
+            .map_or(now, |known| known.since);
+        state.unprotected.insert(
+            row.symbol.clone(),
+            UnprotectedFill {
+                symbol: row.symbol.clone(),
+                side,
+                reason,
+                since,
+            },
+        );
+    }
+
+    /// The records `mark_unprotected` keeps live only in memory, rebuilt from the stored rows by
+    /// each new engine, so a restart does not hide a position its stops never reached. Read
+    /// only: it sends nothing.
+    ///
+    /// A fill's failed stop counts while a position on its side is held and nothing stored says
+    /// a position on that side closed after the stop was written; positions carry no opening
+    /// time to bound it more tightly. A position the first reads leave out may be a lagging
+    /// list, so its symbol and side stay pending, and the rebuild runs again on each sync,
+    /// until the position is seen (and rebuilt) or is missing on two syncs and for
+    /// POSITION_MISSING_MS since the first miss, as `position_gone` reads it. The coverage
+    /// check that follows clears any position the live stops fully guard.
+    ///
+    /// Only the newest RECENT_ORDERS rows of the account are read, as the reconcile pass reads
+    /// them: a failed stop older than that is not rebuilt.
+    async fn rebuild_unprotected(
+        &self,
+        held: &HashMap<String, Held>,
+        at: i64,
+    ) -> Result<(), EngineError> {
+        let venue = self.deps.venue.as_ref();
+        let account_id = self.deps.account_id.clone();
+        let recent = self
+            .rows(move |rows| Ok(rows.list_orders(&account_id, RECENT_ORDERS)?))
+            .await?;
+        let name = venue.name();
+        let never_arrived = algo_not_arrived(name);
+        let unsent = EngineError::SessionRetired.to_string();
+        let gone = format!("Gone from {name}");
+        // Only a stop loss row retires with its position. Other legs are removed alone, and a
+        // leg gone from the pending list may simply have vanished, so neither says it closed.
+        // A stop loss the owner removed counts too: nothing is missing once the stop is gone.
+        let closed_with_position = |reason: &str| {
+            [POSITION_CLOSED, REMOVED].contains(&reason)
+                || reason.starts_with("Stop loss canceled: the position")
+                || reason.starts_with("Stop loss canceled: position changed side")
+        };
+        let mut closed: HashMap<(String, bool), i64> = HashMap::new();
+        for row in recent.iter().filter(|row| leg_of(row) == Some(Leg::Sl)) {
+            if row.status == OrderStatus::Canceled
+                && row
+                    .reject_reason
+                    .as_deref()
+                    .is_some_and(closed_with_position)
+            {
+                let latest = closed
+                    .entry((row.symbol.clone(), row.side == OrderSide::Sell))
+                    .or_insert(i64::MIN);
+                *latest = (*latest).max(row.updated_at);
+            }
+        }
+        let mut found: Vec<((String, bool), UnprotectedFill)> = Vec::new();
+        for row in recent.iter().filter(|row| is_fill_stop_id(row)) {
+            let key = (row.symbol.clone(), row.side == OrderSide::Sell);
+            if closed.get(&key).is_some_and(|at| *at >= row.created_at) {
+                continue;
+            }
+            let why = row.reject_reason.clone().unwrap_or_default();
+            let reason = match row.status {
+                // Written back unsent when its session retired; the fill waits for a new stop.
+                OrderStatus::Rejected if why == unsent => continue,
+                // A crossed stop turned into a market exit that was refused.
+                OrderStatus::Rejected if row.order_type == OrderType::Market => {
+                    format!("The exit for a stop loss already crossed was not sent: {why}")
+                }
+                OrderStatus::Rejected => format!("{name} refused the stop loss for a fill: {why}"),
+                // Refused as crossed and still waiting for a fresh quote to decide.
+                OrderStatus::Open if why == STOP_CROSSED => crossed_refused(name),
+                OrderStatus::Canceled if why == never_arrived => {
+                    format!("The stop loss for a fill never reached {name}")
+                }
+                // Gone from the exchange after it was placed: canceled there, or triggered. A
+                // position its other stops still guard is cleared by the coverage check.
+                OrderStatus::Canceled if why == gone => stop_gone(name),
+                // Retired by a stop change or a close: not a stop that never worked.
+                OrderStatus::Canceled if why == REPLACED || closed_with_position(&why) => continue,
+                // Any other cancel is a crossed stop whose exit was refused or never sent.
+                OrderStatus::Canceled => {
+                    format!("The exit for a stop loss already crossed was not sent: {why}")
+                }
+                _ => continue,
+            };
+            let side = if key.1 {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            };
+            found.push((
+                key,
+                UnprotectedFill {
+                    symbol: row.symbol.clone(),
+                    side,
+                    reason,
+                    since: row.updated_at,
+                },
+            ));
+        }
+        // Newest first per symbol, as a live mark would have left it; `since` is the oldest.
+        found.sort_by_key(|(_, record)| std::cmp::Reverse(record.since));
+        let mut keys: Vec<(String, bool)> = found.iter().map(|(key, _)| key.clone()).collect();
+        keys.sort();
+        keys.dedup();
+        let mut state = self.state();
+        // A candidate that left the read rows (aged out of the window, or since closed) is never
+        // visited again: its miss would otherwise keep the rebuild running on every sync.
+        state.rebuild_misses.retain(|key, _| keys.contains(key));
+        for key in keys {
+            if state.rebuild_settled.contains(&key) {
+                continue;
+            }
+            let side = if key.1 {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            };
+            match held.get(&venue.instrument_id(&key.0)) {
+                Some(position) if position.side == side => {
+                    for (_, record) in found.iter().filter(|(k, _)| *k == key) {
+                        let kept = state
+                            .unprotected
+                            .entry(record.symbol.clone())
+                            .or_insert_with(|| record.clone());
+                        if kept.side == side {
+                            kept.since = kept.since.min(record.since);
+                        }
+                    }
+                    state.rebuild_misses.remove(&key);
+                    state.rebuild_settled.insert(key);
+                }
+                // Turned side: the position these stops were for is gone.
+                Some(_) => {
+                    state.rebuild_misses.remove(&key);
+                    state.rebuild_settled.insert(key);
+                }
+                None => {
+                    let miss = state.rebuild_misses.entry(key.clone()).or_insert(Miss {
+                        count: 0,
+                        since: at,
+                    });
+                    miss.count += 1;
+                    if miss.count >= 2 && at - miss.since >= POSITION_MISSING_MS {
+                        state.rebuild_misses.remove(&key);
+                        state.rebuild_settled.insert(key);
+                    }
+                }
+            }
+        }
+        if state.rebuild_misses.is_empty() {
+            state.unprotected_rebuilt = true;
+            state.rebuild_settled.clear();
+        }
+        Ok(())
+    }
+
+    /// Open positions whose fill has no working exchange-held stop because its stop could not
+    /// be placed (see [`UnprotectedFill`]), by symbol. Empty on an exchange with attached legs.
+    pub fn unprotected_fills(&self) -> Vec<UnprotectedFill> {
+        let mut found: Vec<_> = self.state().unprotected.values().cloned().collect();
+        found.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        found
+    }
+
+    /// A fill's stop the exchange refused as already crossed. The quote it was refused against
+    /// may be gone by now, so only a quote seen after the refusal decides: still crossed, the
+    /// position is closed reduce-only, as a reached take profit is; back on the right side, the
+    /// stop is placed again. Re-sending after a definite refusal is not a resend: nothing was
+    /// accepted under this id.
+    async fn resolve_crossed_stop(
+        &self,
+        row: &mut Order,
+        registry: &Registry,
+        snapshot: &mut PositionSnapshot,
+    ) -> Result<(), EngineError> {
+        let venue = self.deps.venue.as_ref();
+        let limits = self.context().await?.limits;
+        let Some(quote) = (self.deps.get_quote)(&row.symbol) else {
+            return Ok(());
+        };
+        // `quote.ts` is the exchange's event time and `updated_at` this machine's clock, and a
+        // quote carries no local receive time. With the exchange's clock behind, a fresh quote
+        // only waits longer. With it ahead, a quote seen just before the refusal can decide, and
+        // either outcome stays guarded: a close is reduce-only, and a stop placed again while
+        // the price is still past it is refused again and reported as an unprotected fill.
+        if quote.ts <= row.updated_at
+            || (self.now() - quote.ts) as f64 / 1000.0 > limits.max_quote_age_sec
+        {
+            return Ok(());
+        }
+        let inst_id = venue.instrument_id(&row.symbol);
+        snapshot.update_positions(PositionSnapshot::new(
+            venue,
+            self.deps.venue.positions().await?,
+        )?);
+        let Some((_, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
+            // The position list may lag behind the fill this stop was for.
+            if self.now().saturating_sub(row.updated_at) < POSITION_MISSING_MS {
+                return Ok(());
+            }
+            return self
+                .close_row(row, "Stop loss canceled: the position is no longer present")
+                .await;
+        };
+        let side = if signed_size.is_negative() {
+            PositionSide::Short
+        } else {
+            PositionSide::Long
+        };
+        if (row.side == OrderSide::Sell) != (side == PositionSide::Long) {
+            return self
+                .close_row(row, "Stop loss canceled: position changed side")
+                .await;
+        }
+        let stop = dec(row.trigger_price.as_deref().unwrap_or_default())?;
+        let last = dec(&quote.last)?;
+        let crossed = match side {
+            PositionSide::Long => last.lte(&stop),
+            PositionSide::Short => last.gte(&stop),
+        };
+        let unsent = row.clone();
+        if crossed {
+            self.submit_reached_target(row, unsent, &inst_id, registry, side, snapshot, Leg::Sl)
+                .await?;
+            // The position is still held: an exit refused or never sent leaves it unguarded.
+            if matches!(row.status, OrderStatus::Rejected | OrderStatus::Canceled) {
+                let why = row.reject_reason.clone().unwrap_or_default();
+                self.mark_unprotected(
+                    row,
+                    format!("The exit for a stop loss already crossed was not sent: {why}"),
+                );
+            }
+            return Ok(());
+        }
+        // Lookup only from here on, should the answer be lost or the process stop. Its age
+        // starts now, as a new placement's does, so a lookup that misses within the never-
+        // arrived window does not expire a stop that may be live.
+        row.reject_reason = Some(format!(
+            "Awaiting confirmation: deferred {} submission started",
+            Leg::Sl.tag()
+        ));
+        row.created_at = self.now();
+        row.updated_at = self.now();
+        self.save(row.clone()).await?;
+        match self.send_stop(row, registry).await {
+            Err(error @ EngineError::SessionRetired) => {
+                *row = unsent;
+                self.save(row.clone()).await?;
+                Err(error)
+            }
+            Ok(()) if row.reject_reason.as_deref() == Some(STOP_CROSSED) => {
+                self.mark_unprotected(
+                    row,
+                    format!(
+                        "{} keeps refusing the stop loss as already triggered, while the latest price has not reached it",
+                        self.deps.venue.name()
+                    ),
+                );
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    /// The target already triggered on a fresh quote (or, `leg` a stop loss, a fill's stop the
+    /// exchange refused as already crossed). Convert its unsent intent to a normal reduce-only
+    /// market order so sync uses regular order lookup, even after a lost response.
+    #[allow(clippy::too_many_arguments)]
     async fn submit_reached_target(
         &self,
         row: &mut Order,
@@ -2627,24 +3365,33 @@ impl ExchangeEngine {
         registry: &Registry,
         side: PositionSide,
         snapshot: &mut PositionSnapshot,
+        leg: Leg,
     ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         let prepared = self.prepare(&row.account_id, &row.client_order_id).await?;
         if let Some(reason) = self.pre_trade_refusal(row, Some(side), &prepared)? {
             return self.close_row(row, &reason).await;
         }
+        let (below_lot, started) = if leg == Leg::Sl {
+            (
+                "Stop loss canceled: below one lot",
+                "Awaiting confirmation: crossed stop loss submission started",
+            )
+        } else {
+            (
+                "Deferred take profit canceled: below one lot",
+                "Awaiting confirmation: reached take profit submission started",
+            )
+        };
         let contracts = to_contracts(row, registry)?;
         if contracts.is_zero() {
-            return self
-                .close_row(row, "Deferred take profit canceled: below one lot")
-                .await;
+            return self.close_row(row, below_lot).await;
         }
         let contract_value = dec(&registry.get(&row.symbol)?.venue_contract_value)?;
         row.quantity = contracts.mul(&contract_value).to_fixed();
         row.order_type = OrderType::Market;
         row.close_position = false;
-        row.reject_reason =
-            Some("Awaiting confirmation: reached take profit submission started".into());
+        row.reject_reason = Some(started.into());
         row.created_at = self.now();
         row.updated_at = self.now();
         let _staged = self.stage_order(super::UnsentOrder::new(
@@ -2709,7 +3456,8 @@ impl ExchangeEngine {
         let venue = self.deps.venue.as_ref();
         let client_algo_id = venue.client_algo_id(id);
         // An exchange that names attached legs itself knows them only by their entry.
-        let attached = if venue.capabilities().attached_algo_ids {
+        let capabilities = venue.capabilities();
+        let attached = if capabilities.attached_algo_ids || !capabilities.attached_protection {
             None
         } else {
             self.attached_ref(id).await?
@@ -2961,7 +3709,9 @@ impl ExchangeEngine {
             .collect();
         // An exchange that names attached legs itself lists them by their entry's client id and
         // leg instead. Only such an exchange is matched this way; OKX keeps our ids on them.
-        let by_parent = !venue.capabilities().attached_algo_ids;
+        // An exchange that takes no attached legs has none to match, whatever it names.
+        let capabilities = venue.capabilities();
+        let by_parent = !capabilities.attached_algo_ids && capabilities.attached_protection;
         let mut parents: HashMap<ParentKey, usize> = HashMap::new();
         if by_parent {
             self.parent_keys(&rows, 0, &mut parents).await?;
@@ -3055,11 +3805,23 @@ impl ExchangeEngine {
                 continue;
             }
             if is_deferred(slot) {
-                if !writes.submit_deferred() {
-                    continue;
+                if leg_of(slot) == Some(Leg::Sl) {
+                    // Only an exchange that takes no attached legs has deferred stops. A fill's
+                    // stop is protection, not an exit, so it is placed whenever algos are
+                    // maintained; a crossed one may close the position, which waits for a pass
+                    // that may submit exits.
+                    if !writes.maintain_algos() {
+                        continue;
+                    }
+                    self.submit_deferred_stop(slot, &registry, snapshot, writes)
+                        .await?;
+                } else {
+                    if !writes.submit_deferred() {
+                        continue;
+                    }
+                    self.submit_deferred_protection(slot, &registry, snapshot)
+                        .await?;
                 }
-                self.submit_deferred_protection(slot, &registry, snapshot)
-                    .await?;
                 refresh_readback |= snapshot.held != initial_held
                     || (slot.order_type == OrderType::Market
                         && slot.status != OrderStatus::Rejected);
@@ -3091,13 +3853,38 @@ impl ExchangeEngine {
                 }
                 let reason = format!("Gone from {}", self.deps.venue.name());
                 self.close_row(row, &reason).await?;
+                // A fill's stop gone while its position is still held: canceled on the exchange,
+                // or triggered for part of it. The coverage check below clears the report when
+                // the stops left still guard the whole position, and a closed position clears it.
+                let held_side = snapshot
+                    .held
+                    .get(&venue.instrument_id(&row.symbol))
+                    .map(|held| held.side);
+                if is_fill_stop(row)
+                    && held_side.is_some_and(|side| {
+                        (side == PositionSide::Long) == (row.side == OrderSide::Sell)
+                    })
+                {
+                    self.mark_unprotected(row, stop_gone(self.deps.venue.name()));
+                }
             } else if at - row.created_at >= NEVER_ARRIVED_AFTER_MS {
-                self.expire_unconfirmed_order(
-                    row,
-                    algo_not_arrived(self.deps.venue.name()),
-                    self.now(),
-                )
-                .await?;
+                let never_arrived = algo_not_arrived(self.deps.venue.name());
+                self.expire_unconfirmed_order(row, never_arrived.clone(), self.now())
+                    .await?;
+                // The row read back may be one another session closed first (replaced or
+                // removed): only this expiry says the stop never arrived.
+                if is_fill_stop(row)
+                    && row.status == OrderStatus::Canceled
+                    && row.reject_reason.as_deref() == Some(never_arrived.as_str())
+                {
+                    self.mark_unprotected(
+                        row,
+                        format!(
+                            "The stop loss for a fill never reached {}",
+                            self.deps.venue.name()
+                        ),
+                    );
+                }
             }
         }
         if refresh_readback || snapshot.post_exit_unverified {
@@ -3237,6 +4024,50 @@ impl ExchangeEngine {
             entry.set(leg, effective.clone());
             if leg == Leg::Trail {
                 entry.trail_trigger = num(&last.1.move_trigger_price);
+            }
+        }
+
+        // A position left without a working stop stays reported until it closes, turns side, or
+        // the live stops guard all of it. Closed means missing on two syncs and for
+        // POSITION_MISSING_MS since the first miss, as position_gone reads it: one lagging list
+        // must not clear a record that nothing would mark again, its stop rows being final.
+        if !venue.capabilities().attached_protection {
+            if !self.state().unprotected_rebuilt {
+                self.rebuild_unprotected(held, at).await?;
+            }
+            let tracked: Vec<UnprotectedFill> =
+                self.state().unprotected.values().cloned().collect();
+            for record in tracked {
+                let clear = match held.get(&venue.instrument_id(&record.symbol)) {
+                    None => {
+                        let mut state = self.state();
+                        let miss = state
+                            .unprotected_missing
+                            .entry(record.symbol.clone())
+                            .or_insert(Miss {
+                                count: 0,
+                                since: at,
+                            });
+                        miss.count += 1;
+                        miss.count >= 2 && at - miss.since >= POSITION_MISSING_MS
+                    }
+                    Some(position) => {
+                        self.state().unprotected_missing.remove(&record.symbol);
+                        position.side != record.side
+                            || groups.iter().any(|(_, members)| {
+                                let first = &rows[members[0].0];
+                                first.symbol == record.symbol
+                                    && leg_of(first) == Some(Leg::Sl)
+                                    && group_coverage(members, &rows, &registry)
+                                        .is_some_and(|covered| covered.gte(&position.contracts))
+                            })
+                    }
+                };
+                if clear {
+                    let mut state = self.state();
+                    state.unprotected.remove(&record.symbol);
+                    state.unprotected_missing.remove(&record.symbol);
+                }
             }
         }
 

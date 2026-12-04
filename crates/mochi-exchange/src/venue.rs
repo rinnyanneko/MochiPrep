@@ -66,18 +66,22 @@ pub trait VenueAdapter: Send + Sync {
     }
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>>;
     /// What the exchange holds itself. The default is OKX's: every protection kind, and attached
-    /// legs that keep the client ids the engine gives them.
+    /// legs that keep the client ids the engine gives them. An exchange that takes no legs on its
+    /// entries (`attached_protection` false) gets each leg placed by the engine after the fill,
+    /// the stop loss first.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             native_protection: NativeProtection {
                 stop_loss: true,
                 take_profit: true,
                 trailing: true,
+                trailing_spread: true,
             },
             key_permissions: true,
             demo: true,
             client_order_lookup_window_secs: None,
             attached_algo_ids: true,
+            attached_protection: true,
         }
     }
     /// The exchange's client-id form of our order id (OKX: `to_cl_ord_id`).

@@ -14,7 +14,8 @@ use mochi_domain::{
     PaperAccount, PositionView, Protection, Topic,
 };
 use mochi_exchange::engine::{
-    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnsentOrder,
+    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
+    UnsentOrder,
 };
 use mochi_exchange::venue::{BoxFuture as VenueFuture, VenueAdapter};
 #[cfg(feature = "test-seams")]
@@ -127,6 +128,9 @@ pub(super) struct ExchangeSession {
     pub link: Arc<SessionLink>,
     /// The key can move funds out of the account, as the connect found it.
     pub can_transfer: bool,
+    /// The exchange could not report the key's permissions, which connect accepts only on Demo
+    /// (see `permissions_unverified_warning`).
+    pub permissions_unverified: bool,
 }
 
 /// Ties an engine's store writes to its session. Until the session registers, they are allowed
@@ -630,11 +634,36 @@ impl ExchangeExecution {
             Err(error) => Err(self.refused(error).await),
         }
     }
+
+    /// An order submit. A fill whose stop could not be placed is on the account's status at once,
+    /// so the web app hears of it now rather than at the next sync.
+    async fn submit(
+        &self,
+        submit: impl std::future::Future<Output = Result<OrderResult, EngineError>>,
+    ) -> Result<OrderResult, ApiError> {
+        let before = self.engine.unprotected_fills();
+        let result = submit.await;
+        self.tell_if_unprotected_changed(before).await;
+        self.answer(result).await
+    }
+
+    /// Invalidates the exchange status when a submit or a protection edit changed the fills
+    /// without a working stop (`before` is the list it started from), so the account row's
+    /// warning shows or clears now rather than at the next sync.
+    async fn tell_if_unprotected_changed(&self, before: Vec<UnprotectedFill>) {
+        if self.engine.unprotected_fills() != before {
+            // A runtime that stopped has no web app to tell.
+            let _ = self
+                .runtime
+                .call(|r| r.invalidate(&[Topic::Exchange]))
+                .await;
+        }
+    }
 }
 
 impl ExecutionEngine for ExchangeExecution {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
-        Box::pin(async move { self.answer(self.engine.place_order(request).await).await })
+        Box::pin(async move { self.submit(self.engine.place_order(request)).await })
     }
 
     fn reduce_position(
@@ -643,7 +672,7 @@ impl ExecutionEngine for ExchangeExecution {
         position_id: String,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            self.answer(self.engine.reduce_position(request, position_id).await)
+            self.submit(self.engine.reduce_position(request, position_id))
                 .await
         })
     }
@@ -720,6 +749,8 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
+            // An edit can place a stop that covers an unprotected fill, or have one refused.
+            let before = self.engine.unprotected_fills();
             let result = self
                 .engine
                 .set_protection_order(
@@ -737,6 +768,7 @@ impl ExecutionEngine for ExchangeExecution {
                     },
                 )
                 .await;
+            self.tell_if_unprotected_changed(before).await;
             match result {
                 Ok(result) => Ok(result),
                 Err(error) => {
@@ -838,6 +870,7 @@ impl RuntimeHandle {
                 was_healthy: true,
                 link: link.clone(),
                 can_transfer: false,
+                permissions_unverified: false,
             };
             r.bump_session(&id);
             r.retire_exchange_session(&id)

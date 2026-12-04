@@ -241,6 +241,11 @@ pub struct VenueAccountConfig {
     /// the refusal text; absent keeps the OKX "Spot mode" text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_mode_issue: Option<AccountModeIssue>,
+    /// The exchange has no endpoint that reports this key's permissions (Binance Demo has no
+    /// `/sapi`), so `can_withdraw`, `can_transfer` and `can_trade` were not read. Only a demo
+    /// environment, whose funds are not real, may answer this; the core warns about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permissions_unverified: bool,
 }
 
 /// The account-mode problems the core has texts for.
@@ -251,6 +256,10 @@ pub enum AccountModeIssue {
     NotUnified,
     /// The account-wide margin mode is not isolated.
     NotIsolatedMargin,
+    /// Multi-Assets mode, where margin is shared across assets.
+    MultiAssets,
+    /// Portfolio margin.
+    PortfolioMargin,
 }
 
 /// Which attached stop-loss or take-profit leg of an entry order to look up, for an exchange
@@ -269,6 +278,12 @@ pub struct AttachedRef {
 pub struct VenueContract {
     pub contract_value: String,
     pub lot_size: String,
+    /// The highest leverage the exchange allows on the contract, when it reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_leverage: Option<u32>,
+    /// The maintenance margin rate as a decimal ratio string, when the exchange reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_margin_rate: Option<String>,
 }
 
 /// The USDT balance. OKX: one `details` entry of `account/balance`.

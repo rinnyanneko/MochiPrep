@@ -13,7 +13,9 @@ mod exchange;
 mod exchange_sync;
 mod execution;
 mod position_watch;
-pub use exchange::{Connected, ExchangeConnect, ExchangeStatus, ARM_PHRASE, TRANSFER_WARNING};
+pub use exchange::{
+    Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
+};
 pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
@@ -561,8 +563,41 @@ pub struct Runtime {
     plugins_stopping: std::collections::HashMap<ExchangeId, tokio::sync::watch::Sender<()>>,
     /// Everything each other exchange's plugin listed at its last connect, its registry's source.
     exchange_listings: std::collections::HashMap<ExchangeId, Vec<InstrumentSpecification>>,
+    /// Leverage and maintenance margin per pair that an exchange reports only per account
+    /// (Binance's brackets, ruling 7), read at each connect: the stricter of every account's.
+    /// They complete the specs its public list leaves partial.
+    exchange_brackets:
+        std::collections::HashMap<ExchangeId, std::collections::HashMap<String, exchange::Bracket>>,
+    /// The exchanges whose plugin feed declares its instrument list partial: a pair it lists is
+    /// tradable only once a bracket read completed its spec.
+    partial_listings: std::collections::HashSet<ExchangeId>,
+    /// Per exchange, the pairs of its registry that a partial listing left incomplete: known, but
+    /// not tradable until a connect reads their brackets. Never sized, traded or shown as listed.
+    exchange_pending: std::collections::HashMap<ExchangeId, Instruments>,
     /// Where other exchanges' feeds send their quotes, for the web app.
     exchange_quotes: mpsc::Sender<(ExchangeId, Quote)>,
+}
+
+/// Fills the leverage and maintenance margin a partial listing left out (`0` and empty) from a
+/// bracket read at connect. A listing that has them keeps its own, so an exchange that lists them
+/// publicly (OKX, Bybit) is never changed.
+fn complete_spec(spec: &mut InstrumentSpecification, bracket: &exchange::Bracket) {
+    if spec.max_leverage == 0 {
+        if let Some(leverage) = bracket.max_leverage {
+            spec.max_leverage = leverage;
+        }
+    }
+    if spec.maintenance_margin_rate.is_empty() {
+        if let Some(rate) = &bracket.maintenance_margin_rate {
+            spec.maintenance_margin_rate = rate.to_fixed();
+        }
+    }
+}
+
+/// Whether a spec still lacks what a partial listing leaves out. Such a pair is never traded on a
+/// guessed leverage or margin rate.
+fn incomplete(spec: &InstrumentSpecification) -> bool {
+    spec.max_leverage == 0 || spec.maintenance_margin_rate.is_empty()
 }
 
 /// The specs in `registry`, in `order` when given (the pairs it lists that the registry holds),
@@ -708,6 +743,9 @@ impl Runtime {
             connecting: Default::default(),
             plugins_stopping: Default::default(),
             exchange_listings: Default::default(),
+            exchange_brackets: Default::default(),
+            partial_listings: Default::default(),
+            exchange_pending: Default::default(),
             exchange_quotes: exchanges.quotes,
         };
 
@@ -842,7 +880,10 @@ impl Runtime {
     }
 
     /// The specs an engine on `exchange` sizes and books orders by: OKX's are the registered
-    /// pairs, exactly as before there was another exchange; any other's its own registry.
+    /// pairs, exactly as before there was another exchange; any other's its own registry, with
+    /// the pairs waiting for their brackets. Their public lot, tick and contract value are enough
+    /// to show, size and close a held position, so exits stay possible; the engine's
+    /// `pre_trade_refusal` refuses anything that opens or adds on them.
     pub(super) fn exchange_specs(
         &self,
         exchange: &ExchangeId,
@@ -850,7 +891,7 @@ impl Runtime {
         if *exchange == ExchangeId::okx() {
             Cow::Borrowed(self.instruments.as_slice())
         } else {
-            Cow::Owned(self.contract_specs(exchange))
+            Cow::Owned(self.known_specs(exchange))
         }
     }
 
@@ -875,8 +916,83 @@ impl Runtime {
         exchange: &ExchangeId,
         listed: Vec<InstrumentSpecification>,
     ) {
+        // Without its manifest the listing cannot be known complete, so it counts as partial.
+        let partial = self.plugins.manifest(exchange).is_none_or(|manifest| {
+            manifest
+                .feed
+                .as_ref()
+                .is_some_and(|feed| feed.instruments_partial)
+        });
+        if partial {
+            self.partial_listings.insert(exchange.clone());
+        } else {
+            self.partial_listings.remove(exchange);
+        }
         self.exchange_listings.insert(exchange.clone(), listed);
         self.refresh_exchange_registry(exchange);
+    }
+
+    /// Every spec a connect checks against `exchange`'s contracts: the tradable registry, and the
+    /// pairs still waiting for their brackets, whose read there completes them. By symbol.
+    pub(super) fn known_specs(&self, exchange: &ExchangeId) -> Vec<InstrumentSpecification> {
+        let mut specs = self.contract_specs(exchange);
+        if let Some(pending) = self.exchange_pending.get(exchange) {
+            specs.extend(pending.specs().cloned());
+            specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        }
+        specs
+    }
+
+    /// Why `symbol` cannot be traded on `exchange`, whose registry is known: it is not listed, or
+    /// (ruling 2) it is listed but no connect has read its brackets yet. `None` when tradable.
+    pub fn not_tradable_on(&self, exchange: &ExchangeId, symbol: &str) -> Option<String> {
+        if self
+            .contract_registry(exchange)
+            .is_some_and(|registry| registry.get(symbol).is_some())
+        {
+            return None;
+        }
+        let name = plugins::display_name(exchange);
+        Some(if self.awaits_brackets(exchange, symbol) {
+            format!(
+                "{name} has not reported {symbol}'s leverage brackets yet. Reconnect {} {name} account to read them.",
+                plugins::article(&name).to_ascii_lowercase()
+            )
+        } else {
+            format!("{name} does not list {symbol}")
+        })
+    }
+
+    /// The pairs `exchange` lists that wait for a bracket read, by symbol, each with why it cannot
+    /// open a position. A held position on one still closes reduce-only, so the web offers its
+    /// exit with this text instead of an entry.
+    pub fn pending_pairs(&self, exchange: &ExchangeId) -> Vec<(InstrumentSpecification, String)> {
+        let Some(pending) = self.exchange_pending.get(exchange) else {
+            return Vec::new();
+        };
+        let mut specs: Vec<_> = pending.specs().cloned().collect();
+        specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        specs
+            .into_iter()
+            .filter_map(|spec| {
+                let text = self.not_tradable_on(exchange, &spec.symbol)?;
+                Some((spec, text))
+            })
+            .collect()
+    }
+
+    /// Whether any pair listed on `exchange` waits for a bracket read to be tradable.
+    pub(super) fn has_pending_pairs(&self, exchange: &ExchangeId) -> bool {
+        self.exchange_pending
+            .get(exchange)
+            .is_some_and(|pending| pending.specs().next().is_some())
+    }
+
+    /// Whether `symbol` is listed on `exchange` but waits for a bracket read to be tradable.
+    pub(super) fn awaits_brackets(&self, exchange: &ExchangeId, symbol: &str) -> bool {
+        self.exchange_pending
+            .get(exchange)
+            .is_some_and(|pending| pending.get(symbol).is_some())
     }
 
     /// Ruling 7: `exchange`'s registry is the contracts its plugin listed that MochiPrep uses,
@@ -884,6 +1000,10 @@ impl Runtime {
     /// order on one of its accounts uses. A pair the exchange does not list is left out, so
     /// nothing is sized for it and its agents skip it. Its running feed follows: pairs that joined
     /// are tracked, pairs that left are not. Nothing happens before the plugin has listed.
+    ///
+    /// Ruling 2: when its listing is partial, a pair whose spec no bracket read has completed is
+    /// kept aside as pending instead, so refusals, sizing, agents and the web treat it as not
+    /// listed yet; the next connect reads its brackets.
     pub(super) fn refresh_exchange_registry(&mut self, exchange: &ExchangeId) {
         let Some(listed) = self.exchange_listings.get(exchange) else {
             return;
@@ -901,30 +1021,69 @@ impl Runtime {
             if let Some(old) = self.contract_registry(exchange) {
                 wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
             }
-        }
-        let mut registry = Instruments::empty();
-        for spec in listed {
-            if wanted.contains(&spec.symbol) {
-                registry.register(spec.clone());
+            // A pending pair's exit spec is just as needed, so it stays pending the same way.
+            if let Some(old) = self.exchange_pending.get(exchange) {
+                wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
             }
         }
+        let brackets = self.exchange_brackets.get(exchange);
+        let partial = self.partial_listings.contains(exchange);
+        let mut registry = Instruments::empty();
+        let mut pending = Instruments::empty();
+        for spec in listed {
+            if wanted.contains(&spec.symbol) {
+                let mut spec = spec.clone();
+                if let Some(bracket) = brackets.and_then(|b| b.get(&spec.symbol)) {
+                    complete_spec(&mut spec, bracket);
+                }
+                // Ruling 2: a partial listing's pair waits for its brackets, never guessed.
+                if partial && incomplete(&spec) {
+                    pending.register(spec);
+                } else {
+                    registry.register(spec);
+                }
+            }
+        }
+        // Pending pairs are tracked too: a held position on one needs quotes for its agent's
+        // exit or protection. The web's quotes still leave them out (`live_quotes_on`).
         let before: Vec<String> = self
-            .contract_registry(exchange)
-            .map(|old| old.specs().map(|spec| spec.symbol.clone()).collect())
-            .unwrap_or_default();
+            .known_specs(exchange)
+            .into_iter()
+            .map(|spec| spec.symbol)
+            .collect();
         if let Some(feed) = self.feeds.other(exchange).map(|feed| feed.feed.clone()) {
             for symbol in &before {
-                if registry.get(symbol).is_none() && !self.builtin.contains(&symbol.as_str()) {
+                let kept = registry.get(symbol).is_some() || pending.get(symbol).is_some();
+                if !kept && !self.builtin.contains(&symbol.as_str()) {
                     feed.untrack(symbol);
                 }
             }
-            for spec in registry.specs() {
+            for spec in registry.specs().chain(pending.specs()) {
                 if !self.builtin.contains(&spec.symbol.as_str()) {
                     feed.track(&spec.symbol);
                 }
             }
         }
         *self.exchange_instruments.for_exchange_mut(exchange) = registry;
+        self.exchange_pending.insert(exchange.clone(), pending);
+    }
+
+    /// Ruling 7: what a connect read of `exchange`'s per-account brackets, kept as the stricter
+    /// of every account's, then the registry again with them.
+    pub(super) fn note_brackets(
+        &mut self,
+        exchange: &ExchangeId,
+        read: Vec<(String, exchange::Bracket)>,
+    ) {
+        let known = self.exchange_brackets.entry(exchange.clone()).or_default();
+        for (symbol, bracket) in read {
+            let merged = match known.get(&symbol) {
+                Some(old) => old.stricter(&bracket),
+                None => bracket,
+            };
+            known.insert(symbol, merged);
+        }
+        self.refresh_exchange_registry(exchange);
     }
 
     /// Every other exchange's registry again, after the owner's pairs changed.
@@ -1035,11 +1194,10 @@ impl Runtime {
             }
         });
         let feed: Arc<dyn LiveFeed> = Arc::new(feed);
-        if let Some(registry) = self.contract_registry(exchange) {
-            for spec in registry.specs() {
-                if !self.builtin.contains(&spec.symbol.as_str()) {
-                    feed.track(&spec.symbol);
-                }
+        // With the pairs waiting for their brackets, as `refresh_exchange_registry` tracks them.
+        for spec in self.known_specs(exchange) {
+            if !self.builtin.contains(&spec.symbol.as_str()) {
+                feed.track(&spec.symbol);
             }
         }
         feed.start();
@@ -1285,14 +1443,23 @@ impl Runtime {
         if exchange == ExchangeId::okx() {
             return self.assert_tradable(symbol, account.source);
         }
-        match self.contract_registry(&exchange) {
-            Some(registry) if registry.get(symbol).is_some() => Ok(()),
-            Some(_) => Err(ApiError::bad_request(format!(
-                "{} does not list {symbol}",
-                plugins::display_name(&exchange)
-            ))),
-            None => self.assert_tradable(symbol, account.source),
+        if self.contract_registry(&exchange).is_none() {
+            return self.assert_tradable(symbol, account.source);
         }
+        match self.not_tradable_on(&exchange, symbol) {
+            Some(text) => Err(ApiError::bad_request(text)),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A pair waiting
+    /// for its brackets can still be exited: exits stay possible, and need no leverage or
+    /// margin rate.
+    pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+        if self.awaits_brackets(&Self::market_exchange(account), symbol) {
+            return Ok(());
+        }
+        self.assert_tradable_on(account, symbol)
     }
 
     /// The latest quote of every registered pair that has one, in registry order.

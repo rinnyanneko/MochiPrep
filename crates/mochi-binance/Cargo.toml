@@ -1,0 +1,31 @@
+[package]
+name = "mochi-binance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# An in-memory Binance (USDⓈ-M futures, one-way) for tests, here and in later crates'
+# dev-dependencies.
+fake = []
+
+[dependencies]
+hmac = { workspace = true }
+mochi-decimal = { path = "../mochi-decimal" }
+mochi-domain = { path = "../mochi-domain" }
+mochi-exchange = { path = "../mochi-exchange" }
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+mochi-binance = { path = ".", features = ["fake"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+tokio-tungstenite = { workspace = true }

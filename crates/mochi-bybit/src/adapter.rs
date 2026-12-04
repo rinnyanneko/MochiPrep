@@ -744,12 +744,14 @@ impl VenueAdapter for BybitAdapter {
                 take_profit: true,
                 // Ruling 2: Bybit's trailing stop is a position setting without an id.
                 trailing: false,
+                trailing_spread: true,
             },
             key_permissions: true,
             demo: true,
             client_order_lookup_window_secs: None,
             // Ruling 3: attached legs get Bybit's own ids, linked by parentOrderLinkId.
             attached_algo_ids: false,
+            attached_protection: true,
         }
     }
 
@@ -812,6 +814,7 @@ impl VenueAdapter for BybitAdapter {
                 } else {
                     None
                 },
+                permissions_unverified: false,
             })
         })
     }
@@ -832,6 +835,8 @@ impl VenueAdapter for BybitAdapter {
                 Some(instrument) => Ok(VenueContract {
                     contract_value: "1".into(),
                     lot_size: instrument.qty_step,
+                    max_leverage: None,
+                    maintenance_margin_rate: None,
                 }),
                 None => Err(VenueError::Invalid(format!("Bybit does not list {symbol}"))),
             }

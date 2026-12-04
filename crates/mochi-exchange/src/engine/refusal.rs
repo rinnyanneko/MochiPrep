@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use mochi_core::paper::validate_trailing;
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
-use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide};
+use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide, TrailingKind};
 
 use crate::venue::VenueAdapter;
 
@@ -30,6 +30,19 @@ impl ExchangeEngine {
             }
             return Ok(None);
         }
+        // A spec without a leverage or a maintenance margin rate is one a partial listing left
+        // waiting for its brackets (Binance's): known so that a held position can be shown and
+        // exited, but nothing opens or adds on a limit nobody reported. OKX and Bybit list both,
+        // so their orders never meet this.
+        if let Ok(spec) = prepared.registry.get(&order.symbol) {
+            if spec.max_leverage == 0 || spec.maintenance_margin_rate.is_empty() {
+                return Ok(Some(format!(
+                    "NOT_TRADABLE_YET: {} has not reported {}'s leverage brackets yet",
+                    venue.name(),
+                    order.symbol
+                )));
+            }
+        }
         // Protection the exchange cannot hold would either be silently dropped or, worse, look
         // placed while nothing guards the position. Never sent; exits returned above.
         let has = |price: &Option<String>| price.as_deref().is_some_and(|p| !p.is_empty());
@@ -37,7 +50,7 @@ impl ExchangeEngine {
             venue,
             has(&order.attached_stop_loss),
             has(&order.attached_take_profit),
-            order.attached_trailing_stop.is_some(),
+            order.attached_trailing_stop.as_ref().map(|spec| spec.kind),
         ) {
             return Ok(Some(refusal));
         }
@@ -222,19 +235,23 @@ impl ExchangeEngine {
 }
 
 /// The refusal for protection the venue does not hold itself, for the legs being placed.
+/// `trailing` is the kind of the trailing stop being placed, if any: a venue may hold trailing
+/// stops by ratio only (Binance), so a spread one would otherwise be sent as something else.
 pub(super) fn unsupported_protection(
     venue: &dyn VenueAdapter,
     stop_loss: bool,
     take_profit: bool,
-    trailing: bool,
+    trailing: Option<TrailingKind>,
 ) -> Option<String> {
     let held = venue.capabilities().native_protection;
     let missing = if stop_loss && !held.stop_loss {
         "stop losses"
     } else if take_profit && !held.take_profit {
         "take profits"
-    } else if trailing && !held.trailing {
+    } else if trailing.is_some() && !held.trailing {
         "trailing stops"
+    } else if trailing == Some(TrailingKind::Spread) && !held.trailing_spread {
+        "trailing stops by price distance"
     } else {
         return None;
     };

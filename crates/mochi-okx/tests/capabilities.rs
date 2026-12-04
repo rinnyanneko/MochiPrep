@@ -9,37 +9,25 @@ use std::sync::{Arc, Mutex};
 
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
-    default_account_config, default_live_limits, AccountVenue, DataSource, EntryOrderType,
-    InstrumentSpecification, OrderRequest, OrderSide, OrderStatus, PaperAccount, Protection, Quote,
-    RiskSettings, TrailingKind, TrailingStopSpec,
+    default_live_limits, DataSource, EntryOrderType, OrderRequest, OrderStatus, PaperAccount,
+    Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
 };
-use mochi_exchange::engine::{EngineDeps, ExchangeEngine, Rows, StoreAccess, StoreWork};
+use mochi_exchange::engine::{EngineDeps, ExchangeEngine};
 use mochi_exchange::venue::{
-    AlgoKind, AttachedRef, Capabilities, VenueAccountConfig, VenueAdapter, VenueAlgo, VenueBalance,
-    VenueBill, VenueCancelAlgo, VenueClosedPosition, VenueContract, VenueError, VenueField,
-    VenueFill, VenueOrder, VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
+    AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueError, VenueField,
+    VenuePlaceOrder,
 };
 use mochi_okx::fake::{self, FakeOkx};
 use mochi_okx::{to_cl_ord_id, BoxFuture, OkxAdapter, OkxClient, Venue};
 use mochi_store::{open_in_memory, SqlitePaperStore};
 
+#[macro_use]
+mod common;
+
+use common::engine::{ids_of, market_buy, now_of, testx_account, Local};
+
 const ACCOUNT: &str = "acct_capped";
 const START: i64 = 1_800_000_000_000;
-
-struct Local(Mutex<(SqlitePaperStore, Vec<InstrumentSpecification>)>);
-
-impl StoreAccess for Local {
-    fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
-        {
-            let inner = self.0.lock().unwrap();
-            work(&Rows {
-                store: &inner.0,
-                instruments: &inner.1,
-            });
-        }
-        Box::pin(async {})
-    }
-}
 
 /// One attached leg as the entry sent it: our client id for it, its entry's client id, its leg.
 #[derive(Clone)]
@@ -120,36 +108,16 @@ impl VenueAdapter for Capped {
     fn capabilities(&self) -> Capabilities {
         self.capabilities.lock().unwrap().clone()
     }
-    fn account_config(&self) -> BoxFuture<'_, Result<VenueAccountConfig, VenueError>> {
-        self.inner.account_config()
-    }
-    fn contract(&self, symbol: &str) -> BoxFuture<'_, Result<VenueContract, VenueError>> {
-        self.inner.contract(symbol)
-    }
-    fn balance(&self) -> BoxFuture<'_, Result<Option<VenueBalance>, VenueError>> {
-        self.inner.balance()
-    }
-    fn positions(&self) -> BoxFuture<'_, Result<Vec<VenuePosition>, VenueError>> {
-        self.inner.positions()
-    }
-    fn positions_history(
-        &self,
-        after: Option<i64>,
-    ) -> BoxFuture<'_, Result<Vec<VenueClosedPosition>, VenueError>> {
-        self.inner.positions_history(after)
-    }
-    fn execution_history(
-        &self,
-        after: Option<u64>,
-    ) -> BoxFuture<'_, Result<Vec<VenueBill>, VenueError>> {
-        self.inner.execution_history(after)
-    }
-    fn recent_fills(&self, symbol: &str) -> BoxFuture<'_, Result<Vec<VenueFill>, VenueError>> {
-        self.inner.recent_fills(symbol)
-    }
-    fn set_leverage(&self, symbol: &str, leverage: u32) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.set_leverage(symbol, leverage)
-    }
+    pass_to_inner!(
+        account_config,
+        contract,
+        balance,
+        positions,
+        positions_history,
+        execution_history,
+        recent_fills,
+        set_leverage,
+    );
     fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
         for leg in order.attached_algos.iter().flatten() {
             let kind = if leg.sl_trigger_price.is_some() {
@@ -167,23 +135,7 @@ impl VenueAdapter for Capped {
         }
         self.inner.place_order(order)
     }
-    fn get_order(
-        &self,
-        symbol: &str,
-        client_order_id: &str,
-    ) -> BoxFuture<'_, Result<Option<VenueOrder>, VenueError>> {
-        self.inner.get_order(symbol, client_order_id)
-    }
-    fn cancel_order(
-        &self,
-        symbol: &str,
-        client_order_id: &str,
-    ) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.cancel_order(symbol, client_order_id)
-    }
-    fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
-        self.inner.place_algo(algo)
-    }
+    pass_to_inner!(get_order, cancel_order, place_algo);
     fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
         Box::pin(async move {
             let hide = self.hide_attached.load(Ordering::SeqCst);
@@ -233,27 +185,15 @@ impl VenueAdapter for Capped {
             Ok(algo.map(|algo| self.renamed(algo)))
         })
     }
-    fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
-        self.inner.cancel_algos(items)
-    }
-    fn client_order_id(&self, order_id: &str) -> String {
-        self.inner.client_order_id(order_id)
-    }
-    fn client_algo_id(&self, order_id: &str) -> String {
-        self.inner.client_algo_id(order_id)
-    }
-    fn instrument_id(&self, symbol: &str) -> String {
-        self.inner.instrument_id(symbol)
-    }
-    fn recent_fills_page(&self) -> usize {
-        self.inner.recent_fills_page()
-    }
-    fn execution_history_page(&self) -> usize {
-        self.inner.execution_history_page()
-    }
-    fn positions_history_page(&self) -> usize {
-        self.inner.positions_history_page()
-    }
+    pass_to_inner!(
+        cancel_algos,
+        client_order_id,
+        client_algo_id,
+        instrument_id,
+        recent_fills_page,
+        execution_history_page,
+        positions_history_page,
+    );
 }
 
 struct Harness {
@@ -265,27 +205,15 @@ struct Harness {
 }
 
 fn account() -> PaperAccount {
-    PaperAccount {
-        id: ACCOUNT.into(),
-        name: "TESTX".into(),
-        source: DataSource::Live,
-        venue: AccountVenue::okx_live(),
-        exchange_uid: Some("42".into()),
+    testx_account(
+        ACCOUNT,
         // A take profit alone must be allowed, to attach one without a stop.
-        live_limits: Some(RiskSettings {
+        RiskSettings {
             require_stop_loss: false,
             ..default_live_limits()
-        }),
-        is_demo: false,
-        initial_balance: "1000".into(),
-        wallet_balance: "0".into(),
-        used_margin: "0".into(),
-        realized_pnl: "0".into(),
-        fees_paid: "0".into(),
-        funding_paid: "0".into(),
-        config: default_account_config(),
-        created_at: START,
-    }
+        },
+        START,
+    )
 }
 
 /// OKX's capabilities with `edit` applied.
@@ -345,14 +273,9 @@ async fn connect(capabilities: Capabilities) -> Harness {
                 })
             })
         },
-        now: {
-            let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
+        now: now_of(&clock),
         is_armed: Arc::new(|| true),
-        new_id: Arc::new(move |prefix: &str| {
-            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
-        }),
+        new_id: ids_of(ids),
     });
     engine.sync().await.unwrap();
     Harness {
@@ -364,25 +287,8 @@ async fn connect(capabilities: Capabilities) -> Harness {
     }
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
-
 fn order() -> OrderRequest {
-    OrderRequest {
-        account_id: ACCOUNT.into(),
-        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
-        symbol: "BTCUSDT".into(),
-        side: OrderSide::Buy,
-        order_type: EntryOrderType::Market,
-        quantity: "0.001".into(),
-        price: None,
-        leverage: 3,
-        reduce_only: None,
-        stop_loss: None,
-        take_profit: None,
-        trailing_stop: None,
-        agent_id: None,
-        decision_id: None,
-    }
+    market_buy(ACCOUNT, "0.001", None)
 }
 
 fn trailing() -> TrailingStopSpec {

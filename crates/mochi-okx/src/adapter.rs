@@ -239,6 +239,7 @@ fn account_config_of(config: &Row) -> VenueAccountConfig {
         account_mode_ok: config_text("acctLv") != Some("1"),
         can_transfer: false,
         account_mode_issue: None,
+        permissions_unverified: false,
     }
 }
 
@@ -326,6 +327,8 @@ impl VenueAdapter for OkxAdapter {
             Ok(VenueContract {
                 contract_value: contract.ct_val,
                 lot_size: contract.lot_sz,
+                max_leverage: None,
+                maintenance_margin_rate: None,
             })
         })
     }

@@ -2,7 +2,7 @@
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
 
-An exchange is a plugin: a separate program that MochiPrep starts and talks to over a small protocol ([plugin protocol](PLUGIN_PROTOCOL.md)). OKX and Bybit are the exchanges today, and each has its own plugin program in this repository. What is specific to OKX is in the [OKX appendix](#appendix-okx), and what is specific to Bybit is in the [Bybit appendix](#appendix-bybit), both at the end of this page.
+An exchange is a plugin: a separate program that MochiPrep starts and talks to over a small protocol ([plugin protocol](PLUGIN_PROTOCOL.md)). OKX, Bybit and Binance are the exchanges today, and each has its own plugin program in this repository. What is specific to OKX is in the [OKX appendix](#appendix-okx), what is specific to Bybit is in the [Bybit appendix](#appendix-bybit), and what is specific to Binance is in the [Binance appendix](#appendix-binance), all at the end of this page.
 
 ## What a plugin does, and what it does not
 
@@ -45,7 +45,7 @@ An installed plugin is not updated automatically yet, and Settings > Exchanges o
 
 ## What has not been verified
 
-This applies to every exchange plugin, and the OKX and Bybit plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), and the Bybit-specific list is in the [Bybit appendix](#appendix-bybit).
+This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
 
 ---
 
@@ -259,3 +259,103 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 
 26. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
 27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
+
+---
+
+## Appendix: Binance
+
+> **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
+
+> **Status: never run against Binance Demo Trading or a real Binance account.** The Binance plugin has only been run against a simulated Binance that MochiPrep's own tests provide. No order has ever reached Binance. Real money can be lost, including through a bug in this software, and AI decisions can be wrong. You are responsible for every order.
+
+Binance USDⓈ-M perpetuals work like OKX in MochiPrep: the same account limits, arming, stop-loss requirement, sync, unknown-outcome rule and Stop All apply, as listed in [How orders are protected](#how-orders-are-protected). Only the differences are described here. The largest one is that **Binance cannot hold a stop on an order before it fills**, so each fill is briefly unprotected (see [The stop after the fill](#the-stop-after-the-fill)).
+
+### Before your first real order
+
+Go through these steps in order, and stop at the first surprise.
+
+1. In Settings > Exchanges, press **Install** for the Binance plugin. It is not installed automatically.
+2. In Binance, set the USDⓈ-M futures account to **one-way** position mode. Hedge mode is refused.
+3. Set it to **Single-Asset Mode**. Multi-Assets Mode forces cross margin, and is refused.
+4. Use a classic USDⓈ-M futures account. A **Portfolio Margin** account is refused.
+5. You do not need to set isolated margin yourself: MochiPrep sets each pair to **isolated** when it sets that pair's leverage, before an entry. A pair still in cross margin with a position or open orders cannot be switched, and entries on it are refused until that position and those orders are gone.
+6. Create a **Demo** API key at [demo.binance.com](https://demo.binance.com): an **HMAC** key with **Futures** enabled and **Withdrawals off**, and if you can, no transfer permission. Restrict it to your IP address if you can. [How to get API keys](API_KEYS.md#binance) has the permissions MochiPrep needs.
+7. In **Settings**, connect the account with the Demo environment. Then follow steps 4 to 6 of the [OKX list](#before-your-first-real-order) on Binance: a market order with a stop loss, closing it, a limit order and a cancel, one agent run, and stopping MochiPrep while a position is open. Watch the account row after each fill: see [The stop after the fill](#the-stop-after-the-fill).
+8. Only then create a real key, again HMAC with Futures only, and start with small limits.
+
+A key that can withdraw is always refused. A key without Futures enabled cannot trade and is refused. A key with a transfer permission (internal or universal transfer) connects, with the warning "This key can transfer funds out of this account."
+
+Binance Demo may have no endpoint that reports a key's permissions. A Demo key whose permissions Binance cannot report connects with the warning "Binance Demo cannot report this key's permissions. Demo funds are not real." A real (Live) key whose permissions Binance does not report is refused: "Binance did not report this key's permissions. MochiPrep connects a live key only when it can check that the key cannot withdraw."
+
+### The stop after the fill
+
+OKX and Bybit hold an entry's stop loss from its first fill, because the stop is sent with the entry. Binance cannot attach a stop to an order that has not filled. MochiPrep therefore sends the entry alone and places the stop loss once the entry has filled. **Between a fill and its stop, that part of the position has no stop on the exchange.** The owner accepted this gap and chose to disclose it rather than refuse limit entries.
+
+- **A market entry** gets its stop in the same submit, as soon as MochiPrep sees the fill: the gap is one round trip to Binance.
+- **A limit entry** gets a stop for each part that filled, at the next sync that sees the fill (syncs run every 5 seconds). Each fill gets its own stop, sized to that fill; sync then merges them as it does on OKX.
+- **The stop goes first.** The take profit and trailing stop are sent once the entry is done (filled, or cancelled after a partial fill) and each fill's stop has been sent. Until then the web shows them as "Waiting for the stop". A stop that was sent but failed does not hold them back: it shows as an unprotected fill, a separate warning on the account row (below).
+- **A stop whose trigger is already crossed** when it is sent (Binance refuses it as "would immediately trigger") is not dropped. A fresh quote then decides: if the price is past the stop, that fill is closed with a reduce-only market order sized to it; otherwise the stop is placed again.
+- **A fill left without a working stop** (its stop was refused, never arrived, was refused as crossed and still waits for a fresh quote to decide, or was cancelled on the exchange) shows on the account row in Settings: "{pair} {side} has no working stop on the exchange yet. Close it or set a stop.", followed by the reason. Agents on that pair are told the same in their context, and asked to close the position or protect it with a stop. It clears when the position closes or a later stop covers the whole position. The warning appears in the web right after the submit or at the next sync.
+- **After a restart** these records are rebuilt from the account's newest 500 stored orders. A failed stop older than that is not rebuilt.
+
+MochiPrep never resends a stop after an unknown outcome here either: the stop is looked up, as every order is.
+
+### What differs from OKX
+
+- **Trailing stops are by ratio only.** A Binance trailing stop is a callback rate in percent: MochiPrep sends your ratio times 100 (0.015 becomes 1.5), and refuses a rate outside 0.1% to 20%, the range Binance documents, before sending. A trailing stop by price distance (spread) is refused on a Binance account, whether you enter it or an agent proposes it, and agents on a Binance account are told to trail by ratio only. The trailing control in the web offers ratio only on Binance.
+- **Isolated margin is set per pair**, at leverage time, as described in step 5 above. A pair held in cross margin blocks entries on it until that pair's position and open orders are gone (Binance `-4048`, `-4047`). Exits stay possible.
+- **No closed-position history.** Binance keeps no record that rebuilds a closed position's lifetime, so the Arena's Binance view shows open positions only, as Bybit's does. A Binance agent's result counts only what is on its open position; the realized profit of a position that has fully closed drops out of it. Read closed results on Binance itself.
+- **HMAC keys only.** Ed25519 and RSA keys are not supported yet.
+- **Leverage brackets.** Binance publishes a pair's maximum leverage and maintenance margin rate only per account, through a signed read (`leverageBracket`). MochiPrep reads them at each connect and each unlock, keeps them in memory only, and uses the first bracket. Until a pair's bracket is read it is not tradable: it shows as "Binance has not reported {pair}'s leverage brackets yet. Reconnect a Binance account to read them.", and an agent on it skips it, with the reason recorded. Exits on such a pair stay possible. A pair added after the connect stays in that state until the next connect or unlock. Brackets are shared across all Binance accounts, Demo and real alike (Demo and real brackets can differ, so a Demo read can complete a pair for a real account and the reverse): with several, the stricter value of each (the lower leverage, the higher margin rate) is kept for every account. A connect that is refused after the contract check still adds the brackets it read, since they are Binance's limits for that key's account and only ever tighten. A pair added after one account connected is completed by another Binance account's connect or unlock, so the first account may trade it on a bracket it never read itself. Binance refuses leverage above an account's own limit (`-4028`), so such an order is refused rather than sent with too much leverage. The local pre-trade check only requires that a bracket was read; it is the agent's risk limits (capped by the pair's reported leverage) and Binance itself that bound an order's leverage. If Binance loosens a bracket, MochiPrep picks it up only after a restart.
+- **Account requirements.** One-way mode, Single-Asset Mode and a classic (not Portfolio Margin) futures account are all required. If one is missing, connecting stops with a text that says which setting to change.
+- **Quantities are in the coin.** Binance orders are sized in the base coin, not in contracts. Specifications (tick size, step size, minimum quantity) come from Binance's public instrument list, and the contract size in MochiPrep's records for Binance is 1.
+- **Replay and paper trading stay on OKX prices.** A Binance account trades live only. Its quotes, candles and instruments come from Binance's public feed (`fstream.binance.com` and `fapi.binance.com`), which needs no key and is the same for Demo and real accounts.
+- **The plugin runs only while needed.** The Binance plugin starts when a Binance account connects (or reconnects after you unlock, or when you install the plugin while such an account exists), and stops one minute after its last account session closes and no Binance quote is in use.
+
+### Limits
+
+- Balances and positions come from Binance and refresh every 5 seconds, as on OKX.
+- Every signed request carries a 5-second receive window (`recvWindow=5000`), with timestamps corrected by Binance's server time read when a session opens.
+- Fills are read per pair, in windows of at most 7 days, and Binance keeps them for 3 months. The account history reads every pair the session has used.
+- Binance does not find a cancelled or expired order that never filled after 3 days, nor any order after 90 days. A late lookup of such an order reads "does not exist". That is safe only for the 3-day case, because such an order never filled. After 90 days Binance forgets every order, filled or not, so a lookup that old cannot show whether the order filled; MochiPrep never resends an order, so this only limits what a very late lookup can prove.
+- Binance allows 200 conditional orders across all pairs of an account.
+- Closing and reducing positions, protection changes, restarts and saved keys behave as in the OKX appendix, apart from the differences above.
+
+### Not yet confirmed against Binance
+
+**Binance has never been run against Binance Demo or a real account.** The owner's recommended check before trusting real money is to go through each item below on a Demo account. Wherever Binance answers differently, the plugin's translation is wrong and an order could be misread. Every value in the simulated Binance that is not in Binance's documentation was chosen by us, and is listed here.
+
+**Keys and account**
+
+1. **Demo permission and account endpoints.** We assume Demo answers `/sapi/v1/account/apiRestrictions` and `/sapi/v1/account/info` with HTTP 404, which reads as "permissions cannot be reported" (and, on Demo, as no Portfolio Margin). The account uid on Demo, as on live, comes from `/api/v3/account` on the spot host (`demo-api.binance.com`); a failed uid read refuses the key. Check what Demo answers for each.
+2. **Portfolio Margin.** `isPortfolioMarginRetailEnabled` is read strictly: a missing or unreadable field refuses the connect rather than reading as false. Check that Binance always sends it.
+3. **Margin type.** We read `-4046` ("No need to change margin type") as already isolated, and `-4047` (open orders) and `-4048` (a position) as refusals that block the entry. Check that these are the codes Binance answers in each case.
+4. **Permission fields.** Withdraw is `enableWithdrawals`, trade is `enableFutures`, and transfer is `enableInternalTransfer` or `permitsUniversalTransfer`. Check them against a real key.
+
+**Orders and stops**
+
+5. **The stop after the fill**, as described above. Check on Demo how long the gap lasts for a market and a limit entry, and that each fill's stop appears, sized to its fill.
+6. **A stop whose trigger already passed.** We assume Binance refuses it with `-2021` ("Order would immediately trigger") or `-4142`, and read both as "would fire now". On a fill's stop, a fresh quote then decides between a reduce-only close of that fill and placing the stop again, as above. The stop is placed again under the same `clientAlgoId`, which assumes Binance keeps no record of an id it refused; if Binance answered `-4116` (duplicate) instead, the stop would not be placed and the fill would show as unprotected. "A fresh quote" compares Binance's event time with this machine's clock, so clock skew shifts it: the decision stays guarded either way (a close is reduce-only, and a stop placed again while still crossed is refused again and reported), but it may wait longer or use a quote from just before the refusal. Check on Demo that Binance never fires such an order at once instead, and how it answers the re-placed id.
+7. **Callback rate precision.** Binance documents a callback rate from 0.1 to 20, but not the precision it accepts. MochiPrep sends any rate in that range with the precision of your ratio. Check what Binance refuses.
+8. **Unknown outcomes.** A timeout after the request was written, an HTTP 5xx or 408, `-1007`, `-1006`, `-1000` or `-1001`, or an unreadable answer is treated as unknown, and the order is looked up, never resent. On a write, HTTP 429 and 418 and `-1008` are treated the same way. Check that Binance has no other answer for "accepted, result unclear".
+9. **Not found.** `-2013` on a lookup and `-2011` on a cancel are read as "does not exist"; `-4046` on a margin type change as "already isolated". Check each.
+10. **Error codes and shapes the simulated Binance invents.** It names a triggered algo's order by the client id `algo-<algoId>`, which Binance does not document, and answers `-4044` (callback rate out of range), `-4004` and `-4005` (a quantity below the minimum or above the maximum of the lot filter for the order type), `-1127` (a window longer than 7 days), `-1128` (parameters that cannot be combined), and closes positions by ADL with the client id `adl_autoclose`. Check what Binance itself answers.
+
+**Fills, ids and history**
+
+11. **Liquidation and ADL ids.** A fill whose order's client id starts with `autoclose-` (liquidation) or `adl_autoclose` (auto-deleveraging) is read as a system fill, and its trade id is the negative of Binance's, as OKX's system fills are. Check both prefixes, the ADL one above all, which we found in no Binance document.
+12. **Fill type.** Binance has no closed size per fill. We infer it: a fill of a reduce-only order is closing; a fill of MochiPrep's own other order is opening only when its realized PnL is exactly 0. Any other fill has no type, which reads as no evidence either way. Check this against real fills, including a fill that flips a position.
+13. **Position trade id.** We assume a position's `updateTime` equals the time of the trade that last changed it; the position's trade-id cache depends on it. If Binance moves it for other reasons, the id is only read again, never kept wrong. The balance likewise assumes the USDT row's `updateTime` in `/fapi/v3/balance` is the wallet's last change: a balance is reported only when the wallet's value and that time are the same before and after the positions read. A missing or unreadable time makes the balance unknown, and so would Binance answering the current time there instead. Two settlements that offset each other within the same millisecond, on either side of the positions read, would still pass as one snapshot. Check that the time stays put while nothing settles.
+14. **Trade visibility.** Binance does not say how soon a fill shows in `userTrades`. The session caches only trade windows that ended more than 10 minutes ago, and drops the cache after 30 minutes, or as soon as an order's filled quantity or a position shows an older fill the cache does not hold. A fill that appears later than 10 minutes may be missing from the account history until then. An order whose trades still do not add up to its filled quantity after three reads is reported as unknown, and read again on the next sync. Check how long Binance takes.
+15. **The 7-day window edge.** Fills are read in `userTrades` windows whose end is exactly 7 days after their start, with both ends read as inclusive. We assume Binance accepts that edge and does not refuse it as longer than 7 days. Check it.
+16. **BNB fees.** When fees are paid in BNB, the order's fee is left out rather than added across assets, so the fee shown leaves it out. Check how a BNB fee appears.
+
+**Hosts and the public feed**
+
+17. **Demo endpoints and prices.** The plugin trades on `https://demo-fapi.binance.com` for Demo and `https://fapi.binance.com` for a real account. Public data for both is the real exchange's (`wss://fstream.binance.com` and `https://fapi.binance.com`). Check that Demo prices match the real market closely enough for the stale-price check.
+18. **Keep-alive.** The public feed sends `LIST_SUBSCRIPTIONS` as its keep-alive, and counts only data messages (those carrying a `stream`) as a sign of life; the answer to `LIST_SUBSCRIPTIONS` does not count. Check that Binance does not close a connection that only sends it.
+
+**The plugin**
+
+19. **The Binance plugin on Demo or a real account.** It has only been run against its in-process fake, which we wrote from Binance's documentation and Binance's own connector types. Every ruling marked UNCONFIRMED in the phase 3 plan is on this list. This is the main thing the list above cannot cover.
+20. **The plugin catalog and release signing.** The Binance plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Binance plugin from a real release.

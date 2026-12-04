@@ -4,7 +4,7 @@
 // MOCHIPREP_WEB_PORT the vite port (default 5173). vite's proxy reads MOCHIPREP_PORT too, so
 // /api on the vite port reaches the backend.
 //
-// OKX and Bybit trading, and the live OKX feed, come from the exchange plugins, each a program of
+// OKX, Bybit and Binance trading, and the live OKX feed, come from the exchange plugins, each a program of
 // its own. Before the server starts, each plugin is built and packed, signed with a dev key kept in target/dev-plugin-key (made on
 // first use; target/ is never committed). Once the server answers, the packages are uploaded and
 // their key approved through the API, as a third-party plugin, the same calls the owner makes in
@@ -54,6 +54,7 @@ function devKey() {
 const PLUGINS = [
   { id: 'okx', name: 'OKX', offWhenFailed: 'the live feed stays off' },
   { id: 'bybit', name: 'Bybit', offWhenFailed: 'Bybit accounts cannot connect' },
+  { id: 'binance', name: 'Binance', offWhenFailed: 'Binance accounts cannot connect' },
 ];
 
 /**
