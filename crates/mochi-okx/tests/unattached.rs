@@ -1263,6 +1263,33 @@ async fn unattached_report_rebuilt_after_other_legs_retire() {
     assert_eq!(h.unprotected(), Some(before));
 }
 
+/// A fill's failed stop is rebuilt however many orders were written after it: the rebuild
+/// reads the fill stops themselves, not a window of the newest rows.
+#[tokio::test]
+async fn unattached_report_survives_a_restart_past_500_newer_orders() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let before = h.unprotected().expect("reported");
+    {
+        let store = h.store.0.lock().unwrap();
+        for n in 0..600 {
+            let mut old = opened.order.clone();
+            old.id = format!("old-{n}");
+            old.client_order_id = format!("old-{n}");
+            old.exchange_order_id = None;
+            old.status = OrderStatus::Canceled;
+            old.created_at = START + 10_000 + n;
+            store.0.insert_order(&old).unwrap();
+        }
+    }
+
+    let h = h.restart();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.unprotected(), Some(before));
+}
+
 /// A crossed stop's reduce-only exit lost on the way and then expired leaves the position
 /// reported, after a restart too; the exit is never sent again.
 #[tokio::test]

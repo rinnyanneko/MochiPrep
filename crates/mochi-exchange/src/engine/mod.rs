@@ -116,6 +116,14 @@ pub trait LiveRows {
         account_id: &str,
         exchange_order_ids: &[String],
     ) -> Result<Vec<Order>, StoreFailure>;
+    /// See [`PaperStore::list_fill_stop_history`].
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure>;
     fn insert_fill(&self, fill: &Fill) -> Result<(), StoreFailure>;
     fn list_fills_by_order(&self, order_id: &str) -> Result<Vec<Fill>, StoreFailure>;
     fn list_fills(&self, account_id: &str, limit: usize) -> Result<Vec<Fill>, StoreFailure>;
@@ -243,6 +251,16 @@ impl<S: PaperStore> LiveRows for Rows<'_, S> {
     ) -> Result<Vec<Order>, StoreFailure> {
         self.store
             .find_orders_by_exchange_ids(account_id, exchange_order_ids)
+    }
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.store
+            .list_fill_stop_history(account_id, fill_tag, closed_reasons, closed_prefixes)
     }
     fn insert_fill(&self, fill: &Fill) -> Result<(), StoreFailure> {
         self.store.insert_fill(fill)

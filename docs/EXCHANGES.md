@@ -311,7 +311,7 @@ OKX and Bybit hold an entry's stop loss from its first fill, because the stop is
 - **The stop goes first.** The take profit and trailing stop are sent once the entry is done (filled, or cancelled after a partial fill) and each fill's stop has been sent. Until then the web shows them as "Waiting for the stop". A stop that was sent but failed does not hold them back: it shows as an unprotected fill, a separate warning on the account row (below).
 - **A stop whose trigger is already crossed** when it is sent (Binance refuses it as "would immediately trigger") is not dropped. A fresh quote then decides: if the price is past the stop, that fill is closed with a reduce-only market order sized to it; otherwise the stop is placed again.
 - **A fill left without a working stop** (its stop was refused, never arrived, was refused as crossed and still waits for a fresh quote to decide, or was cancelled on the exchange) shows on the account row in Settings: "{pair} {side} has no working stop on the exchange yet. Close it or set a stop.", followed by the reason. Agents on that pair are told the same in their context, and asked to close the position or protect it with a stop. It clears when the position closes or a later stop covers the whole position. The warning appears in the web right after the submit or at the next sync.
-- **After a restart** these records are rebuilt from the account's newest 500 stored orders. A failed stop older than that is not rebuilt.
+- **After a restart** these records are rebuilt from every stored fill stop written since that pair's position last closed, however old.
 
 MochiPrep never resends a stop after an unknown outcome here either: the stop is looked up, as every order is.
 

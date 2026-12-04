@@ -40,6 +40,12 @@ const ALIVE_STATES: [&str; 2] = ["live", "partially_effective"];
 const REPLACED: &str = "Replaced";
 const REMOVED: &str = "Removed";
 const POSITION_CLOSED: &str = "Position closed";
+/// Reasons a stop loss row starts with when it retired because its position was gone or
+/// changed side.
+const CLOSED_WITH_POSITION_PREFIXES: [&str; 2] = [
+    "Stop loss canceled: the position",
+    "Stop loss canceled: position changed side",
+];
 /// Stored as an algo row's reason, like [`super::order_unconfirmed`].
 pub(super) fn algo_not_arrived(venue: &str) -> String {
     format!("{venue} has no record of this algo")
@@ -3104,8 +3110,8 @@ impl ExchangeEngine {
     /// POSITION_MISSING_MS since the first miss, as `position_gone` reads it. The coverage
     /// check that follows clears any position the live stops fully guard.
     ///
-    /// Only the newest RECENT_ORDERS rows of the account are read, as the reconcile pass reads
-    /// them: a failed stop older than that is not rebuilt.
+    /// The rows come from `list_fill_stop_history`: every fill stop written since its pair's
+    /// position last closed, however old, not a window of the newest rows.
     async fn rebuild_unprotected(
         &self,
         held: &HashMap<String, Held>,
@@ -3114,7 +3120,14 @@ impl ExchangeEngine {
         let venue = self.deps.venue.as_ref();
         let account_id = self.deps.account_id.clone();
         let recent = self
-            .rows(move |rows| Ok(rows.list_orders(&account_id, RECENT_ORDERS)?))
+            .rows(move |rows| {
+                Ok(rows.list_fill_stop_history(
+                    &account_id,
+                    FILL_STOP_TAG,
+                    &[POSITION_CLOSED, REMOVED],
+                    &CLOSED_WITH_POSITION_PREFIXES,
+                )?)
+            })
             .await?;
         let name = venue.name();
         let never_arrived = algo_not_arrived(name);
@@ -3125,8 +3138,9 @@ impl ExchangeEngine {
         // A stop loss the owner removed counts too: nothing is missing once the stop is gone.
         let closed_with_position = |reason: &str| {
             [POSITION_CLOSED, REMOVED].contains(&reason)
-                || reason.starts_with("Stop loss canceled: the position")
-                || reason.starts_with("Stop loss canceled: position changed side")
+                || CLOSED_WITH_POSITION_PREFIXES
+                    .iter()
+                    .any(|prefix| reason.starts_with(prefix))
         };
         let mut closed: HashMap<(String, bool), i64> = HashMap::new();
         for row in recent.iter().filter(|row| leg_of(row) == Some(Leg::Sl)) {
