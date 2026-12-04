@@ -117,7 +117,6 @@ async fn reset(
 /// The most characters a group name holds: it labels a row, not a note.
 const GROUP_LABEL_MAX: usize = 40;
 
-/// A group name as stored: trimmed, and none when empty. A refusal is the text the owner sees.
 /// Unicode format characters (category Cf) that `char::is_control` lets through: bidi overrides,
 /// zero-width and joiner marks, the BOM and the soft hyphen. They draw nothing, so they can
 /// visually disguise a label as another one. Listed by range to avoid a new dependency.
@@ -133,6 +132,7 @@ fn is_format_char(c: char) -> bool {
     )
 }
 
+/// A group name as stored: trimmed, and none when empty. A refusal is the text the owner sees.
 fn group_label_input(raw: Option<&str>) -> Result<Option<String>, String> {
     let label = raw.map(str::trim).unwrap_or_default();
     if label.is_empty() {

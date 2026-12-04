@@ -51,6 +51,12 @@ You can name a group by hand with the Group button on an account row. Accounts o
 
 Grouping only changes how accounts are listed. Arming, limits and every risk check stay per account. MochiPrep never uses a main account's key to act on a sub-account, and never transfers funds between accounts.
 
+### Sub-accounts: what is not verified yet
+
+Not yet confirmed against OKX:
+
+1. **Main account uid.** MochiPrep reads a sub-account's main account from OKX's `mainUid`, and assumes `mainUid` equals `uid` on a main account. This has been tested only against the fake OKX.
+
 ## What has not been verified
 
 This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
@@ -133,7 +139,6 @@ Live trailing stops and protection changes have not been verified on OKX Demo Tr
 9. **Extra full-position stop.** It is not confirmed whether OKX accepts one more stop sized to the whole position beside the per-entry stops. If it refuses, the per-entry stops stay in force.
 10. **Oversized stop at trigger.** It is not confirmed whether OKX trims or rejects a triggered reduce-only stop that is larger than the remaining position. If it rejects, part of the position may stay open after its stop triggers.
 11. **Net-mode fill classification.** The OKX fills endpoint documents subtypes `3` and `4` for opening long and short. MochiPrep requires these explicit open subtypes before using a newer fill to confirm that an earlier entry still belongs to the current position. Demo testing is needed to confirm which subtypes OKX returns for adds to an isolated net swap position. [OKX fills endpoint](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days)
-12. **Main account uid.** MochiPrep reads a sub-account's main account from OKX's `mainUid`, and assumes `mainUid` equals `uid` on a main account. This has been tested only against the fake OKX.
 
 ### Agent results in the Trading Arena
 
