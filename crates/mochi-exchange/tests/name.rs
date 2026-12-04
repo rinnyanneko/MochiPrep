@@ -123,6 +123,8 @@ fn account() -> PaperAccount {
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
         exchange_uid: Some("1".into()),
+        master_uid: None,
+        group_label: None,
         live_limits: None,
         is_demo: false,
         initial_balance: "1000".into(),

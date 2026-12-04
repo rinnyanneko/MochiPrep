@@ -183,6 +183,8 @@ fn okx_account() -> PaperAccount {
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
         exchange_uid: Some("42".into()),
+        master_uid: None,
+        group_label: None,
         live_limits: Some(default_live_limits()),
         is_demo: false,
         initial_balance: "1000".into(),

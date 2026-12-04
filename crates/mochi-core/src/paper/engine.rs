@@ -141,6 +141,8 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             source: args.source,
             venue: AccountVenue::Paper,
             exchange_uid: None,
+            master_uid: None,
+            group_label: None,
             live_limits: None,
             is_demo: args.is_demo.unwrap_or(false),
             initial_balance: args.initial_balance.unwrap_or_else(|| "10000".to_string()),

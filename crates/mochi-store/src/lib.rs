@@ -112,6 +112,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "019_exchange_plugins.sql",
         include_str!("../migrations/019_exchange_plugins.sql"),
     ),
+    (
+        "020_account_groups.sql",
+        include_str!("../migrations/020_account_groups.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

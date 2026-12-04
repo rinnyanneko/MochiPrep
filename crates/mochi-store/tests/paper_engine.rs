@@ -182,6 +182,8 @@ fn never_touches_the_open_orders_of_an_okx_account_on_a_live_quote() {
             source: DataSource::Live,
             venue: AccountVenue::okx_live(),
             exchange_uid: Some("42".into()),
+            master_uid: None,
+            group_label: None,
             live_limits: Some(default_live_limits()),
             is_demo: false,
             initial_balance: "1000".into(),

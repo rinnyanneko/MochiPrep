@@ -695,6 +695,8 @@ impl Runtime {
                     source: mochi_domain::DataSource::Live,
                     venue: environment,
                     exchange_uid: Some(uid),
+                    master_uid: None,
+                    group_label: None,
                     live_limits: Some(limits),
                     is_demo: false,
                     initial_balance: zero(),
