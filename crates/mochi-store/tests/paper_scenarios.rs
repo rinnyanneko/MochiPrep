@@ -58,6 +58,10 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Grouping columns added after the Node fixtures were frozen.
+                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                    continue;
+                }
                 let v = match r.get::<_, SqlValue>(i)? {
                     SqlValue::Null => Value::Null,
                     SqlValue::Integer(n) => json!(n),
