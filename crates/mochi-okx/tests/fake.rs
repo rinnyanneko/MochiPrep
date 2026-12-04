@@ -426,3 +426,108 @@ async fn rejects_attached_fixed_and_trailing_stops_without_filling() {
     assert!(okx.state().orders.is_empty());
     assert!(okx.state().algos.is_empty());
 }
+
+/// A partial execution reports what actually executed: a reduce-only order capped by the
+/// position fills only that, and one with nothing left to reduce is canceled, not partly filled.
+#[tokio::test]
+async fn a_partial_fill_reports_what_executed() {
+    let okx = FakeOkx::new();
+    let client = client(&okx, Venue::OkxDemo);
+    client
+        .place_order(&market(Side::Buy, "1", "entry"))
+        .await
+        .unwrap();
+    okx.state().rest_limit_orders = true;
+    let exit = PlaceOrderBody {
+        ord_type: OrdType::Limit,
+        px: Some("76000".into()),
+        reduce_only: Some(true),
+        ..market(Side::Sell, "3", "exit")
+    };
+    client.place_order(&exit).await.unwrap();
+    okx.state().partially_fill_resting("2");
+    let order = client
+        .get_order("BTC-USDT-SWAP", &to_cl_ord_id("exit"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(order["state"], "partially_filled");
+    assert_eq!(order["accFillSz"], "1");
+    assert!(client.get_positions().await.unwrap().is_empty());
+
+    okx.state().partially_fill_resting("1");
+    let order = client
+        .get_order("BTC-USDT-SWAP", &to_cl_ord_id("exit"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(order["state"], "canceled");
+    okx.state().fill_resting();
+    assert!(client.get_positions().await.unwrap().is_empty());
+}
+
+/// An order canceled after parts filled reports its whole fill, earlier parts included.
+#[tokio::test]
+async fn a_cancel_after_partial_fills_reports_the_whole_fill() {
+    let okx = FakeOkx::new();
+    let client = client(&okx, Venue::OkxDemo);
+    okx.state().rest_limit_orders = true;
+    let entry = PlaceOrderBody {
+        ord_type: OrdType::Limit,
+        px: Some("74990".into()),
+        ..market(Side::Buy, "5", "entry")
+    };
+    client.place_order(&entry).await.unwrap();
+    okx.state().partially_fill_resting("2");
+    okx.state().cancel_resting_after_partial_fill("1");
+    let order = client
+        .get_order("BTC-USDT-SWAP", &to_cl_ord_id("entry"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(order["state"], "canceled");
+    assert_eq!(order["accFillSz"], "3");
+    assert_eq!(client.get_positions().await.unwrap()[0]["pos"], "3");
+}
+
+/// Split take profits appear only once the whole entry has filled, never on a partial fill.
+#[tokio::test]
+async fn split_targets_wait_for_the_whole_fill() {
+    let okx = FakeOkx::new();
+    let client = client(&okx, Venue::OkxDemo);
+    okx.state().rest_limit_orders = true;
+    let mut entry = PlaceOrderBody {
+        ord_type: OrdType::Limit,
+        px: Some("74990".into()),
+        ..market(Side::Buy, "4", "entry")
+    };
+    entry.attach_algo_ords = Some(
+        ["76000", "77000"]
+            .iter()
+            .enumerate()
+            .map(|(i, px)| AttachAlgoOrd {
+                sz: Some("2".into()),
+                attach_algo_cl_ord_id: Some(to_algo_cl_ord_id(&format!("ord_1:tp{i}"))),
+                tp_trigger_px: Some((*px).into()),
+                tp_ord_px: Some("-1".into()),
+                ..AttachAlgoOrd::default()
+            })
+            .collect(),
+    );
+    client.place_order(&entry).await.unwrap();
+    okx.state().partially_fill_resting("2");
+    assert!(client
+        .get_pending_algos(PendingAlgoType::Conditional)
+        .await
+        .unwrap()
+        .is_empty());
+    okx.state().fill_resting();
+    assert_eq!(
+        client
+            .get_pending_algos(PendingAlgoType::Conditional)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}

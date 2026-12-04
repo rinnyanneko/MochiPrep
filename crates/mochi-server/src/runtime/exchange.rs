@@ -103,6 +103,15 @@ impl From<UnprotectedFill> for UnprotectedFillView {
 }
 
 /// How texts name the exchange of `venue`; paper is never an exchange's, so it never reaches one.
+/// A connect read through a plugin that was replaced or removed meanwhile: its listing and
+/// brackets must not overwrite what the new one read.
+fn stale_plugin(exchange: &ExchangeId) -> ApiError {
+    ApiError::conflict(format!(
+        "The {} plugin changed while connecting. Connect again.",
+        display_name(exchange)
+    ))
+}
+
 fn venue_name(venue: &AccountVenue) -> String {
     exchange_of(venue).map_or_else(
         || display_name(&ExchangeId::okx()),
@@ -457,6 +466,8 @@ impl RuntimeHandle {
             })
             .await??;
         let (supervisor, manifest) = plugin;
+        // What this connect reads is kept only while this is still the exchange's plugin.
+        let started_with = supervisor.clone();
         let secrets: Secrets = input.fields.values().cloned().collect();
         let saved = saved_key(&input, &manifest)?;
         // Starts the plugin if it is not running, and hands it the key.
@@ -482,13 +493,17 @@ impl RuntimeHandle {
                     Err(text) => return Err(self.refused(text, &secrets).await),
                 };
                 let exchange = exchange.clone();
+                let started_with = started_with.clone();
                 // Pairs a partial listing left waiting for their brackets are checked too: this
                 // read is what completes them (ruling 2).
                 self.call(move |r| {
+                    if !r.plugins.is_current(&exchange, &started_with) {
+                        return Err(stale_plugin(&exchange));
+                    }
                     r.fill_exchange_registry(&exchange, listed);
-                    r.known_specs(&exchange)
+                    Ok(r.known_specs(&exchange))
                 })
-                .await?
+                .await??
             }
         };
 
@@ -509,8 +524,14 @@ impl RuntimeHandle {
         // this key's account, and only ever tighten what another account read.
         if !is_okx && !brackets.is_empty() {
             let exchange = exchange.clone();
-            self.call(move |r| r.note_brackets(&exchange, brackets))
-                .await?;
+            self.call(move |r| {
+                if !r.plugins.is_current(&exchange, &started_with) {
+                    return Err(stale_plugin(&exchange));
+                }
+                r.note_brackets(&exchange, brackets);
+                Ok(())
+            })
+            .await??;
         }
         let warnings = key_warnings(&config, adapter.name());
         let can_transfer = config.can_transfer;

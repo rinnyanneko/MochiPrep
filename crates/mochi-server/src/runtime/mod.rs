@@ -1021,6 +1021,10 @@ impl Runtime {
             if let Some(old) = self.contract_registry(exchange) {
                 wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
             }
+            // A pending pair's exit spec is just as needed, so it stays pending the same way.
+            if let Some(old) = self.exchange_pending.get(exchange) {
+                wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
+            }
         }
         let brackets = self.exchange_brackets.get(exchange);
         let partial = self.partial_listings.contains(exchange);

@@ -707,9 +707,19 @@ async fn trailing_rate_out_of_range_invalid() {
         .place_order(order(&adapter, "e", OrderSide::Buy, "0.01"))
         .await
         .unwrap();
-    for (n, ratio) in ["0.25", "0.2000001", "0", "-0.01", "abc", ""]
-        .iter()
-        .enumerate()
+    // Binance documents 0.1% to 20%: a ratio of 0.0005 (0.05%) is below it.
+    for (n, ratio) in [
+        "0.25",
+        "0.2000001",
+        "0.0009",
+        "0.0005",
+        "0",
+        "-0.01",
+        "abc",
+        "",
+    ]
+    .iter()
+    .enumerate()
     {
         let result = adapter
             .place_algo(trailing(&adapter, &format!("t{n}"), ratio, None))
@@ -1243,4 +1253,147 @@ async fn a_quick_re_entry_does_not_keep_the_close_id() {
     let entry = adapter.recent_fills(BTC).await.unwrap()[0].trade_id.clone();
     assert_ne!(entry, close);
     assert_eq!(adapter.positions().await.unwrap()[0].trade_id, entry);
+}
+
+// ---- consistent reads -------------------------------------------------------------------------
+
+/// The query of an order and the read of its trades are two requests. A fill between them must
+/// not leave the order's quantity from the first and its fee from both: the order is read again.
+#[tokio::test]
+async fn an_order_and_its_trades_describe_the_same_fills() {
+    let (fake, adapter) = setup();
+    let entry = limit(&adapter, "e", OrderSide::Buy, "0.02", "74000");
+    let client_id = entry.client_order_id.clone();
+    adapter.place_order(entry).await.unwrap();
+    fake.fill_resting(&client_id, "0.005");
+    let resting = client_id.clone();
+    fake.after_answer("/fapi/v1/order", move |fake| {
+        fake.fill_resting(&resting, "0.005")
+    });
+    let found = adapter.get_order(BTC, &client_id).await.unwrap().unwrap();
+    assert_eq!(found.filled_size, text("0.01"));
+    // Two maker fills of 0.005 at 74000, 0.0002 each.
+    assert_eq!(found.fee, text("0.148"));
+
+    // A trade list that never catches up is unknown, not an order with a short fee.
+    fake.fill_resting(&client_id, "0.005");
+    fake.state().hide_newest_trades = 1;
+    assert!(matches!(
+        adapter.get_order(BTC, &client_id).await,
+        Err(VenueError::Unknown(_))
+    ));
+}
+
+/// A fill that reached the trade list only after the cache had kept its range as read shows
+/// once a read notices it, without a reconnect.
+#[tokio::test]
+async fn a_late_fill_is_not_cached_as_absent() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    fake.state().hide_newest_trades = 1;
+    let entry = order(&adapter, "e", OrderSide::Buy, "0.01");
+    let client_id = entry.client_order_id.clone();
+    adapter.place_order(entry).await.unwrap();
+    // Eleven minutes on, the fill is still missing from the trade list, and a history pass
+    // keeps its range as read.
+    fake.advance_time(11 * 60_000);
+    adapter.client().sync_time().await.unwrap();
+    assert!(adapter.execution_history(None).await.unwrap().is_empty());
+
+    fake.state().hide_newest_trades = 0;
+    // The order says it filled: its trades are read afresh, not taken from the cache.
+    let found = adapter.get_order(BTC, &client_id).await.unwrap().unwrap();
+    assert_eq!(found.filled_size, text("0.01"));
+    assert!(found.trade_id.is_some());
+    assert_eq!(adapter.execution_history(None).await.unwrap().len(), 1);
+}
+
+/// A position read before a fill, with the trades read after it: the newer trade is not given
+/// as the older position's trade id, and is reported once the position shows it.
+#[tokio::test]
+async fn a_position_is_not_given_a_trade_newer_than_its_row() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "a", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    fake.after_answer("/fapi/v3/positionRisk", |fake| {
+        fake.outside_trade(BTC, "BUY", "0.01")
+    });
+    let behind = adapter.positions().await.unwrap();
+    let fills = adapter.recent_fills(BTC).await.unwrap();
+    let (add, first) = (fills[0].trade_id.clone(), fills[1].trade_id.clone());
+    assert_eq!(behind[0].size, text("0.01"));
+    assert_eq!(behind[0].trade_id, first);
+
+    let caught_up = adapter.positions().await.unwrap();
+    assert_eq!(caught_up[0].size, text("0.02"));
+    assert_eq!(caught_up[0].trade_id, add);
+}
+
+/// A close between the wallet read and the positions read moves the loss into the wallet: the
+/// balance is read again rather than reported with the loss counted nowhere.
+#[tokio::test]
+async fn balance_does_not_mix_two_snapshots() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "a", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    fake.set_price(BTC, "74000");
+    fake.after_answer("/fapi/v3/balance", |fake| {
+        fake.outside_trade(BTC, "SELL", "0.01")
+    });
+    let balance = adapter.balance().await.unwrap().unwrap();
+    let wallet = fake.state().wallet_balance.to_fixed();
+    assert_eq!(fake.position(BTC), None);
+    assert_eq!(balance.unrealized_pnl, text("0"));
+    assert_eq!(balance.equity, text(&wallet));
+}
+
+/// Binance numbers algos per pair and its cancel names no pair: an algo is cancelled by its
+/// clientAlgoId, found in its own pair's list, so an id of another pair is never cancelled.
+#[tokio::test]
+async fn an_algo_is_cancelled_on_its_own_pair_only() {
+    let (fake, adapter) = setup();
+    adapter
+        .place_order(order(&adapter, "e", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    let sl = stop(&adapter, "e:sl", OrderSide::Sell, "70000", false);
+    let client_id = sl.client_algo_id.clone();
+    let algo_id = adapter.place_algo(sl).await.unwrap();
+
+    // The same number on ETHUSDT names no algo there: nothing is cancelled.
+    adapter
+        .cancel_algos(vec![VenueCancelAlgo {
+            symbol: ETH.into(),
+            exchange_algo_id: algo_id.clone(),
+        }])
+        .await
+        .unwrap();
+    assert_eq!(fake.algo_status(&client_id).as_deref(), Some("NEW"));
+    assert_eq!(sent(&fake, "DELETE", "/fapi/v1/algoOrder"), 0);
+
+    adapter
+        .cancel_algos(vec![VenueCancelAlgo {
+            symbol: BTC.into(),
+            exchange_algo_id: algo_id,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(fake.algo_status(&client_id).as_deref(), Some("CANCELED"));
+    let cancel = fake
+        .state()
+        .requests
+        .iter()
+        .rev()
+        .find(|request| request.method == "DELETE")
+        .unwrap()
+        .query
+        .clone();
+    assert!(cancel.contains(&format!("clientAlgoId={client_id}")));
+    assert!(!cancel.contains("algoId="));
 }

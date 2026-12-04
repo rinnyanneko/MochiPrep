@@ -315,7 +315,7 @@ The owner chose the recommended answer to both questions: Demo keys without a pe
     - `bid` and `ask` from `bookTicker` (`b`, `a`);
     - `last` from `ticker` `c`;
     - `mark`, `funding_rate` and `next_funding_time` from `markPrice` (`p`, `r`, `T`);
-    - `ts` from the latest event's `E`.
+    - `ts` from the older of the mark and ticker streams' event times `E`, so a stalled stream shows as stale.
   - **Payloads:** unknown fields such as `st` and `ps` are ignored.
   - **`candles`:** `GET /fapi/v1/klines`, already oldest first.
   - **`list_instruments`:** per ruling 7.
@@ -331,7 +331,7 @@ The owner chose the recommended answer to both questions: Demo keys without a pe
   - `feed.instruments_partial: true`.
 
 - [ ] **Write the tests:**
-  - `quote_merges_three_streams`, `stale_stream_keeps_last_values`, `klines_oldest_first`;
+  - `quote_merges_three_streams`, `stale_stream_keeps_last_values` (the quote's time stays the older stream's), `klines_oldest_first`;
   - `serve_answers_hello_with_manifest`, `serve_returns_on_stdin_eof`, `history_bars_is_invalid`.
 - [ ] **Implement, then run the tests.**
 - [ ] **Commit:** `Add the Binance public feed and the mochi-exchange-binance plugin`.

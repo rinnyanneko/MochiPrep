@@ -347,7 +347,13 @@ pub struct FakeState {
     next_id: i64,
     advanced_ms: i64,
     last_time: i64,
+    /// Runs once, right after the next request to this path is answered (see
+    /// [`FakeBinance::after_answer`]).
+    after_answer: Option<(String, AfterAnswer)>,
 }
+
+/// Something that happens on the exchange between two of the adapter's reads.
+type AfterAnswer = Box<dyn FnOnce(&FakeBinance) + Send>;
 
 fn symbol_spec(
     symbol: &str,
@@ -510,6 +516,7 @@ impl FakeState {
             next_id: 1,
             advanced_ms: 0,
             last_time: 0,
+            after_answer: None,
         }
     }
 
@@ -827,7 +834,8 @@ impl FakeState {
     }
 
     /// Fills a resting limit order at its own price, up to `qty` (the rest when `None`). A
-    /// reduce-only one fills no more than the position and expires past it.
+    /// reduce-only one fills no more than the position and expires once nothing is left to
+    /// reduce, so its remainder can never fill against a position opened later.
     fn fill_resting_at(&mut self, index: usize, qty: Option<&Dec>) {
         let order = self.orders[index].clone();
         let rest = order.orig_qty.sub(&order.executed);
@@ -842,7 +850,9 @@ impl FakeState {
                 self.price(&order.symbol)
             };
             self.fill_order(index, &fill, &price, true);
-        } else if order.reduce_only {
+        }
+        let exhausted = self.reducible(&order.symbol, &order.side).is_zero();
+        if order.reduce_only && self.orders[index].is_open() && exhausted {
             let time = self.tick();
             let order = &mut self.orders[index];
             order.status = "EXPIRED".into();
@@ -1266,8 +1276,15 @@ impl FakeState {
         Ok(json!({ "leverage": leverage, "maxNotionalValue": "1000000", "symbol": symbol }))
     }
 
-    /// The checks every order and algo shares: one-way mode, and a quantity on the lot step.
-    fn check_quantity(&self, symbol: &str, params: &Params) -> Result<Dec, Failure> {
+    /// The checks every order and algo shares: one-way mode, and a quantity on the lot step and
+    /// within the lot bounds. A market order (and an algo, which places one) is held to
+    /// `MARKET_LOT_SIZE`, a limit order to `LOT_SIZE`.
+    fn check_quantity(&self, symbol: &str, params: &Params, market: bool) -> Result<Dec, Failure> {
+        let lot = if market {
+            "MARKET_LOT_SIZE"
+        } else {
+            "LOT_SIZE"
+        };
         if self.hedge_mode
             || params
                 .get("positionSide")
@@ -1284,7 +1301,7 @@ impl FakeState {
         if !quantity.gt(&zero()) {
             return fail(-4003, "Quantity less than or equal to zero.");
         }
-        let step = self.filter(symbol, "LOT_SIZE", "stepSize");
+        let step = self.filter(symbol, lot, "stepSize");
         let on_step = quantity
             .floor_to_step(&step)
             .is_ok_and(|floored| floored.eq_value(&quantity));
@@ -1294,8 +1311,12 @@ impl FakeState {
                 "Precision is over the maximum defined for this asset.",
             );
         }
-        if quantity.lt(&self.filter(symbol, "LOT_SIZE", "minQty")) {
-            return fail(-4005, "Quantity less than minimum quantity.");
+        if quantity.lt(&self.filter(symbol, lot, "minQty")) {
+            return fail(-4004, "Quantity less than min quantity.");
+        }
+        let max = self.filter(symbol, lot, "maxQty");
+        if max.gt(&zero()) && quantity.gt(&max) {
+            return fail(-4005, "Quantity greater than max quantity.");
         }
         Ok(quantity)
     }
@@ -1318,7 +1339,7 @@ impl FakeState {
                 "Order type not supported for this endpoint. Please use the Algo Order API endpoints instead.",
             );
         }
-        let quantity = self.check_quantity(&symbol, params)?;
+        let quantity = self.check_quantity(&symbol, params, order_type == "MARKET")?;
         let client_id = param(params, "newClientOrderId")?.to_string();
         if self.orders.iter().any(|order| order.client_id == client_id) {
             return fail(-4116, "ClientOrderId is duplicated.");
@@ -1473,9 +1494,15 @@ impl FakeState {
             // The fake models the market kinds the adapter sends.
             return fail(-1116, "Invalid orderType.");
         }
-        let quantity = self.check_quantity(&symbol, params)?;
+        let quantity = self.check_quantity(&symbol, params, true)?;
         let client_id = param(params, "clientAlgoId")?.to_string();
-        if self.algos.iter().any(|algo| algo.client_id == client_id) {
+        // Binance holds clientAlgoId unique among open algos only, so an id may come back after
+        // its algo ended; a lookup by it then finds the newest.
+        if self
+            .algos
+            .iter()
+            .any(|algo| algo.client_id == client_id && algo.status == "NEW")
+        {
             return fail(-4116, "ClientOrderId is duplicated.");
         }
         let working_type = params
@@ -1509,8 +1536,8 @@ impl FakeState {
             let Some(rate) = &callback_rate else {
                 return Err(missing("callbackRate"));
             };
-            // Binance documents a maximum of 20 but no minimum.
-            if !rate.gt(&zero()) || rate.gt(&dec("20")) {
+            // Binance documents 0.1 to 20.
+            if rate.lt(&dec("0.1")) || rate.gt(&dec("20")) {
                 return fail(-4044, "The callback rate is invalid.");
             }
             if let Some(activate) = &activate_price {
@@ -1826,6 +1853,14 @@ impl FakeBinance {
         state.system_order(symbol, side, &dec(qty), &client_id, "MARKET", false);
     }
 
+    /// A market order placed outside MochiPrep (on Binance's own site, a `web_` client id),
+    /// filled at once at the current price; the pair's margin type is left as it is.
+    pub fn outside_trade(&self, symbol: &str, side: &str, qty: &str) {
+        let mut state = self.state();
+        let client_id = format!("web_{}", state.next_id);
+        state.system_order(symbol, side, &dec(qty), &client_id, "MARKET", false);
+    }
+
     /// Sets a pair's margin type directly (`ISOLATED` or `CROSSED`).
     pub fn set_margin_type(&self, symbol: &str, margin_type: &str) {
         self.state()
@@ -1917,7 +1952,37 @@ impl FakeBinance {
         )
     }
 
+    /// Runs `then` once, right after the next request to `path` is answered and before any
+    /// other: a fill or a price move that lands between two reads of the adapter.
+    pub fn after_answer(&self, path: &str, then: impl FnOnce(&FakeBinance) + Send + 'static) {
+        self.state().after_answer = Some((path.to_string(), Box::new(then)));
+    }
+
     fn handle(&self, request: &HttpRequest) -> Result<HttpReply, String> {
+        let reply = self.answer(request);
+        let path = request
+            .url
+            .split('?')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let then = {
+            let mut state = self.state();
+            match state.after_answer.take() {
+                Some((wanted, then)) if path.ends_with(&wanted) => Some(then),
+                other => {
+                    state.after_answer = other;
+                    None
+                }
+            }
+        };
+        if let Some(then) = then {
+            then(self);
+        }
+        reply
+    }
+
+    fn answer(&self, request: &HttpRequest) -> Result<HttpReply, String> {
         let mut state = self.state();
         let (head, query) = match request.url.split_once('?') {
             Some((head, query)) => (head, query),

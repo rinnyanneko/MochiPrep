@@ -243,9 +243,13 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
 const ORDER_LABEL: Record<Order['type'], string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_MARKET: 'Stop loss', TAKE_PROFIT_MARKET: 'Take profit', TRAILING_STOP_MARKET: 'Trailing stop' };
 const ORDER_TONE: Record<Order['status'], Tone> = { OPEN: 'info', FILLED: 'up', CANCELED: 'neutral', REJECTED: 'down' };
 
-/** Exchange orders show the size OKX was sent; a paper close sizes itself from the position. */
-function orderSize(order: Order, exchange: boolean): string {
-  if (exchange) return order.quantity;
+/**
+ * Exchange orders show the size the exchange was sent; a paper close sizes itself from the
+ * position. A per-fill stop (`:fill:` in its id) is a close-position order that covers only its
+ * fill, so it shows that quantity, never "Position".
+ */
+export function orderSize(order: Order, exchange: boolean): string {
+  if (exchange || order.clientOrderId?.includes(':fill:')) return order.quantity;
   return order.closePosition ? 'Position' : qty(order.quantity);
 }
 

@@ -80,16 +80,6 @@ fn text_field(row: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The later of two event times: a message that is late on its socket must not move a group
-/// back.
-fn latest(current: Option<f64>, event: Option<f64>) -> Option<f64> {
-    match (current, event) {
-        (Some(a), Some(b)) if a.is_finite() && b.is_finite() => Some(a.max(b)),
-        (_, Some(b)) if b.is_finite() => Some(b),
-        (current, _) => current,
-    }
-}
-
 /// Which stream a combined-stream message came from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stream {
@@ -108,46 +98,62 @@ impl Stream {
             _ => None,
         }
     }
+
+    /// The stream's slot in `Partial::group_ts`. Each stream keeps its own clock: the mark and
+    /// the ticker share a socket, but either can stop while the other goes on.
+    fn slot(self) -> usize {
+        match self {
+            Stream::BookTicker => BOOK,
+            Stream::MarkPrice => MARK,
+            Stream::Ticker => LAST,
+        }
+    }
 }
 
-/// The two groups whose clocks move separately: the book (its own socket), and the market
-/// (mark, funding and last, on the other).
 const BOOK: usize = 0;
-const MARKET: usize = 1;
+const MARK: usize = 1;
+const LAST: usize = 2;
 
-/// The quote's time is the older group's: a quote whose book is fresh but whose last, mark and
-/// funding come from a quiet socket must age, not pass as fresh. Until both groups have been
-/// heard there is no time, and so no quote.
-fn quote_time(groups: [Option<f64>; 2]) -> Option<f64> {
-    match groups {
-        [Some(book), Some(market)] => Some(book.min(market)),
-        _ => None,
+/// The quote's time is the oldest of the streams whose data it holds: a quote whose book is
+/// fresh but whose last or mark comes from a stream that stopped must age, not pass as fresh.
+/// Bid, ask and last are required, so until the book and the ticker have both been heard there
+/// is no time, and so no quote. The mark counts once it has been heard (without it the quote's
+/// mark is estimated from the book).
+fn quote_time(slots: [Option<f64>; 3], has_mark: bool) -> Option<f64> {
+    let (book, last) = (slots[BOOK]?, slots[LAST]?);
+    let oldest = book.min(last);
+    if has_mark {
+        Some(oldest.min(slots[MARK]?))
+    } else {
+        Some(oldest)
     }
 }
 
 /// Merges one stream message into what is known: a field the message does not carry keeps its
-/// earlier value. `E` is the event time in ms, kept per group.
-fn merged(current: Partial, stream: Stream, row: &Value) -> Partial {
-    let event = row.get("E").map(|e| js_number(Some(e)));
-    let group = if stream == Stream::BookTicker {
-        BOOK
-    } else {
-        MARKET
-    };
+/// earlier value. `E` is the event time in ms, kept per stream. A message without a readable
+/// event time, or older than the last one taken from its stream (a late message after a
+/// reconnect), is not taken at all: a stream's fields and its time always come from the same
+/// message.
+fn merged(current: Partial, stream: Stream, row: &Value) -> Option<Partial> {
+    let event = row
+        .get("E")
+        .map(|e| js_number(Some(e)))
+        .filter(|e| e.is_finite())?;
+    let slot = stream.slot();
+    if current.group_ts[slot].is_some_and(|seen| event < seen) {
+        return None;
+    }
     let mut group_ts = current.group_ts;
-    group_ts[group] = latest(group_ts[group], event);
-    let ts = quote_time(group_ts);
-    match stream {
+    group_ts[slot] = Some(event);
+    let next = match stream {
         Stream::BookTicker => Partial {
             bid: text_field(row, "b").or(current.bid),
             ask: text_field(row, "a").or(current.ask),
-            ts,
             group_ts,
             ..current
         },
         Stream::Ticker => Partial {
             last: text_field(row, "c").or(current.last),
-            ts,
             group_ts,
             ..current
         },
@@ -158,11 +164,14 @@ fn merged(current: Partial, stream: Stream, row: &Value) -> Partial {
                 .get("T")
                 .map(|t| js_number(Some(t)))
                 .or(current.next_funding_time),
-            ts,
             group_ts,
             ..current
         },
-    }
+    };
+    Some(Partial {
+        ts: quote_time(next.group_ts, next.mark.is_some()),
+        ..next
+    })
 }
 
 fn whole_hours(value: Option<&Value>) -> Option<u32> {
@@ -251,8 +260,10 @@ pub struct BinanceFeed;
 
 impl FeedProtocol for BinanceFeed {
     const PROVIDER: &'static str = PROVIDER;
-    /// Binance pings us itself and the socket library answers; this is a harmless request whose
-    /// answer shows the socket is alive, and it keeps an idle one from being closed.
+    /// Binance pings us itself and the socket library answers; this is a harmless request that
+    /// keeps an idle socket from being closed. Its answer has no `stream`, so it does not count
+    /// as data (`is_data`): only market data shows the socket is alive, so a socket that answers
+    /// pings but sends no data still trips the silence limit.
     const PING: &'static str = r#"{"method":"LIST_SUBSCRIPTIONS","id":2}"#;
     const SOCKETS: usize = 2;
 
@@ -303,7 +314,7 @@ impl FeedProtocol for BinanceFeed {
             .find(|s| Some(s.as_str()) == row.get("s").and_then(Value::as_str))?
             .clone();
         let current = partials.get(&symbol).cloned().unwrap_or_default();
-        let next = merged(current, stream, row);
+        let next = merged(current, stream, row)?;
         let quote = build_quote(&symbol, &next);
         partials.insert(symbol, next);
         quote
@@ -329,16 +340,16 @@ impl FeedProtocol for BinanceFeed {
             return None;
         }
         // The three answers are one snapshot that replaces what the sockets left. The OLDEST of
-        // their times is the quote's, for both groups, so it never looks fresher than its
-        // stalest part (and never takes a newer socket time).
+        // their times is the quote's, for every stream, so it never looks fresher than its
+        // stalest part (and never takes a newer socket time). With no exchange time at all the
+        // snapshot is not taken: this machine's clock would make it look fresh.
         let ts = [&book, &price, &premium]
             .into_iter()
             .filter_map(|body| body.get("time").map(|t| js_number(Some(t))))
             .filter(|t| t.is_finite())
             .fold(None, |best: Option<f64>, t| {
                 Some(best.map_or(t, |b| b.min(t)))
-            })
-            .unwrap_or(unix_ms() as f64);
+            })?;
         Some(Box::new(move |current: Partial| {
             let next = Partial {
                 bid: text_field(&book, "bidPrice").or(current.bid),
@@ -351,7 +362,7 @@ impl FeedProtocol for BinanceFeed {
                     .map(|t| js_number(Some(t)))
                     .or(current.next_funding_time),
                 ts: Some(ts),
-                group_ts: [Some(ts), Some(ts)],
+                group_ts: [Some(ts); 3],
             };
             Some(next)
         }))

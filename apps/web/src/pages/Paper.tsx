@@ -592,7 +592,7 @@ export function PaperPage() {
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
   const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
   // Pairs waiting for their brackets are listed too, so a position held on one can be exited.
-  const pending = usePendingInstruments(marketExchange);
+  const { pending, error: pendingError, reload: reloadPending } = usePendingInstruments(marketExchange);
   const sharedSymbols = useSymbols();
   const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
   const symbols = marketExchange ? [...new Set([...(exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']), ...Object.keys(pending)])] : sharedSymbols;
@@ -675,7 +675,15 @@ export function PaperPage() {
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
           <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
         </Card>
-        <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={reloadSpecs} pending={pending} />
+        <div className="flex flex-col gap-3">
+          {marketExchange && pendingError && (
+            <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down" data-testid="pending-instruments-error">
+              Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}
+              <Button size="sm" onClick={reloadPending}>Retry</Button>
+            </p>
+          )}
+          <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
+        </div>
       </div>
       <Card className="mt-3">
         <Tabs

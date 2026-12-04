@@ -44,6 +44,18 @@ const POSITION_CLOSED: &str = "Position closed";
 pub(super) fn algo_not_arrived(venue: &str) -> String {
     format!("{venue} has no record of this algo")
 }
+/// Why a fill whose stop waits as [`STOP_CROSSED`] is reported, live and when rebuilt.
+fn crossed_refused(venue: &str) -> String {
+    format!(
+        "{venue} refused the stop loss for a fill as already triggered; it waits for a fresh quote"
+    )
+}
+
+/// Why a fill whose stop is gone from the exchange is reported, live and when rebuilt.
+fn stop_gone(venue: &str) -> String {
+    format!("The stop loss for a fill is no longer on {venue}, while its position is still held")
+}
+
 /// Stored as a reached target's reason and matched as text when recovering it.
 pub(super) fn reached_exit_unconfirmed(venue: &str) -> String {
     format!("{venue} has no record of this market take profit; check its outcome in {venue}")
@@ -1007,6 +1019,28 @@ fn group_claim(members: &[(usize, VenueAlgo)], rows: &[Order], registry: &Regist
     Some(claim)
 }
 
+/// The contracts a group's live rows are confirmed to guard, counted as `group_claim` counts
+/// them but taking the smaller of the exchange's `sz` and the row's own size, as `covers` does:
+/// a row recording more than the exchange holds must not read as protection. `None` when either
+/// size of any row does not read, so an unconfirmed size never clears a report.
+fn group_coverage(
+    members: &[(usize, VenueAlgo)],
+    rows: &[Order],
+    registry: &Registry,
+) -> Option<Dec> {
+    let mut coverage = super::zero();
+    for (i, algo) in members {
+        let (listed, own) = sizes(&rows[*i], algo, registry);
+        let size = listed?.min(&own?);
+        coverage = if is_per_fill(&rows[*i]) {
+            coverage.add(&size)
+        } else {
+            size
+        };
+    }
+    Some(coverage)
+}
+
 /// A stop must sit below the price for a long and above it for a short; a target the other way
 /// round. Node's texts.
 fn wrong_side_refusal(
@@ -1253,7 +1287,30 @@ impl ExchangeEngine {
                     .transpose()?
             },
         };
-        if let Some(refusal) = self.protection_refusal(&position, &before, &target, &context)? {
+        let closing_side = if position.position.side == PositionSide::Long {
+            OrderSide::Sell
+        } else {
+            OrderSide::Buy
+        };
+        // A fill's stop refused as crossed is not in force, so the effective stop can read as
+        // none while it still waits to be placed or to close the position. Leaving the stop
+        // empty then removes it, under the same arming and stop-required rules as removing a
+        // stop in force.
+        let crossed_level = if before.stop_loss.is_none() && target.stop_loss.is_none() {
+            self.crossed_stops(&symbol, closing_side)
+                .await?
+                .into_iter()
+                .find_map(|row| row.trigger_price)
+        } else {
+            None
+        };
+        let checked_before = Protection {
+            stop_loss: crossed_level.clone().or_else(|| before.stop_loss.clone()),
+            ..before.clone()
+        };
+        if let Some(refusal) =
+            self.protection_refusal(&position, &checked_before, &target, &context)?
+        {
             return Err(EngineError::Message(refusal));
         }
 
@@ -1281,6 +1338,9 @@ impl ExchangeEngine {
                     changed.push(leg);
                 }
             }
+        }
+        if crossed_level.is_some() && !changed.contains(&Leg::Sl) {
+            changed.push(Leg::Sl);
         }
         let new_stop = target
             .stop_loss
@@ -1514,26 +1574,7 @@ impl ExchangeEngine {
         if changed.contains(&Leg::Sl) {
             // A fill's stop refused as crossed still carries the old level, which this change
             // supersedes: once the new stop is accepted, or the stop removed, it is retired.
-            let account = self.deps.account_id.clone();
-            let order_symbol = symbol.clone();
-            let closing_side = if position.position.side == PositionSide::Long {
-                OrderSide::Sell
-            } else {
-                OrderSide::Buy
-            };
-            let crossed: Vec<Order> = self
-                .rows(move |rows| {
-                    Ok(rows
-                        .list_open_orders(&account)?
-                        .into_iter()
-                        .filter(|row| {
-                            row.symbol == order_symbol
-                                && row.side == closing_side
-                                && row.reject_reason.as_deref() == Some(STOP_CROSSED)
-                        })
-                        .collect())
-                })
-                .await?;
+            let crossed = self.crossed_stops(&symbol, closing_side).await?;
             let reason = if target.stop_loss.is_some() {
                 REPLACED
             } else {
@@ -1566,6 +1607,29 @@ impl ExchangeEngine {
             pending: !confirmed && !changed.is_empty(),
             retired_deferred,
         })
+    }
+
+    /// The open fill stops on `symbol` that the exchange refused as already crossed, closing
+    /// `closing_side`'s position.
+    async fn crossed_stops(
+        &self,
+        symbol: &str,
+        closing_side: OrderSide,
+    ) -> Result<Vec<Order>, EngineError> {
+        let account = self.deps.account_id.clone();
+        let symbol = symbol.to_string();
+        self.rows(move |rows| {
+            Ok(rows
+                .list_open_orders(&account)?
+                .into_iter()
+                .filter(|row| {
+                    row.symbol == symbol
+                        && row.side == closing_side
+                        && row.reject_reason.as_deref() == Some(STOP_CROSSED)
+                })
+                .collect())
+        })
+        .await
     }
 
     async fn check_protection_position(
@@ -2971,7 +3035,12 @@ impl ExchangeEngine {
             Err(VenueError::Rejection {
                 kind: Some(RejectKind::TriggerWouldFireNow),
                 ..
-            }) => row.reject_reason = Some(STOP_CROSSED.into()),
+            }) => {
+                // Reported at once: until a fresh quote decides, the fill has no exchange-held
+                // stop, and a quote feed that stops would otherwise leave that unsaid.
+                self.mark_unprotected(row, crossed_refused(self.deps.venue.name()));
+                row.reject_reason = Some(STOP_CROSSED.into());
+            }
             Err(rejection @ VenueError::Rejection { .. }) => {
                 return self.reject_stop(row, rejection.to_string()).await;
             }
@@ -3088,16 +3157,16 @@ impl ExchangeEngine {
                     format!("The exit for a stop loss already crossed was not sent: {why}")
                 }
                 OrderStatus::Rejected => format!("{name} refused the stop loss for a fill: {why}"),
+                // Refused as crossed and still waiting for a fresh quote to decide.
+                OrderStatus::Open if why == STOP_CROSSED => crossed_refused(name),
                 OrderStatus::Canceled if why == never_arrived => {
                     format!("The stop loss for a fill never reached {name}")
                 }
-                // Retired by a stop change or a close, or gone from the exchange after it was
-                // placed: none of these is a stop that never worked.
-                OrderStatus::Canceled
-                    if why == REPLACED || why == gone || closed_with_position(&why) =>
-                {
-                    continue
-                }
+                // Gone from the exchange after it was placed: canceled there, or triggered. A
+                // position its other stops still guard is cleared by the coverage check.
+                OrderStatus::Canceled if why == gone => stop_gone(name),
+                // Retired by a stop change or a close: not a stop that never worked.
+                OrderStatus::Canceled if why == REPLACED || closed_with_position(&why) => continue,
                 // Any other cancel is a crossed stop whose exit was refused or never sent.
                 OrderStatus::Canceled => {
                     format!("The exit for a stop loss already crossed was not sent: {why}")
@@ -3125,6 +3194,9 @@ impl ExchangeEngine {
         keys.sort();
         keys.dedup();
         let mut state = self.state();
+        // A candidate that left the read rows (aged out of the window, or since closed) is never
+        // visited again: its miss would otherwise keep the rebuild running on every sync.
+        state.rebuild_misses.retain(|key, _| keys.contains(key));
         for key in keys {
             if state.rebuild_settled.contains(&key) {
                 continue;
@@ -3781,14 +3853,30 @@ impl ExchangeEngine {
                 }
                 let reason = format!("Gone from {}", self.deps.venue.name());
                 self.close_row(row, &reason).await?;
+                // A fill's stop gone while its position is still held: canceled on the exchange,
+                // or triggered for part of it. The coverage check below clears the report when
+                // the stops left still guard the whole position, and a closed position clears it.
+                let held_side = snapshot
+                    .held
+                    .get(&venue.instrument_id(&row.symbol))
+                    .map(|held| held.side);
+                if is_fill_stop(row)
+                    && held_side.is_some_and(|side| {
+                        (side == PositionSide::Long) == (row.side == OrderSide::Sell)
+                    })
+                {
+                    self.mark_unprotected(row, stop_gone(self.deps.venue.name()));
+                }
             } else if at - row.created_at >= NEVER_ARRIVED_AFTER_MS {
-                self.expire_unconfirmed_order(
-                    row,
-                    algo_not_arrived(self.deps.venue.name()),
-                    self.now(),
-                )
-                .await?;
-                if is_fill_stop(row) && row.status == OrderStatus::Canceled {
+                let never_arrived = algo_not_arrived(self.deps.venue.name());
+                self.expire_unconfirmed_order(row, never_arrived.clone(), self.now())
+                    .await?;
+                // The row read back may be one another session closed first (replaced or
+                // removed): only this expiry says the stop never arrived.
+                if is_fill_stop(row)
+                    && row.status == OrderStatus::Canceled
+                    && row.reject_reason.as_deref() == Some(never_arrived.as_str())
+                {
                     self.mark_unprotected(
                         row,
                         format!(
@@ -3970,8 +4058,8 @@ impl ExchangeEngine {
                                 let first = &rows[members[0].0];
                                 first.symbol == record.symbol
                                     && leg_of(first) == Some(Leg::Sl)
-                                    && group_claim(members, &rows, &registry)
-                                        .is_some_and(|claim| claim.gte(&position.contracts))
+                                    && group_coverage(members, &rows, &registry)
+                                        .is_some_and(|covered| covered.gte(&position.contracts))
                             })
                     }
                 };

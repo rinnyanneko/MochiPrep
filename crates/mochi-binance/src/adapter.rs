@@ -49,6 +49,18 @@ const MAX_PAGES: usize = 20;
 /// Binance stamps fills by its own clock, which ours (corrected by `sync_time`) may trail a
 /// little: a window that ends "now" reaches this far ahead so the newest fill is never cut.
 const CLOCK_SLACK_MS: i64 = 60_000;
+/// How long ago a range must have ended before the trade cache keeps it. Binance gives no
+/// guarantee of when a fill reaches `userTrades`, so a range is only trusted once it is well
+/// past any lag seen in practice; the part since is read every pass anyway (one window), so the
+/// margin costs no extra request.
+const TRADE_SETTLE_MS: i64 = 10 * 60_000;
+/// How long the trade cache is trusted at all. Past it the pair's history is read afresh, so a
+/// fill that reached the trade list later than [`TRADE_SETTLE_MS`] still shows within this
+/// long, without a reconnect.
+const TRADE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+/// How many times a read that came back inconsistent (an order's trades against its filled
+/// quantity, the wallet before and after the positions) is made again before it is `Unknown`.
+const CONSISTENT_READS: usize = 3;
 /// The most trades kept per pair in the session's trade cache; past it the oldest are dropped.
 const MAX_CACHED_TRADES: usize = 10_000;
 /// How long one `openAlgoOrders` read (weight 40 without a symbol) may answer the other algo
@@ -60,8 +72,8 @@ const ALGO_SHARE: Duration = Duration::from_secs(2);
 const EXCHANGE_INFO_SHARE: Duration = Duration::from_secs(60);
 /// "Invalid symbol.": a pair Binance does not list, which has no trades to read.
 const INVALID_SYMBOL: i64 = -1121;
-/// Binance's documented maximum `callbackRate`, in percent (since 2026-10-23). No minimum is
-/// documented; it is on the UNCONFIRMED list.
+/// Binance's documented `callbackRate` range for a trailing stop, in percent.
+const MIN_CALLBACK_PERCENT: &str = "0.1";
 const MAX_CALLBACK_PERCENT: &str = "20";
 /// OKX's "market order" price for an algo leg, which the engine compares.
 const MARKET_PRICE: &str = "-1";
@@ -88,12 +100,14 @@ impl OrderFacts {
 }
 
 /// The trades of one pair over `[from, to]`, all of them, oldest first. Only a range that ended
-/// more than [`CLOCK_SLACK_MS`] ago is kept: a trade is immutable, and such a range gains no new
-/// ones, so it is never read from Binance again in this session.
+/// more than [`TRADE_SETTLE_MS`] ago is kept: a trade is immutable, and such a range is not
+/// expected to gain new ones. The span is dropped after [`TRADE_CACHE_TTL`] (counted from its
+/// oldest read), or as soon as a read shows it missed a fill, and is then read afresh.
 struct TradeSpan {
     from: i64,
     to: i64,
     trades: Vec<Trade>,
+    kept: Instant,
 }
 
 /// A position's last ordinary trade, kept while the position row is unchanged.
@@ -189,7 +203,9 @@ impl BinanceAdapter {
         let since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX) + self.client.time_offset_ms()
+        i64::try_from(since_epoch.as_millis())
+            .unwrap_or(i64::MAX)
+            .saturating_add(self.client.time_offset_ms())
     }
 
     /// Binance's pair list, from a read made within [`EXCHANGE_INFO_SHARE`] or afresh. A failed
@@ -242,11 +258,29 @@ impl BinanceAdapter {
     }
 
     fn cached_span(&self, symbol: &str) -> Option<(i64, i64)> {
-        self.trades
+        let mut cache = self
+            .trades
             .lock()
-            .expect("the trade cache is never poisoned")
+            .expect("the trade cache is never poisoned");
+        if cache
             .get(symbol)
-            .map(|span| (span.from, span.to))
+            .is_some_and(|span| span.kept.elapsed() >= TRADE_CACHE_TTL)
+        {
+            cache.remove(symbol);
+        }
+        cache.get(symbol).map(|span| (span.from, span.to))
+    }
+
+    /// A read shows a fill made at `at` that the trade list did not give. A fill that recent is
+    /// only lagging and is read afresh anyway; an older one may have been cached as absent, so
+    /// the pair's cached trades are dropped and read again.
+    fn forget_missed(&self, symbol: &str, at: i64) {
+        if at <= self.now_ms() - TRADE_SETTLE_MS {
+            self.trades
+                .lock()
+                .expect("the trade cache is never poisoned")
+                .remove(symbol);
+        }
     }
 
     fn cached_trades(&self, symbol: &str, from: i64, to: i64) -> Vec<Trade> {
@@ -300,6 +334,7 @@ impl BinanceAdapter {
                 from,
                 to,
                 trades: inside,
+                kept: Instant::now(),
             },
         };
         let mut span = span;
@@ -392,14 +427,15 @@ fn ratio_of(percent: &str) -> Option<String> {
     Some(dec_of(percent)?.div(&hundred).ok()?.to_fixed())
 }
 
-/// Our ratio as Binance's percent, refused unless in (0, 20] (ruling 4): Binance documents the
-/// maximum but no minimum, so zero and below are refused here rather than sent.
+/// Our ratio as Binance's percent, refused unless in [0.1, 20] (ruling 4), the range Binance
+/// documents: a rate outside it would leave the trailing stop unplaced.
 fn callback_percent(ratio: &str) -> Result<String, VenueError> {
-    let refused = || invalid("Binance holds a trailing stop's callback above 0% and up to 20%");
+    let refused = || invalid("Binance holds a trailing stop's callback from 0.1% to 20%");
     let ratio = dec_of(ratio).ok_or_else(refused)?;
     let percent = ratio.mul(&Dec::parse("100").expect("100 parses"));
+    let min = Dec::parse(MIN_CALLBACK_PERCENT).expect("the minimum parses");
     let max = Dec::parse(MAX_CALLBACK_PERCENT).expect("the maximum parses");
-    if !percent.gt(&zero()) || percent.gt(&max) {
+    if percent.lt(&min) || percent.gt(&max) {
         return Err(refused());
     }
     Ok(percent.to_fixed())
@@ -772,7 +808,7 @@ impl BinanceAdapter {
         want: usize,
         keep: impl Fn(&Trade) -> bool,
     ) -> Result<Vec<Trade>, BinanceError> {
-        let settled = self.now_ms() - CLOCK_SLACK_MS;
+        let settled = self.now_ms() - TRADE_SETTLE_MS;
         let mut rows = Vec::new();
         let mut cursor = end;
         while cursor >= oldest && rows.len() < want {
@@ -898,8 +934,31 @@ impl BinanceAdapter {
                 true
             })
             .await?;
+        // A trade newer than the row may be a fill made after the row was read (an add the row
+        // does not show yet), or the same fill stamped a little after the row's update. The
+        // pair's position is read again to tell: if it moved, the row is behind the trades, and
+        // only trades it can include (at or before its update) are used, and nothing is kept.
+        let row_behind = match trades.first() {
+            Some(newest) if newest.time > row.update_time => self
+                .client
+                .position_risk(Some(&row.symbol))
+                .await?
+                .iter()
+                .find(|again| again.symbol == row.symbol)
+                .is_none_or(|again| {
+                    (
+                        again.update_time,
+                        again.position_amt.clone(),
+                        again.entry_price.clone(),
+                    ) != key
+                }),
+            _ => false,
+        };
         let mut trade_id = None;
         for trade in &trades {
+            if row_behind && trade.time > row.update_time {
+                continue;
+            }
             let facts = self.facts_of(&trade.symbol, trade.order_id).await?;
             if facts.is_some_and(|facts| !is_system(&facts.client_order_id)) {
                 trade_id = Some(trade.id);
@@ -912,12 +971,15 @@ impl BinanceAdapter {
         // Otherwise the next sync reads again. Both times are Binance's own stamps, so no slack:
         // a close and a re-entry seconds apart must not keep the close's id. That `updateTime`
         // equals the fill's trade time is UNCONFIRMED; if Binance moves it for other reasons, the
-        // id is only read again (never kept wrong).
+        // id is only read again (never kept wrong). A row behind the trades is never kept.
         let caught_up = match trades.first() {
             Some(newest) => newest.time >= row.update_time,
             None => row.update_time < now - TRADE_WINDOW_MS,
         };
-        if caught_up {
+        if !caught_up {
+            self.forget_missed(&row.symbol, row.update_time);
+        }
+        if caught_up && !row_behind {
             self.position_trades
                 .lock()
                 .expect("the position cache is never poisoned")
@@ -1064,22 +1126,40 @@ impl VenueAdapter for BinanceAdapter {
     }
 
     /// The USDT asset. Equity is the wallet plus the unrealised PnL of every position, read from
-    /// the positions: Binance's `crossUnPnl` leaves isolated positions out.
+    /// the positions: Binance's `crossUnPnl` leaves isolated positions out. The wallet is read
+    /// before and after the positions, and the answer is used only when both reads agree: a
+    /// close (or an opening fee, or funding) between them moves the wallet, and mixing its two
+    /// sides would count a PnL twice or not at all.
     fn balance(&self) -> BoxFuture<'_, Result<Option<VenueBalance>, VenueError>> {
         Box::pin(async move {
-            let assets = self.client.balance().await?;
-            let Some(usdt) = assets.iter().find(|asset| asset.asset == SETTLE_ASSET) else {
+            let usdt = |assets: Vec<crate::client::AssetBalance>| {
+                assets.into_iter().find(|asset| asset.asset == SETTLE_ASSET)
+            };
+            let Some(mut before) = usdt(self.client.balance().await?) else {
                 return Ok(None);
             };
-            let wallet = required(&usdt.balance, "wallet balance")?;
-            let available = required(&usdt.available_balance, "available balance")?;
-            let unrealized = self.unrealized_usdt().await?;
-            Ok(Some(VenueBalance {
-                equity: text(wallet.add(&unrealized).to_fixed()),
-                unrealized_pnl: text(unrealized.to_fixed()),
-                available_equity: None,
-                available_balance: text(available.to_fixed()),
-            }))
+            required(&before.balance, "wallet balance")?;
+            required(&before.available_balance, "available balance")?;
+            for _ in 0..CONSISTENT_READS {
+                let unrealized = self.unrealized_usdt().await?;
+                let Some(after) = usdt(self.client.balance().await?) else {
+                    return Ok(None);
+                };
+                let wallet = required(&after.balance, "wallet balance")?;
+                if required(&before.balance, "wallet balance")?.eq_value(&wallet) {
+                    let available = required(&after.available_balance, "available balance")?;
+                    return Ok(Some(VenueBalance {
+                        equity: text(wallet.add(&unrealized).to_fixed()),
+                        unrealized_pnl: text(unrealized.to_fixed()),
+                        available_equity: None,
+                        available_balance: text(available.to_fixed()),
+                    }));
+                }
+                before = after;
+            }
+            Err(VenueError::Unknown(
+                "Binance's wallet kept moving while the balance was read".into(),
+            ))
         })
     }
 
@@ -1293,23 +1373,40 @@ impl VenueAdapter for BinanceAdapter {
         let client_order_id = client_order_id.to_string();
         Box::pin(async move {
             self.note(&symbol);
-            let row = match self
-                .client
-                .query_order(&symbol, OrderRef::Client(&client_order_id))
-                .await
-            {
-                Ok(row) => row,
-                Err(error) if error.is_not_found() => return Ok(None),
-                Err(error) => return Err(error.into()),
-            };
-            self.remember(&row);
-            let filled = dec_of(&row.executed_qty).is_some_and(|qty| !qty.is_zero());
-            let trades = if filled {
-                self.order_trades(&row).await?
-            } else {
-                Vec::new()
-            };
-            Ok(Some(order_of(&row, &trades)?))
+            for _ in 0..CONSISTENT_READS {
+                let row = match self
+                    .client
+                    .query_order(&symbol, OrderRef::Client(&client_order_id))
+                    .await
+                {
+                    Ok(row) => row,
+                    Err(error) if error.is_not_found() => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                };
+                self.remember(&row);
+                let Some(executed) = dec_of(&row.executed_qty).filter(|qty| !qty.is_zero()) else {
+                    return Ok(Some(order_of(&row, &[])?));
+                };
+                let trades = self.order_trades(&row).await?;
+                let mut traded = zero();
+                for trade in &trades {
+                    traded = traded.add(&required(&trade.qty, "trade quantity")?);
+                }
+                // The fee, PnL and last trade must describe exactly the fills the row counts.
+                // More traded than filled: a fill landed after the row was read. Less: the trade
+                // list lags (or the cache missed a fill). Either way the order is read again; an
+                // order older than Binance keeps trades for cannot be checked this way.
+                let retained = row.time >= self.now_ms() - TRADE_RETENTION_MS;
+                if traded.eq_value(&executed) || !retained {
+                    return Ok(Some(order_of(&row, &trades)?));
+                }
+                if traded.lt(&executed) {
+                    self.forget_missed(&row.symbol, row.update_time);
+                }
+            }
+            Err(VenueError::Unknown(
+                "Binance's trades for the order do not add up to its filled quantity".into(),
+            ))
         })
     }
 
@@ -1393,19 +1490,41 @@ impl VenueAdapter for BinanceAdapter {
         })
     }
 
-    /// By Binance's algo id, one at a time (Binance has no batch cancel for algos). "Unknown
-    /// order" means it is no longer waiting (cancelled, fired or expired), which is what a cancel
-    /// asks for; any other refusal or failure is an error.
+    /// One at a time (Binance has no batch cancel for algos). Binance numbers algos per pair and
+    /// its cancel takes no pair, so a bare algo id could name another pair's algo: each one is
+    /// found in its own pair's waiting list and cancelled by its `clientAlgoId`, which Binance
+    /// keeps unique among open algos. An algo not in its pair's list is no longer waiting
+    /// (cancelled, fired or expired), which is what a cancel asks for, as is "unknown order" for
+    /// one that ended between the list and the cancel. Any other refusal or failure is an error.
+    /// The engine checks the pending list again on its next sync either way.
     fn cancel_algos(&self, items: Vec<VenueCancelAlgo>) -> BoxFuture<'_, Result<(), VenueError>> {
         Box::pin(async move {
             self.write(async {
+                let mut waiting: HashMap<String, Vec<AlgoRow>> = HashMap::new();
                 for item in items {
                     let algo_id: i64 = item
                         .exchange_algo_id
                         .trim()
                         .parse()
                         .map_err(|_| invalid("A Binance algo id is a number"))?;
-                    match self.client.cancel_algo(OrderRef::Id(algo_id)).await {
+                    if !waiting.contains_key(&item.symbol) {
+                        let rows = self.client.open_algos(Some(&item.symbol)).await?;
+                        waiting.insert(item.symbol.clone(), rows);
+                    }
+                    let Some(row) = waiting[&item.symbol]
+                        .iter()
+                        .find(|row| row.symbol == item.symbol && row.algo_id == algo_id)
+                    else {
+                        continue;
+                    };
+                    if row.client_algo_id.is_empty() {
+                        return Err(unreadable("clientAlgoId"));
+                    }
+                    match self
+                        .client
+                        .cancel_algo(OrderRef::Client(&row.client_algo_id))
+                        .await
+                    {
                         Ok(()) => {}
                         Err(error) if error.is_not_found() => {}
                         Err(error) => return Err(error.into()),

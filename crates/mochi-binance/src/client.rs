@@ -32,6 +32,8 @@ pub const PUBLIC_REST: &str = FAPI_LIVE;
 /// The public WebSocket host; the feed adds `/public/stream` and `/market/stream`.
 pub const PUBLIC_WS: &str = "wss://fstream.binance.com";
 pub const RECV_WINDOW: &str = "5000";
+/// The largest clock offset `sync_time` accepts: a year, in ms.
+const MAX_CLOCK_OFFSET_MS: u64 = 365 * 86_400_000;
 pub const API_KEY_HEADER: &str = "X-MBX-APIKEY";
 
 /// "Order does not exist.": a lookup of an order or algo Binance does not find.
@@ -40,9 +42,10 @@ pub const ORDER_NOT_FOUND: i64 = -2013;
 pub const CANCEL_UNKNOWN: i64 = -2011;
 /// A conditional order whose trigger the price has already passed. Nothing was accepted.
 pub const TRIGGER_WOULD_FIRE_NOW: [i64; 2] = [-2021, -4142];
-/// "No need to change margin type." and "No need to change position side.": the setting already
-/// is what was asked for, which is success.
-pub const NO_CHANGE: [i64; 2] = [-4046, -4059];
+/// "No need to change margin type.": the pair already has the margin type asked for, which is
+/// success. (`-4059`, "No need to change position side.", is about the position mode and says
+/// nothing about the margin type, so it stays a refusal.)
+pub const MARGIN_TYPE_UNCHANGED: i64 = -4046;
 /// Binance's own words for these say the execution status is unknown (a backend timeout, an
 /// internal error, a disconnect), so they never read as a refusal.
 pub const OUTCOME_UNKNOWN: [i64; 4] = [-1007, -1006, -1000, -1001];
@@ -160,8 +163,8 @@ impl BinanceError {
         matches!(self, BinanceError::Http { status: 404 })
     }
 
-    fn is_no_change(&self) -> bool {
-        matches!(self, BinanceError::Rejection { code, .. } if NO_CHANGE.contains(code))
+    fn is_margin_type_unchanged(&self) -> bool {
+        matches!(self, BinanceError::Rejection { code, .. } if *code == MARGIN_TYPE_UNCHANGED)
     }
 }
 
@@ -1035,7 +1038,18 @@ impl BinanceClient {
         let before = (self.clock)();
         let server = self.server_time().await?;
         let after = (self.clock)();
-        let offset = server - (before + after) / 2;
+        // Checked throughout: a sample that cannot be represented, or that puts Binance's clock
+        // a year or more from ours (no real clock is that far off, and such an offset could
+        // overflow a later timestamp), is refused and the offset in use is kept.
+        let unusable =
+            || BinanceError::Unknown("Binance's time answer is not a usable time".into());
+        let midpoint = before
+            .checked_add(after.checked_sub(before).ok_or_else(unusable)? / 2)
+            .ok_or_else(unusable)?;
+        let offset = server
+            .checked_sub(midpoint)
+            .filter(|offset| offset.unsigned_abs() < MAX_CLOCK_OFFSET_MS)
+            .ok_or_else(unusable)?;
         self.set_time_offset_ms(offset);
         Ok(offset)
     }
@@ -1082,7 +1096,13 @@ impl BinanceClient {
         path: &str,
         mut params: Vec<(&'static str, String)>,
     ) -> Result<Value, BinanceError> {
-        let timestamp = (self.clock)() + self.time_offset_ms();
+        // Refused before signing: a timestamp that does not fit is never wrapped and sent.
+        let timestamp = (self.clock)()
+            .checked_add(self.time_offset_ms())
+            .filter(|timestamp| *timestamp > 0)
+            .ok_or_else(|| {
+                BinanceError::Invalid("The request time cannot be represented".into())
+            })?;
         params.push(("recvWindow", RECV_WINDOW.to_string()));
         params.push(("timestamp", timestamp.to_string()));
         let total_params = encode_query(&params);
@@ -1269,7 +1289,7 @@ impl BinanceClient {
             .await
         {
             Ok(_) => Ok(()),
-            Err(error) if error.is_no_change() => Ok(()),
+            Err(error) if error.is_margin_type_unchanged() => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -1287,11 +1307,19 @@ impl BinanceClient {
         let answer = self
             .signed("POST", Host::Futures, "/fapi/v1/leverage", params)
             .await?;
-        Ok(LeverageAck {
+        let ack = LeverageAck {
             symbol: txt(&answer, "symbol"),
             leverage: int(&answer, "leverage"),
             max_notional_value: txt(&answer, "maxNotionalValue"),
-        })
+        };
+        // An answer that does not confirm this pair at this leverage confirms nothing: the
+        // setting may or may not have been applied, so it is looked at again, never assumed.
+        if ack.symbol != symbol || ack.leverage != i64::from(leverage) {
+            return Err(BinanceError::Unknown(
+                "Binance answered the leverage change without confirming it".into(),
+            ));
+        }
+        Ok(ack)
     }
 
     // ---- orders -----------------------------------------------------------------------------
@@ -1388,12 +1416,28 @@ impl BinanceClient {
         rows_strict(&answer, AlgoRow::parse_strict)
     }
 
-    /// `DELETE /fapi/v1/algoOrder`. `-2011` (unknown order) is a not-found rejection.
+    /// `DELETE /fapi/v1/algoOrder`. `-2011` (unknown order) is a not-found rejection. Success
+    /// is only an answer that names the algo asked for and, when it carries a code, code 200;
+    /// any other answer is `Unknown`, and the caller looks the algo up.
     pub async fn cancel_algo(&self, algo: OrderRef<'_>) -> Result<(), BinanceError> {
         let params = algo_params(algo)?;
-        self.signed("DELETE", Host::Futures, "/fapi/v1/algoOrder", params)
+        let answer = self
+            .signed("DELETE", Host::Futures, "/fapi/v1/algoOrder", params)
             .await?;
-        Ok(())
+        let named = match algo {
+            OrderRef::Id(id) => int_strict(&answer, "algoId") == Some(id),
+            OrderRef::Client(id) => answer.get("clientAlgoId").and_then(Value::as_str) == Some(id),
+        };
+        let code_ok = answer
+            .get("code")
+            .is_none_or(|_| int_strict(&answer, "code") == Some(200));
+        if named && code_ok {
+            Ok(())
+        } else {
+            Err(BinanceError::Unknown(
+                "Binance answered the algo cancel without confirming it".into(),
+            ))
+        }
     }
 
     // ---- account ----------------------------------------------------------------------------

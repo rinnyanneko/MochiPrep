@@ -438,6 +438,18 @@ impl ExchangePlugins {
         }
     }
 
+    /// Whether `supervisor` is still the one `exchange`'s plugin runs through. A plugin replaced
+    /// or removed meanwhile gets a new one, so a connect that read through the old one is stale.
+    pub(super) fn is_current(&self, exchange: &ExchangeId, supervisor: &Arc<Supervisor>) -> bool {
+        match self.plugins.get(exchange) {
+            Some(Slot::Ready(plugin)) => plugin
+                .supervisor
+                .get()
+                .is_some_and(|current| Arc::ptr_eq(current, supervisor)),
+            _ => false,
+        }
+    }
+
     /// Every plugin that was ever started, by exchange, with its supervisor.
     pub(super) fn started(&self) -> Vec<(ExchangeId, Arc<Supervisor>)> {
         self.plugins

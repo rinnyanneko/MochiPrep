@@ -268,14 +268,90 @@ async fn stale_stream_keeps_last_values() {
     assert_eq!(second.mark, "100.02");
     assert_eq!(second.funding_rate.as_deref(), Some("0.0001"));
     assert_eq!(second.ts, 1_767_225_600_000);
+    // A late book message (older than the book already taken) is not taken: the bid and ask
+    // stay with the time they came with.
     send(
         &mut public,
         "btcusdt@bookTicker",
         book("99.7", "100.3", 1_767_225_650_000),
     )
     .await;
-    assert_eq!(next_quote(&mut quotes).await.ts, 1_767_225_600_000);
+    sleep(Duration::from_millis(10)).await;
+    assert!(quotes.try_recv().is_err());
+    assert_eq!(feed.get_quote("BTCUSDT").unwrap().bid, "99.8");
+}
+
+/// The mark and the ticker share a socket but keep their own clocks: when one stops while the
+/// other goes on, the quote ages with the one that stopped. A late message on either is not
+/// taken, so a stream's values never carry a newer time than their own.
+#[tokio::test(start_paused = true)]
+async fn each_stream_keeps_its_own_time() {
+    let (fake, _dialled) = FakeBinance::new();
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let message = |stream: &str, data: Value| json!({ "stream": stream, "data": data }).to_string();
+    feed.handle_message(&message("btcusdt@bookTicker", book("99.9", "100.1", 1_000)));
+    feed.handle_message(&message("btcusdt@ticker", ticker("100", 1_000)));
+    feed.handle_message(&message(
+        "btcusdt@markPrice@1s",
+        mark("100.02", "0.0001", 9_000, 1_000),
+    ));
+    assert_eq!(feed.get_quote("BTCUSDT").unwrap().ts, 1_000);
+
+    // The ticker stops at 1000; book and mark go on to 2000.
+    feed.handle_message(&message("btcusdt@bookTicker", book("99.8", "100.2", 2_000)));
+    let quote = feed
+        .handle_message(&message(
+            "btcusdt@markPrice@1s",
+            mark("100.03", "0.0001", 9_000, 2_000),
+        ))
+        .unwrap();
+    assert_eq!((quote.last.as_str(), quote.ts), ("100", 1_000));
+
+    // The mark stops at 2000; book and ticker go on to 3000.
+    feed.handle_message(&message("btcusdt@bookTicker", book("99.7", "100.3", 3_000)));
+    let quote = feed
+        .handle_message(&message("btcusdt@ticker", ticker("101", 3_000)))
+        .unwrap();
+    assert_eq!((quote.mark.as_str(), quote.ts), ("100.03", 2_000));
+
+    // Mark and ticker catch up to 3000 while the book sits at 3000: a late book event from
+    // 1500 does not replace the bid under the newer time.
+    feed.handle_message(&message(
+        "btcusdt@markPrice@1s",
+        mark("100.04", "0.0001", 9_000, 3_000),
+    ));
+    assert!(feed
+        .handle_message(&message("btcusdt@bookTicker", book("1", "2", 1_500)))
+        .is_none());
+    let quote = feed.get_quote("BTCUSDT").unwrap();
+    assert_eq!((quote.bid.as_str(), quote.ts), ("99.7", 3_000));
+
+    // A message without an event time is not taken either.
+    let mut timeless = book("5", "6", 4_000);
+    timeless.as_object_mut().unwrap().remove("E");
+    assert!(feed
+        .handle_message(&message("btcusdt@bookTicker", timeless))
+        .is_none());
     assert_eq!(feed.get_quote("BTCUSDT").unwrap().bid, "99.7");
+}
+
+/// A REST snapshot with no exchange time on any answer is not taken: this machine's clock would
+/// make it look fresh.
+#[tokio::test(start_paused = true)]
+async fn rest_poll_without_an_exchange_time_is_skipped() {
+    let (fake, _dialled) = FakeBinance::new();
+    fake.route(
+        "/fapi/v1/ticker/bookTicker",
+        json!({ "bidPrice": "99.9", "askPrice": "100.1" }),
+    );
+    fake.route("/fapi/v1/ticker/price", json!({ "price": "100" }));
+    fake.route(
+        "/fapi/v1/premiumIndex",
+        json!({ "markPrice": "100.02", "lastFundingRate": "0.0001" }),
+    );
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    feed.poll_rest().await;
+    assert!(feed.get_quote("BTCUSDT").is_none());
 }
 
 #[tokio::test(start_paused = true)]

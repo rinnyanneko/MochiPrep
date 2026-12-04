@@ -549,6 +549,7 @@ async fn no_change_codes_are_ok() {
         .set_margin_type("BTCUSDT", MarginType::Isolated)
         .await
         .unwrap();
+    // -4059 is about the position mode, not the margin type: it confirms nothing here.
     let (client, _) = canned_client(vec![
         code_reply(400, -4046, "No need to change margin type."),
         code_reply(400, -4059, "No need to change position side."),
@@ -557,10 +558,12 @@ async fn no_change_codes_are_ok() {
         .set_margin_type("BTCUSDT", MarginType::Isolated)
         .await
         .unwrap();
-    client
-        .set_margin_type("BTCUSDT", MarginType::Isolated)
-        .await
-        .unwrap();
+    assert!(matches!(
+        client
+            .set_margin_type("BTCUSDT", MarginType::Isolated)
+            .await,
+        Err(BinanceError::Rejection { code: -4059, .. })
+    ));
     // Open orders and a position stay refusals.
     let (client, _) = canned_client(vec![
         code_reply(
@@ -1401,15 +1404,17 @@ async fn a_trailing_stop_activates_then_follows_the_best_price() {
     fake.set_price("BTCUSDT", "77200"); // 1.03% back: fires
     assert_eq!(fake.algo_status("mp-tr").as_deref(), Some("FINISHED"));
     assert_eq!(fake.position("BTCUSDT"), None);
-    // A callback rate outside (0, 20] is refused.
-    let mut wide = trailing.clone();
-    wide.client_algo_id = "mp-wide".into();
-    wide.activate_price = None;
-    wide.callback_rate = Some("20.1".into());
-    assert!(matches!(
-        client.new_algo(&wide).await,
-        Err(BinanceError::Rejection { code: -4044, .. })
-    ));
+    // A callback rate outside [0.1, 20] is refused.
+    for (n, rate) in ["20.1", "0.05"].iter().enumerate() {
+        let mut wide = trailing.clone();
+        wide.client_algo_id = format!("mp-wide-{n}");
+        wide.activate_price = None;
+        wide.callback_rate = Some(rate.to_string());
+        assert!(matches!(
+            client.new_algo(&wide).await,
+            Err(BinanceError::Rejection { code: -4044, .. })
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1504,4 +1509,183 @@ async fn down_and_wrong_host() {
         .await
         .unwrap_err()
         .is_missing_endpoint());
+}
+
+/// A leverage answer that does not name this pair at this leverage confirms nothing: the change
+/// may or may not have been applied, so it is `Unknown`, never success.
+#[tokio::test]
+async fn an_unconfirmed_leverage_answer_is_unknown() {
+    let (client, _) = canned_client(vec![
+        json_reply(200, "{}"),
+        json_reply(
+            200,
+            r#"{"symbol":"ETHUSDT","leverage":10,"maxNotionalValue":"1000000"}"#,
+        ),
+        json_reply(
+            200,
+            r#"{"symbol":"BTCUSDT","leverage":5,"maxNotionalValue":"1000000"}"#,
+        ),
+        json_reply(
+            200,
+            r#"{"symbol":"BTCUSDT","leverage":10,"maxNotionalValue":"1000000"}"#,
+        ),
+    ]);
+    for _ in 0..3 {
+        assert!(matches!(
+            client.set_leverage("BTCUSDT", 10).await,
+            Err(BinanceError::Unknown(_))
+        ));
+    }
+    let ack = client.set_leverage("BTCUSDT", 10).await.unwrap();
+    assert_eq!((ack.symbol.as_str(), ack.leverage), ("BTCUSDT", 10));
+}
+
+/// An algo cancel is confirmed only by an answer naming the algo asked for, with code 200 when
+/// it carries one. Anything else is `Unknown`; Binance's "unknown order" stays a not-found.
+#[tokio::test]
+async fn an_unconfirmed_algo_cancel_is_unknown() {
+    let (client, _) = canned_client(vec![
+        json_reply(200, "{}"),
+        json_reply(
+            200,
+            r#"{"algoId":8,"clientAlgoId":"other","code":"200","msg":"success"}"#,
+        ),
+        json_reply(
+            200,
+            r#"{"algoId":7,"clientAlgoId":"mine","code":"201","msg":"?"}"#,
+        ),
+        json_reply(
+            200,
+            r#"{"algoId":7,"clientAlgoId":"mine","code":"200","msg":"success"}"#,
+        ),
+        json_reply(
+            200,
+            r#"{"algoId":7,"clientAlgoId":"mine","code":200,"msg":"success"}"#,
+        ),
+        code_reply(400, -2011, "Unknown order sent."),
+    ]);
+    for _ in 0..3 {
+        assert!(matches!(
+            client.cancel_algo(OrderRef::Client("mine")).await,
+            Err(BinanceError::Unknown(_))
+        ));
+    }
+    client.cancel_algo(OrderRef::Client("mine")).await.unwrap();
+    client.cancel_algo(OrderRef::Id(7)).await.unwrap();
+    assert!(client
+        .cancel_algo(OrderRef::Client("mine"))
+        .await
+        .unwrap_err()
+        .is_not_found());
+}
+
+/// A server time that cannot be used is refused without replacing the offset in use, and a
+/// request whose timestamp would not fit is refused before it is signed or sent.
+#[tokio::test]
+async fn an_unusable_clock_is_refused() {
+    let (client, seen) = canned_client(vec![
+        json_reply(200, r#"{"serverTime":1700000000500}"#),
+        json_reply(200, &format!(r#"{{"serverTime":{}}}"#, i64::MAX)),
+    ]);
+    assert_eq!(client.sync_time().await.unwrap(), 500);
+    assert!(client.sync_time().await.is_err());
+    assert_eq!(client.time_offset_ms(), 500);
+
+    client.set_time_offset_ms(i64::MAX);
+    assert!(matches!(
+        client.position_risk(None).await,
+        Err(BinanceError::Invalid(_))
+    ));
+    assert_eq!(seen.seen.lock().unwrap().len(), 2);
+}
+
+/// A market order is held to `MARKET_LOT_SIZE` (at most 120 here), a limit order to `LOT_SIZE`.
+#[tokio::test]
+async fn the_fake_holds_market_orders_to_the_market_lot() {
+    let fake = FakeBinance::new();
+    let client = fake.client();
+    let refused = client
+        .new_order(&NewOrder::market("SOLUSDT", Side::Buy, "121", "mp-121"))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(BinanceError::Rejection { code: -4005, .. })
+    ));
+    client
+        .new_order(&NewOrder::market("SOLUSDT", Side::Buy, "120", "mp-120"))
+        .await
+        .unwrap();
+    assert_eq!(fake.position("SOLUSDT").as_deref(), Some("120"));
+}
+
+/// A resting reduce-only order that fills the whole position expires at once: its remainder
+/// never fills against a position opened later.
+#[tokio::test]
+async fn the_fake_expires_a_reduce_only_remainder() {
+    let fake = FakeBinance::new();
+    let client = fake.client();
+    client
+        .new_order(&NewOrder::market("BTCUSDT", Side::Buy, "0.01", "mp-long"))
+        .await
+        .unwrap();
+    let mut exit = NewOrder::limit("BTCUSDT", Side::Sell, "0.02", "76000", "mp-exit");
+    exit.reduce_only = true;
+    client.new_order(&exit).await.unwrap();
+    fake.set_price("BTCUSDT", "76000");
+    assert_eq!(fake.order_status("mp-exit").as_deref(), Some("EXPIRED"));
+    assert_eq!(fake.position("BTCUSDT"), None);
+
+    client
+        .new_order(&NewOrder::market("BTCUSDT", Side::Buy, "0.01", "mp-again"))
+        .await
+        .unwrap();
+    fake.set_price("BTCUSDT", "76100");
+    assert_eq!(fake.position("BTCUSDT").as_deref(), Some("0.01"));
+
+    // With a position left to reduce, a partly filled reduce-only order stays open.
+    let mut part = NewOrder::limit("BTCUSDT", Side::Sell, "0.01", "77000", "mp-part");
+    part.reduce_only = true;
+    client.new_order(&part).await.unwrap();
+    fake.fill_resting("mp-part", "0.004");
+    assert_eq!(
+        fake.order_status("mp-part").as_deref(),
+        Some("PARTIALLY_FILLED")
+    );
+}
+
+/// Binance holds a clientAlgoId unique among open algos only: once its algo has ended, the id
+/// may be used again, and a lookup by it finds the new one. The old one is still found by its
+/// own algo id.
+#[tokio::test]
+async fn the_fake_lets_a_client_algo_id_return_after_its_algo_ended() {
+    let fake = FakeBinance::new();
+    let client = fake.client();
+    client.new_order(&buy("mp-long")).await.unwrap();
+    let first = client
+        .new_algo(&stop("mp-sl", Side::Sell, "0.001", "70000"))
+        .await
+        .unwrap();
+    // While it is open, the id is a duplicate.
+    assert!(matches!(
+        client
+            .new_algo(&stop("mp-sl", Side::Sell, "0.001", "69000"))
+            .await,
+        Err(BinanceError::Rejection { code: -4116, .. })
+    ));
+    client.cancel_algo(OrderRef::Client("mp-sl")).await.unwrap();
+    let second = client
+        .new_algo(&stop("mp-sl", Side::Sell, "0.001", "69000"))
+        .await
+        .unwrap();
+    assert_ne!(first.algo_id, second.algo_id);
+    let by_client = client.query_algo(OrderRef::Client("mp-sl")).await.unwrap();
+    assert_eq!(
+        (by_client.algo_id, by_client.algo_status.as_str()),
+        (second.algo_id, "NEW")
+    );
+    let old = client
+        .query_algo(OrderRef::Id(first.algo_id))
+        .await
+        .unwrap();
+    assert_eq!(old.algo_status, "CANCELED");
 }
