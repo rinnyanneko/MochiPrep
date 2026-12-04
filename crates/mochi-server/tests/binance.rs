@@ -732,6 +732,50 @@ async fn binance_live_pair_waits_for_a_live_bracket_read() {
     w.rt.shutdown().await;
 }
 
+/// The reverse: only a real-money read completed the pair, so a Demo account's entry is refused
+/// with the Demo text and nothing is sent.
+#[tokio::test]
+async fn binance_demo_pair_waits_for_a_demo_bracket_read() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let demo = w.connect_demo().await;
+    w.binance.state().brackets.insert(
+        "SOLUSDT".into(),
+        vec![json!({
+            "bracket": 1, "initialLeverage": 75, "notionalCap": 10_000, "notionalFloor": 0,
+            "maintMarginRatio": 0.005, "cum": 0.0,
+        })],
+    );
+    let (status, live) = w.connect("BINANCE_LIVE", false).await;
+    assert_eq!(status, 200, "{live}");
+    assert!(
+        w.spec("SOLUSDT").await.is_some(),
+        "the shared listing is complete"
+    );
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": demo, "clientOrderId": "sol-demo", "symbol": "SOLUSDT",
+                "side": "BUY", "type": "MARKET", "quantity": "1", "leverage": 3,
+                "stopLoss": "140",
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "Binance has not reported SOLUSDT's leverage brackets for Demo accounts yet. Reconnect a Binance Demo account to read them." })
+        )
+    );
+    assert!(w.requests("POST", ORDER).is_empty());
+    w.rt.shutdown().await;
+}
+
 /// Exits stay possible on a pair only the other environment's read completed: a real-money
 /// position there closes reduce-only.
 #[tokio::test]

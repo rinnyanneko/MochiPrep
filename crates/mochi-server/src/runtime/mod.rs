@@ -1000,12 +1000,12 @@ impl Runtime {
             if !self.awaits_brackets_in(exchange, environment, symbol) {
                 return None;
             }
-            let which = match environment {
-                Environment::Live => "real-money".to_string(),
-                Environment::Demo => "Demo".to_string(),
+            let (which, account) = match environment {
+                Environment::Live => ("real-money", format!("a real-money {name}")),
+                Environment::Demo => ("Demo", format!("a {name} Demo")),
             };
             return Some(format!(
-                "{name} has not reported {symbol}'s leverage brackets for {which} accounts yet. Reconnect a {which} {name} account to read them."
+                "{name} has not reported {symbol}'s leverage brackets for {which} accounts yet. Reconnect {account} account to read them."
             ));
         }
         Some(if self.awaits_brackets(exchange, symbol) {
