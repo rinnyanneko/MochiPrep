@@ -17,8 +17,9 @@ use mochi_core::{
 use mochi_decimal::Dec;
 use mochi_domain::{
     AccountBalance, AiAction, AiDecisionData, AiTrailingStop, DataSource, EntryOrderType,
-    ExchangeId, Order, OrderRequest, OrderResult, OrderSide, OrderStatus, PaperAccount, Position,
-    PositionSide, PositionView, Protection, Quote, RiskResult, RiskSettings, TrailingStopSpec,
+    Environment, ExchangeId, Order, OrderRequest, OrderResult, OrderSide, OrderStatus,
+    PaperAccount, Position, PositionSide, PositionView, Protection, Quote, RiskResult,
+    RiskSettings, TrailingStopSpec,
 };
 use mochi_store::rows;
 use serde_json::{json, Value};
@@ -503,9 +504,11 @@ impl Runtime {
         // margin rate nobody reported. Refused before sizing; exits and protection go on.
         if matches!(d.action, AiAction::Long | AiAction::Short) {
             let exchange = Self::market_exchange(account);
-            if self.awaits_brackets(&exchange, &a.symbol) {
+            let environment = super::execution::exchange_of(&account.venue)
+                .map_or(Environment::Demo, |(_, environment)| environment);
+            if self.awaits_brackets_in(&exchange, environment, &a.symbol) {
                 let detail = self
-                    .not_tradable_on(&exchange, &a.symbol)
+                    .not_tradable_in(&exchange, Some(environment), &a.symbol)
                     .unwrap_or_default();
                 let label = "Pair tradable".to_string();
                 let result = RiskResult {
