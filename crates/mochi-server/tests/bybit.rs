@@ -1514,3 +1514,67 @@ async fn saved_key_for_another_environment_is_refused() {
     assert_eq!(w.statuses().await[0]["connected"], false);
     w.rt.shutdown().await;
 }
+
+/// A sub-account's key records its main account on connect, and the owner can name the group.
+#[tokio::test]
+async fn sub_account_connect_records_its_main_account() {
+    let w = World::with(|s| s.parent_uid = "900".into()).await;
+    let (status, account) = w.connect("BYBIT_DEMO", false).await;
+    assert_eq!(status, 200, "{account}");
+    let id = account["id"].as_str().unwrap().to_string();
+    let (_, accounts) = w.send("GET", "/api/accounts", None).await;
+    let row = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(row["masterUid"], "900", "{accounts}");
+    assert!(row.get("groupLabel").is_none(), "{accounts}");
+
+    let path = format!("/api/accounts/{id}/group");
+    let (status, named) = w
+        .send("PUT", &path, Some(json!({ "groupLabel": " Desk A " })))
+        .await;
+    assert_eq!(status, 200, "{named}");
+    assert_eq!(named["groupLabel"], "Desk A");
+    assert_eq!(named["masterUid"], "900");
+
+    let (status, long) = w
+        .send("PUT", &path, Some(json!({ "groupLabel": "x".repeat(41) })))
+        .await;
+    assert_eq!(
+        (status, long["error"].as_str()),
+        (400, Some("A group name is at most 40 characters."))
+    );
+    let (status, _) = w.send("PUT", &path, Some(json!({ "other": 1 }))).await;
+    assert_eq!(status, 400);
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/accounts/nope/group",
+            Some(json!({ "groupLabel": "A" })),
+        )
+        .await;
+    assert_eq!(status, 404);
+
+    let (status, cleared) = w
+        .send("PUT", &path, Some(json!({ "groupLabel": null })))
+        .await;
+    assert_eq!(status, 200, "{cleared}");
+    assert!(cleared.get("groupLabel").is_none(), "{cleared}");
+
+    let paper = w.paper_account().await;
+    let (status, refused) = w
+        .send(
+            "PUT",
+            &format!("/api/accounts/{paper}/group"),
+            Some(json!({ "groupLabel": "Desk A" })),
+        )
+        .await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (400, Some("Only exchange accounts have a group."))
+    );
+    w.rt.shutdown().await;
+}
