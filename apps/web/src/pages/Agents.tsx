@@ -7,13 +7,13 @@ import { ArmDialog } from '@/components/ExchangeCard';
 import { MAX_AGENT_PAIRS, PairPicker } from '@/components/PairPicker';
 import { Mochi, type MochiMood } from '@/components/Mochi';
 import { PageTitle } from '@/components/Shell';
-import { DecisionDetail, DecisionList, VenueBadge } from '@/components/trading';
+import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from '@/components/trading';
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { cn } from '@/lib/utils';
-import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
 import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -156,7 +156,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         <Field label="Paper account">
           <Select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })}>
             {!agent && <option value="NEW">Create a new 10,000 USDT account</option>}
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>)}
+            <GroupedAccountOptions accounts={accounts} />
           </Select>
         </Field>
         <div className="sm:col-span-2">

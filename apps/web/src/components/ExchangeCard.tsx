@@ -1,4 +1,4 @@
-import { Link2, ShieldAlert, ShieldOff, TriangleAlert, Unplug } from 'lucide-react';
+import { Link2, ShieldAlert, ShieldOff, Tags, TriangleAlert, Unplug } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   ARM_PHRASE,
@@ -7,11 +7,13 @@ import {
   type ExchangePluginConnect,
   type ExchangePluginList,
   type ExchangeStatus,
+  type PaperAccount,
   type RiskSettings,
   type UnprotectedFill,
 } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { cancellable, type Cancellable } from '@/lib/cancellable';
+import { groupAccounts } from '@/lib/accountGroups';
 
 import { DYOR_NOTICE } from '@/lib/notices';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
@@ -247,12 +249,53 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   );
 }
 
+/** Sets or clears an exchange account's group name; empty clears it, as the server reads it. */
+export const saveGroup = (accountId: string, name: string) =>
+  api.put<PaperAccount>(`/accounts/${accountId}/group`, { groupLabel: name.trim() || null });
+
+/** The account's group name, which wins over its main account when accounts are grouped. */
+function GroupDialog({ status, current, onClose }: Readonly<{ status: ExchangeStatus; current: string; onClose(): void }>) {
+  const [name, setName] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    const saved = await attempt(() => saveGroup(status.accountId, name));
+    setBusy(false);
+    // A refusal is toasted with the server's text by `attempt`; the dialog stays open to fix it.
+    if (saved) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={onClose} title={`Group ${status.name}`} description="Accounts with the same group name on the same exchange and environment are listed together. Leave it empty to group by main account. Arming and limits stay per account.">
+      <Field label="Group name"><Input value={name} maxLength={40} autoComplete="off" onChange={(e) => setName(e.target.value)} placeholder="Desk A" /></Field>
+      <div className="mt-4 flex justify-end gap-2">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="primary" disabled={busy} onClick={save}>Save</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** The statuses in the order of their account groups; one whose account has not loaded yet trails in a group with no title. */
+export function groupStatuses(statuses: ExchangeStatus[], accounts: PaperAccount[]) {
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const known = statuses.flatMap((s) => byId.get(s.accountId) ?? []);
+  const groups: { key: string; title: string | null; rows: { status: ExchangeStatus; account?: PaperAccount }[] }[] = groupAccounts(known).map((g) => ({
+    key: g.key,
+    title: g.title,
+    rows: g.accounts.map((account) => ({ status: statuses.find((s) => s.accountId === account.id)!, account })),
+  }));
+  const loose = statuses.filter((s) => !byId.has(s.accountId));
+  if (loose.length > 0) groups.push({ key: 'loading', title: null, rows: loose.map((status) => ({ status })) });
+  return groups;
+}
+
 /**
  * One account. Without its plugin the account has no session, so the server cannot list its
  * positions on OKX; the notice says what that means for any open ones in every case.
  */
-export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }: Readonly<{ status: ExchangeStatus; onReconnect(): void; onArm(): void; reconnectReady?: boolean }>) {
+export function StatusRow({ status, account, onReconnect, onArm, reconnectReady = true }: Readonly<{ status: ExchangeStatus; account?: PaperAccount; onReconnect(): void; onArm(): void; reconnectReady?: boolean }>) {
   const dateTime = useDateTime();
+  const [naming, setNaming] = useState(false);
   const real = isLiveVenue(status.venue);
   const exchange = exchangeIdOf(status.venue) ?? 'okx';
   const missing = status.plugin.state === 'missing';
@@ -260,6 +303,7 @@ export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }:
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="exchange-row">
       <span className="font-semibold">{status.name}</span>
       <VenueBadge venue={status.venue} />
+      {account?.masterUid && <span className="text-xs text-ink-3" data-testid="sub-account">Sub-account of {account.masterUid}</span>}
       {!status.connected ? (
         <Badge tone="warn">Not connected</Badge>
       ) : status.healthy ? (
@@ -279,6 +323,7 @@ export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }:
             <Button size="sm" disabled title={`${exchangeName(exchange)}'s plugin is loading or unavailable, so its credential fields are not known yet.`}><Link2 /> Reconnect</Button>
           )
         )}
+        <Button size="sm" variant="ghost" onClick={() => setNaming(true)}><Tags /> Group</Button>
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> Arm</Button>}
         {status.connected && real && status.armed && (
           <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/${exchange}/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>
@@ -300,12 +345,42 @@ export function StatusRow({ status, onReconnect, onArm, reconnectReady = true }:
         </p>
       ))}
       {missing && <MissingPluginNotice name={exchangeName(exchange)} hasPositions />}
+      {naming && <GroupDialog status={status} current={account?.groupLabel ?? ''} onClose={() => setNaming(false)} />}
     </div>
   );
 }
 
+/** The account rows under their group titles: main account first, the subs after it. */
+export function StatusGroups({ statuses, accounts, targets, onReconnect, onArm }: Readonly<{
+  statuses: ExchangeStatus[];
+  accounts: PaperAccount[];
+  targets: ConnectTarget[];
+  onReconnect(status: ExchangeStatus, target: ConnectTarget): void;
+  onArm(status: ExchangeStatus): void;
+}>) {
+  return groupStatuses(statuses, accounts).map((group) => (
+    <div key={group.key}>
+      {group.title && <h3 className="px-5 pt-3 text-xs font-semibold text-ink-2" data-testid="account-group">{group.title}</h3>}
+      {group.rows.map(({ status, account }) => (
+        <StatusRow
+          key={status.accountId}
+          status={status}
+          account={account}
+          reconnectReady={reconnectTarget(status, targets) !== null}
+          onReconnect={() => {
+            const target = reconnectTarget(status, targets);
+            if (target) onReconnect(status, target);
+          }}
+          onArm={() => onArm(status)}
+        />
+      ))}
+    </div>
+  ));
+}
+
 export function ExchangeCard() {
   const exchange = useApp((s) => s.exchange);
+  const accounts = useApp((s) => s.accounts);
   const [connecting, setConnecting] = useState<{ target: ConnectTarget; preset: ExchangeStatus | null } | null>(null);
   const [arming, setArming] = useState<ExchangeStatus | null>(null);
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
@@ -326,18 +401,13 @@ export function ExchangeCard() {
         }
       />
       {okxMissing && <div className="px-5 pb-3"><MissingPluginNotice name="OKX" hasPositions={false} /></div>}
-      {exchange.map((status) => (
-        <StatusRow
-          key={status.accountId}
-          status={status}
-          reconnectReady={reconnectTarget(status, targets) !== null}
-          onReconnect={() => {
-            const target = reconnectTarget(status, targets);
-            if (target) setConnecting({ target, preset: status });
-          }}
-          onArm={() => setArming(status)}
-        />
-      ))}
+      <StatusGroups
+        statuses={exchange}
+        accounts={accounts}
+        targets={targets}
+        onReconnect={(status, target) => setConnecting({ target, preset: status })}
+        onArm={setArming}
+      />
       {connecting && <ConnectDialog target={connecting.target} preset={connecting.preset} onClose={() => setConnecting(null)} />}
       {arming && <ArmDialog status={arming} onClose={() => setArming(null)} />}
     </Card>

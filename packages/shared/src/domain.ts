@@ -338,6 +338,10 @@ export interface PaperAccount {
   source: DataSource;
   venue: AccountVenue;
   exchangeUid: string | null;
+  /** The main account's uid, only for a sub-account whose exchange reports it (OKX, Bybit; Binance cannot). Never the account's own uid. */
+  masterUid?: string;
+  /** The group name the owner gave this exchange account; it wins over the main account when grouping. */
+  groupLabel?: string;
   /** Hard ceilings on every order for an exchange account, whoever places it. */
   liveLimits: RiskSettings | null;
   isDemo: boolean;

@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
-import { StatusRow } from '../src/components/ExchangeCard';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
+import { StatusGroups, StatusRow, saveGroup } from '../src/components/ExchangeCard';
+import { GroupedAccountOptions } from '../src/components/trading';
+import { api } from '../src/lib/api';
+import type { AccountView } from '../src/store';
 import {
   ApprovalForm,
   EXCHANGES_DESCRIPTION,
@@ -121,5 +124,89 @@ describe('Exchanges card', () => {
     expect(html).not.toContain('Reconnect');
     const installed = renderToStaticMarkup(<StatusRow status={{ ...status, plugin: { state: 'running' } }} onReconnect={noop} onArm={noop} />);
     expect(installed).not.toContain('needs-plugin');
+  });
+});
+
+const accountView = (id: string, patch: Partial<AccountView>): AccountView => ({
+  id,
+  name: id,
+  source: 'LIVE',
+  venue: 'OKX_LIVE',
+  exchangeUid: null,
+  liveLimits: null,
+  isDemo: false,
+  initialBalance: '0',
+  walletBalance: '0',
+  usedMargin: '0',
+  realizedPnl: '0',
+  feesPaid: '0',
+  fundingPaid: '0',
+  config: DEFAULT_ACCOUNT_CONFIG,
+  createdAt: 0,
+  balance: {} as AccountView['balance'],
+  ...patch,
+});
+const rowStatus = (accountId: string): ExchangeStatus => ({
+  accountId,
+  name: accountId,
+  venue: 'OKX_LIVE',
+  connected: true,
+  saved: false,
+  armed: false,
+  healthy: true,
+  lastSyncAt: null,
+  error: null,
+  limits: DEFAULT_LIVE_LIMITS,
+  plugin: { state: 'running' },
+});
+
+describe('Account groups in the UI', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  // The card reads the store, which a static render shows only in its initial state, so the groups are rendered from props.
+  const card = (statuses: ExchangeStatus[], accounts: AccountView[]) =>
+    renderToStaticMarkup(<StatusGroups statuses={statuses} accounts={accounts} targets={[]} onReconnect={noop} onArm={noop} />);
+
+  it('shows the group title once, above a main account and its sub-account', () => {
+    const html = card(
+      [rowStatus('sub'), rowStatus('main')],
+      [accountView('main', { exchangeUid: '1' }), accountView('sub', { exchangeUid: '2', masterUid: '1' })],
+    );
+    expect(html.split('OKX · Main account 1')).toHaveLength(2);
+    expect(html.indexOf('OKX · Main account 1')).toBeLessThan(html.indexOf('>main<'));
+    expect(html.indexOf('>main<')).toBeLessThan(html.indexOf('>sub<'));
+    expect(html).toContain('Sub-account of 1');
+    expect(html.split('Sub-account of')).toHaveLength(2);
+  });
+
+  it('lists a status whose account has not loaded yet last, without a title', () => {
+    const html = card([rowStatus('late'), rowStatus('main')], [accountView('main', { exchangeUid: '1' })]);
+    expect(html.split('data-testid="account-group"')).toHaveLength(2);
+    expect(html.indexOf('>main<')).toBeLessThan(html.indexOf('>late<'));
+  });
+
+  it('offers a Group button on every account row', () => {
+    const html = renderToStaticMarkup(<StatusRow status={rowStatus('a')} onReconnect={noop} onArm={noop} />);
+    expect(html).toContain('Group</button>');
+  });
+
+  it('sends the typed group name, and null for an empty field', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({});
+    await saveGroup('a1', ' Desk A ');
+    await saveGroup('a1', '   ');
+    expect(put.mock.calls).toEqual([
+      ['/accounts/a1/group', { groupLabel: 'Desk A' }],
+      ['/accounts/a1/group', { groupLabel: null }],
+    ]);
+  });
+
+  it('renders no optgroup for one group, and one per group for several', () => {
+    const picker = (accounts: AccountView[]) => renderToStaticMarkup(<select><GroupedAccountOptions accounts={accounts} /></select>);
+    expect(picker([accountView('main', { exchangeUid: '1' }), accountView('sub', { exchangeUid: '2', masterUid: '1' })])).not.toContain('<optgroup');
+    const html = picker([accountView('a', { exchangeUid: '1' }), accountView('b', { venue: 'OKX_DEMO', exchangeUid: '1' })]);
+    expect(html.split('<optgroup')).toHaveLength(3);
+    expect(html).toContain('<optgroup label="OKX · Main account 1">');
+    expect(html).toContain('<optgroup label="OKX demo · Main account 1">');
   });
 });
