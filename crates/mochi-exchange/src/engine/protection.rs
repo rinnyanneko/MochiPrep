@@ -2957,6 +2957,22 @@ impl ExchangeEngine {
         }
         // Nothing is written for a session that may no longer send.
         self.check_dispatch()?;
+        // Staged before the write: a retirement from here until the stop is handed off leaves
+        // the runtime this proof that it never left, to record so and give the fill back to the
+        // pending stop. The retired session's own store writes are refused.
+        let _staged = stop
+            .as_ref()
+            .map(|stop| {
+                self.stage_order(super::UnsentOrder::new(
+                    self.deps.venue.as_ref(),
+                    super::Unsent::FillStop {
+                        written: Box::new(updated.clone()),
+                        prior: Box::new(pending.clone()),
+                        stop: Box::new(stop.clone()),
+                    },
+                ))
+            })
+            .transpose()?;
         let (observed, written, inserted) = (pending.clone(), updated.clone(), stop.clone());
         let current = self
             .rows(move |rows| {
@@ -2981,44 +2997,11 @@ impl ExchangeEngine {
             }
             return Ok(());
         }
-        let prior = std::mem::replace(pending, updated);
+        *pending = updated;
         let Some(mut stop) = stop else {
             return Ok(());
         };
-        match self.send_stop(&mut stop, registry).await {
-            Err(error @ EngineError::SessionRetired) => {
-                // Known unsent: the fill goes back to the pending stop, for the next session.
-                let (written, restored, unsent) = (pending.clone(), prior.clone(), stop.clone());
-                let reason = error.to_string();
-                let at = self.now();
-                let reverted = self
-                    .rows(move |rows| {
-                        let mut reverted = false;
-                        rows.transaction(&mut || {
-                            reverted = false;
-                            if rows.get_order(&written.id)?.as_ref() == Some(&written)
-                                && rows.get_order(&unsent.id)?.as_ref() == Some(&unsent)
-                            {
-                                let mut never_sent = unsent.clone();
-                                never_sent.status = OrderStatus::Rejected;
-                                never_sent.reject_reason = Some(reason.clone());
-                                never_sent.updated_at = at;
-                                rows.save_order(&never_sent)?;
-                                rows.save_order(&restored)?;
-                                reverted = true;
-                            }
-                            Ok(())
-                        })?;
-                        Ok(reverted)
-                    })
-                    .await?;
-                if reverted {
-                    *pending = prior;
-                }
-                Err(error)
-            }
-            other => other,
-        }
+        self.send_stop(&mut stop, registry).await
     }
 
     /// Sends one stop row already written to the store, and records the answer. A stop the
@@ -3032,7 +3015,7 @@ impl ExchangeEngine {
             Ok(body) => body,
             Err(error) => return self.reject_stop(row, error.to_string()).await,
         };
-        self.check_dispatch()?;
+        self.handoff_algo(&row.id)?;
         match self.deps.venue.place_algo(body).await {
             Ok(id) => {
                 row.exchange_order_id = Some(id);
@@ -3346,13 +3329,18 @@ impl ExchangeEngine {
         ));
         row.created_at = self.now();
         row.updated_at = self.now();
+        // A retirement before the handoff leaves the runtime this proof that the stop was not
+        // sent, to put the row back as it was. The retired session's own store writes are
+        // refused.
+        let _staged = self.stage_order(super::UnsentOrder::new(
+            self.deps.venue.as_ref(),
+            super::Unsent::Deferred {
+                original: Box::new(unsent),
+                marker: Box::new(row.clone()),
+            },
+        ))?;
         self.save(row.clone()).await?;
         match self.send_stop(row, registry).await {
-            Err(error @ EngineError::SessionRetired) => {
-                *row = unsent;
-                self.save(row.clone()).await?;
-                Err(error)
-            }
             Ok(()) if row.reject_reason.as_deref() == Some(STOP_CROSSED) => {
                 self.mark_unprotected(
                     row,

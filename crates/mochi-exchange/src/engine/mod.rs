@@ -485,6 +485,13 @@ enum Unsent {
         original: Box<Order>,
         marker: Box<Order>,
     },
+    /// A fill's stop written with the coverage it adds, before it was sent: `written` is the
+    /// pending stop row as that write left it, `prior` the same row before it.
+    FillStop {
+        written: Box<Order>,
+        prior: Box<Order>,
+        stop: Box<Order>,
+    },
 }
 
 impl UnsentOrder {
@@ -499,6 +506,7 @@ impl UnsentOrder {
         match &self.kind {
             Unsent::Submission(id) | Unsent::Rejection { id, .. } => id,
             Unsent::Deferred { original, .. } => &original.id,
+            Unsent::FillStop { stop, .. } => &stop.id,
         }
     }
 
@@ -508,6 +516,14 @@ impl UnsentOrder {
         account_id: &str,
         now: i64,
     ) -> Result<Option<Order>, EngineError> {
+        if let Unsent::FillStop {
+            written,
+            prior,
+            stop,
+        } = &self.kind
+        {
+            return self.finalize_fill_stop(rows, account_id, now, written, prior, stop);
+        }
         let mut current = None;
         rows.transaction(&mut || {
             if let Some(mut order) = rows
@@ -519,6 +535,50 @@ impl UnsentOrder {
                 }
                 current = Some(order);
             }
+            Ok(())
+        })?;
+        Ok(current)
+    }
+
+    /// The stop never left: it is recorded as never sent, and its fill goes back to the pending
+    /// stop, in one transaction so the fill is never both covered and uncovered. Only while both
+    /// rows are still as this session left them: anything else was moved by a later session,
+    /// which owns what it did.
+    fn finalize_fill_stop(
+        &self,
+        rows: &dyn LiveRows,
+        account_id: &str,
+        now: i64,
+        written: &Order,
+        prior: &Order,
+        stop: &Order,
+    ) -> Result<Option<Order>, EngineError> {
+        let mut current = None;
+        rows.transaction(&mut || {
+            current = rows
+                .get_order(&stop.id)?
+                .filter(|order| order.account_id == account_id);
+            let Some(found) = current.as_ref() else {
+                return Ok(());
+            };
+            // A connection candidate cannot see this proof, so its lookup may already have
+            // expired the never-sent stop.
+            let mut expired = stop.clone();
+            expired.status = OrderStatus::Canceled;
+            expired.reject_reason = Some(protection::algo_not_arrived(&self.venue));
+            expired.updated_at = found.updated_at;
+            if (*found != *stop && *found != expired)
+                || rows.get_order(&written.id)?.as_ref() != Some(written)
+            {
+                return Ok(());
+            }
+            let mut never_sent = stop.clone();
+            never_sent.status = OrderStatus::Rejected;
+            never_sent.reject_reason = Some(EngineError::SessionRetired.to_string());
+            never_sent.updated_at = now;
+            rows.save_order(&never_sent)?;
+            rows.save_order(prior)?;
+            current = Some(never_sent);
             Ok(())
         })?;
         Ok(current)
@@ -797,6 +857,21 @@ impl ExchangeEngine {
             .staged_order
             .as_ref()
             .is_some_and(|pending| pending.id() == order.id)
+        {
+            dispatch.staged_order = None;
+        }
+        Ok(())
+    }
+
+    /// [`Self::handoff_order`] for a protective algo, which is sent armed or not: a stop guards
+    /// a position already held, and protection must stay possible when disarmed.
+    pub(super) fn handoff_algo(&self, id: &str) -> Result<(), EngineError> {
+        let mut dispatch = self.dispatch();
+        dispatch.check()?;
+        if dispatch
+            .staged_order
+            .as_ref()
+            .is_some_and(|pending| pending.id() == id)
         {
             dispatch.staged_order = None;
         }

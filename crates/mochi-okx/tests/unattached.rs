@@ -4,7 +4,7 @@
 //! pinned by the rest of this directory, unchanged.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
@@ -12,7 +12,8 @@ use mochi_domain::{
     PaperAccount, Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
 };
 use mochi_exchange::engine::{
-    holds_back_targets, stop_row_awaited, EngineDeps, ExchangeEngine, ProtectionOrderOptions,
+    holds_back_targets, stop_row_awaited, EngineDeps, EngineError, ExchangeEngine,
+    ProtectionOrderOptions, Rows, StoreAccess, StoreWork, UnsentOrder,
 };
 use mochi_exchange::venue::{
     AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueError, VenueField,
@@ -201,10 +202,22 @@ fn engine_over(
     armed: &Arc<AtomicBool>,
     ids: &Arc<AtomicU64>,
 ) -> Arc<ExchangeEngine> {
+    engine_with_store(venue, store.clone(), clock, last, quote_ts, armed, ids)
+}
+
+fn engine_with_store(
+    venue: &Arc<Unattached>,
+    store: Arc<dyn StoreAccess>,
+    clock: &Arc<AtomicI64>,
+    last: &Arc<Mutex<String>>,
+    quote_ts: &Arc<Mutex<Option<i64>>>,
+    armed: &Arc<AtomicBool>,
+    ids: &Arc<AtomicU64>,
+) -> Arc<ExchangeEngine> {
     ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
         venue: venue.clone(),
-        store: store.clone(),
+        store,
         get_quote: {
             let clock = clock.clone();
             let last = last.clone();
@@ -231,6 +244,97 @@ fn engine_over(
         is_armed: armed_of(armed),
         new_id: ids_of(ids.clone()),
     })
+}
+
+type RetireTrigger = Box<dyn Fn(&SqlitePaperStore) -> bool + Send>;
+
+/// The server's store for a session: once the session is retired, every later write of its engine
+/// is dropped unrun. The session is retired right after the work that makes `trigger` hold, as
+/// replacing a session does between two store writes of its engine.
+struct Retiring {
+    local: Arc<Local>,
+    trigger: Mutex<Option<RetireTrigger>>,
+    engine: Mutex<Weak<ExchangeEngine>>,
+    /// What the retirement handed over, for the runtime to finalize.
+    retired: Mutex<Vec<UnsentOrder>>,
+    refused: AtomicBool,
+}
+
+impl StoreAccess for Retiring {
+    fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
+        if self.refused.load(Ordering::SeqCst) {
+            drop(work);
+            return Box::pin(async {});
+        }
+        let ran = self.local.run(work);
+        let holds = {
+            let trigger = self.trigger.lock().unwrap();
+            trigger
+                .as_ref()
+                .is_some_and(|holds| holds(&self.local.0.lock().unwrap().0))
+        };
+        if holds {
+            self.refused.store(true, Ordering::SeqCst);
+            self.trigger.lock().unwrap().take();
+            let engine = self.engine.lock().unwrap().upgrade();
+            if let Some(engine) = engine {
+                self.retired.lock().unwrap().extend(engine.retire());
+            }
+        }
+        ran
+    }
+
+    fn refusal(&self) -> Option<String> {
+        self.refused
+            .load(Ordering::SeqCst)
+            .then(|| "retired".to_string())
+    }
+}
+
+impl Harness {
+    /// The same account through a session store that retires the engine once `trigger` holds.
+    fn retiring(
+        &self,
+        trigger: impl Fn(&SqlitePaperStore) -> bool + Send + 'static,
+    ) -> (Harness, Arc<Retiring>) {
+        let store = Arc::new(Retiring {
+            local: self.store.clone(),
+            trigger: Mutex::new(Some(Box::new(trigger))),
+            engine: Mutex::new(Weak::new()),
+            retired: Mutex::new(Vec::new()),
+            refused: AtomicBool::new(false),
+        });
+        let engine = engine_with_store(
+            &self.venue,
+            store.clone(),
+            &self.clock,
+            &self.last,
+            &self.quote_ts,
+            &self.armed,
+            &self.ids,
+        );
+        *store.engine.lock().unwrap() = Arc::downgrade(&engine);
+        (
+            Harness {
+                engine,
+                ..self.restart()
+            },
+            store,
+        )
+    }
+
+    /// Finalizes what the retirement handed over against the store, as the runtime does.
+    fn finalize(&self, retired: &[UnsentOrder], now: i64) -> Vec<Option<Order>> {
+        let local = self.store.0.lock().unwrap();
+        let rows = Rows {
+            store: &local.0,
+            instruments: &local.1,
+        };
+        retired
+            .iter()
+            .map(|unsent| unsent.finalize(&rows, ACCOUNT, now).unwrap())
+            .collect()
+    }
 }
 
 /// A market buy of 0.002 BTC, 0.2 contracts on the fake.
@@ -1508,4 +1612,81 @@ async fn unattached_triggered_stop_is_not_reported() {
         h.sync().await;
         assert!(h.unprotected().is_none());
     }
+}
+
+/// A fill's stop written but retired before it was sent: the session's store refuses the
+/// rollback, so the proof of non-dispatch goes to the runtime, which records the stop as never
+/// sent and gives the fill back to the pending stop. The next session sends it once.
+#[tokio::test]
+async fn unattached_fill_stop_unsent_at_retirement_is_kept_for_the_runtime() {
+    let h = connect().await;
+    h.okx.state().rest_limit_orders = true;
+    let entry = h.engine.place_order(limit()).await.unwrap().order;
+    h.okx.state().partially_fill_resting("0.1");
+    let (session, store) = h.retiring(|s| {
+        s.list_orders(ACCOUNT, 50).unwrap().iter().any(|r| {
+            r.id.contains(":fill:")
+                && r.status == OrderStatus::Open
+                && r.exchange_order_id.is_none()
+                && r.reject_reason.is_none()
+        })
+    });
+    h.advance(1);
+    assert!(session.engine.sync().await.is_err());
+    assert_eq!(h.post_count("order-algo"), 0);
+    let retired = std::mem::take(&mut *store.retired.lock().unwrap());
+    assert_eq!(retired.len(), 1);
+
+    let finalized = h.finalize(&retired, START + 2000);
+    let stop = finalized[0].clone().unwrap();
+    assert!(stop.id.contains(":fill:"), "{}", stop.id);
+    assert_eq!(stop.status, OrderStatus::Rejected);
+    assert_eq!(
+        stop.reject_reason.as_deref(),
+        Some(EngineError::SessionRetired.to_string().as_str())
+    );
+    assert_eq!(h.order_row(&stop.id), stop);
+    let pending = h.order_row(&format!("{}:sl", entry.id));
+    assert_eq!(pending.filled_quantity, "0");
+    assert_eq!(pending.status, OrderStatus::Open);
+    assert_eq!(pending.reject_reason.as_deref(), Some(PENDING_STOP));
+
+    let next = h.restart();
+    next.advance(1);
+    next.sync().await;
+    let placed = next.algo_placed();
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(text(&placed[0], "sz"), Some("0.1"));
+    assert_eq!(text(&placed[0], "slTriggerPx"), Some("74000"));
+    assert_eq!(next.unprotected(), None);
+}
+
+/// A crossed stop marked as being placed again, retired before it was sent: the proof goes to
+/// the runtime, which puts the row back as it was, still waiting for a fresh quote.
+#[tokio::test]
+async fn unattached_crossed_resend_unsent_at_retirement_is_kept_for_the_runtime() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    let watched = id.clone();
+    let (session, store) = h.retiring(move |s| {
+        s.get_order(&watched).unwrap().is_some_and(|row| {
+            row.reject_reason.as_deref().is_some_and(|reason| {
+                reason.starts_with("Awaiting confirmation: deferred sl submission started")
+            })
+        })
+    });
+    h.advance(1);
+    assert!(session.engine.sync().await.is_err());
+    assert_eq!(h.post_count("order-algo"), 1);
+    let retired = std::mem::take(&mut *store.retired.lock().unwrap());
+    assert_eq!(retired.len(), 1);
+
+    h.finalize(&retired, START + 2000);
+    let row = h.order_row(&id);
+    assert_eq!(row.reject_reason.as_deref(), Some(CROSSED));
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_eq!(row.created_at, START);
+    assert_eq!(row.exchange_order_id, None);
 }
