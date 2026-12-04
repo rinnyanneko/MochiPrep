@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
-import { StatusGroups, StatusRow, saveGroup, trackOpen } from '../src/components/ExchangeCard';
+import { StatusGroups, StatusRow, finishSave, saveGroup, trackOpen } from '../src/components/ExchangeCard';
 import { GroupedAccountOptions } from '../src/components/trading';
 import { api } from '../src/lib/api';
 import type { AccountView } from '../src/store';
@@ -194,6 +194,44 @@ describe('Account groups in the UI', () => {
     expect(open.current).toBe(true);
     cleanup();
     expect(open.current).toBe(false);
+  });
+
+  describe('a Save after Strict Mode remounted the dialog', () => {
+    // The dialog's flag as Strict Mode leaves it on mount: setup, cleanup, setup again.
+    const mounted = () => {
+      const open = { current: true };
+      trackOpen(open)();
+      trackOpen(open);
+      return open;
+    };
+
+    it('closes the dialog when the server saves an unchanged name', async () => {
+      const busy: boolean[] = [];
+      const close = vi.fn();
+      await finishSave(mounted(), async () => accountView('a', { groupLabel: 'Desk A' }), (b) => busy.push(b), close);
+      expect(busy).toEqual([true, false]);
+      expect(close).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the dialog open and editable after a refusal', async () => {
+      const busy: boolean[] = [];
+      const close = vi.fn();
+      await finishSave(mounted(), async () => undefined, (b) => busy.push(b), close);
+      expect(busy).toEqual([true, false]);
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('touches nothing when the dialog closed before the save finished', async () => {
+      const open = mounted();
+      const busy: boolean[] = [];
+      const close = vi.fn();
+      await finishSave(open, async () => {
+        open.current = false;
+        return accountView('a', {});
+      }, (b) => busy.push(b), close);
+      expect(busy).toEqual([true]);
+      expect(close).not.toHaveBeenCalled();
+    });
   });
 
   it('offers a Group button on every account row, disabled until its account loads', () => {

@@ -265,6 +265,19 @@ export function trackOpen(open: { current: boolean }): () => void {
   };
 }
 
+/**
+ * One Save of the group dialog. `run` gives the saved account, or undefined after a refusal, which
+ * `attempt` has already toasted with the server's text: the dialog then stays open to fix it. A
+ * save that finishes after the dialog closed touches nothing, so it cannot close the next one.
+ */
+export async function finishSave(open: { current: boolean }, run: () => Promise<unknown>, setBusy: (busy: boolean) => void, close: () => void) {
+  setBusy(true);
+  const saved = await run();
+  if (!open.current) return;
+  setBusy(false);
+  if (saved) close();
+}
+
 /** The account's group name, which wins over its main account when accounts are grouped. */
 function GroupDialog({ status, current, onClose }: Readonly<{ status: ExchangeStatus; current: string; onClose(): void }>) {
   const [name, setName] = useState(current);
@@ -276,14 +289,7 @@ function GroupDialog({ status, current, onClose }: Readonly<{ status: ExchangeSt
     open.current = false;
     onClose();
   };
-  const save = async () => {
-    setBusy(true);
-    const saved = await attempt(() => saveGroup(status.accountId, name));
-    if (!open.current) return;
-    setBusy(false);
-    // A refusal is toasted with the server's text by `attempt`; the dialog stays open to fix it.
-    if (saved) close();
-  };
+  const save = () => finishSave(open, () => attempt(() => saveGroup(status.accountId, name)), setBusy, close);
   return (
     <Dialog open onOpenChange={close} title={`Group ${status.name}`} description="Accounts with the same group name on the same exchange and environment are listed together. Leave it empty to group by main account. Arming and limits stay per account.">
       <Field label="Group name"><Input value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} placeholder="Desk A" /></Field>
