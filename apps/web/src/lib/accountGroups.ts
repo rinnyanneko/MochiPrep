@@ -20,7 +20,10 @@ type Rank = [paperOrExchange: number, exchangeId: string, live: number];
 /** Paper first, then OKX, then the other exchanges by id (as `exchangeNames` orders them); Demo before real money. */
 function groupRank(account: PaperAccount): Rank {
   const id = exchangeIdOf(account.venue);
-  return [id === null ? 0 : id === 'okx' ? 1 : 2, id ?? '', isLiveVenue(account.venue) ? 1 : 0];
+  let order = 2;
+  if (id === null) order = 0;
+  else if (id === 'okx') order = 1;
+  return [order, id ?? '', isLiveVenue(account.venue) ? 1 : 0];
 }
 
 /** A main account leads the members that report its uid; accounts with no such tie keep their input order. */
@@ -64,7 +67,8 @@ export function groupAccounts(accounts: PaperAccount[]): AccountGroup[] {
     .map(({ uid, rank: _rank, ...group }) => {
       // "Main account" is only said when a member reports it; a Binance sub never does, so its lone uid is just a UID.
       const reported = group.accounts.some((a) => a.masterUid === uid);
-      const title = uid ? `${group.title} · ${reported ? 'Main account' : 'UID'} ${uid}` : group.title;
+      const kind = reported ? 'Main account' : 'UID';
+      const title = uid ? `${group.title} · ${kind} ${uid}` : group.title;
       return { ...group, title, accounts: mainFirst(group.accounts) };
     });
 }

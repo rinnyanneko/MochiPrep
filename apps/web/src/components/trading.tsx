@@ -39,7 +39,7 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
 }
 
 /** The accounts as options, under one `optgroup` per group only when there is more than one. */
-export function GroupedAccountOptions({ accounts }: { accounts: PaperAccount[] }) {
+export function GroupedAccountOptions({ accounts }: Readonly<{ accounts: PaperAccount[] }>) {
   const groups = groupAccounts(accounts);
   const options = (list: PaperAccount[]) => list.map((a) => <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>);
   if (groups.length <= 1) return <>{options(groups[0]?.accounts ?? [])}</>;
