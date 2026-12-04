@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
-import { StatusGroups, StatusRow, saveGroup } from '../src/components/ExchangeCard';
+import { StatusGroups, StatusRow, saveGroup, trackOpen } from '../src/components/ExchangeCard';
 import { GroupedAccountOptions } from '../src/components/trading';
 import { api } from '../src/lib/api';
 import type { AccountView } from '../src/store';
@@ -184,6 +184,16 @@ describe('Account groups in the UI', () => {
     const html = card([rowStatus('late'), rowStatus('main')], [accountView('main', { exchangeUid: '1' })]);
     expect(html.split('data-testid="account-group"')).toHaveLength(2);
     expect(html.indexOf('>main<')).toBeLessThan(html.indexOf('>late<'));
+  });
+
+  it("keeps a dialog marked open through Strict Mode's extra cleanup and setup, and closed after unmount", () => {
+    const open = { current: true };
+    // Strict Mode on mount: setup, cleanup, setup again.
+    trackOpen(open)();
+    const cleanup = trackOpen(open);
+    expect(open.current).toBe(true);
+    cleanup();
+    expect(open.current).toBe(false);
   });
 
   it('offers a Group button on every account row, disabled until its account loads', () => {
