@@ -1578,3 +1578,41 @@ async fn sub_account_connect_records_its_main_account() {
     );
     w.rt.shutdown().await;
 }
+
+/// A key can be re-issued under another main account, so every connect rewrites the master uid
+/// and leaves the owner's group name alone.
+#[tokio::test]
+async fn reconnect_rewrites_the_main_account_and_keeps_the_group_name() {
+    let w = World::with(|s| s.parent_uid = "900".into()).await;
+    let (status, account) = w.connect("BYBIT_DEMO", false).await;
+    assert_eq!(status, 200, "{account}");
+    let id = account["id"].as_str().unwrap().to_string();
+    let (status, named) = w
+        .send(
+            "PUT",
+            &format!("/api/accounts/{id}/group"),
+            Some(json!({ "groupLabel": "Desk A" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{named}");
+
+    w.bybit.state().parent_uid = "901".into();
+    let (status, again) = w.connect("BYBIT_DEMO", false).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["id"], id.as_str(), "the same account");
+    assert_eq!(again["masterUid"], "901", "{again}");
+    assert_eq!(again["groupLabel"], "Desk A", "{again}");
+
+    w.bybit.state().parent_uid = "0".into();
+    let (status, main) = w.connect("BYBIT_DEMO", false).await;
+    assert_eq!(status, 200, "{main}");
+    assert_eq!(main["id"], id.as_str());
+    assert!(main.get("masterUid").is_none(), "{main}");
+    assert_eq!(main["groupLabel"], "Desk A", "{main}");
+
+    let (_, accounts) = w.send("GET", "/api/accounts", None).await;
+    let row = &accounts.as_array().unwrap()[0];
+    assert!(row.get("masterUid").is_none(), "{accounts}");
+    assert_eq!(row["groupLabel"], "Desk A", "{accounts}");
+    w.rt.shutdown().await;
+}
