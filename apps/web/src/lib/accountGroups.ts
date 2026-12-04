@@ -15,13 +15,31 @@ function venueTitle(account: PaperAccount): string {
 /** The uid a group is keyed by: the main account's, which a sub-account reports and a main account is. */
 const groupUid = (account: PaperAccount): string => account.masterUid ?? account.exchangeUid ?? '';
 
+type Rank = [paperOrExchange: number, exchangeId: string, live: number];
+
+/** Paper first, then OKX, then the other exchanges by id (as `exchangeNames` orders them); Demo before real money. */
+function groupRank(account: PaperAccount): Rank {
+  const id = exchangeIdOf(account.venue);
+  return [id === null ? 0 : id === 'okx' ? 1 : 2, id ?? '', isLiveVenue(account.venue) ? 1 : 0];
+}
+
+/** A main account leads the members that report its uid; accounts with no such tie keep their input order. */
+function mainFirst(accounts: PaperAccount[]): PaperAccount[] {
+  const reported = new Set(accounts.flatMap((a) => (a.masterUid ? [a.masterUid] : [])));
+  const leads = (a: PaperAccount) => Number(!!a.exchangeUid && reported.has(a.exchangeUid));
+  // Array.sort is stable, so the rest keep their input order.
+  return [...accounts].sort((a, b) => leads(b) - leads(a));
+}
+
 /**
- * Groups accounts for the pickers and the exchange card. The owner's group name wins over the
- * master uid; otherwise a main account and the subs that report it share a group. Paper accounts
- * form one group. Groups keep first-appearance order; the main account leads its group.
+ * Groups accounts for the pickers and the exchange card, as the spec shows them: exchange, then
+ * main account, then sub-account. The owner's group name wins over the master uid; otherwise a
+ * main account and the subs that report it share a group. Paper accounts form one group. Groups
+ * are ordered by exchange, then environment, and keep first-appearance order within those; the
+ * main account leads its group.
  */
 export function groupAccounts(accounts: PaperAccount[]): AccountGroup[] {
-  const groups = new Map<string, AccountGroup & { uid: string }>();
+  const groups = new Map<string, AccountGroup & { uid: string; rank: Rank }>();
   for (const account of accounts) {
     let key: string;
     let title: string;
@@ -35,15 +53,18 @@ export function groupAccounts(accounts: PaperAccount[]): AccountGroup[] {
     } else {
       uid = groupUid(account);
       key = `${account.venue}|uid|${uid}`;
-      title = uid ? `${venueTitle(account)} · Main account ${uid}` : venueTitle(account);
+      title = venueTitle(account);
     }
-    const group = groups.get(key) ?? { key, title, accounts: [], uid };
+    const group = groups.get(key) ?? { key, title, accounts: [], uid, rank: groupRank(account) };
     group.accounts.push(account);
     groups.set(key, group);
   }
-  return [...groups.values()].map(({ uid, ...group }) => ({
-    ...group,
-    // Array.sort is stable, so the rest keep their input order.
-    accounts: uid ? [...group.accounts].sort((a, b) => Number(b.exchangeUid === uid) - Number(a.exchangeUid === uid)) : group.accounts,
-  }));
+  return [...groups.values()]
+    .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1].localeCompare(b.rank[1]) || a.rank[2] - b.rank[2])
+    .map(({ uid, rank: _rank, ...group }) => {
+      // "Main account" is only said when a member reports it; a Binance sub never does, so its lone uid is just a UID.
+      const reported = group.accounts.some((a) => a.masterUid === uid);
+      const title = uid ? `${group.title} · ${reported ? 'Main account' : 'UID'} ${uid}` : group.title;
+      return { ...group, title, accounts: mainFirst(group.accounts) };
+    });
 }

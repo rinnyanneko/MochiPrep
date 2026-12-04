@@ -118,6 +118,21 @@ async fn reset(
 const GROUP_LABEL_MAX: usize = 40;
 
 /// A group name as stored: trimmed, and none when empty. A refusal is the text the owner sees.
+/// Unicode format characters (category Cf) that `char::is_control` lets through: bidi overrides,
+/// zero-width and joiner marks, the BOM and the soft hyphen. They draw nothing, so they can
+/// visually disguise a label as another one. Listed by range to avoid a new dependency.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 fn group_label_input(raw: Option<&str>) -> Result<Option<String>, String> {
     let label = raw.map(str::trim).unwrap_or_default();
     if label.is_empty() {
@@ -128,7 +143,7 @@ fn group_label_input(raw: Option<&str>) -> Result<Option<String>, String> {
             "A group name is at most {GROUP_LABEL_MAX} characters."
         ));
     }
-    if label.chars().any(char::is_control) {
+    if label.chars().any(|c| c.is_control() || is_format_char(c)) {
         return Err("A group name cannot contain control characters.".into());
     }
     Ok(Some(label.to_string()))
@@ -434,5 +449,15 @@ mod tests {
             group_label_input(Some("a\nb")),
             Err("A group name cannot contain control characters.".to_string())
         );
+    }
+
+    #[test]
+    fn a_label_has_no_invisible_format_characters() {
+        for label in ["Desk\u{202E}A", "Desk\u{200B}A"] {
+            assert_eq!(
+                group_label_input(Some(label)),
+                Err("A group name cannot contain control characters.".to_string())
+            );
+        }
     }
 }

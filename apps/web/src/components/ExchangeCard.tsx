@@ -266,7 +266,7 @@ function GroupDialog({ status, current, onClose }: Readonly<{ status: ExchangeSt
   };
   return (
     <Dialog open onOpenChange={onClose} title={`Group ${status.name}`} description="Accounts with the same group name on the same exchange and environment are listed together. Leave it empty to group by main account. Arming and limits stay per account.">
-      <Field label="Group name"><Input value={name} maxLength={40} autoComplete="off" onChange={(e) => setName(e.target.value)} placeholder="Desk A" /></Field>
+      <Field label="Group name"><Input value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} placeholder="Desk A" /></Field>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={busy} onClick={save}>Save</Button>
@@ -350,7 +350,7 @@ export function StatusRow({ status, account, onReconnect, onArm, reconnectReady 
   );
 }
 
-/** The account rows under their group titles: main account first, the subs after it. */
+/** The account rows under their group titles, exchange first; within a group, a main account leads the subs that report it. */
 export function StatusGroups({ statuses, accounts, targets, onReconnect, onArm }: Readonly<{
   statuses: ExchangeStatus[];
   accounts: PaperAccount[];

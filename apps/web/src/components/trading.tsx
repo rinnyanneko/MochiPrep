@@ -42,7 +42,7 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
 export function GroupedAccountOptions({ accounts }: { accounts: PaperAccount[] }) {
   const groups = groupAccounts(accounts);
   const options = (list: PaperAccount[]) => list.map((a) => <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>);
-  if (groups.length <= 1) return <>{options(accounts)}</>;
+  if (groups.length <= 1) return <>{options(groups[0]?.accounts ?? [])}</>;
   return <>{groups.map((g) => <optgroup key={g.key} label={g.title}>{options(g.accounts)}</optgroup>)}</>;
 }
 

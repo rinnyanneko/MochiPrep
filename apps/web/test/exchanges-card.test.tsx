@@ -206,7 +206,7 @@ describe('Account groups in the UI', () => {
     expect(picker([accountView('main', { exchangeUid: '1' }), accountView('sub', { exchangeUid: '2', masterUid: '1' })])).not.toContain('<optgroup');
     const html = picker([accountView('a', { exchangeUid: '1' }), accountView('b', { venue: 'OKX_DEMO', exchangeUid: '1' })]);
     expect(html.split('<optgroup')).toHaveLength(3);
-    expect(html).toContain('<optgroup label="OKX · Main account 1">');
-    expect(html).toContain('<optgroup label="OKX demo · Main account 1">');
+    expect(html).toContain('<optgroup label="OKX · UID 1">');
+    expect(html).toContain('<optgroup label="OKX demo · UID 1">');
   });
 });

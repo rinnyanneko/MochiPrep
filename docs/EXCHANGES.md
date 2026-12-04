@@ -133,6 +133,7 @@ Live trailing stops and protection changes have not been verified on OKX Demo Tr
 9. **Extra full-position stop.** It is not confirmed whether OKX accepts one more stop sized to the whole position beside the per-entry stops. If it refuses, the per-entry stops stay in force.
 10. **Oversized stop at trigger.** It is not confirmed whether OKX trims or rejects a triggered reduce-only stop that is larger than the remaining position. If it rejects, part of the position may stay open after its stop triggers.
 11. **Net-mode fill classification.** The OKX fills endpoint documents subtypes `3` and `4` for opening long and short. MochiPrep requires these explicit open subtypes before using a newer fill to confirm that an earlier entry still belongs to the current position. Demo testing is needed to confirm which subtypes OKX returns for adds to an isolated net swap position. [OKX fills endpoint](https://www.okx.com/docs-v5/en/#order-book-trading-trade-get-transaction-details-last-3-days)
+12. **Main account uid.** MochiPrep reads a sub-account's main account from OKX's `mainUid`, and assumes `mainUid` equals `uid` on a main account. This has been tested only against the fake OKX.
 
 ### Agent results in the Trading Arena
 
@@ -267,6 +268,7 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 
 26. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
 27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
+28. **Main account uid.** MochiPrep reads a sub-account's main account from Bybit's `parentUid`, and assumes `parentUid` is `"0"` on a main account. This has been tested only against the fake Bybit.
 
 ---
 

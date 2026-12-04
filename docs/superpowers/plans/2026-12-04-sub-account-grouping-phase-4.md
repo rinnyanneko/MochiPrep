@@ -107,7 +107,7 @@
   - `{"groupLabel":null}` removes the key.
   - A paper account gets 400 with the paper text.
   - Use the support harness the other tests in that file use.
-- [ ] **Step 3: Run** `cargo test -p mochi-server --features test-seams sub_account group_label` (use the features the file's other tests need). The tests fail.
+- [ ] **Step 3: Run** `cargo test -p mochi-server --features test-seams sub_account` and then `cargo test -p mochi-server --features test-seams group_label` (cargo takes one filter per command; use the features the file's other tests need). The tests fail.
 - [ ] **Step 4: Implement.**
   - Thread `sub_account_master(&config)` into `okx_account`. Set it on a new row; on an existing row, set the field so the registration-time `save_account_profile` writes it.
   - Keep `okx_account`'s name: OKX code paths are not renamed in this phase.

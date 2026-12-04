@@ -29,9 +29,40 @@ describe('groupAccounts', () => {
     expect(groups[0]!.accounts.map((a) => a.id)).toEqual(['main', 'sub']);
   });
 
+  it('does not call a lone account a main account, since nothing reports it as one', () => {
+    const groups = groupAccounts([account('solo', { venue: 'BINANCE_LIVE', exchangeUid: '9' }), account('main', { exchangeUid: '1' })]);
+    expect(groups.map((g) => g.title)).toEqual(['OKX · UID 1', 'Binance · UID 9']);
+  });
+
+  it('keeps one exchange\'s groups adjacent, whatever order the accounts were created in', () => {
+    const groups = groupAccounts([
+      account('okx-main', { exchangeUid: '1' }),
+      account('bybit', { venue: 'BYBIT_LIVE', exchangeUid: '5' }),
+      account('okx-sub', { exchangeUid: '8', masterUid: '7' }),
+    ]);
+    expect(groups.map((g) => [g.title, g.accounts.map((a) => a.id)])).toEqual([
+      ['OKX · UID 1', ['okx-main']],
+      ['OKX · Main account 7', ['okx-sub']],
+      ['Bybit · UID 5', ['bybit']],
+    ]);
+  });
+
+  it('puts Paper first', () => {
+    const groups = groupAccounts([account('live', { exchangeUid: '1' }), account('p', { venue: 'PAPER', source: 'REPLAY' })]);
+    expect(groups.map((g) => g.title)).toEqual(['Paper', 'OKX · UID 1']);
+  });
+
+  it('puts the main account first in a named group too', () => {
+    const groups = groupAccounts([
+      account('sub', { exchangeUid: '2', masterUid: '1', groupLabel: 'Desk A' }),
+      account('main', { exchangeUid: '1', groupLabel: 'Desk A' }),
+    ]);
+    expect(groups[0]!.accounts.map((a) => a.id)).toEqual(['main', 'sub']);
+  });
+
   it('never puts Demo and real-money accounts in one group', () => {
     const groups = groupAccounts([account('demo', { venue: 'OKX_DEMO', exchangeUid: '1' }), account('live', { exchangeUid: '1' })]);
-    expect(groups.map((g) => g.title)).toEqual(['OKX demo · Main account 1', 'OKX · Main account 1']);
+    expect(groups.map((g) => g.title)).toEqual(['OKX demo · UID 1', 'OKX · UID 1']);
   });
 
   it('groups by the owner\'s name when no main account is known', () => {
@@ -49,16 +80,16 @@ describe('groupAccounts', () => {
       account('sub', { exchangeUid: '2', masterUid: '1', groupLabel: 'Desk A' }),
     ]);
     expect(groups.map((g) => [g.title, g.accounts.map((a) => a.id)])).toEqual([
-      ['OKX · Main account 1', ['main']],
+      ['OKX · UID 1', ['main']],
       ['OKX · Desk A', ['sub']],
     ]);
   });
 
-  it('titles a group without a uid by its venue, and keeps first-appearance order', () => {
+  it('titles a group without a uid by its venue, and keeps first-appearance order within an exchange, Paper first', () => {
     const groups = groupAccounts([account('x', { venue: 'BYBIT_DEMO' }), account('p', { venue: 'PAPER', source: 'REPLAY' }), account('y', { venue: 'BYBIT_DEMO' })]);
     expect(groups.map((g) => [g.title, g.accounts.map((a) => a.id)])).toEqual([
-      ['Bybit Demo', ['x', 'y']],
       ['Paper', ['p']],
+      ['Bybit Demo', ['x', 'y']],
     ]);
   });
 
