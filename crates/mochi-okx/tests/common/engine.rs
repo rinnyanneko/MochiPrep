@@ -36,6 +36,8 @@ pub fn testx_account(id: &str, live_limits: RiskSettings, created_at: i64) -> Pa
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
         exchange_uid: Some("42".into()),
+        master_uid: None,
+        group_label: None,
         live_limits: Some(live_limits),
         is_demo: false,
         initial_balance: "1000".into(),

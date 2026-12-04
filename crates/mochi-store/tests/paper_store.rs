@@ -82,6 +82,10 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Grouping columns added after the Node fixtures were frozen.
+                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                    continue;
+                }
                 let v = match r.get::<_, SqlValue>(i)? {
                     SqlValue::Null => Value::Null,
                     SqlValue::Integer(n) => json!(n),
@@ -397,4 +401,53 @@ fn failed_commit_rolls_back_and_leaves_store_usable() {
     assert!(store.connection().is_autocommit());
     assert!(account_ids(&store).is_empty());
     assert_usable(&store);
+}
+
+/// A sub-account's main-account uid and group name, which migration 020 adds.
+fn grouped_account(master_uid: Option<&str>) -> PaperAccount {
+    let mut account: PaperAccount = serde_json::from_value(json!({
+        "id": "acct_sub", "name": "Sub", "source": "LIVE", "venue": "OKX_LIVE",
+        "exchangeUid": "901", "liveLimits": null, "isDemo": false,
+        "initialBalance": "1000", "walletBalance": "0", "usedMargin": "0",
+        "realizedPnl": "0", "feesPaid": "0", "fundingPaid": "0",
+        "config": mochi_domain::default_account_config(), "createdAt": 1
+    }))
+    .unwrap();
+    account.master_uid = master_uid.map(String::from);
+    account
+}
+
+#[test]
+fn account_groups_round_trip() {
+    let store = new_store();
+    store.insert_account(&grouped_account(Some("900"))).unwrap();
+    let read = |s: &SqlitePaperStore| s.list_accounts().unwrap().remove(0);
+    assert_eq!(read(&store).master_uid.as_deref(), Some("900"));
+    assert_eq!(read(&store).group_label, None);
+
+    assert!(store
+        .set_account_group_label("acct_sub", Some("Desk A"))
+        .unwrap());
+    assert_eq!(read(&store).group_label.as_deref(), Some("Desk A"));
+    assert!(store.set_account_group_label("acct_sub", None).unwrap());
+    assert_eq!(read(&store).group_label, None);
+    assert!(!store.set_account_group_label("nope", None).unwrap());
+}
+
+#[test]
+fn save_account_profile_writes_master_uid() {
+    let store = new_store();
+    let mut account = grouped_account(Some("900"));
+    store.insert_account(&account).unwrap();
+    account.master_uid = Some("901".into());
+    store.save_account_profile(&account).unwrap();
+    assert_eq!(
+        store
+            .get_account("acct_sub")
+            .unwrap()
+            .unwrap()
+            .master_uid
+            .as_deref(),
+        Some("901")
+    );
 }

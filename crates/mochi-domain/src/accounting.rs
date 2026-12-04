@@ -555,6 +555,12 @@ pub struct PaperAccount {
     pub source: DataSource,
     pub venue: AccountVenue,
     pub exchange_uid: Option<String>,
+    /// The main account this sub-account belongs to. Grouping only, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_uid: Option<String>,
+    /// The owner's name for a group of accounts. Grouping only, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_label: Option<String>,
     /// Hard ceilings on every order for an exchange account, whoever places it.
     pub live_limits: Option<RiskSettings>,
     pub is_demo: bool,
@@ -721,4 +727,44 @@ pub struct RiskResult {
     pub checks: Vec<RiskCheck>,
     pub rejection_reasons: Vec<String>,
     pub sized: Option<SizedTrade>,
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn account(master_uid: Option<&str>, group_label: Option<&str>) -> PaperAccount {
+        PaperAccount {
+            id: "a".into(),
+            name: "A".into(),
+            source: DataSource::Live,
+            venue: AccountVenue::okx_live(),
+            exchange_uid: None,
+            master_uid: master_uid.map(String::from),
+            group_label: group_label.map(String::from),
+            live_limits: None,
+            is_demo: false,
+            initial_balance: "0".into(),
+            wallet_balance: "0".into(),
+            used_margin: "0".into(),
+            realized_pnl: "0".into(),
+            fees_paid: "0".into(),
+            funding_paid: "0".into(),
+            config: default_account_config(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn paper_account_without_group_serializes_as_before() {
+        let plain = serde_json::to_value(account(None, None)).unwrap();
+        assert!(plain.get("masterUid").is_none());
+        assert!(plain.get("groupLabel").is_none());
+
+        let grouped = serde_json::to_value(account(Some("900"), Some("Desk A"))).unwrap();
+        assert_eq!(grouped["masterUid"], "900");
+        assert_eq!(grouped["groupLabel"], "Desk A");
+        let back: PaperAccount = serde_json::from_value(grouped).unwrap();
+        assert_eq!(back.master_uid.as_deref(), Some("900"));
+    }
 }

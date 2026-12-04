@@ -93,7 +93,8 @@ describe('Reconnect before the plugin list is known', () => {
     const disabled = renderToStaticMarkup(<StatusRow status={status('BYBIT_DEMO')} onReconnect={noop} onArm={noop} reconnectReady={false} />);
     expect(disabled).toMatch(/<button[^>]*\sdisabled=""[^>]*>(?:(?!<\/button>).)*Reconnect/s);
     const ready = renderToStaticMarkup(<StatusRow status={status('OKX_DEMO')} onReconnect={noop} onArm={noop} />);
-    expect(ready).not.toMatch(/<button[^>]*\sdisabled=""/);
+    // Only Reconnect is in question: Group is disabled here too, since no account is passed.
+    expect(ready).not.toMatch(/<button[^>]*\sdisabled=""[^>]*>(?:(?!<\/button>).)*Reconnect/s);
     expect(ready).toContain('Reconnect');
   });
 });

@@ -406,11 +406,35 @@ fn exchange_plugins_migration_applies_on_an_018_database() {
     let before = accounts(&conn);
     assert!(!table_exists(&conn, "exchange_plugins"));
 
-    migrate_with(&conn, MIGRATIONS).unwrap();
+    // Stops at 019: the later account columns are checked in their own test.
+    migrate_with(&conn, &MIGRATIONS[..=plugins]).unwrap();
     assert!(table_exists(&conn, "exchange_plugins"));
     assert_eq!(accounts(&conn), before);
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM exchange_plugins", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+#[test]
+fn account_groups_migration_adds_null_columns() {
+    let conn = open_in_memory_bare();
+    let groups = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "020_account_groups.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..groups]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (id,name,source,initial_balance,wallet_balance,used_margin,
+           realized_pnl,fees_paid,funding_paid,config,created_at)
+         VALUES ('a','A','LIVE','10','9.5','1','0.25','0.01','0','{}',1);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let (master, label): (Option<String>, Option<String>) = conn
+        .query_row("SELECT master_uid, group_label FROM accounts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((master, label), (None, None));
 }

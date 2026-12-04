@@ -9,11 +9,13 @@ import type {
   LedgerEvent,
   Order,
   OrderResult,
+  PaperAccount,
   Position,
   PositionView,
   Protection,
   TrailingStopSpec,
 } from '@mochiprep/shared';
+import { groupAccounts } from '@/lib/accountGroups';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
@@ -31,11 +33,17 @@ export function AccountPicker({ allowAll, className }: { allowAll?: boolean; cla
     <Select aria-label="Paper account" className={cn('w-56', className)} value={value} onChange={(e) => setAccountId(e.target.value || null)}>
       {allowAll && <option value="">All accounts</option>}
       {accounts.length === 0 && !allowAll && <option value="">No accounts yet</option>}
-      {accounts.map((a) => (
-        <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>
-      ))}
+      <GroupedAccountOptions accounts={accounts} />
     </Select>
   );
+}
+
+/** The accounts as options, under one `optgroup` per group only when there is more than one. */
+export function GroupedAccountOptions({ accounts }: Readonly<{ accounts: PaperAccount[] }>) {
+  const groups = groupAccounts(accounts);
+  const options = (list: PaperAccount[]) => list.map((a) => <option key={a.id} value={a.id}>{a.name}{venueSuffix(a.venue)}</option>);
+  if (groups.length <= 1) return <>{options(groups[0]?.accounts ?? [])}</>;
+  return <>{groups.map((g) => <optgroup key={g.key} label={g.title}>{options(g.accounts)}</optgroup>)}</>;
 }
 
 /** OKX's live badge keeps its text; another exchange's are named for it, with the live one in the real-money colour. */

@@ -34,14 +34,28 @@ impl SqlitePaperStore {
     /// exchange connect changes. The limits are written as `JSON.stringify` writes them.
     pub fn save_account_profile(&self, a: &PaperAccount) -> Result<(), StoreFailure> {
         self.run(
-            "UPDATE accounts SET name=?, initial_balance=?, live_limits=? WHERE id=?",
+            "UPDATE accounts SET name=?, initial_balance=?, live_limits=?, master_uid=? WHERE id=?",
             params![
                 a.name,
                 a.initial_balance,
                 limits_text(&a.live_limits)?,
+                a.master_uid,
                 a.id
             ],
         )
+    }
+
+    /// Sets or clears the owner's group name. `true` means a row was updated.
+    pub fn set_account_group_label(
+        &self,
+        id: &str,
+        label: Option<&str>,
+    ) -> Result<bool, StoreFailure> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("UPDATE accounts SET group_label=? WHERE id=?")
+            .map_err(failure)?;
+        Ok(stmt.execute(params![label, id]).map_err(failure)? > 0)
     }
 
     fn exec(&self, sql: &str) -> Result<(), StoreFailure> {
@@ -210,6 +224,8 @@ fn to_account(r: &Row) -> rusqlite::Result<PaperAccount> {
         source: enum_col(r, "source")?,
         venue: enum_col(r, "venue")?,
         exchange_uid: r.get("exchange_uid")?,
+        master_uid: r.get("master_uid")?,
+        group_label: r.get("group_label")?,
         live_limits,
         is_demo: r.get("is_demo")?,
         initial_balance: r.get("initial_balance")?,
@@ -374,14 +390,16 @@ impl PaperStore for SqlitePaperStore {
 
     fn insert_account(&self, a: &PaperAccount) -> Result<(), StoreFailure> {
         self.run(
-            "INSERT INTO accounts (id,name,source,venue,exchange_uid,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO accounts (id,name,source,venue,exchange_uid,master_uid,group_label,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 a.id,
                 a.name,
                 enum_text(&a.source),
                 enum_text(&a.venue),
                 a.exchange_uid,
+                a.master_uid,
+                a.group_label,
                 limits_text(&a.live_limits)?,
                 a.is_demo,
                 a.initial_balance,

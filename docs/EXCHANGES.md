@@ -43,6 +43,20 @@ Keys you saved with your master password stay saved. When a plugin for that exch
 
 An installed plugin is not updated automatically yet, and Settings > Exchanges offers the catalog's Install only for a plugin that is not installed. To move to another version, upload its `.mochiplugin` file in Settings > Exchanges. A package signed by the key already installed (the official key for the official plugin, or the third-party key you approved) replaces the installed version at once: MochiPrep disarms and disconnects that exchange's accounts, swaps the files, and reconnects the accounts with saved keys if MochiPrep is unlocked, with real accounts disarmed. A third-party package signed by another key waits for `TRUST` and its key id, as a first install does. An official package never replaces a third-party plugin of the same id, or the other way round: remove the installed one first.
 
+## Sub-accounts
+
+Each sub-account connects as its own account, with its own key. The plugin reports the main account's uid where the exchange says it: OKX and Bybit do, so a sub-account shows "Sub-account of" that uid and is listed under its main account's group. Binance cannot report a main account, so its sub-accounts are not grouped by themselves.
+
+You can name a group by hand with the Group button on an account row. Accounts on the same exchange and environment with the same name are listed together, and the name wins over the main account. Demo and real-money accounts never share a group.
+
+Grouping only changes how accounts are listed. Arming, limits and every risk check stay per account. MochiPrep never uses a main account's key to act on a sub-account, and never transfers funds between accounts.
+
+### Sub-accounts: what is not verified yet
+
+Not yet confirmed against OKX:
+
+1. **Main account uid.** MochiPrep reads a sub-account's main account from OKX's `mainUid`, and assumes `mainUid` equals `uid` on a main account. This has been tested only against the fake OKX.
+
 ## What has not been verified
 
 This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
@@ -259,6 +273,7 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 
 26. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
 27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
+28. **Main account uid.** MochiPrep reads a sub-account's main account from Bybit's `parentUid`, and assumes `parentUid` is `"0"` on a main account. This has been tested only against the fake Bybit.
 
 ---
 

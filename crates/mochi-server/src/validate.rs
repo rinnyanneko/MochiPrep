@@ -83,6 +83,8 @@ pub enum Schema {
     /// Agent template body, for `POST`/`PUT /api/agent-templates`. No Node counterpart.
     AgentTemplateInput,
     CreateAccount,
+    /// `PUT /api/accounts/{id}/group`: `{groupLabel: string | null}`. No Node counterpart.
+    GroupLabel,
     PlaceOrder,
     ClosePosition,
     Protection,
@@ -131,6 +133,12 @@ pub struct CreateAccountInput {
     pub name: String,
     pub source: DataSource,
     pub initial_balance: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLabelInput {
+    pub group_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -258,6 +266,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::AgentInput => ai::agent_input(input),
         Schema::AgentTemplateInput => ai::agent_template_input(input),
         Schema::CreateAccount => create_account(input),
+        Schema::GroupLabel => group_label(input),
         Schema::PlaceOrder => place_order(input),
         Schema::ClosePosition => close_position(input),
         Schema::Protection => protection(input),
@@ -335,6 +344,13 @@ fn create_account(input: Input) -> Checked {
     fields.required("name", |v| check_string(v, &StringRule::trimmed(60)));
     fields.required("source", |v| check_enum(v, SOURCES));
     fields.defaulted("initialBalance", json!("10000"), decimal);
+    fields.strict()
+}
+
+/// The label's length and characters are the route's to refuse, with its own texts.
+fn group_label(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.nullable("groupLabel", |v| check_string(v, &StringRule::PLAIN));
     fields.strict()
 }
 

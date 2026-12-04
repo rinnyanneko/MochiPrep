@@ -206,6 +206,23 @@ fn saved_key(input: &ExchangeConnect, manifest: &Manifest) -> Result<Zeroizing<S
 /// dropped.
 pub(super) type Secrets = Vec<Zeroizing<String>>;
 
+/// The longest main-account uid kept. Exchange uids are numeric and short; this only bounds what
+/// a plugin could make the owner's database and screen carry.
+const MASTER_UID_MAX: usize = 64;
+
+/// The main account a key's account belongs to, for a sub-account only. OKX reports its own uid
+/// as the main uid on a main account, so a value equal to the account's own is no group. What a
+/// plugin reports is untrusted text that reaches the screen, so anything but a plain id is dropped.
+fn sub_account_master(config: &VenueAccountConfig) -> Option<String> {
+    let master = config.master_uid.as_deref()?;
+    let plain = !master.is_empty()
+        && master.len() <= MASTER_UID_MAX
+        && master
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (plain && Some(master) != config.uid.as_deref()).then(|| master.to_string())
+}
+
 /// Why the account a key belongs to may not be connected, checked in Node's order (steps 2-5).
 /// `name` is the venue's, as the texts show it. The texts are the core's: a plugin only says
 /// which setting is wrong (`account_mode_issue`), and without one OKX's Spot mode text applies.
@@ -536,6 +553,7 @@ impl RuntimeHandle {
         let warnings = key_warnings(&config, adapter.name());
         let can_transfer = config.can_transfer;
         let permissions_unverified = config.permissions_unverified;
+        let master_uid = sub_account_master(&config);
         // A config without a uid gives the empty string.
         let uid = config.uid.unwrap_or_default();
         #[cfg(feature = "test-seams")]
@@ -556,7 +574,8 @@ impl RuntimeHandle {
         let reconnect = expected_account_id.is_some();
         let account = self
             .call(move |r| {
-                let account = r.okx_account(name, venue, uid, limits, expected_account_id)?;
+                let account =
+                    r.okx_account(name, venue, uid, master_uid, limits, expected_account_id)?;
                 // Checked before the first sync too, so a connect that will be refused does not
                 // reconcile an account the owner has just disconnected or connected anew.
                 r.registration_refusal(&account, reconnect, epoch)?;
@@ -664,6 +683,7 @@ impl Runtime {
         name: String,
         environment: AccountVenue,
         uid: String,
+        master_uid: Option<String>,
         limits: RiskSettings,
         expected_account_id: Option<String>,
     ) -> Result<PaperAccount, ApiError> {
@@ -683,8 +703,11 @@ impl Runtime {
         }
         match existing {
             Some(mut account) => {
-                // The name stays: only the limits come from the connect.
+                // The name stays: only the limits and the main account come from the connect. The
+                // main account is rewritten every time, since a key can be re-issued under
+                // another one.
                 account.live_limits = Some(limits);
+                account.master_uid = master_uid;
                 Ok(account)
             }
             None => {
@@ -695,6 +718,8 @@ impl Runtime {
                     source: mochi_domain::DataSource::Live,
                     venue: environment,
                     exchange_uid: Some(uid),
+                    master_uid,
+                    group_label: None,
                     live_limits: Some(limits),
                     is_demo: false,
                     initial_balance: zero(),
@@ -1129,7 +1154,8 @@ mod key_refusal_tests {
     use mochi_domain::Environment;
 
     use super::{
-        key_refusal, key_warnings, permissions_unverified_warning, Bracket, TRANSFER_WARNING,
+        key_refusal, key_warnings, permissions_unverified_warning, sub_account_master, Bracket,
+        TRANSFER_WARNING,
     };
 
     /// The web shows these texts on the account row from its own copies
@@ -1325,6 +1351,33 @@ mod key_refusal_tests {
             key_refusal(&config, "Binance", Environment::Demo).as_deref(),
             Some("This API key has withdrawal permission. Create a key without it.")
         );
+    }
+
+    fn master_of(uid: &str, master: Option<&str>) -> Option<String> {
+        sub_account_master(&VenueAccountConfig {
+            uid: Some(uid.into()),
+            master_uid: master.map(Into::into),
+            ..ok()
+        })
+    }
+
+    #[test]
+    fn a_sub_account_keeps_its_main_accounts_uid() {
+        assert_eq!(master_of("1", Some("900")), Some("900".to_string()));
+        assert_eq!(master_of("1", Some("a-B_9")), Some("a-B_9".to_string()));
+        let longest = "a".repeat(64);
+        assert_eq!(master_of("1", Some(&longest)), Some(longest));
+    }
+
+    #[test]
+    fn anything_else_is_no_main_account() {
+        // A main account reports its own uid as its main uid.
+        assert_eq!(master_of("1", Some("1")), None);
+        assert_eq!(master_of("1", Some("")), None);
+        assert_eq!(master_of("1", None), None);
+        assert_eq!(master_of("1", Some("a b")), None);
+        assert_eq!(master_of("1", Some("<b>")), None);
+        assert_eq!(master_of("1", Some(&"a".repeat(65))), None);
     }
 
     /// Two accounts' brackets for one pair keep the lower leverage and the higher rate.
