@@ -1146,7 +1146,12 @@ impl VenueAdapter for BinanceAdapter {
                     return Ok(None);
                 };
                 let wallet = required(&after.balance, "wallet balance")?;
-                if required(&before.balance, "wallet balance")?.eq_value(&wallet) {
+                // The same value is not enough: a loss and a gain settling on either side of the
+                // positions read leave it unchanged. Binance's `updateTime` is the asset's last
+                // change, so an equal pair means nothing settled in between.
+                let unchanged = required(&before.balance, "wallet balance")?.eq_value(&wallet)
+                    && before.update_time == after.update_time;
+                if unchanged {
                     let available = required(&after.available_balance, "available balance")?;
                     return Ok(Some(VenueBalance {
                         equity: text(wallet.add(&unrealized).to_fixed()),
@@ -1387,6 +1392,13 @@ impl VenueAdapter for BinanceAdapter {
                 let Some(executed) = dec_of(&row.executed_qty).filter(|qty| !qty.is_zero()) else {
                     return Ok(Some(order_of(&row, &[])?));
                 };
+                // Without the order's time its trades cannot be bounded, nor its age told apart
+                // from one past Binance's trade retention, so the fill check could not run.
+                if row.time <= 0 {
+                    return Err(VenueError::Unknown(
+                        "Binance's answer for the order has no readable time".into(),
+                    ));
+                }
                 let trades = self.order_trades(&row).await?;
                 let mut traded = zero();
                 for trade in &trades {

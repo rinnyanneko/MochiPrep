@@ -328,6 +328,8 @@ pub struct FakeState {
     pub clock_skew_ms: i64,
     /// The USDT wallet balance (realised PnL and fees included, unrealised PnL not).
     pub wallet_balance: Dec,
+    /// When the wallet last changed: Binance's `updateTime` on the balance row.
+    pub wallet_update: i64,
     /// `notionalCoef` on every bracket answer; `None` leaves it out.
     pub notional_coef: Option<String>,
     pub requests: Vec<Recorded>,
@@ -456,6 +458,7 @@ impl FakeState {
             hide_newest_trades: 0,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
+            wallet_update: 0,
             notional_coef: None,
             requests: Vec::new(),
             symbols: vec![
@@ -698,6 +701,7 @@ impl FakeState {
         position.update = time;
         self.positions.insert(symbol.to_string(), position);
         self.wallet_balance = self.wallet_balance.add(&realized).sub(&commission);
+        self.wallet_update = time;
         let id = self.fresh_id();
         self.trades.push(TradeRow {
             id,
@@ -1768,7 +1772,7 @@ impl FakeState {
             "availableBalance": available.to_fixed(),
             "maxWithdrawAmount": available.to_fixed(),
             "marginAvailable": true,
-            "updateTime": now,
+            "updateTime": self.wallet_update,
         }, {
             "accountAlias": "fake",
             "asset": "BNB",

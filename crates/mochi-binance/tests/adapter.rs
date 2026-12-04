@@ -1353,6 +1353,44 @@ async fn balance_does_not_mix_two_snapshots() {
     assert_eq!(balance.equity, text(&wallet));
 }
 
+/// A loss and a gain that settle on either side of the positions read leave the wallet's value
+/// as it was. Its `updateTime` still moves, so the balance is read again and the position's
+/// unrealised PnL, already settled, is not counted twice.
+#[tokio::test]
+async fn balance_sees_offsetting_wallet_changes() {
+    let (fake, adapter) = setup();
+    adapter.set_leverage(BTC, 10).await.unwrap();
+    adapter
+        .place_order(order(&adapter, "a", OrderSide::Buy, "0.01"))
+        .await
+        .unwrap();
+    fake.set_price(BTC, "74000");
+    let before = fake.state().wallet_balance.clone();
+    fake.after_answer("/fapi/v3/positionRisk", move |fake| {
+        fake.advance_time(1000);
+        fake.outside_trade(BTC, "SELL", "0.01");
+        // An offsetting settlement brings the wallet back to its old value.
+        fake.state().wallet_balance = before;
+    });
+    let balance = adapter.balance().await.unwrap().unwrap();
+    let wallet = fake.state().wallet_balance.to_fixed();
+    assert_eq!(fake.position(BTC), None);
+    assert_eq!(balance.unrealized_pnl, text("0"));
+    assert_eq!(balance.equity, text(&wallet));
+}
+
+/// An order whose time does not read cannot have its trades checked against its fill, so the
+/// read is unknown rather than reported with fees that may be partial.
+#[tokio::test]
+async fn an_order_without_a_time_is_unknown() {
+    let order = r#"{"orderId":7,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"abc","executedQty":"0.01","avgPrice":"75000","reduceOnly":false}"#;
+    let adapter = canned_adapter(&[order]);
+    assert!(matches!(
+        adapter.get_order(BTC, "abc").await,
+        Err(VenueError::Unknown(_))
+    ));
+}
+
 /// Binance numbers algos per pair and its cancel names no pair: an algo is cancelled by its
 /// clientAlgoId, found in its own pair's list, so an id of another pair is never cancelled.
 #[tokio::test]
