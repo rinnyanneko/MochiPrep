@@ -2627,6 +2627,9 @@ name = "mochi-launcher"
 version = "0.1.1"
 dependencies = [
  "mochi-launcher-core",
+ "reqwest",
+ "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -2637,6 +2640,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "time",
  "tokio",
  "zbus",
 ]

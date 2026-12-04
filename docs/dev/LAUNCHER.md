@@ -47,14 +47,18 @@ Consent and launcher settings never go into the backend's SQLite. A missing or c
 
 ## Updates
 
-Release builds look for a new version at `https://github.com/rinnyanneko/MochiPrep/releases/latest/download/latest.json` once at start and then every 24 hours while the launcher runs. A failed check is logged to stderr and tried again a day later. Debug builds never check. Turning off `Check for updates automatically` in Settings stops the checks (the setting is `checkUpdates` in `launcher.json`, on by default).
+Stable checks its GitHub Release manifest at startup and every 24 hours. Dev checks its own
+manifest at startup and every 15 minutes. Debug builds skip checks. The Settings switch
+(`checkUpdates` in `launcher.json`, on by default) controls background checks and downloads.
 
-A check only finds out what exists: nothing is downloaded or installed until the owner clicks the update item, which shows in the tray (and the no-tray panel) only when a newer release is known.
-
-- Windows installs, the macOS `.app` and a Linux AppImage update themselves: the item reads `Update to v<version>`. Clicking it downloads the update while the backend still runs (Restart and Quit keep working meanwhile; a download not done within 15 minutes gives up), then asks `Stop MochiPrep's backend?` when Quit would, stops the backend, installs and relaunches. A failed download stops nothing; a failed install starts the backend again. Either shows an error dialog. A check that gets no answer within 30 s counts as failed. On Windows the installer runs in passive mode (a progress bar, no questions).
+- Windows, the macOS app and Linux AppImage download and verify updates in the background.
+  A ready update can be installed from Desktop Settings or the tray or panel. Installation
+  uses the same backend stop confirmation as Quit and restarts the previous backend on
+  failure. Checks time out after 30 seconds and downloads after 15 minutes. On Windows,
+  the installer runs in passive mode.
 - Any other Linux install (a `.deb` or a distribution package) belongs to the package manager: the item reads `v<version> available` and opens `https://github.com/rinnyanneko/MochiPrep/releases/latest`.
 
-The updater's signing public key is in `tauri.conf.json` (`plugins.updater.pubkey`); an update not signed by its private key is refused.
+Stable uses the public key in `tauri.conf.json` (`plugins.updater.pubkey`). Dev uses the public key compiled from `MOCHIPREP_DEV_UPDATER_PUBKEY`. The publisher verifies Dev bundles against that key before advancing its feed.
 
 ## Manual checklist
 
@@ -84,17 +88,17 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 20 | Import from an empty folder, then Skip | The error shows inline and the offer stays open; Skip starts the backend on empty data. |
 | 21 | Linux: GNOME without AppIndicator | The panel replaces the tray icon, shows live status, and closing it asks to quit (when an agent runs). |
 | 22 | Kill the launcher process (Task Manager, `kill -9`) | `mochi-server` exits within 10 s and the port is free. |
-| 23 | In the interface's devtools: `window.__TAURI_INTERNALS__.invoke('get_settings')` | Refused: the interface window has no launcher command. |
+| 23 | Open Settings → Desktop in the desktop interface and in a browser tab | The desktop window can use its scoped settings commands. The browser has no desktop controls. The raw native `get_settings` command is denied from the interface window. |
 | 24 | A launcher window fails to build | An error dialog names the window; at first launch a failed terms window quits without starting the backend. |
 | 26 | macOS: after launch, with a paper agent running | No Dock icon; Cmd+Q in the interface does not quit; copy and paste work in the interface; the tray's Quit asks first. |
 | 27 | Quit right after launch, while the tray shows `Backend: Starting` | `Stop MochiPrep's backend?` shows at once; Continue quits once the start finishes. |
 | 28 | Close the import offer while its folder picker is open, then pick a folder | The import is refused (the offer is closed); the backend runs on the empty data folder. |
 | 29 | A backend that dies after starting (kill `mochi-server` alone) | Within 3 s the tray shows `Backend: Error: backend stopped unexpectedly`, followed by the end of its stderr if it wrote any. |
 | 30 | Terms with the keyboard only: Tab into the text, scroll it with the arrow keys or Page Down to the end | The boxes unlock and can be ticked with Space; Continue starts the backend. |
-| 31 | Release build older than the latest release, `Check for updates automatically` on | Shortly after launch the tray (or panel) shows `Update to v<version>`; with no newer release there is no update item. Clicking it with nothing running downloads, restarts once, and the new version runs. |
+| 31 | Release build older than the latest release, automatic checks enabled | Desktop Settings shows download progress and then the ready version. The tray shows `Update to v<version>` once verified. Clicking Install after the download restarts once and runs the new version. |
 | 32 | Linux `.deb` install with a newer release out | The item reads `v<version> available`; clicking it opens the release page and changes nothing. |
-| 33 | Click the update item with the network cut | An error dialog names the download failure; the backend keeps running throughout and the interface still works. |
-| 34 | Click the update item with a paper agent running | Once the download finishes, `Stop MochiPrep's backend?` asks; Cancel changes nothing and the agent keeps running. During the download, Quit and Restart still work. |
+| 33 | Cut the network during a background update | Desktop Settings reports the failure. The backend keeps running throughout and the interface still works. |
+| 34 | Choose Install and restart while a paper agent is running | `Stop MochiPrep's backend?` asks; Cancel leaves the ready update available and the agent running. During download, Quit and Restart still work. |
 | 35 | Untick `Check for updates automatically`, Save, restart the launcher | No request goes to GitHub (watch with a proxy or firewall log) and no update item appears. |
 | 35a | With the import window still open, click the update item and confirm the stop; then click Skip in the import window | The old backend does not start during the install; if the install fails, the backend starts again. |
 
@@ -105,4 +109,35 @@ These need the owner's machines and cannot run in CI. They are not done yet.
 | # | Check | Expected |
 |---|---|---|
 | 37 | Install and launch each unsigned artifact (Windows `.msi` and NSIS `.exe`, macOS `.dmg` for each architecture, Linux `.deb` and `.AppImage`) | The OS warning in README "Unsigned builds" appears and the documented steps get past it; the launcher starts and the terms window opens. |
-| 38 | One real update: publish a test release with a higher version from the draft, then update an older install from the tray | The tray shows `Update to v<version>`; clicking it downloads, installs and relaunches on the new version. |
+| 38 | Publish a test Stable release, then update an older install from the tray | A signed download finishes before the update item appears. Choosing it installs and relaunches on the new version. |
+| 39 | Test Stable → Dev A → Dev B → Stable on the six targets | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers and the next eligible Stable installs over Dev, including equal Windows MSI ProductVersions. |
+
+## Dev update hosting
+
+The `Dev update` workflow runs on pushes to `dev` when the repository variable
+`MOCHIPREP_DEV_UPDATER_ENABLED` is `true`. It has read-only GitHub contents access. Configure
+separate test hosting before allowing production downloads.
+Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
+when the release list or the workflow run number moves backwards.
+
+- Repository variables `MOCHIPREP_DEV_UPDATER_BASE` and `MOCHIPREP_DEV_UPDATER_PUBKEY` provide
+  the HTTPS download base and Dev Tauri public key. Both Stable and Dev build these public values
+  into the launcher. Generate a separate Tauri updater key pair for Dev.
+- Restrict the `dev-updater-build` and `dev-updater-publish` Actions environments to the `dev`
+  branch. Put `DEV_TAURI_SIGNING_PRIVATE_KEY` and `DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
+  the build environment. No publishing credentials are needed at build time.
+- For `dev-updater-publish`, provide `MOCHIPREP_DEV_UPDATER_BUCKET` and
+  `MOCHIPREP_DEV_UPDATER_S3_ENDPOINT` as variables and the dedicated
+  `DEV_UPDATER_ACCESS_KEY_ID` and `DEV_UPDATER_SECRET_ACCESS_KEY` as secrets. The storage
+  must support S3 conditional writes and anonymous HTTPS reads. The manifest is
+  `/dev/latest.json` and signed artifacts live under
+  `/dev/builds/<sha>/<version>/<attempt>/<asset>`. The credential needs `s3:ListBucket`
+  scoped to the manifest prefix and `s3:GetObject` and `s3:PutObject` under `dev/`.
+  The workflow defaults to the R2-style region `auto`. Set `MOCHIPREP_DEV_UPDATER_S3_REGION`
+  in the publish environment when the provider requires a different region.
+- Before opening the public feed, test both Windows installer formats and both macOS and AppImage
+  architectures with test keys and test data. Verify that Stable can open databases migrated by
+  published Dev builds before offering that release to users switching back.
+- The Dev feed distributes launcher and backend installers. Exchange plugins still come from the
+  official Stable catalog, so verify that the Dev backend can use the plugin versions currently
+  available there.

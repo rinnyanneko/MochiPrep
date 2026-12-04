@@ -44,15 +44,12 @@ pub struct AppState {
     /// Set while a data import copies, so its window cannot be closed (which would start the
     /// backend into the folder being written).
     pub importing: AtomicBool,
-    /// Set while an update downloads or installs, so repeated clicks do not start another.
-    /// Separate from `stopping`, which the update takes only once the download is done.
-    pub updating: AtomicBool,
     /// Set from the update's backend stop until its install fails (a success relaunches the
     /// process). `start_backend` refuses meanwhile, so a window closing or a menu item cannot
     /// start the old `mochi-server` while the installer replaces its files.
     pub installing: AtomicBool,
-    /// A newer release the last update check found; `None` until one is found.
-    pub update: Mutex<Option<updater::Available>>,
+    pub update: Mutex<updater::UpdateState>,
+    pub update_wake: tokio::sync::Notify,
 }
 
 /// A poisoned lock only means another thread panicked mid-update; the launcher's values are
@@ -65,7 +62,12 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let settings_path = app.path().app_config_dir()?.join("launcher.json");
-    let settings = load_settings(&settings_path);
+    let mut settings = load_settings(&settings_path);
+    if updater::installed_channel(app) == mochi_launcher_core::settings::UpdateChannel::Stable
+        && settings.waiting_for_stable_since.take().is_some()
+    {
+        let _ = mochi_launcher_core::settings::save_settings(&settings_path, &settings);
+    }
     let data_dir = match std::env::var_os("MOCHIPREP_DATA_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => app.path().app_data_dir()?,
@@ -84,9 +86,9 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         quitting: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
         importing: AtomicBool::new(false),
-        updating: AtomicBool::new(false),
         installing: AtomicBool::new(false),
-        update: Mutex::new(None),
+        update: Mutex::new(updater::UpdateState::default()),
+        update_wake: tokio::sync::Notify::new(),
     });
     if panel::tray_available() {
         crate::tray::create(app)?;

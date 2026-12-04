@@ -23,7 +23,8 @@ const DISARM: &str = "disarm";
 const TERMS: &str = "terms";
 const SETTINGS: &str = "settings";
 const QUIT: &str = "quit";
-const UPDATE: &str = "update";
+const UPDATE_PREFIX: &str = "update:";
+const RETRY_UPDATE: &str = "retry_update";
 
 fn icon(armed: bool) -> Image<'static> {
     if armed {
@@ -33,17 +34,31 @@ fn icon(armed: bool) -> Image<'static> {
     }
 }
 
-pub fn current_model(app: &AppHandle) -> MenuModel {
+pub fn current_model(app: &AppHandle) -> (MenuModel, Option<String>) {
     let state = app.state::<AppState>();
     let backend = lock(&state.state).clone();
     let snapshot = lock(&state.snapshot).snapshot().cloned();
-    let update = lock(&state.update)
-        .as_ref()
-        .map(|available| available.offer.clone());
-    menu_model(&backend, snapshot.as_ref(), update.as_ref())
+    let updates = lock(&state.update);
+    let update = updates.offer();
+    let mut model = menu_model(
+        &backend,
+        snapshot.as_ref(),
+        update.as_ref().map(|(offer, _)| offer),
+    );
+    let action = if updates.can_retry_check() {
+        model.update_label = Some("Retry update check".into());
+        Some(RETRY_UPDATE.into())
+    } else {
+        update.map(|(_, id)| format!("{UPDATE_PREFIX}{id}"))
+    };
+    (model, action)
 }
 
-fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<tauri::Wry>> {
+fn build_menu(
+    app: &AppHandle,
+    model: &MenuModel,
+    update_action: Option<&str>,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(
         app,
@@ -61,8 +76,8 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<tauri::W
             None::<&str>,
         )?)?;
     }
-    if let Some(update) = &model.update_label {
-        menu.append(&MenuItem::with_id(app, UPDATE, update, true, None::<&str>)?)?;
+    if let Some((update, action)) = model.update_label.as_ref().zip(update_action) {
+        menu.append(&MenuItem::with_id(app, action, update, true, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(
@@ -106,11 +121,11 @@ fn build_menu(app: &AppHandle, model: &MenuModel) -> tauri::Result<Menu<tauri::W
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let model = current_model(app);
+    let (model, update_action) = current_model(app);
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon(false))
         .tooltip(TOOLTIP)
-        .menu(&build_menu(app, &model)?)
+        .menu(&build_menu(app, &model, update_action.as_deref())?)
         // Left click opens the interface, as most tray apps do; the menu is on the right button.
         // Linux trays ignore both: there a click always shows the menu, which has Open.
         .show_menu_on_left_click(false)
@@ -134,12 +149,12 @@ pub fn refresh_menu(app: &AppHandle) {
 }
 
 fn publish_menu(app: &AppHandle) {
-    let model = current_model(app);
-    panel::refresh_panel(app, &model);
+    let (model, update_action) = current_model(app);
+    panel::refresh_panel(app, &model, update_action.clone());
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if let Ok(menu) = build_menu(app, &model) {
+    if let Ok(menu) = build_menu(app, &model, update_action.as_deref()) {
         let _ = tray.set_menu(Some(menu));
     }
     let armed = model.armed_label.is_some();
@@ -168,6 +183,15 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 /// Runs a tray item by its id; the panel's buttons use the same ids.
 pub fn run_action(app: &AppHandle, action: &str) {
     let handle = app.clone();
+    if let Some(candidate) = action.strip_prefix(UPDATE_PREFIX) {
+        let candidate = candidate.to_owned();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = updater::apply_update(&handle, &candidate).await {
+                app::show_error(&handle, "Update unavailable", &error);
+            }
+        });
+        return;
+    }
     match action {
         SETTINGS => settings_window::open_settings(app),
         OPEN => windows::open_interface(app),
@@ -181,8 +205,10 @@ pub fn run_action(app: &AppHandle, action: &str) {
         QUIT => {
             tauri::async_runtime::spawn(async move { app::quit(&handle).await });
         }
-        UPDATE => {
-            tauri::async_runtime::spawn(async move { updater::apply_update(&handle).await });
+        RETRY_UPDATE => {
+            if let Err(error) = updater::refresh(app) {
+                app::show_error(app, "Update unavailable", &error);
+            }
         }
         _ => {}
     }

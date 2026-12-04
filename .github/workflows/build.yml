@@ -18,10 +18,18 @@ on:
         type: string
         required: false
         default: ""
+      dev-version:
+        type: string
+        default: ""
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      # The Dev signing environment supplies these with priority over workflow-call secrets.
+      DEV_TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
 
 env:
@@ -42,6 +50,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: "deb,appimage", exe: "" }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, bundles: "deb,appimage", exe: "" }
     runs-on: ${{ matrix.os }}
+    environment: ${{ inputs.dev-version != '' && 'dev-updater-build' || null }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm 12 support)
@@ -94,12 +103,14 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: memory-${{ matrix.target }}
+          overwrite: ${{ inputs.dev-version != '' }}
           path: memory-${{ matrix.target }}.json
           if-no-files-found: ${{ inputs.upload-release && 'warn' || 'error' }}
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.upload-release }}
         with:
           name: plugin-${{ matrix.target }}
+          overwrite: ${{ inputs.dev-version != '' }}
           path: |
             plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
             plugin-unsigned/bybit-${{ matrix.target }}.mochiplugin
@@ -108,7 +119,7 @@ jobs:
       # signs the manifest text, and plugin-package checks that signature against the updater key
       # before it packs. The text depends only on the executable, the manifest and the target.
       - name: Sign exchange plugins
-        if: ${{ inputs.sign-updater }}
+        if: ${{ inputs.upload-release }}
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -190,12 +201,26 @@ jobs:
         if: ${{ !inputs.sign-updater }}
         shell: bash
         run: echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
+      - name: Write Dev bundle override
+        if: ${{ inputs.dev-version != '' }}
+        shell: bash
+        env:
+          DEV_VERSION: ${{ inputs.dev-version }}
+          DEV_PUBLIC_KEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+        run: |
+          : "${DEV_PUBLIC_KEY:?Configure the Dev updater public key}"
+          node -e 'const v=process.env.DEV_VERSION; if (!/^\d+\.\d+\.\d+-dev\.[1-9]\d*$/.test(v)) throw Error("Invalid Dev version"); console.log(JSON.stringify({version:v,bundle:{windows:{wix:{version:v.split("-")[0]}}}}))' > "$RUNNER_TEMP/dev-updater.json"
+      - name: Record the bundled commit
+        shell: bash
+        run: echo "MOCHIPREP_BUILD_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Bundle launcher
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # action-v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
+          MOCHIPREP_DEV_UPDATER_BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+          MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
         with:
           projectPath: crates/mochi-launcher
           tauriScript: pnpm tauri
@@ -205,6 +230,7 @@ jobs:
             --bundles ${{ matrix.bundles }}
             --config ${{ github.workspace }}/crates/mochi-launcher/tauri.release.conf.json
             ${{ !inputs.sign-updater && format('--config {0}/no-updater.json', runner.temp) || '' }}
+            ${{ inputs.dev-version != '' && format('--config {0}/dev-updater.json', runner.temp) || '' }}
           # An empty id uploads nothing (CI). The release workflow writes latest.json once, after
           # every leg, so no leg merges it concurrently and loses another's platforms.
           releaseId: ${{ inputs.upload-release && inputs.release-id || '' }}
@@ -214,6 +240,7 @@ jobs:
         if: ${{ !inputs.upload-release }}
         with:
           name: bundle-${{ matrix.target }}
+          overwrite: ${{ inputs.dev-version != '' }}
           path: |
             target/${{ matrix.target }}/release/bundle/**
           if-no-files-found: error

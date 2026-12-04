@@ -1,12 +1,13 @@
 //! The Settings window: the backend's port, starting MochiPrep at login, and update checks.
 
-use mochi_launcher_core::settings::{self, validate_port, LauncherSettings};
-use serde::Serialize;
+use mochi_launcher_core::settings::{self, validate_port, LauncherSettings, UpdateChannel};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::app::{self, lock, AppState};
+use crate::updater;
 
 pub const SETTINGS: &str = "settings";
 
@@ -16,6 +17,31 @@ pub struct SettingsView {
     port: u16,
     autostart: bool,
     check_updates: bool,
+    update_channel: UpdateChannel,
+    dev_available: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsChanges {
+    port: Option<String>,
+    autostart: Option<bool>,
+    check_updates: Option<bool>,
+    update_channel: Option<UpdateChannel>,
+}
+
+impl SettingsChanges {
+    fn apply(&self, current: &LauncherSettings) -> Result<(LauncherSettings, bool), String> {
+        let current_port = current.port.to_string();
+        let (mut next, port_changed) = apply_settings(
+            current,
+            self.port.as_deref().unwrap_or(&current_port),
+            self.autostart.unwrap_or(current.autostart),
+            self.check_updates.unwrap_or(current.check_updates),
+        )?;
+        next.update_channel = self.update_channel.unwrap_or(current.update_channel);
+        Ok((next, port_changed))
+    }
 }
 
 /// Validates the form and returns the settings to save, plus whether the port changed (which
@@ -65,47 +91,89 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
         port: settings.port,
         autostart: settings.autostart,
         check_updates: settings.check_updates,
+        update_channel: updater::selected_channel(settings.update_channel),
+        dev_available: updater::can_select_dev(),
     }
 }
 
-/// Saves the form. The login item is set before the file is written, so the file never claims
-/// an autostart the system did not take, and put back if the file cannot be written; it is set
-/// every time, which also repairs a login item
-/// removed outside MochiPrep. A new port only takes effect when the backend restarts, so the
-/// owner is asked whether to restart now. `check_updates` takes effect at the update loop's next
-/// tick, within the hour.
+/// Saves the fields edited in this window. A stale form cannot overwrite other settings.
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
-    port: String,
-    autostart: bool,
-    check_updates: bool,
-) -> Result<(), String> {
+    changes: SettingsChanges,
+) -> Result<SettingsView, String> {
+    save(app, changes)
+}
+
+pub fn save(app: AppHandle, changes: SettingsChanges) -> Result<SettingsView, String> {
     let (port_changed, new_port) = {
         let state = app.state::<AppState>();
         let mut current = lock(&state.settings);
-        let (next, port_changed) = apply_settings(&current, &port, autostart, check_updates)?;
-        // Unreadable means unknown; the saved setting is the best guess of what the system has.
-        let was_enabled = app.autolaunch().is_enabled().unwrap_or(current.autostart);
-        let set_login_item = |enabled: bool| {
-            let result = if enabled {
-                app.autolaunch().enable()
-            } else {
-                app.autolaunch().disable()
-            };
-            result.map_err(|error| error.to_string())
-        };
-        set_login_item_then_save(was_enabled, autostart, set_login_item, || {
+        let (mut next, port_changed) = changes.apply(&current)?;
+        let switched = current.update_channel != next.update_channel;
+        let update_changed = switched || current.check_updates != next.check_updates;
+        let mut update = lock(&state.update);
+        if update_changed && update.is_installing() {
+            return Err("Wait for the current update installation".into());
+        }
+        if switched {
+            next.waiting_for_stable_since = waiting_since(
+                next.update_channel,
+                updater::installed_channel(&app),
+                updater::can_select_dev(),
+                updater::now,
+            )?;
+        }
+        let persist = || {
             settings::save_settings(&state.settings_path, &next).map_err(|error| error.to_string())
-        })?;
+        };
+        if let Some(autostart) = changes.autostart {
+            let launcher = app.autolaunch();
+            let was_enabled = launcher.is_enabled().unwrap_or(current.autostart);
+            set_login_item_then_save(
+                was_enabled,
+                autostart,
+                |enabled| {
+                    (if enabled {
+                        launcher.enable()
+                    } else {
+                        launcher.disable()
+                    })
+                    .map_err(|error| error.to_string())
+                },
+                persist,
+            )?;
+        } else {
+            persist().map_err(|error| format!("Cannot save the settings: {error}"))?;
+        }
         let new_port = next.port;
         *current = next;
+        if update_changed {
+            update.reset();
+            state.update_wake.notify_one();
+        }
         (port_changed, new_port)
     };
     if port_changed {
         ask_restart(&app, new_port);
     }
-    Ok(())
+    crate::tray::refresh_menu(&app);
+    Ok(get_settings(app))
+}
+
+fn waiting_since(
+    selected: UpdateChannel,
+    installed: UpdateChannel,
+    dev_available: bool,
+    now: impl FnOnce() -> Result<i64, String>,
+) -> Result<Option<i64>, String> {
+    match (selected, installed) {
+        (UpdateChannel::Dev, _) if !dev_available => {
+            Err("Dev updates are unavailable for this installation".into())
+        }
+        (UpdateChannel::Stable, UpdateChannel::Dev) => now().map(Some),
+        _ => Ok(None),
+    }
 }
 
 /// Sets the login item, then saves the file; if the save fails the login item is put back as it
@@ -160,7 +228,43 @@ mod tests {
             autostart: false,
             import_offered: true,
             check_updates: true,
+            ..LauncherSettings::default()
         }
+    }
+
+    #[test]
+    fn editing_only_the_port_preserves_the_current_update_choices() {
+        let current = LauncherSettings {
+            check_updates: false,
+            update_channel: UpdateChannel::Stable,
+            waiting_for_stable_since: Some(42),
+            ..current()
+        };
+        let changes: SettingsChanges = serde_json::from_str(r#"{"port":"8899"}"#).unwrap();
+        let (saved, port_changed) = changes.apply(&current).unwrap();
+        assert!(port_changed);
+        assert_eq!(
+            saved,
+            LauncherSettings {
+                port: 8899,
+                ..current
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_return_from_an_installed_dev_build_records_a_wait() {
+        use UpdateChannel::{Dev, Stable};
+        assert_eq!(waiting_since(Stable, Dev, true, || Ok(42)), Ok(Some(42)));
+        assert_eq!(
+            waiting_since(Dev, Dev, true, || panic!("clock unused")),
+            Ok(None)
+        );
+        assert_eq!(
+            waiting_since(Stable, Stable, true, || panic!("clock unused")),
+            Ok(None)
+        );
+        assert!(waiting_since(Dev, Stable, false, || panic!("clock unused")).is_err());
     }
 
     #[test]

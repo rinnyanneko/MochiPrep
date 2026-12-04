@@ -1,0 +1,82 @@
+name: Dev update
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.99"
+
+jobs:
+  prepare:
+    if: ${{ vars.MOCHIPREP_DEV_UPDATER_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+        run: |
+          : "${BASE:?}"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > stable-releases.json
+          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "${BASE%/}/dev/latest.json")
+          floor=()
+          case "$status" in
+            200) floor=(published-dev.json) ;;
+            404) ;;
+            *) echo "::error::Could not read the published Dev feed (HTTP $status)."; exit 1 ;;
+          esac
+          version=$(node scripts/dev-update.mjs version stable-releases.json "$GITHUB_RUN_NUMBER" "${floor[@]}")
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: node --test "scripts/*.test.mjs"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test --locked --workspace --exclude mochi-launcher
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      sign-updater: true
+      upload-release: false
+      dev-version: ${{ needs.prepare.outputs.version }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    environment: dev-updater-publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+      MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+      BUCKET: ${{ vars.MOCHIPREP_DEV_UPDATER_BUCKET }}
+      AWS_ENDPOINT_URL: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_ENDPOINT }}
+      AWS_REGION: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_REGION || 'auto' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.DEV_UPDATER_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.DEV_UPDATER_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: bundles
+      - name: Publish signed Dev bundles
+        run: bash scripts/publish-dev-update.sh
