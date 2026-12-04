@@ -1054,6 +1054,16 @@ async fn unreadable_positions_and_balances_are_unknown() {
         ));
     }
 
+    // A later read without a readable time is refused at once, even when the value moved.
+    let first =
+        r#"[{"asset":"USDT","balance":"100","availableBalance":"90","updateTime":1700000000000}]"#;
+    let moved = r#"[{"asset":"USDT","balance":"101","availableBalance":"91"}]"#;
+    let adapter = canned_adapter(&[first, "[]", moved]);
+    assert!(matches!(
+        adapter.balance().await,
+        Err(VenueError::Unknown(_))
+    ));
+
     let wallet =
         r#"[{"asset":"USDT","balance":"100","availableBalance":"90","updateTime":1700000000000}]"#;
     let bad_upl = r#"[{"symbol":"BTCUSDT","positionAmt":"0.01","unRealizedProfit":"x","marginAsset":"USDT"}]"#;
