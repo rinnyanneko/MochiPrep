@@ -1,5 +1,5 @@
 import { Link2, ShieldAlert, ShieldOff, Tags, TriangleAlert, Unplug } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ARM_PHRASE,
   DEFAULT_LIVE_LIMITS,
@@ -257,18 +257,26 @@ export const saveGroup = (accountId: string, name: string) =>
 function GroupDialog({ status, current, onClose }: Readonly<{ status: ExchangeStatus; current: string; onClose(): void }>) {
   const [name, setName] = useState(current);
   const [busy, setBusy] = useState(false);
+  // A save that finishes after this dialog closed must not close the next one the owner opened.
+  const open = useRef(true);
+  useEffect(() => () => { open.current = false; }, []);
+  const close = () => {
+    open.current = false;
+    onClose();
+  };
   const save = async () => {
     setBusy(true);
     const saved = await attempt(() => saveGroup(status.accountId, name));
+    if (!open.current) return;
     setBusy(false);
     // A refusal is toasted with the server's text by `attempt`; the dialog stays open to fix it.
-    if (saved) onClose();
+    if (saved) close();
   };
   return (
-    <Dialog open onOpenChange={onClose} title={`Group ${status.name}`} description="Accounts with the same group name on the same exchange and environment are listed together. Leave it empty to group by main account. Arming and limits stay per account.">
+    <Dialog open onOpenChange={close} title={`Group ${status.name}`} description="Accounts with the same group name on the same exchange and environment are listed together. Leave it empty to group by main account. Arming and limits stay per account.">
       <Field label="Group name"><Input value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} placeholder="Desk A" /></Field>
       <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+        <Button onClick={close}>Cancel</Button>
         <Button variant="primary" disabled={busy} onClick={save}>Save</Button>
       </div>
     </Dialog>
@@ -323,7 +331,8 @@ export function StatusRow({ status, account, onReconnect, onArm, reconnectReady 
             <Button size="sm" disabled title={`${exchangeName(exchange)}'s plugin is loading or unavailable, so its credential fields are not known yet.`}><Link2 /> Reconnect</Button>
           )
         )}
-        <Button size="sm" variant="ghost" onClick={() => setNaming(true)}><Tags /> Group</Button>
+        {/* Until the account loads its row sits in the untitled group, and regrouping it would drop an open editor. */}
+        <Button size="sm" variant="ghost" disabled={!account} title={account ? undefined : 'Loading the account…'} onClick={() => setNaming(true)}><Tags /> Group</Button>
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> Arm</Button>}
         {status.connected && real && status.armed && (
           <Button size="sm" onClick={() => attempt(() => api.post(`/exchange/${exchange}/${status.accountId}/disarm`))}><ShieldOff /> Disarm</Button>

@@ -186,9 +186,13 @@ describe('Account groups in the UI', () => {
     expect(html.indexOf('>main<')).toBeLessThan(html.indexOf('>late<'));
   });
 
-  it('offers a Group button on every account row', () => {
-    const html = renderToStaticMarkup(<StatusRow status={rowStatus('a')} onReconnect={noop} onArm={noop} />);
-    expect(html).toContain('Group</button>');
+  it('offers a Group button on every account row, disabled until its account loads', () => {
+    const groupButton = /<button([^>]*)>(?:(?!<\/button>).)*Group<\/button>/s;
+    const loaded = renderToStaticMarkup(<StatusRow status={rowStatus('a')} account={accountView('a', {})} onReconnect={noop} onArm={noop} />);
+    expect(loaded.match(groupButton)?.[1]).not.toContain('disabled=""');
+    // A row without its account is regrouped when the account arrives, which would drop an open editor.
+    const loading = renderToStaticMarkup(<StatusRow status={rowStatus('a')} onReconnect={noop} onArm={noop} />);
+    expect(loading.match(groupButton)?.[1]).toContain('disabled=""');
   });
 
   it('sends the typed group name, and null for an empty field', async () => {
