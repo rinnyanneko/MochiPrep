@@ -1156,8 +1156,9 @@ impl VenueAdapter for BinanceAdapter {
                 let wallet = required(&after.balance, "wallet balance")?;
                 let after_changed = changed_at(&after)?;
                 // The same value is not enough: a loss and a gain settling on either side of the
-                // positions read leave it unchanged. Binance's `updateTime` is the asset's last
-                // change, so an equal pair means nothing settled in between.
+                // positions read leave it unchanged. We take Binance's `updateTime` to be the
+                // asset's last change (UNCONFIRMED, docs/EXCHANGES.md), which narrows this to two
+                // offsetting settlements within one millisecond; it does not rule that out.
                 let unchanged = required(&before.balance, "wallet balance")?.eq_value(&wallet)
                     && changed_at(&before)? == after_changed;
                 if unchanged {
