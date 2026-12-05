@@ -13,6 +13,7 @@ use crate::venue::{
     VenueAlgoOrderType, VenueBalance, VenueCancelAlgo, VenueError, VenueField, VenueFill,
     VenueMarginMode, VenuePlaceAlgo, VenuePosition,
 };
+use mochi_core::paper::StoreFailure;
 use mochi_core::paper::{validate_trailing, ProtectionResult};
 use mochi_core::protection_change::{
     classify_protection_change, same_price, same_trailing, ProtectionChangeClass,
@@ -102,6 +103,23 @@ const PLACED_AGAIN_TAG: &str = ":again";
 /// A fill's stop row on an exchange without attached legs.
 fn is_fill_stop(row: &Order) -> bool {
     leg_of(row) == Some(Leg::Sl) && row.id.contains(FILL_STOP_TAG)
+}
+
+/// The account's rows among `ids`, the fill stops whose first lookup found nothing. Read by id:
+/// one still waiting for its second lookup may have left the newest rows a pass reads.
+fn tracked_rows(
+    rows: &dyn LiveRows,
+    account_id: &str,
+    ids: &[String],
+) -> Result<Vec<Order>, StoreFailure> {
+    let mut found = Vec::new();
+    for id in ids {
+        found.extend(
+            rows.get_order(id)?
+                .filter(|row| row.account_id == account_id),
+        );
+    }
+    Ok(found)
 }
 
 /// A fill's stop row by id alone: a crossed stop turned into a market exit is no longer a leg
@@ -1615,15 +1633,21 @@ impl ExchangeEngine {
                 REPLACED
             } else {
                 // The owner chose no stop; there is nothing left to report as missing.
+                // An edit is refused while a leg on the pair awaits its answer, so every lost
+                // stop here is already final as never arrived, and is recorded as removed now.
+                // Until that record commits the stops stay removable, and reported: a retry must
+                // find them, and a restart would report them again.
+                let key = (symbol.clone(), position.position.side);
+                let now = self.now();
+                self.state().unrecorded_removal.insert(key.clone(), now);
+                self.record_lost_stops_removed(&symbol, closing_side)
+                    .await?;
                 {
                     let mut state = self.state();
+                    state.unrecorded_removal.remove(&key);
                     state.unprotected.remove(&symbol);
                     state.unprotected_missing.remove(&symbol);
                 }
-                // An edit is refused while a leg on the pair awaits its answer, so every lost
-                // stop here is already final as never arrived, and is recorded as removed now.
-                self.record_lost_stops_removed(&symbol, closing_side)
-                    .await?;
                 REMOVED
             };
             for mut row in crossed {
@@ -1727,10 +1751,12 @@ impl ExchangeEngine {
         closing_side: OrderSide,
     ) -> Result<Option<String>, EngineError> {
         let account = self.deps.account_id.clone();
+        let tracked: Vec<String> = self.state().not_found_at.keys().cloned().collect();
         let recent = self
             .rows(move |rows| {
                 let mut found = rows.list_open_orders(&account)?;
                 found.extend(rows.list_orders(&account, RECENT_ORDERS)?);
+                found.extend(tracked_rows(rows, &account, &tracked)?);
                 Ok(found)
             })
             .await?;
@@ -1740,10 +1766,9 @@ impl ExchangeEngine {
             OrderSide::Buy => PositionSide::Short,
         };
         let state = self.state();
-        let superseded = state
-            .stop_superseded_at
-            .get(&(symbol.to_string(), side))
-            .copied();
+        let key = (symbol.to_string(), side);
+        let superseded = state.stop_superseded_at.get(&key).copied();
+        let unrecorded = state.unrecorded_removal.get(&key).copied();
         Ok(recent
             .into_iter()
             .filter(|row| {
@@ -1753,8 +1778,10 @@ impl ExchangeEngine {
                     && row.exchange_order_id.as_deref().is_none_or(str::is_empty)
                     && !row.id.contains(PLACED_AGAIN_TAG)
                     && state.sent_fill_stops.contains(&row.id)
-                    && !state.not_replaced.contains(&row.id)
-                    && superseded.is_none_or(|at| at < row.created_at)
+                    && ((!state.not_replaced.contains(&row.id)
+                        && superseded.is_none_or(|at| at < row.created_at))
+                        // A removal that failed to record leaves its stops removable again.
+                        || unrecorded.is_some_and(|at| at >= row.created_at))
                     && match row.status {
                         OrderStatus::Open => !is_deferred(row),
                         OrderStatus::Canceled => {
@@ -3200,39 +3227,23 @@ impl ExchangeEngine {
     /// may still be in flight), never for a row already placed again, and never once a pass has
     /// seen its position gone since the stop was written: the position held now may be another.
     /// Gone means on the other side at any time after the write, or absent
-    /// [`POSITION_MISSING_MS`] or more after it, as a list may lag behind the fill; both are seen only
-    /// on syncs. Every placement passes `pre_trade_refusal`, which lets a reduce-only stop
+    /// [`POSITION_MISSING_MS`] or more after it, as a list may lag behind the fill; both are seen
+    /// on syncs, and the position is read once more just before the stop is sent. Every placement passes `pre_trade_refusal`, which lets a reduce-only stop
     /// through while disarmed.
+    ///
+    /// Returns the symbols it sent a stop on: that stop is not among this pass's rows, so the
+    /// pass sends no cover over them.
     async fn replace_lost_fill_stops(
         &self,
         rows: &[Order],
-        snapshot: &PositionSnapshot,
         registry: &Registry,
-        at: i64,
-    ) -> Result<(), EngineError> {
+    ) -> Result<HashSet<String>, EngineError> {
         let venue = self.deps.venue.as_ref();
         let name = venue.name();
         let never_arrived = algo_not_arrived(name);
+        let mut sent = HashSet::new();
         let candidates: Vec<Order> = {
             let mut state = self.state();
-            let mut inst_ids: Vec<String> = rows
-                .iter()
-                .filter(|row| is_fill_stop_id(row))
-                .map(|row| venue.instrument_id(&row.symbol))
-                .collect();
-            inst_ids.sort();
-            inst_ids.dedup();
-            for inst_id in inst_ids {
-                let held = snapshot.held.get(&inst_id).map(|held| held.side);
-                for side in [PositionSide::Long, PositionSide::Short] {
-                    if held != Some(side) {
-                        state.absent_at.insert((inst_id.clone(), side), at);
-                    }
-                    if held.is_some_and(|held| held != side) {
-                        state.turned_at.insert((inst_id.clone(), side), at);
-                    }
-                }
-            }
             let candidates: Vec<Order> = rows
                 .iter()
                 .filter(|row| {
@@ -3330,12 +3341,16 @@ impl ExchangeEngine {
             let prepared = self
                 .prepare(&stop.account_id, &stop.client_order_id)
                 .await?;
-            let held = snapshot.held.get(&inst_id).map(|held| held.side);
-            // The stop is reduce-only, so `pre_trade_refusal` checks nothing but this pass's
-            // position: no arming, sync health, quote or limit, which a later pass could change.
-            // Its one refusal, no position on the side this stop closes, is this pass seeing the
-            // position gone, which forfeits the stop for good as above.
-            if self.pre_trade_refusal(&stop, held, &prepared)?.is_some() {
+            // Read again: the pass's positions predate the lookups above, and the position may
+            // have closed since. This narrows the gap; with no position identity, a close and
+            // reopen between two reads still goes unseen.
+            let fresh = PositionSnapshot::new(venue, venue.positions().await?)?;
+            let held = fresh.held.get(&inst_id).map(|held| held.side);
+            // The stop is reduce-only, so `pre_trade_refusal` checks nothing but that position:
+            // no arming, sync health, quote or limit, which a later pass could change. Its one
+            // refusal, no position on the side this stop closes, is the position seen gone or
+            // turned, which forfeits the stop for good as above.
+            if held != Some(side) || self.pre_trade_refusal(&stop, held, &prepared)?.is_some() {
                 self.state().not_replaced.insert(row.id.clone());
                 continue;
             }
@@ -3378,9 +3393,36 @@ impl ExchangeEngine {
                 continue;
             }
             self.state().not_found_at.remove(&row.id);
+            sent.insert(stop.symbol.clone());
             self.send_stop(&mut stop, registry).await?;
         }
-        Ok(())
+        Ok(sent)
+    }
+
+    /// Records, per instId and position side of every fill's stop row read, whether this pass
+    /// saw no position on that side and whether it saw one on the other side (see
+    /// `replace_lost_fill_stops`).
+    fn observe_fill_stop_positions(&self, rows: &[Order], snapshot: &PositionSnapshot, at: i64) {
+        let venue = self.deps.venue.as_ref();
+        let mut inst_ids: Vec<String> = rows
+            .iter()
+            .filter(|row| is_fill_stop_id(row))
+            .map(|row| venue.instrument_id(&row.symbol))
+            .collect();
+        inst_ids.sort();
+        inst_ids.dedup();
+        let mut state = self.state();
+        for inst_id in inst_ids {
+            let held = snapshot.held.get(&inst_id).map(|held| held.side);
+            for side in [PositionSide::Long, PositionSide::Short] {
+                if held != Some(side) {
+                    state.absent_at.insert((inst_id.clone(), side), at);
+                }
+                if held.is_some_and(|held| held != side) {
+                    state.turned_at.insert((inst_id.clone(), side), at);
+                }
+            }
+        }
     }
 
     /// Records that `row`, a fill's stop, does not guard its fill. Only an exchange without
@@ -4052,11 +4094,13 @@ impl ExchangeEngine {
         let venue = self.deps.venue.as_ref();
         let at = self.now();
         let account_id = self.deps.account_id.clone();
-        let (open, recent, registry) = self
+        let tracked: Vec<String> = self.state().not_found_at.keys().cloned().collect();
+        let (open, recent, tracked, registry) = self
             .rows(move |rows| {
                 Ok((
                     rows.list_open_orders(&account_id)?,
                     rows.list_orders(&account_id, RECENT_ORDERS)?,
+                    tracked_rows(rows, &account_id, &tracked)?,
                     Registry(rows.instruments()),
                 ))
             })
@@ -4071,6 +4115,17 @@ impl ExchangeEngine {
                 .into_iter()
                 .filter(|r| is_leg(r) && !open_ids.contains(&r.id)),
         );
+        let read: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+        rows.extend(
+            tracked
+                .into_iter()
+                .filter(|r| is_leg(r) && !read.contains(&r.id)),
+        );
+        // Before any lookup below can fail the pass: a position seen turned or gone counts even
+        // then.
+        if !venue.capabilities().attached_protection {
+            self.observe_fill_stop_positions(&rows, snapshot, at);
+        }
         let mut ours: HashMap<String, usize> = rows
             .iter()
             .enumerate()
@@ -4271,10 +4326,11 @@ impl ExchangeEngine {
         }
         // Only Binance reports no attached legs (OKX and Bybit, adapters and plugin manifests,
         // report them), so only Binance, whose recvWindow the wait is built on, reaches this.
-        if writes.maintain_algos() && !venue.capabilities().attached_protection {
-            self.replace_lost_fill_stops(&rows, snapshot, &registry, at)
-                .await?;
-        }
+        let replaced = if writes.maintain_algos() && !venue.capabilities().attached_protection {
+            self.replace_lost_fill_stops(&rows, &registry).await?
+        } else {
+            HashSet::new()
+        };
         if refresh_readback || snapshot.post_exit_unverified {
             return Ok(None);
         }
@@ -4464,7 +4520,8 @@ impl ExchangeEngine {
         // armed, read before each placement so that a disarm mid-loop stops the rest. Disarmed,
         // every fill keeps its own algo, which between them still cover the whole position.
         // A placement still awaiting OKX's answer (a protection change, or an earlier cover) may
-        // already be the replacement, so nothing more is sent until it is resolved.
+        // already be the replacement, so nothing more is sent until it is resolved. So may a lost
+        // fill's stop placed again in this pass, which the rows read for it do not hold.
         let mut limits: Option<RiskSettings> = None;
         for (members, claim) in uncovered {
             if !(self.deps.is_armed)() {
@@ -4484,12 +4541,13 @@ impl ExchangeEngine {
             {
                 continue;
             }
-            let awaiting = rows.iter().take(open_count).any(|r| {
-                r.status == OrderStatus::Open
-                    && r.symbol == newest.symbol
-                    && !is_deferred(r)
-                    && r.exchange_order_id.as_deref().is_none_or(str::is_empty)
-            });
+            let awaiting = replaced.contains(&newest.symbol)
+                || rows.iter().take(open_count).any(|r| {
+                    r.status == OrderStatus::Open
+                        && r.symbol == newest.symbol
+                        && !is_deferred(r)
+                        && r.exchange_order_id.as_deref().is_none_or(str::is_empty)
+                });
             if awaiting {
                 continue;
             }

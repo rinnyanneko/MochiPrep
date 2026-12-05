@@ -460,6 +460,9 @@ struct State {
     /// Per symbol and position side: when a stop change or removal last superseded the stops
     /// written before it. A fill's stop lost before then is never placed again at its old level.
     stop_superseded_at: HashMap<(String, PositionSide), i64>,
+    /// Per symbol and position side: a stop removal whose record on the lost stops failed to
+    /// commit. Those stops still count as pending, so the owner can retry the removal.
+    unrecorded_removal: HashMap<(String, PositionSide), i64>,
     /// Fill's stop rows this engine handed to the exchange. Only these may be placed again: a
     /// request from an earlier engine may still be in flight.
     sent_fill_stops: HashSet<String>,
