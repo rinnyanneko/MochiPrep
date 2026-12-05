@@ -1504,11 +1504,15 @@ impl ExchangeEngine {
             })
             .await?;
             // Only the stop leg's own dispatch: a take profit or trailing stop refused before
-            // a removal cancels or records anything leaves the lost stop as it was.
-            if leg == Leg::Sl {
-                supersede(self);
-            }
-            match self.place(&mut row, &context.registry).await {
+            // a removal cancels or records anything leaves the lost stop as it was. Superseded
+            // only once the body is built and dispatch is allowed, so a stop that fails before
+            // it can be sent leaves the lost stop to be placed again.
+            let place = self.place_then(&mut row, &context.registry, |engine| {
+                if leg == Leg::Sl {
+                    supersede(engine);
+                }
+            });
+            match place.await {
                 Ok(()) => {
                     if leg == Leg::Sl {
                         placed_fixed = Some(row);
@@ -2057,11 +2061,23 @@ impl ExchangeEngine {
     /// venue does not hold itself is refused here too, whichever path reached it, so nothing
     /// is sent for it.
     async fn place(&self, row: &mut Order, registry: &Registry) -> Result<(), EngineError> {
+        self.place_then(row, registry, |_| {}).await
+    }
+
+    /// [`Self::place`], running `before_send` once the body is built and dispatch is allowed,
+    /// just before the request goes out, so what it records holds only for a leg actually sent.
+    async fn place_then(
+        &self,
+        row: &mut Order,
+        registry: &Registry,
+        before_send: impl FnOnce(&Self),
+    ) -> Result<(), EngineError> {
         if let Some(refusal) = self.unheld_leg(row) {
             return Err(EngineError::Message(refusal));
         }
         let body = algo_body(row, registry, self.deps.venue.as_ref())?;
         self.check_dispatch()?;
+        before_send(self);
         row.exchange_order_id = Some(self.deps.venue.place_algo(body).await?);
         row.updated_at = self.now();
         self.save(row.clone()).await
