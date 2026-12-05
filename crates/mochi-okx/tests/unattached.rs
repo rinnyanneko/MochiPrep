@@ -1637,11 +1637,14 @@ async fn unattached_candidate_expiry_is_reported_after_registration() {
 }
 
 /// A stop removal that fails before it removes anything leaves the lost fill stop to be placed
-/// again. The removal's fifth store call reads the open stops to cancel, its sixth the stops
-/// refused as crossed; nothing is cancelled or recorded before either.
+/// again. The removal's fifth store call reads the open stops to cancel, its sixth writes the
+/// (empty) cancel, its seventh reads the stops refused as crossed; nothing is sent or recorded
+/// before any of them. Its eighth records the lost stops removed, where the removal takes
+/// effect: failing there, the stop stays retired. That boundary pins the count, so a store call
+/// added before these cannot leave the test checking nothing.
 #[tokio::test]
 async fn unattached_removal_failing_before_it_takes_effect_does_not_supersede_the_lost_stop() {
-    for failing in [5, 6] {
+    for (failing, placed) in [(5, 2), (6, 2), (7, 2), (8, 1)] {
         let (h, store) = connect().await.flaky();
         h.sync().await;
         h.okx.state().drop_next_algo_request = true;
@@ -1657,10 +1660,45 @@ async fn unattached_removal_failing_before_it_takes_effect_does_not_supersede_th
             .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
             .await;
         assert!(matches!(removal, Err(EngineError::Stopped)), "{failing}");
+        assert_eq!(store.fail_in.load(Ordering::SeqCst), 0, "{failing}");
+        assert_eq!(h.post_count("cancel-algos"), 0, "{failing}");
         h.advance(65);
         h.sync().await;
-        assert_eq!(h.post_count("order-algo"), 2, "{failing}");
+        assert_eq!(h.post_count("order-algo"), placed, "{failing}");
     }
+}
+
+/// An edit that removes the stop and adds a take profit, whose take profit is refused, removed
+/// nothing: the lost fill stop is still placed again.
+#[tokio::test]
+async fn unattached_refused_take_profit_with_a_stop_removal_does_not_supersede_the_lost_stop() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 1);
+
+    h.advance(1);
+    h.okx.state().reject_next_algo = Some(Refusal::new("51000", "Parameter error"));
+    let edit = h
+        .engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                take_profit: Some("80000".into()),
+                ..no_protection()
+            },
+            None,
+            None,
+        )
+        .await;
+    assert!(edit.is_err());
+    assert_eq!(h.post_count("order-algo"), 2);
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 3);
 }
 
 /// A sync that sees the position turned but cannot read the pending algos still records the

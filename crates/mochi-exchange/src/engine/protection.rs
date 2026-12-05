@@ -1439,11 +1439,12 @@ impl ExchangeEngine {
                 .await?;
         }
         // A fill's stop lost before this change carries the old level too: it is never placed
-        // again, whether the stop was changed or removed. Recorded at the change's first send
-        // (a removal with no stop in force to cancel: as it records the lost stops removed),
-        // whatever its answer: a new stop whose answer is lost, or whose take profit is refused
-        // after it, may be in force, and a readback inside this change already runs the
-        // re-placement. A change that fails before anything is sent supersedes nothing.
+        // again, whether the stop was changed or removed. Recorded when the stop leg itself is
+        // sent (a new stop, a removal's first cancel, or, with no stop in force to cancel, as the
+        // removal records the lost stops removed), whatever its answer: a new stop whose answer
+        // is lost, or whose take profit is refused after it, may be in force, and a readback
+        // inside this change already runs the re-placement. A change that fails before its stop
+        // leg is sent supersedes nothing.
         let supersede_key = (symbol.clone(), position.position.side);
         let mut superseded = !changed.contains(&Leg::Sl);
         let mut supersede = |engine: &Self| {
@@ -1502,7 +1503,11 @@ impl ExchangeEngine {
                 })
             })
             .await?;
-            supersede(self);
+            // Only the stop leg's own dispatch: a take profit or trailing stop refused before
+            // a removal cancels or records anything leaves the lost stop as it was.
+            if leg == Leg::Sl {
+                supersede(self);
+            }
             match self.place(&mut row, &context.registry).await {
                 Ok(()) => {
                     if leg == Leg::Sl {
