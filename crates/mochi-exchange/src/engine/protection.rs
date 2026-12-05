@@ -1309,12 +1309,18 @@ impl ExchangeEngine {
         // A fill's stop refused as crossed is not in force, so the effective stop can read as
         // none while it still waits to be placed or to close the position. Leaving the stop
         // empty then removes it, under the same arming and stop-required rules as removing a
-        // stop in force.
+        // stop in force. A fill's stop this engine may still place again (see
+        // `replace_lost_fill_stops`) is pending the same way.
         let crossed_level = if before.stop_loss.is_none() && target.stop_loss.is_none() {
-            self.crossed_stops(&symbol, closing_side)
+            let crossed = self
+                .crossed_stops(&symbol, closing_side)
                 .await?
                 .into_iter()
-                .find_map(|row| row.trigger_price)
+                .find_map(|row| row.trigger_price);
+            match crossed {
+                Some(level) => Some(level),
+                None => self.lost_stop_level(&symbol, closing_side).await?,
+            }
         } else {
             None
         };
@@ -1586,6 +1592,12 @@ impl ExchangeEngine {
         }
 
         if changed.contains(&Leg::Sl) {
+            // A fill's stop lost before this change carries the old level too: it is never
+            // placed again, whether the stop was changed or removed.
+            let now = self.now();
+            self.state()
+                .stop_superseded_at
+                .insert((symbol.clone(), position.position.side), now);
             // A fill's stop refused as crossed still carries the old level, which this change
             // supersedes: once the new stop is accepted, or the stop removed, it is retired.
             let crossed = self.crossed_stops(&symbol, closing_side).await?;
@@ -1644,6 +1656,54 @@ impl ExchangeEngine {
                 .collect())
         })
         .await
+    }
+
+    /// The level of a fill's stop on `symbol`, closing `closing_side`'s position, that is not in
+    /// force but that this engine may still place again: one it sent that is still awaiting the
+    /// exchange's answer, or one that never arrived and is not yet decided.
+    async fn lost_stop_level(
+        &self,
+        symbol: &str,
+        closing_side: OrderSide,
+    ) -> Result<Option<String>, EngineError> {
+        let account = self.deps.account_id.clone();
+        let recent = self
+            .rows(move |rows| {
+                let mut found = rows.list_open_orders(&account)?;
+                found.extend(rows.list_orders(&account, RECENT_ORDERS)?);
+                Ok(found)
+            })
+            .await?;
+        let never_arrived = algo_not_arrived(self.deps.venue.name());
+        let side = match closing_side {
+            OrderSide::Sell => PositionSide::Long,
+            OrderSide::Buy => PositionSide::Short,
+        };
+        let state = self.state();
+        let superseded = state
+            .stop_superseded_at
+            .get(&(symbol.to_string(), side))
+            .copied();
+        Ok(recent
+            .into_iter()
+            .filter(|row| {
+                row.symbol == symbol
+                    && row.side == closing_side
+                    && is_fill_stop(row)
+                    && row.exchange_order_id.as_deref().is_none_or(str::is_empty)
+                    && !row.id.contains(PLACED_AGAIN_TAG)
+                    && state.sent_fill_stops.contains(&row.id)
+                    && !state.not_replaced.contains(&row.id)
+                    && superseded.is_none_or(|at| at < row.created_at)
+                    && match row.status {
+                        OrderStatus::Open => !is_deferred(row),
+                        OrderStatus::Canceled => {
+                            row.reject_reason.as_deref() == Some(never_arrived.as_str())
+                        }
+                        _ => false,
+                    }
+            })
+            .find_map(|row| row.trigger_price))
     }
 
     async fn check_protection_position(
@@ -3131,6 +3191,22 @@ impl ExchangeEngine {
             candidates
         };
         for row in candidates {
+            let side = match row.side {
+                OrderSide::Sell => PositionSide::Long,
+                OrderSide::Buy => PositionSide::Short,
+            };
+            // A stop change or removal since this stop was written decides the level now.
+            let superseded = self
+                .state()
+                .stop_superseded_at
+                .get(&(row.symbol.clone(), side))
+                .is_some_and(|at| *at >= row.created_at);
+            if superseded {
+                let mut state = self.state();
+                state.not_found_at.remove(&row.id);
+                state.not_replaced.insert(row.id.clone());
+                continue;
+            }
             if self.lookup_algo(&row.id).await?.is_some() {
                 // It arrived after all, so it is never placed again; the strays pass decides
                 // whether it still guards anything.
@@ -3149,10 +3225,6 @@ impl ExchangeEngine {
                 continue;
             }
             let inst_id = venue.instrument_id(&row.symbol);
-            let side = match row.side {
-                OrderSide::Sell => PositionSide::Long,
-                OrderSide::Buy => PositionSide::Short,
-            };
             let seen_closed = self
                 .state()
                 .absent_at

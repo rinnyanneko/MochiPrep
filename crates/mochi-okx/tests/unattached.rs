@@ -889,13 +889,94 @@ async fn unattached_lost_stop_not_placed_again_once_its_position_was_seen_closed
 async fn unattached_lost_stop_placed_again_while_disarmed() {
     let h = connect().await;
     h.okx.state().drop_next_algo_request = true;
-    h.engine.place_order(order()).await.unwrap();
+    let opened = h.engine.place_order(order()).await.unwrap();
     h.armed.store(false, Ordering::SeqCst);
     h.advance(60);
     h.sync().await;
     h.advance(65);
     h.sync().await;
     assert_eq!(h.post_count("order-algo"), 2);
+    let new = h
+        .fill_stops(&opened.order)
+        .into_iter()
+        .find(|row| row.id.ends_with(":again:sl"))
+        .expect("a stop placed again");
+    assert_eq!(new.status, OrderStatus::Open);
+    assert!(new.exchange_order_id.is_some());
+}
+
+/// A stop the owner removed after the loss is not placed again: removing it takes the arming a
+/// removal always takes, and then supersedes it.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_once_the_stop_is_removed() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    let none = Protection {
+        stop_loss: None,
+        take_profit: None,
+        trailing_stop: None,
+    };
+
+    h.armed.store(false, Ordering::SeqCst);
+    let refused = h
+        .engine
+        .set_protection(ACCOUNT, "BTCUSDT", none.clone(), None, None)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("NOT_ARMED"), "{refused}");
+
+    h.armed.store(true, Ordering::SeqCst);
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", none, None, None)
+        .await
+        .unwrap();
+    assert!(h.unprotected().is_none());
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 1);
+    assert!(h.unprotected().is_none());
+}
+
+/// A stop changed after the loss supersedes the lost one: only the new level is placed.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_at_an_old_level_after_a_stop_change() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    h.engine
+        .set_protection(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                stop_loss: Some("73000".into()),
+                take_profit: None,
+                trailing_stop: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.post_count("order-algo"), 2);
+    h.advance(65);
+    h.sync().await;
+    h.advance(5);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+    let levels: Vec<String> = h
+        .algo_placed()
+        .iter()
+        .filter_map(|algo| text(algo, "slTriggerPx").map(str::to_owned))
+        .collect();
+    // The lost request never reached the exchange, so the only stop it ever received is the new
+    // level.
+    assert_eq!(levels, ["73000"]);
+    assert_eq!(h.stop_loss().as_deref(), Some("73000"));
 }
 
 /// A stop refused as already crossed waits for a quote seen after the refusal; still crossed,

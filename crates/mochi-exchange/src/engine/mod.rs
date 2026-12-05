@@ -454,6 +454,9 @@ struct State {
     /// Fill's stop rows confirmed absent that are never placed again: their position may not be
     /// the one held now, the exchange refused, or a lookup found them after all.
     not_replaced: HashSet<String>,
+    /// Per symbol and position side: when a stop change or removal last superseded the stops
+    /// written before it. A fill's stop lost before then is never placed again at its old level.
+    stop_superseded_at: HashMap<(String, PositionSide), i64>,
     /// Fill's stop rows this engine handed to the exchange. Only these may be placed again: a
     /// request from an earlier engine may still be in flight.
     sent_fill_stops: HashSet<String>,
