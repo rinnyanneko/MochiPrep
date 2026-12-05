@@ -291,6 +291,27 @@ impl StoreAccess for Retiring {
     }
 }
 
+/// The server's store with one store call failing: the `fail_in`th work from now is dropped
+/// unrun, as a store error would leave it, and every other work runs.
+struct Flaky {
+    local: Arc<Local>,
+    fail_in: AtomicU64,
+}
+
+impl StoreAccess for Flaky {
+    fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
+        let left = self.fail_in.load(Ordering::SeqCst);
+        if left > 0 {
+            self.fail_in.store(left - 1, Ordering::SeqCst);
+            if left == 1 {
+                drop(work);
+                return Box::pin(async {});
+            }
+        }
+        self.local.run(work)
+    }
+}
+
 impl Harness {
     /// The same account through a session store that retires the engine once `trigger` holds.
     fn retiring(
@@ -314,6 +335,30 @@ impl Harness {
             &self.ids,
         );
         *store.engine.lock().unwrap() = Arc::downgrade(&engine);
+        (
+            Harness {
+                engine,
+                ..self.restart()
+            },
+            store,
+        )
+    }
+
+    /// The same account through a store whose calls can be made to fail (see [`Flaky`]).
+    fn flaky(&self) -> (Harness, Arc<Flaky>) {
+        let store = Arc::new(Flaky {
+            local: self.store.clone(),
+            fail_in: AtomicU64::new(0),
+        });
+        let engine = engine_with_store(
+            &self.venue,
+            store.clone(),
+            &self.clock,
+            &self.last,
+            &self.quote_ts,
+            &self.armed,
+            &self.ids,
+        );
         (
             Harness {
                 engine,
@@ -1589,6 +1634,33 @@ async fn unattached_candidate_expiry_is_reported_after_registration() {
         next.unprotected().as_deref(),
         Some("The stop loss for a fill never reached TESTX")
     );
+}
+
+/// A stop removal that fails before it removes anything leaves the lost fill stop to be placed
+/// again. The removal's fifth store call reads the open stops to cancel, its sixth the stops
+/// refused as crossed; nothing is cancelled or recorded before either.
+#[tokio::test]
+async fn unattached_removal_failing_before_it_takes_effect_does_not_supersede_the_lost_stop() {
+    for failing in [5, 6] {
+        let (h, store) = connect().await.flaky();
+        h.sync().await;
+        h.okx.state().drop_next_algo_request = true;
+        h.engine.place_order(order()).await.unwrap();
+        h.advance(60);
+        h.sync().await;
+        assert_eq!(h.post_count("order-algo"), 1);
+
+        h.advance(1);
+        store.fail_in.store(failing, Ordering::SeqCst);
+        let removal = h
+            .engine
+            .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+            .await;
+        assert!(matches!(removal, Err(EngineError::Stopped)), "{failing}");
+        h.advance(65);
+        h.sync().await;
+        assert_eq!(h.post_count("order-algo"), 2, "{failing}");
+    }
 }
 
 /// A sync that sees the position turned but cannot read the pending algos still records the

@@ -1439,7 +1439,8 @@ impl ExchangeEngine {
                 .await?;
         }
         // A fill's stop lost before this change carries the old level too: it is never placed
-        // again, whether the stop was changed or removed. Recorded at the change's first send,
+        // again, whether the stop was changed or removed. Recorded at the change's first send
+        // (a removal with no stop in force to cancel: as it records the lost stops removed),
         // whatever its answer: a new stop whose answer is lost, or whose take profit is refused
         // after it, may be in force, and a readback inside this change already runs the
         // re-placement. A change that fails before anything is sent supersedes nothing.
@@ -1571,8 +1572,6 @@ impl ExchangeEngine {
                 return Err(self.protection_edit_error(&symbol, error).await);
             }
         }
-        // A removal with nothing placed sends its first request below.
-        supersede(self);
         for leg in &changed {
             if !leg.is_set(&target) {
                 // More than one per-entry order can share a leg. An explicit removal
@@ -1620,6 +1619,11 @@ impl ExchangeEngine {
                         return Err(self.protection_edit_error(&symbol, error).await);
                     }
                 }
+                // A stop removal takes effect with its first cancel; a read that failed before
+                // it removed nothing.
+                if leg == Leg::Sl && !active.is_empty() {
+                    supersede(self);
+                }
                 self.cancel_rows(active, Some(REMOVED)).await?;
                 continue;
             }
@@ -1645,6 +1649,9 @@ impl ExchangeEngine {
                 // stop here is already final as never arrived, and is recorded as removed now.
                 // Until that record commits the stops stay removable, and reported: a retry must
                 // find them, and a restart would report them again.
+                // With no stop in force to cancel, the removal takes effect here, on the lost
+                // stops: a failure before this point leaves them to be placed again.
+                supersede(self);
                 let key = (symbol.clone(), position.position.side);
                 let now = self.now();
                 self.state().unrecorded_removal.insert(key.clone(), now);
