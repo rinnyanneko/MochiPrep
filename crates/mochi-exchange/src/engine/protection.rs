@@ -705,32 +705,55 @@ pub(crate) struct Miss {
     since: i64,
 }
 
-/// Counts one sync's read of `key`'s side into its absence streak: held ends the streak, and a
-/// streak of two syncs at least [`POSITION_MISSING_MS`] apart is kept as the position gone.
-fn count_absence(state: &mut super::State, key: (String, PositionSide), held: bool, at: i64) {
-    if held {
-        state.absent_streak.remove(&key);
-        return;
-    }
-    let streak = state.absent_streak.entry(key.clone()).or_insert(Streak {
-        count: 0,
-        since: at,
-        last: at,
-    });
-    streak.count += 1;
-    streak.last = at;
-    let streak = *streak;
-    if streak.count >= 2 && streak.last - streak.since >= POSITION_MISSING_MS {
-        state.confirmed_gone.insert(key, streak);
-    }
-}
-
-/// Consecutive reads that saw no position on one side: how many, the first and the latest.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Streak {
+/// A crossed fill's stop waiting for a fresh quote, and the syncs since it was written that saw
+/// no position on its side. Counted per stop, so misses from before its fill (the pair flat, a
+/// streak that never ended) never count toward its own.
+#[derive(Clone, Debug)]
+pub(crate) struct CrossedAbsence {
+    inst_id: String,
+    side: PositionSide,
+    created_at: i64,
     count: u32,
     since: i64,
-    last: i64,
+    /// The first miss of two syncs in a row at least [`POSITION_MISSING_MS`] apart: the position
+    /// was gone by then. Kept after the position is seen again, as it may be another one.
+    gone: Option<i64>,
+}
+
+impl CrossedAbsence {
+    fn of(row: &Order, inst_id: String) -> Self {
+        Self {
+            inst_id,
+            side: if row.side == OrderSide::Sell {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            },
+            created_at: row.created_at,
+            count: 0,
+            since: 0,
+            gone: None,
+        }
+    }
+
+    /// Counts one sync's read: a held side starts the count again, and only a miss after the
+    /// stop was written counts.
+    fn count(&mut self, held: bool, at: i64) {
+        if held {
+            self.count = 0;
+            return;
+        }
+        if at < self.created_at {
+            return;
+        }
+        if self.count == 0 {
+            self.since = at;
+        }
+        self.count += 1;
+        if self.gone.is_none() && self.count >= 2 && at - self.since >= POSITION_MISSING_MS {
+            self.gone = Some(self.since);
+        }
+    }
 }
 
 /// A trailing row's spec. Every trailing row MochiPrep writes carries one; a row without it is
@@ -1992,7 +2015,7 @@ impl ExchangeEngine {
                 // Some system reductions do not change tradeId.
                 && before.updated_ms == after.updated_ms
             });
-        snapshot.update_positions(fresh);
+        self.read_positions_into(snapshot, fresh);
         Ok(same)
     }
 
@@ -2406,10 +2429,10 @@ impl ExchangeEngine {
             OrderSide::Buy => PositionSide::Short,
             OrderSide::Sell => PositionSide::Long,
         };
-        snapshot.update_positions(PositionSnapshot::new(
-            venue,
-            self.deps.venue.positions().await?,
-        )?);
+        self.read_positions_into(
+            snapshot,
+            PositionSnapshot::new(venue, self.deps.venue.positions().await?)?,
+        );
         let Some((position, original_size)) = isolated_net_position(venue, &snapshot.open, &inst)
         else {
             return Ok(false);
@@ -2425,10 +2448,10 @@ impl ExchangeEngine {
         {
             return Ok(false);
         }
-        snapshot.update_positions(PositionSnapshot::new(
-            venue,
-            self.deps.venue.positions().await?,
-        )?);
+        self.read_positions_into(
+            snapshot,
+            PositionSnapshot::new(venue, self.deps.venue.positions().await?)?,
+        );
         let Some((position, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst)
         else {
             return Ok(false);
@@ -2689,10 +2712,10 @@ impl ExchangeEngine {
             false
         };
         // Read fresh after the parent/stop calls, which may have outlived the earlier snapshot.
-        snapshot.update_positions(PositionSnapshot::new(
-            venue,
-            self.deps.venue.positions().await?,
-        )?);
+        self.read_positions_into(
+            snapshot,
+            PositionSnapshot::new(venue, self.deps.venue.positions().await?)?,
+        );
         let Some((position, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst_id)
         else {
             if confirming {
@@ -3292,6 +3315,12 @@ impl ExchangeEngine {
                 // stop, and a quote feed that stops would otherwise leave that unsaid.
                 self.mark_unprotected(row, crossed_refused(self.deps.venue.name()));
                 row.reject_reason = Some(STOP_CROSSED.into());
+                // Counted from the next sync's first position read on, failed syncs included.
+                let inst_id = self.deps.venue.instrument_id(&row.symbol);
+                self.state()
+                    .crossed_absence
+                    .entry(row.id.clone())
+                    .or_insert_with(|| CrossedAbsence::of(row, inst_id));
             }
             Err(rejection @ VenueError::Rejection { .. }) => {
                 return self.reject_stop(row, rejection.to_string()).await;
@@ -3542,12 +3571,14 @@ impl ExchangeEngine {
         for inst_id in watched {
             let held = snapshot.held.get(&inst_id).map(|held| held.side);
             for side in [PositionSide::Long, PositionSide::Short] {
-                let key = (inst_id.clone(), side);
                 if held != Some(side) {
-                    state.absent_at.insert(key.clone(), at);
+                    state.absent_at.insert((inst_id.clone(), side), at);
                 }
-                count_absence(&mut state, key, held == Some(side), at);
             }
+        }
+        for watch in state.crossed_absence.values_mut() {
+            let held = snapshot.held.get(&watch.inst_id).map(|held| held.side);
+            watch.count(held == Some(watch.side), at);
         }
     }
 
@@ -3564,16 +3595,44 @@ impl ExchangeEngine {
         inst_ids.sort();
         inst_ids.dedup();
         let mut state = self.state();
+        let waiting: Vec<&Order> = rows
+            .iter()
+            .filter(|row| {
+                is_fill_stop_id(row)
+                    && row.status == OrderStatus::Open
+                    && row.reject_reason.as_deref() == Some(STOP_CROSSED)
+            })
+            .collect();
+        // The rows read hold every open order, so a tracker whose stop is not among them waits
+        // no more: placed again, retired, or turned into a market exit (no longer a leg row).
+        state
+            .crossed_absence
+            .retain(|id, _| waiting.iter().any(|row| row.id == *id));
+        for row in waiting {
+            let inst_id = venue.instrument_id(&row.symbol);
+            let held = snapshot.held.get(&inst_id).map(|held| held.side);
+            match state.crossed_absence.get_mut(&row.id) {
+                // Any read that sees the side held starts the count again; a miss counts once a
+                // sync, from its first position read.
+                Some(watch) => {
+                    if held == Some(watch.side) {
+                        watch.count(true, at);
+                    }
+                }
+                // First read since this engine started (a stop stored before a restart): the
+                // sync's first position read could not count it, so this read, the same one,
+                // does.
+                None => {
+                    let mut watch = CrossedAbsence::of(row, inst_id);
+                    watch.count(held == Some(watch.side), at);
+                    state.crossed_absence.insert(row.id.clone(), watch);
+                }
+            }
+        }
         for inst_id in inst_ids {
-            // First read since this engine started (a stop stored before a restart): the sync's
-            // first position read could not count it, so this read, the same one, does.
-            let first = state.fill_stop_inst_ids.insert(inst_id.clone());
+            state.fill_stop_inst_ids.insert(inst_id.clone());
             let held = snapshot.held.get(&inst_id).map(|held| held.side);
             for side in [PositionSide::Long, PositionSide::Short] {
-                // Any read that sees the side held ends its streak; a miss counts once a sync.
-                if first || held == Some(side) {
-                    count_absence(&mut state, (inst_id.clone(), side), held == Some(side), at);
-                }
                 if held != Some(side) {
                     state.absent_at.insert((inst_id.clone(), side), at);
                 }
@@ -3582,6 +3641,20 @@ impl ExchangeEngine {
                 }
             }
         }
+    }
+
+    /// Takes `fresh` as `snapshot`'s positions. A side it shows held starts a crossed stop's
+    /// absence count again, as every read that sees the position must.
+    fn read_positions_into(&self, snapshot: &mut PositionSnapshot, fresh: PositionSnapshot) {
+        {
+            let mut state = self.state();
+            for watch in state.crossed_absence.values_mut() {
+                if fresh.held.get(&watch.inst_id).map(|held| held.side) == Some(watch.side) {
+                    watch.count(true, 0);
+                }
+            }
+        }
+        snapshot.update_positions(fresh);
     }
 
     /// Records that `row`, a fill's stop, does not guard its fill. Only an exchange without
@@ -3807,9 +3880,9 @@ impl ExchangeEngine {
 
     /// Why a crossed stop no longer has its position, and when that was seen: read from this
     /// pass's positions, and from what earlier syncs saw, failed ones included, with no venue
-    /// read. A missing position counts only once two syncs in a row have missed it, the second
-    /// at least [`POSITION_MISSING_MS`] after the first and after the stop was written: one list
-    /// that lags behind a fill must not drop the stop, as dropping it leaves the fill unguarded
+    /// read. A missing position counts only once two syncs in a row, both after the stop was
+    /// written, have missed it, the second at least [`POSITION_MISSING_MS`] after the first: one
+    /// list that lags behind a fill must not drop the stop, as dropping it leaves the fill unguarded
     /// and unreported. A turn counts at once, as a list never shows the wrong side. The stop is
     /// retired as of when that was seen: as a close, it hides from the rebuild only the fill
     /// stops written before it, never those of a position reopened since.
@@ -3841,15 +3914,17 @@ impl ExchangeEngine {
             {
                 return Some(("Stop loss canceled: position changed side", seen));
             }
-            // Counted from each sync's first position read, this pass's included.
-            if let Some(streak) = state
-                .confirmed_gone
-                .get(&key)
-                .filter(|streak| streak.last >= row.created_at + POSITION_MISSING_MS)
+            // Counted from each sync's first position read, this pass's included, and only from
+            // after the stop was written: misses while the pair was flat before this fill say
+            // nothing about the position the fill opened.
+            if let Some(since) = state
+                .crossed_absence
+                .get(&row.id)
+                .and_then(|watch| watch.gone)
             {
                 return Some((
                     "Stop loss canceled: the position is no longer present",
-                    streak.since.max(row.created_at),
+                    since,
                 ));
             }
         }
@@ -3891,10 +3966,10 @@ impl ExchangeEngine {
             return Ok(());
         }
         let inst_id = venue.instrument_id(&row.symbol);
-        snapshot.update_positions(PositionSnapshot::new(
-            venue,
-            self.deps.venue.positions().await?,
-        )?);
+        self.read_positions_into(
+            snapshot,
+            PositionSnapshot::new(venue, self.deps.venue.positions().await?)?,
+        );
         let Some((_, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
             // No position to exit now. Whether it is gone is decided over syncs, as one list may
             // lag behind the fill this stop was for (see `crossed_position_gone`).
@@ -4038,10 +4113,10 @@ impl ExchangeEngine {
             }
         }
         self.sync_order(row, registry).await?;
-        snapshot.update_positions(PositionSnapshot::new(
-            venue,
-            self.deps.venue.positions().await?,
-        )?);
+        self.read_positions_into(
+            snapshot,
+            PositionSnapshot::new(venue, self.deps.venue.positions().await?)?,
+        );
         Ok(())
     }
 
@@ -4249,12 +4324,12 @@ impl ExchangeEngine {
                 let refreshed = self.pending_protection().await;
                 let post_exit = PositionSnapshot::new(venue, self.deps.venue.positions().await?)?;
                 let position_changed = snapshot.held != post_exit.held;
-                snapshot.update_positions(post_exit);
+                self.read_positions_into(snapshot, post_exit);
                 let refreshed = if position_changed {
                     let refreshed = self.pending_protection().await?;
                     let latest = PositionSnapshot::new(venue, self.deps.venue.positions().await?)?;
                     let changed_again = snapshot.held != latest.held;
-                    snapshot.update_positions(latest);
+                    self.read_positions_into(snapshot, latest);
                     if changed_again {
                         return Err(EngineError::message(
                             "Position changed during protection readback",

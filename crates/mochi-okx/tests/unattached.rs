@@ -17,6 +17,7 @@ use mochi_exchange::engine::{
 };
 use mochi_exchange::venue::{
     AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueError, VenueField,
+    VenuePlaceAlgo, VenuePosition,
 };
 use mochi_okx::fake::{self, FakeOkx, Refusal};
 use mochi_okx::{to_algo_cl_ord_id, BoxFuture, OkxAdapter, OkxClient, Venue};
@@ -42,6 +43,11 @@ struct Unattached {
     names_attached: AtomicBool,
     /// Withholds the owner's exception for a lost fill's stop, as any exchange but Binance does.
     keeps_lost_stops: AtomicBool,
+    /// Once the next algo is sent, the position list leaves every position out, as one that
+    /// lags behind a fill does, and cannot be read at all until `positions_down` is cleared.
+    lag_after_next_algo: AtomicBool,
+    hide_positions: AtomicBool,
+    positions_down: AtomicBool,
     /// Lookups by parent entry, which an exchange without attached legs never needs.
     attached_calls: Mutex<Vec<AttachedRef>>,
     /// A size to list for the stop at a trigger price, as (trigger, contracts), in place of the
@@ -76,7 +82,6 @@ impl VenueAdapter for Unattached {
         account_config,
         contract,
         balance,
-        positions,
         positions_history,
         execution_history,
         recent_fills,
@@ -84,8 +89,29 @@ impl VenueAdapter for Unattached {
         place_order,
         get_order,
         cancel_order,
-        place_algo,
     );
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<VenuePosition>, VenueError>> {
+        Box::pin(async move {
+            if self.positions_down.load(Ordering::SeqCst) {
+                return Err(VenueError::Unknown("positions unavailable".into()));
+            }
+            let listed = self.inner.positions().await?;
+            if self.hide_positions.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
+            Ok(listed)
+        })
+    }
+    fn place_algo(&self, algo: VenuePlaceAlgo) -> BoxFuture<'_, Result<String, VenueError>> {
+        Box::pin(async move {
+            let placed = self.inner.place_algo(algo).await;
+            if self.lag_after_next_algo.swap(false, Ordering::SeqCst) {
+                self.hide_positions.store(true, Ordering::SeqCst);
+                self.positions_down.store(true, Ordering::SeqCst);
+            }
+            placed
+        })
+    }
     fn pending_algos(&self, kind: AlgoKind) -> BoxFuture<'_, Result<Vec<VenueAlgo>, VenueError>> {
         Box::pin(async move {
             let listed = self.inner.pending_algos(kind).await?;
@@ -175,6 +201,9 @@ async fn connect() -> Harness {
         get_algo_calls: Mutex::new(Vec::new()),
         names_attached: AtomicBool::new(false),
         keeps_lost_stops: AtomicBool::new(false),
+        lag_after_next_algo: AtomicBool::new(false),
+        hide_positions: AtomicBool::new(false),
+        positions_down: AtomicBool::new(false),
         attached_calls: Mutex::new(Vec::new()),
         listed_size: Mutex::new(None),
     });
@@ -3224,6 +3253,47 @@ async fn unattached_crossed_stop_retired_after_a_restart_by_two_empty_syncs() {
     h.advance(1);
     h.sync().await;
     assert_eq!(h.okx.state().placed.len(), 1);
+}
+
+/// A streak of syncs that saw the pair flat before an entry fills says nothing about the position
+/// it opens: one lagging list after the fill does not drop that fill's crossed stop, and two
+/// after it do.
+#[tokio::test]
+async fn unattached_crossed_stop_kept_despite_an_absence_streak_from_before_its_fill() {
+    let h = connect().await;
+    h.engine.place_order(order()).await.unwrap();
+    // Flat for a while: every sync's read misses the position.
+    h.okx.state().position.take();
+    for _ in 0..4 {
+        h.advance(11);
+        h.sync().await;
+    }
+
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    // From the fill's stop on, the list lags behind the fill; the sync right after the order
+    // cannot read it at all.
+    h.venue.lag_after_next_algo.store(true, Ordering::SeqCst);
+    let opened = h.engine.place_order(order()).await.unwrap();
+    h.venue.positions_down.store(false, Ordering::SeqCst);
+    let stops = h.fill_stops(&opened.order);
+    let id = stops.last().expect("a fill stop").id.clone();
+    assert_eq!(h.order_row(&id).reject_reason.as_deref(), Some(CROSSED));
+
+    *h.quote_ts.lock().unwrap() = Some(START);
+    h.advance(11);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_eq!(row.reject_reason.as_deref(), Some(CROSSED));
+
+    // A second miss after the fill, 10 seconds on, counts: the streak from before it does not
+    // keep the stop waiting forever.
+    h.advance(10);
+    h.sync().await;
+    assert_eq!(
+        h.order_row(&id).reject_reason.as_deref(),
+        Some("Stop loss canceled: the position is no longer present")
+    );
 }
 
 /// A crossed stop whose position turned side is dropped on the pass that sees it, at once: the

@@ -459,12 +459,9 @@ struct State {
     not_found_at: HashMap<String, i64>,
     /// Per instId and position side: the latest pass that saw no position on that side.
     absent_at: HashMap<(String, PositionSide), i64>,
-    /// Per instId and position side: the syncs in a row whose first position read saw no
-    /// position on that side, until one sees it held again.
-    absent_streak: HashMap<(String, PositionSide), protection::Streak>,
-    /// Per instId and position side: the latest streak long enough to say the position was gone
-    /// (two syncs, at least `POSITION_MISSING_MS` apart), kept after the side is held again.
-    confirmed_gone: HashMap<(String, PositionSide), protection::Streak>,
+    /// Per fill's stop refused as crossed and still waiting: the syncs in a row, since it was
+    /// written, that saw no position on its side, and when its position was confirmed gone.
+    crossed_absence: HashMap<String, protection::CrossedAbsence>,
     /// Per instId and position side: the latest pass that saw a position on the other side. A
     /// list may lag behind a fill and leave a position out, but never shows the wrong side.
     turned_at: HashMap<(String, PositionSide), i64>,
