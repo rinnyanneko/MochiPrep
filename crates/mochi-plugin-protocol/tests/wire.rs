@@ -382,6 +382,7 @@ const BYBIT_MANIFEST: &str = r#"{
 fn okx_0_1_1_manifest_has_the_new_defaults() {
     let manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
     assert!(manifest.capabilities.attached_protection);
+    assert!(!manifest.capabilities.replaces_lost_stops);
     assert!(manifest.capabilities.native_protection.trailing_spread);
     assert!(!manifest.feed.unwrap().instruments_partial);
 }
@@ -425,10 +426,12 @@ fn bybit_hello_unchanged() {
 fn phase_3_fields_round_trip() {
     let mut manifest: Manifest = serde_json::from_str(BYBIT_MANIFEST).unwrap();
     manifest.capabilities.attached_protection = false;
+    manifest.capabilities.replaces_lost_stops = true;
     manifest.capabilities.native_protection.trailing_spread = false;
     manifest.feed.as_mut().unwrap().instruments_partial = true;
     let json = serde_json::to_string(&manifest).unwrap();
     assert!(json.contains(r#""attached_protection":false"#));
+    assert!(json.contains(r#""replaces_lost_stops":true"#));
     assert!(json.contains(r#""trailing_spread":false"#));
     assert!(json.contains(r#""instruments_partial":true"#));
     assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);

@@ -1198,6 +1198,10 @@
             "description": "The exchange attaches stop-loss and take-profit legs to the entry order itself. False\nwhen it has no such bracket (Binance): the core then places the protective orders after\nthe entry fills and treats an entry without them as unprotected until they exist.\nAbsent decodes as true and true is left out when written, like `attached_algo_ids`.",
             "type": "boolean",
             "default": true
+          },
+          "replaces_lost_stops": {
+            "description": "The owner's one exception to never resending (AGENTS.md) applies: a fill's stop the core\nsent, which two lookups by its client id at least 65 s apart find does not exist, may be\nplaced once more under a new id. Declare it only where the exchange refuses a signed\nrequest older than a receive window of at most 5 s, and a lookup by client id answers\n\"no such order\" only when there is none: then the first request can no longer come into\nforce beside the second. The core honours it only with `attached_protection` false; only\nBinance declares it. Absent is false, and false is left out when written.",
+            "type": "boolean"
           }
         },
         "required": [

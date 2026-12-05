@@ -82,6 +82,7 @@ pub trait VenueAdapter: Send + Sync {
             client_order_lookup_window_secs: None,
             attached_algo_ids: true,
             attached_protection: true,
+            replaces_lost_stops: false,
         }
     }
     /// The exchange's client-id form of our order id (OKX: `to_cl_ord_id`).

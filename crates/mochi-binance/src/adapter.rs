@@ -1030,6 +1030,9 @@ impl VenueAdapter for BinanceAdapter {
             attached_algo_ids: true,
             // Ruling 3: no bracket on the entry; protection is placed after the fill.
             attached_protection: false,
+            // recvWindow is 5 s and an unknown clientAlgoId reads as not found, so the owner's
+            // exception for a lost fill's stop holds here (`FILL_STOP_REPLACE_AFTER_MS`).
+            replaces_lost_stops: true,
         }
     }
 

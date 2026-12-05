@@ -4428,7 +4428,12 @@ impl ExchangeEngine {
                 continue;
             }
             let remote = self.lookup_algo(&slot.id).await?;
-            if is_fill_stop(slot) && slot.exchange_order_id.as_deref().is_none_or(str::is_empty) {
+            // Only an exchange that places a lost stop again needs its first miss; elsewhere the
+            // row would stay tracked, and read, on every sync for nothing.
+            if venue.capabilities().replaces_lost_stops
+                && is_fill_stop(slot)
+                && slot.exchange_order_id.as_deref().is_none_or(str::is_empty)
+            {
                 let mut state = self.state();
                 if remote.is_none() {
                     // The first answer that the exchange has no record of it: the wait before
@@ -4493,9 +4498,13 @@ impl ExchangeEngine {
                 }
             }
         }
-        // Only Binance reports no attached legs (OKX and Bybit, adapters and plugin manifests,
-        // report them), so only Binance, whose recvWindow the wait is built on, reaches this.
-        let replaced = if writes.maintain_algos() && !venue.capabilities().attached_protection {
+        // Only an exchange that declares the owner's exception (Binance, whose recvWindow the
+        // wait is built on) places a lost stop again.
+        let capabilities = venue.capabilities();
+        let replaced = if writes.maintain_algos()
+            && !capabilities.attached_protection
+            && capabilities.replaces_lost_stops
+        {
             self.replace_lost_fill_stops(&rows, &alive, &registry)
                 .await?
         } else {

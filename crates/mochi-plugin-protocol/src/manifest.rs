@@ -59,6 +59,15 @@ pub struct Capabilities {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[schemars(extend("default" = true))]
     pub attached_protection: bool,
+    /// The owner's one exception to never resending (AGENTS.md) applies: a fill's stop the core
+    /// sent, which two lookups by its client id at least 65 s apart find does not exist, may be
+    /// placed once more under a new id. Declare it only where the exchange refuses a signed
+    /// request older than a receive window of at most 5 s, and a lookup by client id answers
+    /// "no such order" only when there is none: then the first request can no longer come into
+    /// force beside the second. The core honours it only with `attached_protection` false; only
+    /// Binance declares it. Absent is false, and false is left out when written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaces_lost_stops: bool,
 }
 
 fn default_true() -> bool {

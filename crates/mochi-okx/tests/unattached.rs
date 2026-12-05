@@ -40,6 +40,8 @@ struct Unattached {
     get_algo_calls: Mutex<Vec<String>>,
     /// Declares that the exchange names attached legs itself, as Bybit does.
     names_attached: AtomicBool,
+    /// Withholds the owner's exception for a lost fill's stop, as any exchange but Binance does.
+    keeps_lost_stops: AtomicBool,
     /// Lookups by parent entry, which an exchange without attached legs never needs.
     attached_calls: Mutex<Vec<AttachedRef>>,
     /// A size to list for the stop at a trigger price, as (trigger, contracts), in place of the
@@ -65,6 +67,7 @@ impl VenueAdapter for Unattached {
     fn capabilities(&self) -> Capabilities {
         let mut capabilities = self.inner.capabilities();
         capabilities.attached_protection = false;
+        capabilities.replaces_lost_stops = !self.keeps_lost_stops.load(Ordering::SeqCst);
         capabilities.native_protection.trailing_spread = false;
         capabilities.attached_algo_ids = !self.names_attached.load(Ordering::SeqCst);
         capabilities
@@ -171,6 +174,7 @@ async fn connect() -> Harness {
         hide_pending: AtomicBool::new(false),
         get_algo_calls: Mutex::new(Vec::new()),
         names_attached: AtomicBool::new(false),
+        keeps_lost_stops: AtomicBool::new(false),
         attached_calls: Mutex::new(Vec::new()),
         listed_size: Mutex::new(None),
     });
@@ -1149,6 +1153,25 @@ async fn unattached_lost_stop_removal_survives_a_restart() {
     assert!(h.okx.state().position.is_some());
     assert!(h.unprotected().is_none());
     assert_eq!(h.post_count("order-algo"), 1);
+}
+
+/// An exchange that does not declare the owner's exception never places a lost stop again: it
+/// stays reported instead.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_without_the_capability() {
+    let h = connect().await;
+    h.venue.keeps_lost_stops.store(true, Ordering::SeqCst);
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    for _ in 0..4 {
+        h.advance(65);
+        h.sync().await;
+    }
+    assert_eq!(h.post_count("order-algo"), 1);
+    assert_eq!(
+        h.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
 }
 
 /// A lost stop waiting for its second lookup is still placed again once newer orders push it out
