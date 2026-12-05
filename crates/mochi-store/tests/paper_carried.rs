@@ -337,6 +337,16 @@ impl PaperStore for AuditedStore {
         self.inner
             .find_orders_by_exchange_ids(account_id, exchange_order_ids)
     }
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.inner
+            .list_fill_stop_history(account_id, fill_tag, closed_reasons, closed_prefixes)
+    }
     fn insert_fill(&self, f: &Fill) -> Result<(), StoreFailure> {
         self.write("insert_fill");
         self.inner.insert_fill(f)

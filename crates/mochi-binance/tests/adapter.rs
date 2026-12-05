@@ -164,6 +164,7 @@ async fn identity_and_capabilities() {
     assert_eq!(adapter.name(), "Binance");
     let capabilities = adapter.capabilities();
     assert!(!capabilities.attached_protection);
+    assert!(capabilities.replaces_lost_stops);
     assert!(capabilities.attached_algo_ids);
     assert!(capabilities.native_protection.stop_loss);
     assert!(capabilities.native_protection.take_profit);

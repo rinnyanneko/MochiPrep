@@ -45,8 +45,8 @@ use mochi_core::paper::{
 };
 use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
-    default_instrument, AccountBalance, AccountVenue, Candle, DataSource, ExchangeId, FeedState,
-    FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
+    default_instrument, AccountBalance, AccountVenue, Candle, DataSource, Environment, ExchangeId,
+    FeedState, FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
     ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
 use mochi_exchange::engine::Now;
@@ -564,10 +564,14 @@ pub struct Runtime {
     /// Everything each other exchange's plugin listed at its last connect, its registry's source.
     exchange_listings: std::collections::HashMap<ExchangeId, Vec<InstrumentSpecification>>,
     /// Leverage and maintenance margin per pair that an exchange reports only per account
-    /// (Binance's brackets, ruling 7), read at each connect: the stricter of every account's.
-    /// They complete the specs its public list leaves partial.
-    exchange_brackets:
-        std::collections::HashMap<ExchangeId, std::collections::HashMap<String, exchange::Bracket>>,
+    /// (Binance's brackets, ruling 7), read at each connect: the stricter of every account's in
+    /// that environment. Demo and real accounts can have different limits, so a read in one never
+    /// completes or tightens a pair for the other. They complete the specs its public list leaves
+    /// partial.
+    exchange_brackets: std::collections::HashMap<
+        (ExchangeId, Environment),
+        std::collections::HashMap<String, exchange::Bracket>,
+    >,
     /// The exchanges whose plugin feed declares its instrument list partial: a pair it lists is
     /// tradable only once a bracket read completed its spec.
     partial_listings: std::collections::HashSet<ExchangeId>,
@@ -898,15 +902,45 @@ impl Runtime {
     /// [`Self::exchange_specs`] for the exchange `account_id` trades on. An account that cannot
     /// be read, or a paper one, gets OKX's, as every account did before.
     pub(super) fn account_specs(&self, account_id: &str) -> Cow<'_, [InstrumentSpecification]> {
-        let exchange = self
+        let (exchange, environment) = self
             .engine
             .store()
             .get_account(account_id)
             .ok()
             .flatten()
             .and_then(|account| execution::exchange_of(&account.venue))
-            .map_or_else(ExchangeId::okx, |(exchange, _)| exchange);
-        self.exchange_specs(&exchange)
+            .unwrap_or_else(|| (ExchangeId::okx(), Environment::Demo));
+        Cow::Owned(self.environment_specs(&exchange, environment))
+    }
+
+    /// [`Self::exchange_specs`] as an account in `environment` sees them. Where a listing is
+    /// partial, a pair's leverage and margin rate are completed only from brackets read in that
+    /// environment, so a Demo read never makes a pair tradable for real money. A pair left
+    /// incomplete keeps `0` and an empty rate: `pre_trade_refusal` refuses entries on it and
+    /// exits stay possible.
+    pub fn environment_specs(
+        &self,
+        exchange: &ExchangeId,
+        environment: Environment,
+    ) -> Vec<InstrumentSpecification> {
+        if *exchange == ExchangeId::okx() || !self.partial_listings.contains(exchange) {
+            return self.exchange_specs(exchange).into_owned();
+        }
+        let mut specs = self.known_specs(exchange);
+        let listed = self.exchange_listings.get(exchange);
+        let brackets = self.exchange_brackets.get(&(exchange.clone(), environment));
+        for spec in &mut specs {
+            // The registry's specs hold the stricter of both environments; start over from the
+            // listing's own values.
+            if let Some(raw) = listed.and_then(|l| l.iter().find(|raw| raw.symbol == spec.symbol)) {
+                spec.max_leverage = raw.max_leverage;
+                spec.maintenance_margin_rate = raw.maintenance_margin_rate.clone();
+            }
+            if let Some(bracket) = brackets.and_then(|b| b.get(&spec.symbol)) {
+                complete_spec(spec, bracket);
+            }
+        }
+        specs
     }
 
     /// Keeps `listed`, everything `exchange`'s plugin lists, and fills that exchange's registry
@@ -946,13 +980,34 @@ impl Runtime {
     /// Why `symbol` cannot be traded on `exchange`, whose registry is known: it is not listed, or
     /// (ruling 2) it is listed but no connect has read its brackets yet. `None` when tradable.
     pub fn not_tradable_on(&self, exchange: &ExchangeId, symbol: &str) -> Option<String> {
+        self.not_tradable_in(exchange, None, symbol)
+    }
+
+    /// [`Self::not_tradable_on`] for an account in `environment`: a pair the shared registry
+    /// holds can still wait for a bracket read in that environment.
+    pub fn not_tradable_in(
+        &self,
+        exchange: &ExchangeId,
+        environment: Option<Environment>,
+        symbol: &str,
+    ) -> Option<String> {
+        let name = plugins::display_name(exchange);
         if self
             .contract_registry(exchange)
             .is_some_and(|registry| registry.get(symbol).is_some())
         {
-            return None;
+            let environment = environment?;
+            if !self.awaits_brackets_in(exchange, environment, symbol) {
+                return None;
+            }
+            let (which, account) = match environment {
+                Environment::Live => ("real-money", format!("a real-money {name}")),
+                Environment::Demo => ("Demo", format!("a {name} Demo")),
+            };
+            return Some(format!(
+                "{name} has not reported {symbol}'s leverage brackets for {which} accounts yet. Reconnect {account} account to read them."
+            ));
         }
-        let name = plugins::display_name(exchange);
         Some(if self.awaits_brackets(exchange, symbol) {
             format!(
                 "{name} has not reported {symbol}'s leverage brackets yet. Reconnect {} {name} account to read them.",
@@ -961,6 +1016,22 @@ impl Runtime {
         } else {
             format!("{name} does not list {symbol}")
         })
+    }
+
+    /// [`Self::awaits_brackets`], or: the listing is partial and `symbol`'s spec is still
+    /// incomplete for an account in `environment`, because only the other environment read it.
+    pub(super) fn awaits_brackets_in(
+        &self,
+        exchange: &ExchangeId,
+        environment: Environment,
+        symbol: &str,
+    ) -> bool {
+        self.awaits_brackets(exchange, symbol)
+            || (self.partial_listings.contains(exchange)
+                && self
+                    .environment_specs(exchange, environment)
+                    .iter()
+                    .any(|spec| spec.symbol == symbol && incomplete(spec)))
     }
 
     /// The pairs `exchange` lists that wait for a bracket read, by symbol, each with why it cannot
@@ -1026,7 +1097,8 @@ impl Runtime {
                 wanted.extend(old.specs().map(|spec| spec.symbol.clone()));
             }
         }
-        let brackets = self.exchange_brackets.get(exchange);
+        let merged = self.merged_brackets(exchange);
+        let brackets = Some(&merged);
         let partial = self.partial_listings.contains(exchange);
         let mut registry = Instruments::empty();
         let mut pending = Instruments::empty();
@@ -1073,9 +1145,13 @@ impl Runtime {
     pub(super) fn note_brackets(
         &mut self,
         exchange: &ExchangeId,
+        environment: Environment,
         read: Vec<(String, exchange::Bracket)>,
     ) {
-        let known = self.exchange_brackets.entry(exchange.clone()).or_default();
+        let known = self
+            .exchange_brackets
+            .entry((exchange.clone(), environment))
+            .or_default();
         for (symbol, bracket) in read {
             let merged = match known.get(&symbol) {
                 Some(old) => old.stricter(&bracket),
@@ -1084,6 +1160,28 @@ impl Runtime {
             known.insert(symbol, merged);
         }
         self.refresh_exchange_registry(exchange);
+    }
+
+    /// The stricter of both environments' brackets, which the shared registry (and so the web's
+    /// pair list) is built from.
+    fn merged_brackets(
+        &self,
+        exchange: &ExchangeId,
+    ) -> std::collections::HashMap<String, exchange::Bracket> {
+        let mut merged: std::collections::HashMap<String, exchange::Bracket> = Default::default();
+        for environment in [Environment::Demo, Environment::Live] {
+            let Some(read) = self.exchange_brackets.get(&(exchange.clone(), environment)) else {
+                continue;
+            };
+            for (symbol, bracket) in read {
+                let next = match merged.get(symbol) {
+                    Some(old) => old.stricter(bracket),
+                    None => bracket.clone(),
+                };
+                merged.insert(symbol.clone(), next);
+            }
+        }
+        merged
     }
 
     /// Every other exchange's registry again, after the owner's pairs changed.
@@ -1446,7 +1544,9 @@ impl Runtime {
         if self.contract_registry(&exchange).is_none() {
             return self.assert_tradable(symbol, account.source);
         }
-        match self.not_tradable_on(&exchange, symbol) {
+        let environment =
+            execution::exchange_of(&account.venue).map(|(_, environment)| environment);
+        match self.not_tradable_in(&exchange, environment, symbol) {
             Some(text) => Err(ApiError::bad_request(text)),
             None => Ok(()),
         }
@@ -1456,8 +1556,10 @@ impl Runtime {
     /// for its brackets can still be exited: exits stay possible, and need no leverage or
     /// margin rate.
     pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
-        if self.awaits_brackets(&Self::market_exchange(account), symbol) {
-            return Ok(());
+        if let Some((exchange, environment)) = execution::exchange_of(&account.venue) {
+            if self.awaits_brackets_in(&exchange, environment, symbol) {
+                return Ok(());
+            }
         }
         self.assert_tradable_on(account, symbol)
     }

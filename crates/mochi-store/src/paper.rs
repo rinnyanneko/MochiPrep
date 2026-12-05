@@ -706,6 +706,58 @@ impl PaperStore for SqlitePaperStore {
         Ok(found)
     }
 
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure> {
+        // The placeholders follow the slice lengths; an empty list matches nothing.
+        let reasons = if closed_reasons.is_empty() {
+            "0".to_string()
+        } else {
+            format!(
+                "reject_reason IN ({})",
+                vec!["?"; closed_reasons.len()].join(",")
+            )
+        };
+        let prefixes = vec!["substr(reject_reason,1,length(?))=?"; closed_prefixes.len()];
+        let prefixes = if prefixes.is_empty() {
+            "0".to_string()
+        } else {
+            prefixes.join(" OR ")
+        };
+        // One closing leg per (symbol, side): the newest by updated_at, so a tie cannot
+        // return two. The legs come back with the fill stops, which the caller needs to date
+        // each close.
+        let sql = format!(
+            "WITH closes AS (
+               SELECT rowid AS rid, symbol, side, updated_at FROM (
+                 SELECT rowid, symbol, side, updated_at,
+                        ROW_NUMBER() OVER (PARTITION BY symbol, side
+                                           ORDER BY updated_at DESC, rowid DESC) AS n
+                 FROM orders
+                 WHERE account_id=? AND status='CANCELED' AND type='STOP_MARKET'
+                   AND close_position=1 AND ({reasons} OR {prefixes}))
+               WHERE n=1)
+             SELECT o.* FROM orders o
+             LEFT JOIN closes c ON c.symbol=o.symbol AND c.side=o.side
+             WHERE o.account_id=?
+               AND (o.rowid=c.rid
+                    OR (instr(o.id,?)>0 AND substr(o.id,-3)=':sl'
+                        AND (c.rid IS NULL OR o.created_at>c.updated_at)))
+             ORDER BY o.created_at DESC, o.rowid DESC"
+        );
+        let mut args: Vec<&str> = vec![account_id];
+        args.extend(closed_reasons);
+        for prefix in closed_prefixes {
+            args.extend([*prefix, *prefix]);
+        }
+        args.extend([account_id, fill_tag]);
+        self.query(&sql, rusqlite::params_from_iter(args), to_order)
+    }
+
     fn insert_fill(&self, f: &Fill) -> Result<(), StoreFailure> {
         self.run(
             "INSERT INTO fills (id,order_id,account_id,symbol,side,quantity,price,fee,realized_pnl,liquidity,ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",

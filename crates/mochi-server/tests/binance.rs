@@ -15,7 +15,7 @@ use mochi_binance::fake::{FakeBinance, FakeState, Fault, Recorded, API_KEY, SECR
 use mochi_binance::public::{self, BoxFuture, Connection};
 use mochi_binance::{HttpReply, HttpRequest, Transport};
 use mochi_domain::default_instrument;
-use mochi_domain::{ExchangeId, Quote, ServerEvent, Topic, VaultStatus};
+use mochi_domain::{Environment, ExchangeId, Quote, ServerEvent, Topic, VaultStatus};
 use mochi_exchange_binance::mochi_binance;
 use mochi_exchange_binance::{manifest, serve, BinancePluginOptions};
 use mochi_plugin_host::PluginSource;
@@ -653,6 +653,181 @@ async fn two_accounts_keep_safer_bracket() {
     assert_eq!(
         (spec.max_leverage, spec.maintenance_margin_rate.as_str()),
         (50, "0.01")
+    );
+    w.rt.shutdown().await;
+}
+
+/// Demo and real brackets can differ, so a pair only a Demo connect read is complete for the Demo
+/// account and for the shared list, but not for a real-money account: its entries are refused with
+/// its own text, and the engine's specs for that environment keep the pair incomplete.
+#[tokio::test]
+async fn binance_live_pair_waits_for_a_live_bracket_read() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let (status, live) = w.connect("BINANCE_LIVE", false).await;
+    assert_eq!(status, 200, "{live}");
+    let live = live["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        w.send(
+            "POST",
+            &format!("/api/exchange/binance/{live}/arm"),
+            Some(json!({ "confirmation": "TRADE REAL MONEY" }))
+        )
+        .await
+        .0,
+        200
+    );
+    w.binance.state().brackets.insert(
+        "SOLUSDT".into(),
+        vec![json!({
+            "bracket": 1, "initialLeverage": 75, "notionalCap": 10_000, "notionalFloor": 0,
+            "maintMarginRatio": 0.005, "cum": 0.0,
+        })],
+    );
+    w.connect_demo().await;
+    let shared = w
+        .spec("SOLUSDT")
+        .await
+        .expect("the shared listing is complete");
+    assert_eq!(
+        (shared.max_leverage, shared.maintenance_margin_rate.as_str()),
+        (75, "0.005")
+    );
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": live, "clientOrderId": "sol-live", "symbol": "SOLUSDT",
+                "side": "BUY", "type": "MARKET", "quantity": "1", "leverage": 3,
+                "stopLoss": "140",
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "Binance has not reported SOLUSDT's leverage brackets for real-money accounts yet. Reconnect a real-money Binance account to read them." })
+        )
+    );
+    assert!(w.requests("POST", ORDER).is_empty());
+    let (live_lev, demo_lev) =
+        w.rt.call(|r| {
+            let binance = ExchangeId::new("binance").unwrap();
+            let leverage = |environment| {
+                r.environment_specs(&binance, environment)
+                    .into_iter()
+                    .find(|spec| spec.symbol == "SOLUSDT")
+                    .unwrap()
+                    .max_leverage
+            };
+            (leverage(Environment::Live), leverage(Environment::Demo))
+        })
+        .await
+        .unwrap();
+    assert_eq!((live_lev, demo_lev), (0, 75));
+    w.rt.shutdown().await;
+}
+
+/// The reverse: only a real-money read completed the pair, so a Demo account's entry is refused
+/// with the Demo text and nothing is sent.
+#[tokio::test]
+async fn binance_demo_pair_waits_for_a_demo_bracket_read() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let demo = w.connect_demo().await;
+    w.binance.state().brackets.insert(
+        "SOLUSDT".into(),
+        vec![json!({
+            "bracket": 1, "initialLeverage": 75, "notionalCap": 10_000, "notionalFloor": 0,
+            "maintMarginRatio": 0.005, "cum": 0.0,
+        })],
+    );
+    let (status, live) = w.connect("BINANCE_LIVE", false).await;
+    assert_eq!(status, 200, "{live}");
+    assert!(
+        w.spec("SOLUSDT").await.is_some(),
+        "the shared listing is complete"
+    );
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": demo, "clientOrderId": "sol-demo", "symbol": "SOLUSDT",
+                "side": "BUY", "type": "MARKET", "quantity": "1", "leverage": 3,
+                "stopLoss": "140",
+            })),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "Binance has not reported SOLUSDT's leverage brackets for Demo accounts yet. Reconnect a Binance Demo account to read them." })
+        )
+    );
+    assert!(w.requests("POST", ORDER).is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Exits stay possible on a pair only the other environment's read completed: a real-money
+/// position there closes reduce-only.
+#[tokio::test]
+async fn binance_live_exit_allowed_on_pair_only_demo_read() {
+    let w = World::with(|s| {
+        s.brackets.remove("SOLUSDT");
+    })
+    .await;
+    let (status, live) = w.connect("BINANCE_LIVE", false).await;
+    assert_eq!(status, 200, "{live}");
+    let id = live["id"].as_str().unwrap().to_string();
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    w.binance.cross_position("SOLUSDT", "BUY", "2");
+    w.binance.set_margin_type("SOLUSDT", "ISOLATED");
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    w.binance.state().brackets.insert(
+        "SOLUSDT".into(),
+        vec![json!({
+            "bracket": 1, "initialLeverage": 75, "notionalCap": 10_000, "notionalFloor": 0,
+            "maintMarginRatio": 0.005, "cum": 0.0,
+        })],
+    );
+    w.connect_demo().await;
+    assert!(
+        w.spec("SOLUSDT").await.is_some(),
+        "the Demo read completed it"
+    );
+    let (_, positions) = w
+        .send("GET", &format!("/api/accounts/{id}/positions"), None)
+        .await;
+    let position_id = positions
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["symbol"] == "SOLUSDT")
+        .unwrap_or_else(|| panic!("the SOLUSDT position is shown: {positions}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, closed) = w
+        .send(
+            "POST",
+            &format!("/api/positions/{id}/SOLUSDT/close"),
+            Some(json!({ "fraction": 1, "clientOrderId": "out", "positionId": position_id })),
+        )
+        .await;
+    assert_eq!(status, 200, "{closed}");
+    let sent = w.requests("POST", ORDER);
+    assert_eq!(sent.len(), 1, "only the close was sent");
+    assert_eq!(
+        World::param(&sent[0], "reduceOnly").as_deref(),
+        Some("true")
     );
     w.rt.shutdown().await;
 }

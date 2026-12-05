@@ -451,3 +451,159 @@ fn save_account_profile_writes_master_uid() {
         Some("901")
     );
 }
+
+/// A stored order with only the columns `list_fill_stop_history` reads set; the table in the
+/// test below reads best with every column spelled out.
+#[allow(clippy::too_many_arguments)]
+fn stop_row(
+    account: &str,
+    id: &str,
+    symbol: &str,
+    side: &str,
+    order_type: &str,
+    close_position: bool,
+    status: &str,
+    reason: Option<&str>,
+    (created_at, updated_at): (i64, i64),
+) -> Order {
+    serde_json::from_value(json!({
+        "id": id, "accountId": account, "clientOrderId": id, "symbol": symbol,
+        "side": side, "type": order_type, "quantity": "1", "price": null,
+        "triggerPrice": null, "leverage": 1, "reduceOnly": false,
+        "closePosition": close_position, "status": status, "filledQuantity": "0",
+        "avgFillPrice": null, "reservedMargin": "0", "attachedStopLoss": null,
+        "attachedTakeProfit": null, "trailingKind": null, "trailingCallback": null,
+        "trailingActivationPrice": null, "trailingExtreme": null,
+        "attachedTrailingStop": null, "rejectReason": reason,
+        "exchangeOrderId": null, "agentId": null, "decisionId": null,
+        "createdAt": created_at, "updatedAt": updated_at
+    }))
+    .unwrap()
+}
+
+#[test]
+fn list_fill_stop_history_reads_past_the_last_close() {
+    let store = new_store();
+    account(&store, "a1");
+    account(&store, "a2");
+    let sl = |id: &str, symbol: &str, side: &str, close: bool, status: &str, reason, at| {
+        stop_row(
+            "a1",
+            id,
+            symbol,
+            side,
+            "STOP_MARKET",
+            close,
+            status,
+            reason,
+            at,
+        )
+    };
+    let rows = [
+        sl(
+            "e1:fill:s1:sl",
+            "BTCUSDT",
+            "SELL",
+            true,
+            "REJECTED",
+            None,
+            (100, 100),
+        ),
+        sl(
+            "e0:sl",
+            "BTCUSDT",
+            "SELL",
+            true,
+            "CANCELED",
+            Some("Position closed"),
+            (50, 150),
+        ),
+        sl(
+            "e2:fill:s2:sl",
+            "BTCUSDT",
+            "SELL",
+            false,
+            "REJECTED",
+            None,
+            (200, 200),
+        ),
+        sl(
+            "e3:fill:s3:sl",
+            "BTCUSDT",
+            "BUY",
+            false,
+            "REJECTED",
+            None,
+            (90, 90),
+        ),
+        sl(
+            "e4:fill:s4:sl",
+            "ETHUSDT",
+            "SELL",
+            false,
+            "REJECTED",
+            None,
+            (10, 10),
+        ),
+        // The prefix match: the closing reason carries a detail after the shared start.
+        sl(
+            "e5:sl",
+            "ETHUSDT",
+            "SELL",
+            true,
+            "CANCELED",
+            Some("Stop loss canceled: the position is no longer present"),
+            (1, 5),
+        ),
+        // An entry shares the e2 stem but is no stop.
+        stop_row(
+            "a1",
+            "e2",
+            "BTCUSDT",
+            "BUY",
+            "LIMIT",
+            false,
+            "FILLED",
+            None,
+            (199, 199),
+        ),
+        stop_row(
+            "a2",
+            "x:fill:s9:sl",
+            "BTCUSDT",
+            "SELL",
+            "STOP_MARKET",
+            false,
+            "REJECTED",
+            None,
+            (300, 300),
+        ),
+    ];
+    for row in &rows {
+        store.insert_order(row).unwrap();
+    }
+    let ids: Vec<String> = store
+        .list_fill_stop_history(
+            "a1",
+            ":fill:",
+            &["Position closed", "Removed"],
+            &[
+                "Stop loss canceled: the position",
+                "Stop loss canceled: position changed side",
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "e2:fill:s2:sl",
+            "e3:fill:s3:sl",
+            "e0:sl",
+            "e4:fill:s4:sl",
+            "e5:sl"
+        ]
+    );
+}

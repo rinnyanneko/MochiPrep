@@ -182,6 +182,7 @@ pub(super) fn exchange_engine(
     runtime: WeakRuntimeHandle,
     account_id: &str,
     exchange: ExchangeId,
+    environment: Environment,
     venue: Arc<dyn VenueAdapter>,
     now: Now,
     live: Arc<dyn LiveFeed>,
@@ -195,6 +196,7 @@ pub(super) fn exchange_engine(
             runtime,
             link,
             exchange,
+            environment,
         }),
         get_quote: Arc::new(move |symbol: &str| live.get_quote(symbol)),
         now,
@@ -397,6 +399,9 @@ pub(super) struct ActorStore {
     pub link: Arc<SessionLink>,
     /// The exchange whose contract specs the engine sizes and books by.
     pub exchange: ExchangeId,
+    /// The account's environment: Demo and real accounts complete a partial listing from their
+    /// own bracket reads.
+    pub environment: Environment,
 }
 
 impl StoreAccess for ActorStore {
@@ -404,6 +409,7 @@ impl StoreAccess for ActorStore {
         let runtime = self.runtime.upgrade();
         let link = self.link.clone();
         let exchange = self.exchange.clone();
+        let environment = self.environment;
         Box::pin(async move {
             if let Some(runtime) = runtime {
                 // A runtime that stopped, or a session no longer current, drops the work unrun;
@@ -414,7 +420,7 @@ impl StoreAccess for ActorStore {
                             link.refused.store(true, Ordering::SeqCst);
                             return;
                         }
-                        let specs = runtime.exchange_specs(&exchange);
+                        let specs = runtime.environment_specs(&exchange, environment);
                         work(&Rows {
                             store: runtime.engine().store(),
                             instruments: &specs,
@@ -849,6 +855,7 @@ impl RuntimeHandle {
             self.downgrade(),
             account_id,
             exchange.clone(),
+            environment,
             Arc::new(venue),
             now,
             live,

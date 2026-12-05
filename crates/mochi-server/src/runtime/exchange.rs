@@ -545,7 +545,7 @@ impl RuntimeHandle {
                 if !r.plugins.is_current(&exchange, &started_with) {
                     return Err(stale_plugin(&exchange));
                 }
-                r.note_brackets(&exchange, brackets);
+                r.note_brackets(&exchange, environment, brackets);
                 Ok(())
             })
             .await??;
@@ -593,6 +593,7 @@ impl RuntimeHandle {
             self.downgrade(),
             &account.id,
             exchange.clone(),
+            environment,
             adapter,
             now,
             live,

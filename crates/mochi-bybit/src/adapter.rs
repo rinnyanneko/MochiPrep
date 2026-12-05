@@ -752,6 +752,7 @@ impl VenueAdapter for BybitAdapter {
             // Ruling 3: attached legs get Bybit's own ids, linked by parentOrderLinkId.
             attached_algo_ids: false,
             attached_protection: true,
+            replaces_lost_stops: false,
         }
     }
 

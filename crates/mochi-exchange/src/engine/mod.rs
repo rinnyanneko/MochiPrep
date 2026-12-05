@@ -42,6 +42,12 @@ use crate::venue::{
 const MAX_SNAPSHOT_AGE_MS: i64 = 30_000;
 /// An order the exchange still has no record of after this long never arrived.
 const NEVER_ARRIVED_AFTER_MS: i64 = 60_000;
+/// How long after the first lookup that found no record of a fill's stop a second one must also
+/// find none before the stop is placed again under a new id, the owner's one exception to never
+/// resending (2026-12-04). Binance refuses a request signed more than its recvWindow (5 s) ago,
+/// and the plugin signs a request only when its worker takes it, possibly after the core's own
+/// timeout; the extra minute covers that queue and clock skew.
+pub const FILL_STOP_REPLACE_AFTER_MS: i64 = 65_000;
 /// Why a readback finally closes an order the exchange never recorded, once
 /// [`order_unconfirmed`] has been looked up for [`UNCONFIRMED_LOOKUP_MS`]. Stored as the
 /// order's reason and matched as text, so it must stay fixed for a venue.
@@ -115,6 +121,14 @@ pub trait LiveRows {
         &self,
         account_id: &str,
         exchange_order_ids: &[String],
+    ) -> Result<Vec<Order>, StoreFailure>;
+    /// See [`PaperStore::list_fill_stop_history`].
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
     ) -> Result<Vec<Order>, StoreFailure>;
     fn insert_fill(&self, fill: &Fill) -> Result<(), StoreFailure>;
     fn list_fills_by_order(&self, order_id: &str) -> Result<Vec<Fill>, StoreFailure>;
@@ -243,6 +257,16 @@ impl<S: PaperStore> LiveRows for Rows<'_, S> {
     ) -> Result<Vec<Order>, StoreFailure> {
         self.store
             .find_orders_by_exchange_ids(account_id, exchange_order_ids)
+    }
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.store
+            .list_fill_stop_history(account_id, fill_tag, closed_reasons, closed_prefixes)
     }
     fn insert_fill(&self, fill: &Fill) -> Result<(), StoreFailure> {
         self.store.insert_fill(fill)
@@ -417,11 +441,42 @@ struct State {
     unprotected_missing: HashMap<String, Miss>,
     /// Whether `unprotected` was rebuilt from the stored rows since this engine started.
     unprotected_rebuilt: bool,
+    /// Whether a connection candidate's read-only pass may have marked `unprotected`. The active
+    /// session may since have changed the rows those marks came from (removed the stop), so the
+    /// first pass that maintains algos drops them and rebuilds from the stored rows.
+    unprotected_read_only: bool,
+    /// The read-only passes' marks, set aside by the first pass that maintains algos until its
+    /// rebuild has read the stored rows. A pass that fails before then puts them back, so a
+    /// report never vanishes while nothing has replaced it.
+    unprotected_set_aside: Option<HashMap<String, UnprotectedFill>>,
     /// While rebuilding: per symbol and closing side (true for sells) with stored failed stops,
     /// the misses of a position not yet seen held.
     rebuild_misses: HashMap<(String, bool), Miss>,
     /// While rebuilding: the symbols and closing sides already rebuilt or found closed.
     rebuild_settled: HashSet<(String, bool)>,
+    /// Per fill's stop row: when this engine first got an answer that the exchange has no
+    /// record of it. Only an answer counts; a failed lookup says nothing.
+    not_found_at: HashMap<String, i64>,
+    /// Per instId and position side: the latest pass that saw no position on that side.
+    absent_at: HashMap<(String, PositionSide), i64>,
+    /// Per instId and position side: the latest pass that saw a position on the other side. A
+    /// list may lag behind a fill and leave a position out, but never shows the wrong side.
+    turned_at: HashMap<(String, PositionSide), i64>,
+    /// Fill's stop rows confirmed absent that are never placed again: their position may not be
+    /// the one held now, the exchange refused, or a lookup found them after all.
+    not_replaced: HashSet<String>,
+    /// Per symbol and position side: when a stop change or removal last superseded the stops
+    /// written before it. A fill's stop lost before then is never placed again at its old level.
+    stop_superseded_at: HashMap<(String, PositionSide), i64>,
+    /// Per symbol and position side: a stop removal whose record on the lost stops failed to
+    /// commit. Those stops still count as pending, so the owner can retry the removal.
+    unrecorded_removal: HashMap<(String, PositionSide), i64>,
+    /// Fill's stop rows this engine handed to the exchange. Only these may be placed again: a
+    /// request from an earlier engine may still be in flight.
+    sent_fill_stops: HashSet<String>,
+    /// The instIds of fill's stops this engine sent or read: each pass records, from its first
+    /// position read, which sides of them it saw without a position.
+    fill_stop_inst_ids: HashSet<String>,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.
@@ -467,6 +522,16 @@ enum Unsent {
         original: Box<Order>,
         marker: Box<Order>,
     },
+    /// A fill's stop written, before it was sent, together with the one other row that write
+    /// changed: `stop` is the new stop row as inserted, `written` the other row as the same
+    /// write left it, and `prior` that row before it. For a fill's first stop the other row is
+    /// the entry's pending stop, which gave up the fill's coverage; for a stop placed again it is
+    /// the never-arrived row, marked as placed again.
+    FillStop {
+        written: Box<Order>,
+        prior: Box<Order>,
+        stop: Box<Order>,
+    },
 }
 
 impl UnsentOrder {
@@ -481,6 +546,7 @@ impl UnsentOrder {
         match &self.kind {
             Unsent::Submission(id) | Unsent::Rejection { id, .. } => id,
             Unsent::Deferred { original, .. } => &original.id,
+            Unsent::FillStop { stop, .. } => &stop.id,
         }
     }
 
@@ -490,6 +556,14 @@ impl UnsentOrder {
         account_id: &str,
         now: i64,
     ) -> Result<Option<Order>, EngineError> {
+        if let Unsent::FillStop {
+            written,
+            prior,
+            stop,
+        } = &self.kind
+        {
+            return self.finalize_fill_stop(rows, account_id, now, written, prior, stop);
+        }
         let mut current = None;
         rows.transaction(&mut || {
             if let Some(mut order) = rows
@@ -501,6 +575,51 @@ impl UnsentOrder {
                 }
                 current = Some(order);
             }
+            Ok(())
+        })?;
+        Ok(current)
+    }
+
+    /// The stop never left: it is recorded as never sent, and the other row goes back to `prior`
+    /// (the fill to the pending stop, or the old stop to never arrived), in one transaction so
+    /// the fill is never both covered and uncovered. Only while both
+    /// rows are still as this session left them: anything else was moved by a later session,
+    /// which owns what it did.
+    fn finalize_fill_stop(
+        &self,
+        rows: &dyn LiveRows,
+        account_id: &str,
+        now: i64,
+        written: &Order,
+        prior: &Order,
+        stop: &Order,
+    ) -> Result<Option<Order>, EngineError> {
+        let mut current = None;
+        rows.transaction(&mut || {
+            current = rows
+                .get_order(&stop.id)?
+                .filter(|order| order.account_id == account_id);
+            let Some(found) = current.as_ref() else {
+                return Ok(());
+            };
+            // A connection candidate cannot see this proof, so its lookup may already have
+            // expired the never-sent stop.
+            let mut expired = stop.clone();
+            expired.status = OrderStatus::Canceled;
+            expired.reject_reason = Some(protection::algo_not_arrived(&self.venue));
+            expired.updated_at = found.updated_at;
+            if (*found != *stop && *found != expired)
+                || rows.get_order(&written.id)?.as_ref() != Some(written)
+            {
+                return Ok(());
+            }
+            let mut never_sent = stop.clone();
+            never_sent.status = OrderStatus::Rejected;
+            never_sent.reject_reason = Some(EngineError::SessionRetired.to_string());
+            never_sent.updated_at = now;
+            rows.save_order(&never_sent)?;
+            rows.save_order(prior)?;
+            current = Some(never_sent);
             Ok(())
         })?;
         Ok(current)
@@ -779,6 +898,21 @@ impl ExchangeEngine {
             .staged_order
             .as_ref()
             .is_some_and(|pending| pending.id() == order.id)
+        {
+            dispatch.staged_order = None;
+        }
+        Ok(())
+    }
+
+    /// [`Self::handoff_order`] for a protective algo, which is sent armed or not: a stop guards
+    /// a position already held, and protection must stay possible when disarmed.
+    pub(super) fn handoff_algo(&self, id: &str) -> Result<(), EngineError> {
+        let mut dispatch = self.dispatch();
+        dispatch.check()?;
+        if dispatch
+            .staged_order
+            .as_ref()
+            .is_some_and(|pending| pending.id() == id)
         {
             dispatch.staged_order = None;
         }

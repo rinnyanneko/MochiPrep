@@ -6,7 +6,7 @@ use mochi_ai::{
     AiProvider, ProviderConfig, ProviderError, ProviderErrorCode, ProviderKind, RemoteProvider,
 };
 use mochi_domain::registry::Instruments;
-use mochi_domain::{DataSource, ExchangeId, PaperAccount, Topic, VaultStatus};
+use mochi_domain::{DataSource, Environment, ExchangeId, PaperAccount, Topic, VaultStatus};
 use mochi_store::rows;
 use mochi_vault::{provider_context, seal};
 use serde::{Deserialize, Serialize};
@@ -336,15 +336,20 @@ impl Runtime {
         if exchange == ExchangeId::okx() {
             return None;
         }
-        let listed = self
-            .contract_registry(&exchange)
-            .is_some_and(|registry| registry.get(symbol).is_some());
+        let environment = super::execution::exchange_of(&account.venue)
+            .map_or(Environment::Demo, |(_, environment)| environment);
+        let waits = self.awaits_brackets_in(&exchange, environment, symbol);
+        // A pair only the other environment's read completed is not listed for this account.
+        let listed = !waits
+            && self
+                .contract_registry(&exchange)
+                .is_some_and(|registry| registry.get(symbol).is_some());
         let name = super::plugins::display_name(&exchange);
-        if !listed && self.awaits_brackets(&exchange, symbol) && self.holds(account, symbol) {
+        if !listed && waits && self.holds(account, symbol) {
             return None;
         }
         (!listed).then(|| {
-            if self.awaits_brackets(&exchange, symbol) {
+            if waits {
                 format!(
                     "{name} has not reported {symbol}'s leverage brackets yet, so this agent skips it"
                 )

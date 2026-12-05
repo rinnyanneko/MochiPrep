@@ -14,7 +14,8 @@
     "demo": true,
     "client_order_lookup_window_secs": null,
     "attached_algo_ids": true,
-    "attached_protection": false
+    "attached_protection": false,
+    "replaces_lost_stops": true
   },
   "domains": [
     "fapi.binance.com",
