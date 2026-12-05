@@ -451,6 +451,9 @@ struct State {
     not_found_at: HashMap<String, i64>,
     /// Per instId and position side: the latest pass that saw no position on that side.
     absent_at: HashMap<(String, PositionSide), i64>,
+    /// Per instId and position side: the latest pass that saw a position on the other side. A
+    /// list may lag behind a fill and leave a position out, but never shows the wrong side.
+    turned_at: HashMap<(String, PositionSide), i64>,
     /// Fill's stop rows confirmed absent that are never placed again: their position may not be
     /// the one held now, the exchange refused, or a lookup found them after all.
     not_replaced: HashSet<String>,
@@ -505,8 +508,11 @@ enum Unsent {
         original: Box<Order>,
         marker: Box<Order>,
     },
-    /// A fill's stop written with the coverage it adds, before it was sent: `written` is the
-    /// pending stop row as that write left it, `prior` the same row before it.
+    /// A fill's stop written, before it was sent, together with the one other row that write
+    /// changed: `stop` is the new stop row as inserted, `written` the other row as the same
+    /// write left it, and `prior` that row before it. For a fill's first stop the other row is
+    /// the entry's pending stop, which gave up the fill's coverage; for a stop placed again it is
+    /// the never-arrived row, marked as placed again.
     FillStop {
         written: Box<Order>,
         prior: Box<Order>,
@@ -560,8 +566,9 @@ impl UnsentOrder {
         Ok(current)
     }
 
-    /// The stop never left: it is recorded as never sent, and its fill goes back to the pending
-    /// stop, in one transaction so the fill is never both covered and uncovered. Only while both
+    /// The stop never left: it is recorded as never sent, and the other row goes back to `prior`
+    /// (the fill to the pending stop, or the old stop to never arrived), in one transaction so
+    /// the fill is never both covered and uncovered. Only while both
     /// rows are still as this session left them: anything else was moved by a later session,
     /// which owns what it did.
     fn finalize_fill_stop(

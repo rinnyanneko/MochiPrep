@@ -55,6 +55,11 @@ pub(super) fn algo_not_arrived(venue: &str) -> String {
 fn stop_placed_again(venue: &str) -> String {
     format!("{venue} has no record of this algo; placed again under a new id")
 }
+/// Stored as the reason of a fill's stop row that never arrived and whose stop the owner has
+/// since removed. Matched as text when rebuilding, so it must stay fixed.
+fn lost_stop_removed(venue: &str) -> String {
+    format!("{venue} has no record of this algo; the stop loss was removed")
+}
 /// Why a fill whose stop waits as [`STOP_CROSSED`] is reported, live and when rebuilt.
 fn crossed_refused(venue: &str) -> String {
     format!(
@@ -1415,6 +1420,17 @@ impl ExchangeEngine {
             self.check_protection_position(&position, spec, new_stop, &position_changed)
                 .await?;
         }
+        if changed.contains(&Leg::Sl) {
+            // A fill's stop lost before this change carries the old level too: it is never
+            // placed again, whether the stop was changed or removed. Recorded before anything is
+            // sent: a new stop whose answer is lost, or whose take profit is refused after it,
+            // may be in force, and a readback inside this change already runs the re-placement.
+            // A change refused from here on leaves the lost stop reported, never placed.
+            let now = self.now();
+            self.state()
+                .stop_superseded_at
+                .insert((symbol.clone(), position.position.side), now);
+        }
         let mut retired_deferred = self.retire_deferred(removed_targets).await?;
 
         // Place new legs before cancelling live algos, so swapping a stop for a
@@ -1592,12 +1608,6 @@ impl ExchangeEngine {
         }
 
         if changed.contains(&Leg::Sl) {
-            // A fill's stop lost before this change carries the old level too: it is never
-            // placed again, whether the stop was changed or removed.
-            let now = self.now();
-            self.state()
-                .stop_superseded_at
-                .insert((symbol.clone(), position.position.side), now);
             // A fill's stop refused as crossed still carries the old level, which this change
             // supersedes: once the new stop is accepted, or the stop removed, it is retired.
             let crossed = self.crossed_stops(&symbol, closing_side).await?;
@@ -1605,9 +1615,15 @@ impl ExchangeEngine {
                 REPLACED
             } else {
                 // The owner chose no stop; there is nothing left to report as missing.
-                let mut state = self.state();
-                state.unprotected.remove(&symbol);
-                state.unprotected_missing.remove(&symbol);
+                {
+                    let mut state = self.state();
+                    state.unprotected.remove(&symbol);
+                    state.unprotected_missing.remove(&symbol);
+                }
+                // An edit is refused while a leg on the pair awaits its answer, so every lost
+                // stop here is already final as never arrived, and is recorded as removed now.
+                self.record_lost_stops_removed(&symbol, closing_side)
+                    .await?;
                 REMOVED
             };
             for mut row in crossed {
@@ -1654,6 +1670,50 @@ impl ExchangeEngine {
                         && row.reject_reason.as_deref() == Some(STOP_CROSSED)
                 })
                 .collect())
+        })
+        .await
+    }
+
+    /// Marks each fill's stop on `symbol` that never arrived, closing `closing_side`'s position,
+    /// as one whose stop the owner has since removed, so a restart does not report those fills
+    /// again. The new reason retires only its own row: it is not a close, so it never hides
+    /// another fill's failed stop on the pair from the rebuild. Read and written in one
+    /// transaction.
+    async fn record_lost_stops_removed(
+        &self,
+        symbol: &str,
+        closing_side: OrderSide,
+    ) -> Result<(), EngineError> {
+        let account = self.deps.account_id.clone();
+        let name = self.deps.venue.name();
+        let never_arrived = algo_not_arrived(name);
+        let removed = lost_stop_removed(name);
+        let symbol = symbol.to_string();
+        let now = self.now();
+        self.rows(move |rows| {
+            rows.transaction(&mut || {
+                let lost = rows
+                    .list_fill_stop_history(
+                        &account,
+                        FILL_STOP_TAG,
+                        &[POSITION_CLOSED, REMOVED],
+                        &CLOSED_WITH_POSITION_PREFIXES,
+                    )?
+                    .into_iter()
+                    .filter(|row| {
+                        row.symbol == symbol
+                            && row.side == closing_side
+                            && is_fill_stop(row)
+                            && row.status == OrderStatus::Canceled
+                            && row.reject_reason.as_deref() == Some(never_arrived.as_str())
+                    });
+                for mut row in lost {
+                    row.reject_reason = Some(removed.clone());
+                    row.updated_at = now;
+                    rows.save_order(&row)?;
+                }
+                Ok(())
+            })
         })
         .await
     }
@@ -3139,8 +3199,10 @@ impl ExchangeEngine {
     /// fails the sync and records nothing), never for a row an earlier engine sent (its request
     /// may still be in flight), never for a row already placed again, and never once a pass has
     /// seen its position gone since the stop was written: the position held now may be another.
-    /// Every placement passes `pre_trade_refusal`, which lets a reduce-only stop through while
-    /// disarmed.
+    /// Gone means on the other side at any time after the write, or absent
+    /// [`POSITION_MISSING_MS`] or more after it, as a list may lag behind the fill; both are seen only
+    /// on syncs. Every placement passes `pre_trade_refusal`, which lets a reduce-only stop
+    /// through while disarmed.
     async fn replace_lost_fill_stops(
         &self,
         rows: &[Order],
@@ -3165,6 +3227,9 @@ impl ExchangeEngine {
                 for side in [PositionSide::Long, PositionSide::Short] {
                     if held != Some(side) {
                         state.absent_at.insert((inst_id.clone(), side), at);
+                    }
+                    if held.is_some_and(|held| held != side) {
+                        state.turned_at.insert((inst_id.clone(), side), at);
                     }
                 }
             }
@@ -3225,11 +3290,18 @@ impl ExchangeEngine {
                 continue;
             }
             let inst_id = venue.instrument_id(&row.symbol);
-            let seen_closed = self
-                .state()
-                .absent_at
-                .get(&(inst_id.clone(), side))
-                .is_some_and(|seen| *seen >= row.created_at + POSITION_MISSING_MS);
+            let key = (inst_id.clone(), side);
+            let seen_closed = {
+                let state = self.state();
+                state
+                    .absent_at
+                    .get(&key)
+                    .is_some_and(|seen| *seen >= row.created_at + POSITION_MISSING_MS)
+                    || state
+                        .turned_at
+                        .get(&key)
+                        .is_some_and(|seen| *seen >= row.created_at)
+            };
             let entry = row.id.split_once(FILL_STOP_TAG).map(|(entry, _)| entry);
             let Some(entry) = entry.filter(|_| !seen_closed) else {
                 self.state().not_replaced.insert(row.id.clone());
@@ -3259,6 +3331,10 @@ impl ExchangeEngine {
                 .prepare(&stop.account_id, &stop.client_order_id)
                 .await?;
             let held = snapshot.held.get(&inst_id).map(|held| held.side);
+            // The stop is reduce-only, so `pre_trade_refusal` checks nothing but this pass's
+            // position: no arming, sync health, quote or limit, which a later pass could change.
+            // Its one refusal, no position on the side this stop closes, is this pass seeing the
+            // position gone, which forfeits the stop for good as above.
             if self.pre_trade_refusal(&stop, held, &prepared)?.is_some() {
                 self.state().not_replaced.insert(row.id.clone());
                 continue;
@@ -3349,10 +3425,16 @@ impl ExchangeEngine {
     ///
     /// The rows come from `list_fill_stop_history`: every fill stop written since its pair's
     /// position last closed, however old, not a window of the newest rows.
+    ///
+    /// A connection candidate's read-only pass (`registered` false) rebuilds too, but never
+    /// finishes the rebuild: the runtime finalizes the retired session's proofs of non-dispatch
+    /// only when it registers the candidate, and a finalized proof may put a fill's stop back as
+    /// never arrived, which only a rebuild after it reports.
     async fn rebuild_unprotected(
         &self,
         held: &HashMap<String, Held>,
         at: i64,
+        registered: bool,
     ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         let account_id = self.deps.account_id.clone();
@@ -3418,6 +3500,9 @@ impl ExchangeEngine {
                 OrderStatus::Canceled if why == gone => stop_gone(name),
                 // Never arrived, and placed again under a new id: that row speaks for the fill.
                 OrderStatus::Canceled if why == stop_placed_again(name) => continue,
+                // Never arrived, and the owner has since removed the stop. Not a close: other
+                // fills' failed stops on the pair still count.
+                OrderStatus::Canceled if why == lost_stop_removed(name) => continue,
                 // Retired by a stop change or a close: not a stop that never worked.
                 OrderStatus::Canceled if why == REPLACED || closed_with_position(&why) => continue,
                 // Any other cancel is a crossed stop whose exit was refused or never sent.
@@ -3447,7 +3532,7 @@ impl ExchangeEngine {
         keys.sort();
         keys.dedup();
         let mut state = self.state();
-        // A candidate that left the read rows (aged out of the window, or since closed) is never
+        // A candidate that left the read rows (since closed, or no longer failed) is never
         // visited again: its miss would otherwise keep the rebuild running on every sync.
         state.rebuild_misses.retain(|key, _| keys.contains(key));
         for key in keys {
@@ -3491,7 +3576,10 @@ impl ExchangeEngine {
                 }
             }
         }
-        if state.rebuild_misses.is_empty() {
+        if !registered {
+            // Every key is visited again once registered.
+            state.rebuild_settled.clear();
+        } else if state.rebuild_misses.is_empty() {
             state.unprotected_rebuilt = true;
             state.rebuild_settled.clear();
         }
@@ -4181,6 +4269,8 @@ impl ExchangeEngine {
                 }
             }
         }
+        // Only Binance reports no attached legs (OKX and Bybit, adapters and plugin manifests,
+        // report them), so only Binance, whose recvWindow the wait is built on, reaches this.
         if writes.maintain_algos() && !venue.capabilities().attached_protection {
             self.replace_lost_fill_stops(&rows, snapshot, &registry, at)
                 .await?;
@@ -4331,7 +4421,8 @@ impl ExchangeEngine {
         // must not clear a record that nothing would mark again, its stop rows being final.
         if !venue.capabilities().attached_protection {
             if !self.state().unprotected_rebuilt {
-                self.rebuild_unprotected(held, at).await?;
+                self.rebuild_unprotected(held, at, writes.maintain_algos())
+                    .await?;
             }
             let tracked: Vec<UnprotectedFill> =
                 self.state().unprotected.values().cloned().collect();
