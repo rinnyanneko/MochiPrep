@@ -1449,6 +1449,36 @@ async fn unattached_crossed_stop_reported_without_a_fresh_quote() {
     assert_eq!(h.okx.state().placed.len(), 1);
 }
 
+/// An exchange that reports no position identity cannot tell a reopened position from the one
+/// a crossed stop was for, so the stop is dropped when a sync sees that position gone, quote or
+/// not: a later fresh quote must not send its market exit at the new position.
+#[tokio::test]
+async fn unattached_crossed_stop_retired_when_its_position_closes_without_a_fresh_quote() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    *h.quote_ts.lock().unwrap() = Some(START);
+    let position = h.okx.state().position.take();
+    h.advance(11);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Canceled);
+    assert_eq!(
+        row.reject_reason.as_deref(),
+        Some("Stop loss canceled: the position is no longer present")
+    );
+
+    h.okx.state().position = position;
+    *h.quote_ts.lock().unwrap() = None;
+    *h.last.lock().unwrap() = "73900".into();
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.okx.state().placed.len(), 1);
+    assert_eq!(h.post_count("order-algo"), 1);
+}
+
 /// With only a crossed stop waiting, the effective stop reads as none; leaving the stop empty
 /// removes that stop too, which needs the account armed. Removed, it never closes the position.
 #[tokio::test]

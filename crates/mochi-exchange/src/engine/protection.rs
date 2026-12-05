@@ -2875,6 +2875,13 @@ impl ExchangeEngine {
         writes: VenueWrites,
     ) -> Result<(), EngineError> {
         if row.reject_reason.as_deref() == Some(STOP_CROSSED) {
+            // Before the fresh-quote gate: an exchange with no position identity (Binance) cannot
+            // tell a position reopened on the same side from this one, so the stop is dropped on
+            // the pass that sees its position gone, not after a later quote has let its market
+            // exit reach the new position.
+            if let Some(reason) = self.crossed_position_gone(row, snapshot) {
+                return self.close_row(row, reason).await;
+            }
             if !writes.submit_deferred() {
                 return Ok(());
             }
@@ -3248,6 +3255,29 @@ impl ExchangeEngine {
         let mut found: Vec<_> = self.state().unprotected.values().cloned().collect();
         found.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         found
+    }
+
+    /// Why a crossed stop no longer has its position, read from this pass's positions with no
+    /// venue read. A missing position counts only after [`POSITION_MISSING_MS`], as the position
+    /// list may lag behind the fill the stop was for.
+    fn crossed_position_gone(
+        &self,
+        row: &Order,
+        snapshot: &PositionSnapshot,
+    ) -> Option<&'static str> {
+        let venue = self.deps.venue.as_ref();
+        let inst_id = venue.instrument_id(&row.symbol);
+        let Some((_, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
+            return (self.now().saturating_sub(row.updated_at) >= POSITION_MISSING_MS)
+                .then_some("Stop loss canceled: the position is no longer present");
+        };
+        let side = if signed_size.is_negative() {
+            PositionSide::Short
+        } else {
+            PositionSide::Long
+        };
+        ((row.side == OrderSide::Sell) != (side == PositionSide::Long))
+            .then_some("Stop loss canceled: position changed side")
     }
 
     /// A fill's stop the exchange refused as already crossed. The quote it was refused against
