@@ -1438,17 +1438,23 @@ impl ExchangeEngine {
             self.check_protection_position(&position, spec, new_stop, &position_changed)
                 .await?;
         }
-        if changed.contains(&Leg::Sl) {
-            // A fill's stop lost before this change carries the old level too: it is never
-            // placed again, whether the stop was changed or removed. Recorded before anything is
-            // sent: a new stop whose answer is lost, or whose take profit is refused after it,
-            // may be in force, and a readback inside this change already runs the re-placement.
-            // A change refused from here on leaves the lost stop reported, never placed.
-            let now = self.now();
-            self.state()
-                .stop_superseded_at
-                .insert((symbol.clone(), position.position.side), now);
-        }
+        // A fill's stop lost before this change carries the old level too: it is never placed
+        // again, whether the stop was changed or removed. Recorded at the change's first send,
+        // whatever its answer: a new stop whose answer is lost, or whose take profit is refused
+        // after it, may be in force, and a readback inside this change already runs the
+        // re-placement. A change that fails before anything is sent supersedes nothing.
+        let supersede_key = (symbol.clone(), position.position.side);
+        let mut superseded = !changed.contains(&Leg::Sl);
+        let mut supersede = |engine: &Self| {
+            if !superseded {
+                superseded = true;
+                let now = engine.now();
+                engine
+                    .state()
+                    .stop_superseded_at
+                    .insert(supersede_key.clone(), now);
+            }
+        };
         let mut retired_deferred = self.retire_deferred(removed_targets).await?;
 
         // Place new legs before cancelling live algos, so swapping a stop for a
@@ -1495,6 +1501,7 @@ impl ExchangeEngine {
                 })
             })
             .await?;
+            supersede(self);
             match self.place(&mut row, &context.registry).await {
                 Ok(()) => {
                     if leg == Leg::Sl {
@@ -1564,6 +1571,8 @@ impl ExchangeEngine {
                 return Err(self.protection_edit_error(&symbol, error).await);
             }
         }
+        // A removal with nothing placed sends its first request below.
+        supersede(self);
         for leg in &changed {
             if !leg.is_set(&target) {
                 // More than one per-entry order can share a leg. An explicit removal
@@ -1632,7 +1641,6 @@ impl ExchangeEngine {
             let reason = if target.stop_loss.is_some() {
                 REPLACED
             } else {
-                // The owner chose no stop; there is nothing left to report as missing.
                 // An edit is refused while a leg on the pair awaits its answer, so every lost
                 // stop here is already final as never arrived, and is recorded as removed now.
                 // Until that record commits the stops stay removable, and reported: a retry must
@@ -1642,11 +1650,16 @@ impl ExchangeEngine {
                 self.state().unrecorded_removal.insert(key.clone(), now);
                 self.record_lost_stops_removed(&symbol, closing_side)
                     .await?;
+                // The report is rebuilt from the stored stops at the next sync, as a restart would:
+                // the removal retires what it marked (and a stop removed in force, a close), while
+                // another fill's failed stop on the position stays reported.
                 {
                     let mut state = self.state();
                     state.unrecorded_removal.remove(&key);
                     state.unprotected.remove(&symbol);
                     state.unprotected_missing.remove(&symbol);
+                    state.unprotected_rebuilt = false;
+                    state.rebuild_settled.clear();
                 }
                 REMOVED
             };
@@ -3277,7 +3290,22 @@ impl ExchangeEngine {
                 .stop_superseded_at
                 .get(&(row.symbol.clone(), side))
                 .is_some_and(|at| *at >= row.created_at);
-            if superseded {
+            let inst_id = venue.instrument_id(&row.symbol);
+            let key = (inst_id.clone(), side);
+            // Checked before the lookup: a stop that can never be placed again must not fail the
+            // sync while its lookup does.
+            let seen_closed = {
+                let state = self.state();
+                state
+                    .absent_at
+                    .get(&key)
+                    .is_some_and(|seen| *seen >= row.created_at + POSITION_MISSING_MS)
+                    || state
+                        .turned_at
+                        .get(&key)
+                        .is_some_and(|seen| *seen >= row.created_at)
+            };
+            if superseded || seen_closed {
                 let mut state = self.state();
                 state.not_found_at.remove(&row.id);
                 state.not_replaced.insert(row.id.clone());
@@ -3300,21 +3328,8 @@ impl ExchangeEngine {
             if now - first < FILL_STOP_REPLACE_AFTER_MS {
                 continue;
             }
-            let inst_id = venue.instrument_id(&row.symbol);
-            let key = (inst_id.clone(), side);
-            let seen_closed = {
-                let state = self.state();
-                state
-                    .absent_at
-                    .get(&key)
-                    .is_some_and(|seen| *seen >= row.created_at + POSITION_MISSING_MS)
-                    || state
-                        .turned_at
-                        .get(&key)
-                        .is_some_and(|seen| *seen >= row.created_at)
-            };
             let entry = row.id.split_once(FILL_STOP_TAG).map(|(entry, _)| entry);
-            let Some(entry) = entry.filter(|_| !seen_closed) else {
+            let Some(entry) = entry else {
                 self.state().not_replaced.insert(row.id.clone());
                 continue;
             };
@@ -3345,6 +3360,8 @@ impl ExchangeEngine {
             // have closed since. This narrows the gap; with no position identity, a close and
             // reopen between two reads still goes unseen.
             let fresh = PositionSnapshot::new(venue, venue.positions().await?)?;
+            // What it shows counts for every lost stop after this one in the pass too.
+            self.observe_fill_stop_positions(rows, &fresh, self.now());
             let held = fresh.held.get(&inst_id).map(|held| held.side);
             // The stop is reduce-only, so `pre_trade_refusal` checks nothing but that position:
             // no arming, sync health, quote or limit, which a later pass could change. Its one
@@ -3397,6 +3414,20 @@ impl ExchangeEngine {
             self.send_stop(&mut stop, registry).await?;
         }
         Ok(sent)
+    }
+
+    /// Records, for every position `snapshot` holds, that its other side was seen turned (see
+    /// `replace_lost_fill_stops`). Needs no rows, so a sync records it before any other read can
+    /// fail.
+    pub(super) fn observe_turns(&self, snapshot: &PositionSnapshot, at: i64) {
+        let mut state = self.state();
+        for (inst_id, held) in &snapshot.held {
+            let other = match held.side {
+                PositionSide::Long => PositionSide::Short,
+                PositionSide::Short => PositionSide::Long,
+            };
+            state.turned_at.insert((inst_id.clone(), other), at);
+        }
     }
 
     /// Records, per instId and position side of every fill's stop row read, whether this pass
@@ -3468,16 +3499,19 @@ impl ExchangeEngine {
     /// The rows come from `list_fill_stop_history`: every fill stop written since its pair's
     /// position last closed, however old, not a window of the newest rows.
     ///
-    /// A connection candidate's read-only pass (`registered` false) rebuilds too, but never
-    /// finishes the rebuild: the runtime finalizes the retired session's proofs of non-dispatch
-    /// only when it registers the candidate, and a finalized proof may put a fill's stop back as
-    /// never arrived, which only a rebuild after it reports.
+    /// A connection candidate's read-only pass (`registered` false) does not rebuild: the active
+    /// session may still change the rows (finalize a proof of non-dispatch that puts a fill's
+    /// stop back as never arrived, or record a removal), and a record rebuilt from them before
+    /// would outlive the change. The first registered sync rebuilds instead.
     async fn rebuild_unprotected(
         &self,
         held: &HashMap<String, Held>,
         at: i64,
         registered: bool,
     ) -> Result<(), EngineError> {
+        if !registered {
+            return Ok(());
+        }
         let venue = self.deps.venue.as_ref();
         let account_id = self.deps.account_id.clone();
         let recent = self
@@ -3545,6 +3579,14 @@ impl ExchangeEngine {
                 // Never arrived, and the owner has since removed the stop. Not a close: other
                 // fills' failed stops on the pair still count.
                 OrderStatus::Canceled if why == lost_stop_removed(name) => continue,
+                // A stop placed again whose answer is not known yet: the fill stays reported, as
+                // it was before the restart, until a stop is seen guarding it.
+                OrderStatus::Open
+                    if row.id.contains(PLACED_AGAIN_TAG)
+                        && row.exchange_order_id.as_deref().is_none_or(str::is_empty) =>
+                {
+                    format!("The stop loss for a fill never reached {name}")
+                }
                 // Retired by a stop change or a close: not a stop that never worked.
                 OrderStatus::Canceled if why == REPLACED || closed_with_position(&why) => continue,
                 // Any other cancel is a crossed stop whose exit was refused or never sent.
@@ -3618,10 +3660,7 @@ impl ExchangeEngine {
                 }
             }
         }
-        if !registered {
-            // Every key is visited again once registered.
-            state.rebuild_settled.clear();
-        } else if state.rebuild_misses.is_empty() {
+        if state.rebuild_misses.is_empty() {
             state.unprotected_rebuilt = true;
             state.rebuild_settled.clear();
         }
@@ -4403,10 +4442,12 @@ impl ExchangeEngine {
             rows[i].exchange_order_id = nullish(&algo.exchange_algo_id).map(str::to_owned);
             let key = key_of(&rows[i]);
             let row = &rows[i];
+            // A fill's stop the owner removed before it arrived is removed too.
             let closed_for_good = matches!(
                 row.reject_reason.as_deref(),
                 Some(REMOVED | POSITION_CLOSED)
-            );
+            ) || row.reject_reason.as_deref()
+                == Some(lost_stop_removed(venue.name()).as_str());
             if !is_held(row) {
                 if position_gone(row) {
                     cancel.push((i, algo, Some(POSITION_CLOSED)));

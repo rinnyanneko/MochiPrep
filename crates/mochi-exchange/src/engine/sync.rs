@@ -501,8 +501,13 @@ impl ExchangeEngine {
             venue.positions(),
             self.pending_protection(),
         );
-        let mut usdt = usdt?;
         let mut snapshot = PositionSnapshot::new(venue, remote?)?;
+        // Before anything else in this sync can fail it: a position seen turned forfeits a lost
+        // fill's stop even when the algo list cannot be read.
+        if !venue.capabilities().attached_protection {
+            self.observe_turns(&snapshot, self.now());
+        }
+        let mut usdt = usdt?;
         let pre_protection = snapshot.clone();
         let protection = match algos {
             Ok(algos) => {
