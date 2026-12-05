@@ -441,6 +441,10 @@ struct State {
     unprotected_missing: HashMap<String, Miss>,
     /// Whether `unprotected` was rebuilt from the stored rows since this engine started.
     unprotected_rebuilt: bool,
+    /// Whether a connection candidate's read-only pass may have marked `unprotected`. The active
+    /// session may since have changed the rows those marks came from (removed the stop), so the
+    /// first pass that maintains algos drops them and rebuilds from the stored rows.
+    unprotected_read_only: bool,
     /// While rebuilding: per symbol and closing side (true for sells) with stored failed stops,
     /// the misses of a position not yet seen held.
     rebuild_misses: HashMap<(String, bool), Miss>,

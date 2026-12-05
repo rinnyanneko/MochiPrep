@@ -1543,6 +1543,54 @@ async fn unattached_candidate_rebuild_does_not_outlive_a_removal_before_registra
     assert!(next.unprotected().is_none());
 }
 
+/// A fill's stop the connection candidate's read-only pass finds never arrived is not kept
+/// reported once the active session has removed that stop before registration.
+#[tokio::test]
+async fn unattached_candidate_expiry_does_not_outlive_a_removal_before_registration() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(1);
+    h.sync().await;
+
+    let next = h.restart();
+    next.advance(60);
+    next.engine.sync_before_registration().await.unwrap();
+    assert_eq!(
+        next.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+    h.sync().await;
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+        .await
+        .unwrap();
+    next.advance(1);
+    next.sync().await;
+    assert!(next.unprotected().is_none());
+}
+
+/// A fill's stop the connection candidate's read-only pass finds never arrived is still
+/// reported on the first registered sync.
+#[tokio::test]
+async fn unattached_candidate_expiry_is_reported_after_registration() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(1);
+    h.sync().await;
+
+    let next = h.restart();
+    next.advance(60);
+    next.engine.sync_before_registration().await.unwrap();
+    next.advance(1);
+    next.sync().await;
+    assert_eq!(
+        next.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+}
+
 /// A sync that sees the position turned but cannot read the pending algos still records the
 /// turn.
 #[tokio::test]

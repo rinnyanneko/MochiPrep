@@ -391,6 +391,20 @@ impl ExchangeEngine {
     }
 
     async fn reconcile(&self, writes: VenueWrites) -> Result<(), EngineError> {
+        {
+            let mut state = self.state();
+            if !writes.maintain_algos() {
+                state.unprotected_read_only = true;
+            } else if std::mem::take(&mut state.unprotected_read_only) {
+                // Whatever the read-only passes found is in the stored rows: the rebuild reports
+                // it again unless the active session has since removed or replaced that stop.
+                state.unprotected.clear();
+                state.unprotected_missing.clear();
+                state.rebuild_misses.clear();
+                state.rebuild_settled.clear();
+                state.unprotected_rebuilt = false;
+            }
+        }
         let _ = self.finalize_unsent_rejections().await;
         let account_id = self.deps.account_id.clone();
         let name = self.deps.venue.name();
