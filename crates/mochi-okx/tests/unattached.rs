@@ -2747,8 +2747,8 @@ async fn unattached_crossed_stop_reported_without_a_fresh_quote() {
 }
 
 /// An exchange that reports no position identity cannot tell a reopened position from the one
-/// a crossed stop was for, so the stop is dropped when a sync sees that position gone, quote or
-/// not: a later fresh quote must not send its market exit at the new position.
+/// a crossed stop was for, so the stop is dropped once syncs have seen that position gone, quote
+/// or not: a later fresh quote must not send its market exit at the new position.
 #[tokio::test]
 async fn unattached_crossed_stop_retired_when_its_position_closes_without_a_fresh_quote() {
     let h = connect().await;
@@ -2758,7 +2758,10 @@ async fn unattached_crossed_stop_retired_when_its_position_closes_without_a_fres
 
     *h.quote_ts.lock().unwrap() = Some(START);
     let position = h.okx.state().position.take();
-    h.advance(11);
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.order_row(&id).reject_reason.as_deref(), Some(CROSSED));
+    h.advance(10);
     h.sync().await;
     let row = h.order_row(&id);
     assert_eq!(row.status, OrderStatus::Canceled);
@@ -3115,7 +3118,7 @@ async fn unattached_crossed_stop_retired_by_a_turn_seen_in_a_failed_pass() {
     assert_eq!(h.okx.state().placed.len(), 1);
 }
 
-/// Likewise a position seen gone by a pass that failed: back on the same side, it is another one.
+/// Likewise a position seen gone by passes that failed: back on the same side, it is another one.
 #[tokio::test]
 async fn unattached_crossed_stop_retired_by_an_absence_seen_in_a_failed_pass() {
     let h = connect().await;
@@ -3128,7 +3131,9 @@ async fn unattached_crossed_stop_retired_by_an_absence_seen_in_a_failed_pass() {
         okx.algo_lookup_down = true;
         okx.position.take()
     };
-    h.advance(61);
+    h.advance(1);
+    assert!(h.engine.sync().await.is_err());
+    h.advance(10);
     assert!(h.engine.sync().await.is_err());
     {
         let mut okx = h.okx.state();
@@ -3145,6 +3150,79 @@ async fn unattached_crossed_stop_retired_by_an_absence_seen_in_a_failed_pass() {
         row.reject_reason.as_deref(),
         Some("Stop loss canceled: the position is no longer present")
     );
+    assert_eq!(h.okx.state().placed.len(), 1);
+}
+
+/// One position list that leaves the position out, as one lagging behind a fill can, does not
+/// drop a crossed stop: it still waits for a fresh quote.
+#[tokio::test]
+async fn unattached_crossed_stop_kept_through_one_empty_position_list() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    *h.quote_ts.lock().unwrap() = Some(START);
+    let position = h.okx.state().position.take();
+    h.advance(11);
+    h.sync().await;
+    h.okx.state().position = position;
+    h.advance(11);
+    h.sync().await;
+    h.advance(11);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_eq!(row.reject_reason.as_deref(), Some(CROSSED));
+}
+
+/// With a fresh quote too, one empty position list does not drop a crossed stop: no exit is sent
+/// for a position not listed, and the stop waits for the syncs to decide.
+#[tokio::test]
+async fn unattached_crossed_stop_kept_through_one_empty_list_with_a_fresh_quote() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    let position = h.okx.state().position.take();
+    *h.quote_ts.lock().unwrap() = None;
+    *h.last.lock().unwrap() = "73900".into();
+    h.advance(11);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Open);
+    assert_eq!(row.reject_reason.as_deref(), Some(CROSSED));
+    assert_eq!(h.okx.state().placed.len(), 1);
+    h.okx.state().position = position;
+}
+
+/// A crossed stop stored before a restart counts the first sync after it: two empty syncs 10
+/// seconds apart drop it, before a position back on the same side can take its exit.
+#[tokio::test]
+async fn unattached_crossed_stop_retired_after_a_restart_by_two_empty_syncs() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    let h = h.restart();
+    *h.quote_ts.lock().unwrap() = Some(START);
+    let position = h.okx.state().position.take();
+    h.advance(11);
+    h.sync().await;
+    h.advance(10);
+    h.sync().await;
+    assert_eq!(
+        h.order_row(&id).reject_reason.as_deref(),
+        Some("Stop loss canceled: the position is no longer present")
+    );
+
+    h.okx.state().position = position;
+    *h.quote_ts.lock().unwrap() = None;
+    *h.last.lock().unwrap() = "73900".into();
+    h.advance(1);
+    h.sync().await;
     assert_eq!(h.okx.state().placed.len(), 1);
 }
 
