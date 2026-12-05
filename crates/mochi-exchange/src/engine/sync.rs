@@ -56,12 +56,16 @@ pub(super) struct PositionSnapshot {
     pub(super) open: Vec<VenuePosition>,
     pub(super) held: HashMap<String, Held>,
     pub(super) post_exit_unverified: bool,
+    /// When the positions were read, if a later read in the same sync may have answered after
+    /// them: what they show counts as seen then, not when the slower read answered.
+    pub(super) read_at: Option<i64>,
 }
 
 impl PositionSnapshot {
     pub(super) fn update_positions(&mut self, snapshot: Self) {
         self.open = snapshot.open;
         self.held = snapshot.held;
+        self.read_at = snapshot.read_at;
     }
 
     pub(super) fn new(
@@ -101,6 +105,7 @@ impl PositionSnapshot {
             open,
             held,
             post_exit_unverified: false,
+            read_at: None,
         })
     }
 
@@ -384,9 +389,19 @@ impl ExchangeEngine {
 
     async fn sync_with(&self, writes: VenueWrites) -> Result<(), EngineError> {
         let result = self.reconcile(writes).await;
+        let mut state = self.state();
         if let Err(error) = &result {
-            self.state().sync_error = Some(error.to_string());
+            state.sync_error = Some(error.to_string());
         }
+        if let Some(marks) = state.unprotected_set_aside.take() {
+            // The rebuild never read the rows: keep showing what was reported, and let the next
+            // pass that maintains algos try again.
+            for (symbol, record) in marks {
+                state.unprotected.entry(symbol).or_insert(record);
+            }
+            state.unprotected_read_only = true;
+        }
+        drop(state);
         result
     }
 
@@ -398,7 +413,7 @@ impl ExchangeEngine {
             } else if std::mem::take(&mut state.unprotected_read_only) {
                 // Whatever the read-only passes found is in the stored rows: the rebuild reports
                 // it again unless the active session has since removed or replaced that stop.
-                state.unprotected.clear();
+                state.unprotected_set_aside = Some(std::mem::take(&mut state.unprotected));
                 state.unprotected_missing.clear();
                 state.rebuild_misses.clear();
                 state.rebuild_settled.clear();
@@ -510,16 +525,19 @@ impl ExchangeEngine {
             }
         }
         let venue = self.deps.venue.as_ref();
-        let (usdt, remote, algos) = tokio::join!(
+        // The positions' own time: the other reads may answer later, and an absence must not
+        // count as seen after it was.
+        let (usdt, (remote, read_at), algos) = tokio::join!(
             venue.balance(),
-            venue.positions(),
+            async { (venue.positions().await, self.now()) },
             self.pending_protection(),
         );
         let mut snapshot = PositionSnapshot::new(venue, remote?)?;
-        // Before anything else in this sync can fail it: a position seen turned forfeits a lost
-        // fill's stop even when the algo list cannot be read.
+        snapshot.read_at = Some(read_at);
+        // Before anything else in this sync can fail it: a position seen turned or gone
+        // forfeits a lost fill's stop even when the algo list cannot be read.
         if !venue.capabilities().attached_protection {
-            self.observe_turns(&snapshot, self.now());
+            self.observe_positions(&snapshot, read_at);
         }
         let mut usdt = usdt?;
         let pre_protection = snapshot.clone();

@@ -1222,6 +1222,50 @@ async fn unattached_no_cover_in_the_pass_that_places_a_replacement() {
     assert_eq!(text(&placed[2], "sz"), Some("0.1"));
 }
 
+/// A cover placed over the whole position while a lost stop waits for its second lookup guards
+/// that fill: the lost stop is not placed again beside it.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_once_a_cover_guards_the_position() {
+    let h = connect().await;
+    h.okx.state().rest_limit_orders = true;
+    h.engine
+        .place_order(OrderRequest {
+            quantity: "0.003".into(),
+            ..limit()
+        })
+        .await
+        .unwrap();
+    h.okx.state().partially_fill_resting("0.1");
+    h.advance(1);
+    h.sync().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.okx.state().partially_fill_resting("0.1");
+    h.advance(1);
+    h.sync().await;
+    h.okx.state().fill_resting();
+    h.advance(1);
+    h.sync().await;
+    // The unanswered stop holds back any cover until a pass reads it as never arrived.
+    h.advance(60);
+    h.sync().await;
+    h.advance(1);
+    h.sync().await;
+    let covers = h
+        .algo_placed()
+        .iter()
+        .filter(|body| text(body, "sz") == Some("0.3"))
+        .count();
+    assert_eq!(covers, 1, "{:?}", h.algo_placed());
+    let posted = h.post_count("order-algo");
+
+    for _ in 0..3 {
+        h.advance(65);
+        h.sync().await;
+    }
+    assert_eq!(h.post_count("order-algo"), posted);
+    assert!(h.unprotected().is_none());
+}
+
 /// The position read at the start of a pass may be gone by the time the replacement is ready:
 /// it is read again just before, and a position no longer held forfeits the stop.
 #[tokio::test]
@@ -1341,6 +1385,101 @@ async fn unattached_lost_stop_removal_that_failed_to_record_can_be_retried() {
     h.advance(65);
     h.sync().await;
     assert_eq!(h.post_count("order-algo"), 1);
+}
+
+/// A retried removal still finds its stop once more than 500 newer orders came after it and a
+/// sync stopped tracking it.
+#[tokio::test]
+async fn unattached_lost_stop_removal_retried_past_500_newer_orders() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    h.advance(60);
+    h.sync().await;
+    let connection = |sql: &str| {
+        h.store
+            .0
+            .lock()
+            .unwrap()
+            .0
+            .connection()
+            .execute_batch(sql)
+            .unwrap();
+    };
+    connection(
+        "CREATE TRIGGER refuse_removed BEFORE UPDATE ON orders
+         WHEN NEW.reject_reason LIKE '%the stop loss was removed'
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    );
+    assert!(h
+        .engine
+        .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+        .await
+        .is_err());
+    connection("DROP TRIGGER refuse_removed;");
+    {
+        let store = h.store.0.lock().unwrap();
+        for n in 0..600 {
+            let mut newer = opened.order.clone();
+            newer.id = format!("newer-{n}");
+            newer.client_order_id = format!("newer-{n}");
+            newer.exchange_order_id = None;
+            newer.status = OrderStatus::Canceled;
+            newer.created_at = START + 61_000 + n;
+            newer.updated_at = newer.created_at;
+            store.0.insert_order(&newer).unwrap();
+        }
+    }
+    h.advance(65);
+    h.sync().await;
+    assert!(h.unprotected().is_some());
+
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+        .await
+        .unwrap();
+    assert!(h.unprotected().is_none());
+    assert_eq!(
+        h.order_row(&id).reject_reason.as_deref(),
+        Some("TESTX has no record of this algo; the stop loss was removed")
+    );
+}
+
+/// A replacement that never arrives either is never placed a third time, but the owner can still
+/// remove it, which clears the report.
+#[tokio::test]
+async fn unattached_lost_replacement_can_be_removed() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    let opened = h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+    let again = h
+        .fill_stops(&opened.order)
+        .into_iter()
+        .find(|row| row.id.ends_with(":again:sl"))
+        .expect("placed again");
+    for _ in 0..3 {
+        h.advance(65);
+        h.sync().await;
+    }
+    assert_eq!(h.post_count("order-algo"), 2);
+    assert!(h.unprotected().is_some());
+
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+        .await
+        .unwrap();
+    assert!(h.unprotected().is_none());
+    assert_eq!(
+        h.order_row(&again.id).reject_reason.as_deref(),
+        Some("TESTX has no record of this algo; the stop loss was removed")
+    );
 }
 
 fn no_protection() -> Protection {
@@ -1463,6 +1602,50 @@ async fn unattached_removed_lost_stop_arriving_late_is_cancelled() {
     h.sync().await;
     assert_eq!(h.okx.state().canceled_algo_ids.len(), 1);
     assert!(h.stop_loss().is_none());
+}
+
+/// A removal that also cancels a stop in force still records the lost stop removed: the cancelled
+/// stop does not hide it, and the lost stop arriving late is cancelled, never taken up.
+#[tokio::test]
+async fn unattached_removal_cancelling_a_live_stop_records_the_lost_stop_removed() {
+    let h = connect().await;
+    {
+        let mut okx = h.okx.state();
+        okx.lose_next_algo_response = true;
+        okx.algo_lookup_down = true;
+    }
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+    let arrived = {
+        let mut okx = h.okx.state();
+        okx.algo_lookup_down = false;
+        let key = okx.algos.keys().next().cloned().unwrap();
+        okx.algos.shift_remove_entry(&key).unwrap()
+    };
+    h.advance(60);
+    h.sync().await;
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", stop_at("73000"), None, None)
+        .await
+        .unwrap();
+    assert!(h.stop_loss().is_some());
+    h.advance(1);
+    h.engine
+        .set_protection(ACCOUNT, "BTCUSDT", no_protection(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.order_row(&id).reject_reason.as_deref(),
+        Some("TESTX has no record of this algo; the stop loss was removed")
+    );
+
+    h.okx.state().algos.insert(arrived.0, arrived.1);
+    for _ in 0..2 {
+        h.advance(1);
+        h.sync().await;
+    }
+    assert!(h.stop_loss().is_none());
+    assert_eq!(h.okx.state().canceled_algo_ids.len(), 2);
 }
 
 /// A lost stop already seen without its position is forfeited before any lookup, so a lookup
@@ -1615,6 +1798,30 @@ async fn unattached_candidate_expiry_does_not_outlive_a_removal_before_registrat
     assert!(next.unprotected().is_none());
 }
 
+/// A first registered sync that fails before its rebuild reads the stored rows keeps what the
+/// read-only pass reported, and the next sync rebuilds it.
+#[tokio::test]
+async fn unattached_candidate_report_survives_a_failed_first_registered_sync() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(1);
+    h.sync().await;
+
+    let next = h.restart();
+    next.advance(60);
+    next.engine.sync_before_registration().await.unwrap();
+    let reported = next.unprotected().expect("reported");
+    next.okx.state().algo_lookup_down = true;
+    next.advance(1);
+    assert!(next.engine.sync().await.is_err());
+    assert_eq!(next.unprotected(), Some(reported.clone()));
+    next.okx.state().algo_lookup_down = false;
+    next.advance(1);
+    next.sync().await;
+    assert_eq!(next.unprotected(), Some(reported));
+}
+
 /// A fill's stop the connection candidate's read-only pass finds never arrived is still
 /// reported on the first registered sync.
 #[tokio::test]
@@ -1730,6 +1937,33 @@ async fn unattached_turn_seen_while_the_algo_list_fails_still_forfeits_the_lost_
         h.advance(65);
         h.sync().await;
     }
+    assert_eq!(h.post_count("order-algo"), 1);
+}
+
+/// A sync that sees the position gone but cannot read the pending algos still records the
+/// absence: the position back on the same side may be another one.
+#[tokio::test]
+async fn unattached_absence_seen_while_the_algo_list_fails_still_forfeits_the_lost_stop() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    let long = {
+        let mut okx = h.okx.state();
+        okx.algo_lookup_down = true;
+        okx.position.take()
+    };
+    h.advance(61);
+    assert!(h.engine.sync().await.is_err());
+    {
+        let mut okx = h.okx.state();
+        okx.position = long;
+        okx.algo_lookup_down = false;
+    }
+    for _ in 0..3 {
+        h.advance(65);
+        h.sync().await;
+    }
+    assert!(h.okx.state().position.is_some());
     assert_eq!(h.post_count("order-algo"), 1);
 }
 
@@ -2818,6 +3052,77 @@ async fn unattached_lost_stop_replacement_unsent_at_retirement_is_kept_for_the_r
         next.sync().await;
     }
     assert_eq!(next.post_count("order-algo"), 1);
+}
+
+/// A turn seen by a pass that failed still drops a crossed stop once its position is back on the
+/// same side: that position is another one, which the stop's market exit must not reach.
+#[tokio::test]
+async fn unattached_crossed_stop_retired_by_a_turn_seen_in_a_failed_pass() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    let long = h.okx.state().position.clone();
+    {
+        let mut okx = h.okx.state();
+        okx.position
+            .as_mut()
+            .unwrap()
+            .insert("pos".into(), Value::String("-0.2".into()));
+        okx.algo_lookup_down = true;
+    }
+    h.advance(1);
+    assert!(h.engine.sync().await.is_err());
+    {
+        let mut okx = h.okx.state();
+        okx.position = long;
+        okx.algo_lookup_down = false;
+    }
+    *h.quote_ts.lock().unwrap() = None;
+    *h.last.lock().unwrap() = "73900".into();
+    h.advance(1);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Canceled);
+    assert_eq!(
+        row.reject_reason.as_deref(),
+        Some("Stop loss canceled: position changed side")
+    );
+    assert_eq!(h.okx.state().placed.len(), 1);
+}
+
+/// Likewise a position seen gone by a pass that failed: back on the same side, it is another one.
+#[tokio::test]
+async fn unattached_crossed_stop_retired_by_an_absence_seen_in_a_failed_pass() {
+    let h = connect().await;
+    h.okx.state().reject_next_algo = Some(Refusal::new("51279", "TP/SL would trigger at once"));
+    let opened = h.engine.place_order(order()).await.unwrap();
+    let id = h.fill_stops(&opened.order)[0].id.clone();
+
+    let long = {
+        let mut okx = h.okx.state();
+        okx.algo_lookup_down = true;
+        okx.position.take()
+    };
+    h.advance(61);
+    assert!(h.engine.sync().await.is_err());
+    {
+        let mut okx = h.okx.state();
+        okx.position = long;
+        okx.algo_lookup_down = false;
+    }
+    *h.quote_ts.lock().unwrap() = None;
+    *h.last.lock().unwrap() = "73900".into();
+    h.advance(1);
+    h.sync().await;
+    let row = h.order_row(&id);
+    assert_eq!(row.status, OrderStatus::Canceled);
+    assert_eq!(
+        row.reject_reason.as_deref(),
+        Some("Stop loss canceled: the position is no longer present")
+    );
+    assert_eq!(h.okx.state().placed.len(), 1);
 }
 
 /// A crossed stop whose position turned side is dropped on the pass that sees it, at once: the

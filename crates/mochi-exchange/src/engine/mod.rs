@@ -445,6 +445,10 @@ struct State {
     /// session may since have changed the rows those marks came from (removed the stop), so the
     /// first pass that maintains algos drops them and rebuilds from the stored rows.
     unprotected_read_only: bool,
+    /// The read-only passes' marks, set aside by the first pass that maintains algos until its
+    /// rebuild has read the stored rows. A pass that fails before then puts them back, so a
+    /// report never vanishes while nothing has replaced it.
+    unprotected_set_aside: Option<HashMap<String, UnprotectedFill>>,
     /// While rebuilding: per symbol and closing side (true for sells) with stored failed stops,
     /// the misses of a position not yet seen held.
     rebuild_misses: HashMap<(String, bool), Miss>,
@@ -470,6 +474,9 @@ struct State {
     /// Fill's stop rows this engine handed to the exchange. Only these may be placed again: a
     /// request from an earlier engine may still be in flight.
     sent_fill_stops: HashSet<String>,
+    /// The instIds of fill's stops this engine sent or read: each pass records, from its first
+    /// position read, which sides of them it saw without a position.
+    fill_stop_inst_ids: HashSet<String>,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.

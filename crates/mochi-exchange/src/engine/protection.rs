@@ -1581,6 +1581,7 @@ impl ExchangeEngine {
                 return Err(self.protection_edit_error(&symbol, error).await);
             }
         }
+        let mut lost_removal_recorded = false;
         for leg in &changed {
             if !leg.is_set(&target) {
                 // More than one per-entry order can share a leg. An explicit removal
@@ -1632,6 +1633,11 @@ impl ExchangeEngine {
                 // it removed nothing.
                 if leg == Leg::Sl && !active.is_empty() {
                     supersede(self);
+                    // Recorded before the cancel: the stop it cancels as removed becomes the
+                    // history's cutoff, which hides every lost stop sent before it.
+                    self.record_stop_removal(&symbol, position.position.side, closing_side)
+                        .await?;
+                    lost_removal_recorded = true;
                 }
                 self.cancel_rows(active, Some(REMOVED)).await?;
                 continue;
@@ -1660,18 +1666,16 @@ impl ExchangeEngine {
                 // find them, and a restart would report them again.
                 // With no stop in force to cancel, the removal takes effect here, on the lost
                 // stops: a failure before this point leaves them to be placed again.
-                supersede(self);
-                let key = (symbol.clone(), position.position.side);
-                let now = self.now();
-                self.state().unrecorded_removal.insert(key.clone(), now);
-                self.record_lost_stops_removed(&symbol, closing_side)
-                    .await?;
+                if !lost_removal_recorded {
+                    supersede(self);
+                    self.record_stop_removal(&symbol, position.position.side, closing_side)
+                        .await?;
+                }
                 // The report is rebuilt from the stored stops at the next sync, as a restart would:
                 // the removal retires what it marked (and a stop removed in force, a close), while
                 // another fill's failed stop on the position stays reported.
                 {
                     let mut state = self.state();
-                    state.unrecorded_removal.remove(&key);
                     state.unprotected.remove(&symbol);
                     state.unprotected_missing.remove(&symbol);
                     state.unprotected_rebuilt = false;
@@ -1727,6 +1731,22 @@ impl ExchangeEngine {
         .await
     }
 
+    /// Records the owner's stop removal on the lost stops of `symbol`'s `side` position. Until the
+    /// record commits they stay removable, so a failed removal can be retried.
+    async fn record_stop_removal(
+        &self,
+        symbol: &str,
+        side: PositionSide,
+        closing_side: OrderSide,
+    ) -> Result<(), EngineError> {
+        let key = (symbol.to_string(), side);
+        let now = self.now();
+        self.state().unrecorded_removal.insert(key.clone(), now);
+        self.record_lost_stops_removed(symbol, closing_side).await?;
+        self.state().unrecorded_removal.remove(&key);
+        Ok(())
+    }
+
     /// Marks each fill's stop on `symbol` that never arrived, closing `closing_side`'s position,
     /// as one whose stop the owner has since removed, so a restart does not report those fills
     /// again. The new reason retires only its own row: it is not a close, so it never hides
@@ -1772,20 +1792,27 @@ impl ExchangeEngine {
     }
 
     /// The level of a fill's stop on `symbol`, closing `closing_side`'s position, that is not in
-    /// force but that this engine may still place again: one it sent that is still awaiting the
-    /// exchange's answer, or one that never arrived and is not yet decided.
+    /// force but that this engine sent and that may still arrive or be placed again: one still
+    /// awaiting the exchange's answer, or one that never arrived and is not yet decided. A
+    /// replacement counts too: never placed a third time, it still leaves its fill reported until
+    /// the owner removes it.
     async fn lost_stop_level(
         &self,
         symbol: &str,
         closing_side: OrderSide,
     ) -> Result<Option<String>, EngineError> {
         let account = self.deps.account_id.clone();
-        let tracked: Vec<String> = self.state().not_found_at.keys().cloned().collect();
+        // The whole history since the position's last close, however many orders came after: a
+        // removal retried after newer orders must still find its stops.
         let recent = self
             .rows(move |rows| {
                 let mut found = rows.list_open_orders(&account)?;
-                found.extend(rows.list_orders(&account, RECENT_ORDERS)?);
-                found.extend(tracked_rows(rows, &account, &tracked)?);
+                found.extend(rows.list_fill_stop_history(
+                    &account,
+                    FILL_STOP_TAG,
+                    &[POSITION_CLOSED, REMOVED],
+                    &CLOSED_WITH_POSITION_PREFIXES,
+                )?);
                 Ok(found)
             })
             .await?;
@@ -1805,7 +1832,6 @@ impl ExchangeEngine {
                     && row.side == closing_side
                     && is_fill_stop(row)
                     && row.exchange_order_id.as_deref().is_none_or(str::is_empty)
-                    && !row.id.contains(PLACED_AGAIN_TAG)
                     && state.sent_fill_stops.contains(&row.id)
                     && ((!state.not_replaced.contains(&row.id)
                         && superseded.is_none_or(|at| at < row.created_at))
@@ -3075,8 +3101,8 @@ impl ExchangeEngine {
             // tell a position reopened on the same side from this one, so the stop is dropped on
             // the pass that sees its position gone, not after a later quote has let its market
             // exit reach the new position.
-            if let Some(reason) = self.crossed_position_gone(row, snapshot) {
-                return self.close_row(row, reason).await;
+            if let Some((reason, seen)) = self.crossed_position_gone(row, snapshot) {
+                return self.close_row_at(row, reason, seen).await;
             }
             if !writes.submit_deferred() {
                 return Ok(());
@@ -3220,7 +3246,10 @@ impl ExchangeEngine {
         };
         self.handoff_algo(&row.id)?;
         if is_fill_stop(row) {
-            self.state().sent_fill_stops.insert(row.id.clone());
+            let inst_id = self.deps.venue.instrument_id(&row.symbol);
+            let mut state = self.state();
+            state.sent_fill_stops.insert(row.id.clone());
+            state.fill_stop_inst_ids.insert(inst_id);
         }
         match self.deps.venue.place_algo(body).await {
             Ok(id) => {
@@ -3277,6 +3306,7 @@ impl ExchangeEngine {
     async fn replace_lost_fill_stops(
         &self,
         rows: &[Order],
+        alive: &[(usize, VenueAlgo)],
         registry: &Registry,
     ) -> Result<HashSet<String>, EngineError> {
         let venue = self.deps.venue.as_ref();
@@ -3390,7 +3420,30 @@ impl ExchangeEngine {
             let fresh = PositionSnapshot::new(venue, venue.positions().await?)?;
             // What it shows counts for every lost stop after this one in the pass too.
             self.observe_fill_stop_positions(rows, &fresh, self.now());
-            let held = fresh.held.get(&inst_id).map(|held| held.side);
+            let position = fresh.held.get(&inst_id);
+            let held = position.map(|held| held.side);
+            // A whole-position stop written since (a cover) that is at least the size of the
+            // position just read already guards this fill: placing the lost stop again would
+            // only add another reduce-only order beside it. Only this pass waits: a list that
+            // lags behind a fill may show a position smaller than the one the cover must guard,
+            // so a later pass checks again. Live as this pass read it, by both its recorded size
+            // and the one the exchange reports.
+            let covered = position
+                .filter(|held| held.side == side)
+                .is_some_and(|held| {
+                    alive.iter().any(|(i, algo)| {
+                        let other = &rows[*i];
+                        other.symbol == row.symbol
+                            && other.side == row.side
+                            && leg_of(other) == Some(Leg::Sl)
+                            && !is_per_fill(other)
+                            && other.created_at >= row.created_at
+                            && covers_with_reported_size(other, algo, &held.contracts, registry)
+                    })
+                });
+            if covered {
+                continue;
+            }
             // The stop is reduce-only, so `pre_trade_refusal` checks nothing but that position:
             // no arming, sync health, quote or limit, which a later pass could change. Its one
             // refusal, no position on the side this stop closes, is the position seen gone or
@@ -3444,10 +3497,11 @@ impl ExchangeEngine {
         Ok(sent)
     }
 
-    /// Records, for every position `snapshot` holds, that its other side was seen turned (see
+    /// Records, for every position `snapshot` holds, that its other side was seen turned, and for
+    /// every instId with a fill's stop this engine knows, each side seen without a position (see
     /// `replace_lost_fill_stops`). Needs no rows, so a sync records it before any other read can
     /// fail.
-    pub(super) fn observe_turns(&self, snapshot: &PositionSnapshot, at: i64) {
+    pub(super) fn observe_positions(&self, snapshot: &PositionSnapshot, at: i64) {
         let mut state = self.state();
         for (inst_id, held) in &snapshot.held {
             let other = match held.side {
@@ -3455,6 +3509,15 @@ impl ExchangeEngine {
                 PositionSide::Short => PositionSide::Long,
             };
             state.turned_at.insert((inst_id.clone(), other), at);
+        }
+        let watched: Vec<String> = state.fill_stop_inst_ids.iter().cloned().collect();
+        for inst_id in watched {
+            let held = snapshot.held.get(&inst_id).map(|held| held.side);
+            for side in [PositionSide::Long, PositionSide::Short] {
+                if held != Some(side) {
+                    state.absent_at.insert((inst_id.clone(), side), at);
+                }
+            }
         }
     }
 
@@ -3471,6 +3534,7 @@ impl ExchangeEngine {
         inst_ids.sort();
         inst_ids.dedup();
         let mut state = self.state();
+        state.fill_stop_inst_ids.extend(inst_ids.iter().cloned());
         for inst_id in inst_ids {
             let held = snapshot.held.get(&inst_id).map(|held| held.side);
             for side in [PositionSide::Long, PositionSide::Short] {
@@ -3552,6 +3616,8 @@ impl ExchangeEngine {
                 )?)
             })
             .await?;
+        // What the read-only passes reported is rebuilt from these rows from here on.
+        self.state().unprotected_set_aside = None;
         let name = venue.name();
         let never_arrived = algo_not_arrived(name);
         let unsent = EngineError::SessionRetired.to_string();
@@ -3703,19 +3769,55 @@ impl ExchangeEngine {
         found
     }
 
-    /// Why a crossed stop no longer has its position, read from this pass's positions with no
-    /// venue read. A missing position counts only after [`POSITION_MISSING_MS`], as the position
-    /// list may lag behind the fill the stop was for.
+    /// Why a crossed stop no longer has its position, and when that was seen: read from this
+    /// pass's positions, and from what earlier passes saw, failed ones included, with no venue
+    /// read. A missing position counts only after [`POSITION_MISSING_MS`], as the position list
+    /// may lag behind the fill the stop was for. The stop is retired as of that time: as a close,
+    /// it hides from the rebuild only the fill stops written before it, never those of a position
+    /// reopened since.
     fn crossed_position_gone(
         &self,
         row: &Order,
         snapshot: &PositionSnapshot,
-    ) -> Option<&'static str> {
+    ) -> Option<(&'static str, i64)> {
         let venue = self.deps.venue.as_ref();
         let inst_id = venue.instrument_id(&row.symbol);
+        let now = self.now();
+        // A position seen gone or turned since the stop was written, by any pass, may have
+        // reopened on the same side since: this pass alone would take it for the stop's own.
+        let key = (
+            inst_id.clone(),
+            if row.side == OrderSide::Sell {
+                PositionSide::Long
+            } else {
+                PositionSide::Short
+            },
+        );
+        {
+            let state = self.state();
+            if let Some(seen) = state
+                .turned_at
+                .get(&key)
+                .copied()
+                .filter(|seen| *seen >= row.created_at)
+            {
+                return Some(("Stop loss canceled: position changed side", seen));
+            }
+            if let Some(seen) = state
+                .absent_at
+                .get(&key)
+                .copied()
+                .filter(|seen| *seen >= row.created_at + POSITION_MISSING_MS)
+            {
+                return Some((
+                    "Stop loss canceled: the position is no longer present",
+                    seen,
+                ));
+            }
+        }
         let Some((_, signed_size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
-            return (self.now().saturating_sub(row.updated_at) >= POSITION_MISSING_MS)
-                .then_some("Stop loss canceled: the position is no longer present");
+            return (now.saturating_sub(row.updated_at) >= POSITION_MISSING_MS)
+                .then_some(("Stop loss canceled: the position is no longer present", now));
         };
         let side = if signed_size.is_negative() {
             PositionSide::Short
@@ -3723,7 +3825,7 @@ impl ExchangeEngine {
             PositionSide::Long
         };
         ((row.side == OrderSide::Sell) != (side == PositionSide::Long))
-            .then_some("Stop loss canceled: position changed side")
+            .then_some(("Stop loss canceled: position changed side", now))
     }
 
     /// A fill's stop the exchange refused as already crossed. The quote it was refused against
@@ -4191,7 +4293,7 @@ impl ExchangeEngine {
         // Before any lookup below can fail the pass: a position seen turned or gone counts even
         // then.
         if !venue.capabilities().attached_protection {
-            self.observe_fill_stop_positions(&rows, snapshot, at);
+            self.observe_fill_stop_positions(&rows, snapshot, snapshot.read_at.unwrap_or(at));
         }
         let mut ours: HashMap<String, usize> = rows
             .iter()
@@ -4394,7 +4496,8 @@ impl ExchangeEngine {
         // Only Binance reports no attached legs (OKX and Bybit, adapters and plugin manifests,
         // report them), so only Binance, whose recvWindow the wait is built on, reaches this.
         let replaced = if writes.maintain_algos() && !venue.capabilities().attached_protection {
-            self.replace_lost_fill_stops(&rows, &registry).await?
+            self.replace_lost_fill_stops(&rows, &alive, &registry)
+                .await?
         } else {
             HashSet::new()
         };
@@ -4765,9 +4868,18 @@ impl ExchangeEngine {
     }
 
     async fn close_row(&self, row: &mut Order, reason: &str) -> Result<(), EngineError> {
+        self.close_row_at(row, reason, self.now()).await
+    }
+
+    async fn close_row_at(
+        &self,
+        row: &mut Order,
+        reason: &str,
+        at: i64,
+    ) -> Result<(), EngineError> {
         row.status = OrderStatus::Canceled;
         row.reject_reason = Some(reason.into());
-        row.updated_at = self.now();
+        row.updated_at = at;
         self.save(row.clone()).await
     }
 }
