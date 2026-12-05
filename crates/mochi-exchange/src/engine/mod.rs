@@ -42,6 +42,12 @@ use crate::venue::{
 const MAX_SNAPSHOT_AGE_MS: i64 = 30_000;
 /// An order the exchange still has no record of after this long never arrived.
 const NEVER_ARRIVED_AFTER_MS: i64 = 60_000;
+/// How long after the first lookup that found no record of a fill's stop a second one must also
+/// find none before the stop is placed again under a new id, the owner's one exception to never
+/// resending (2026-12-04). Binance refuses a request signed more than its recvWindow (5 s) ago,
+/// and the plugin signs a request only when its worker takes it, possibly after the core's own
+/// timeout; the extra minute covers that queue and clock skew.
+pub const FILL_STOP_REPLACE_AFTER_MS: i64 = 65_000;
 /// Why a readback finally closes an order the exchange never recorded, once
 /// [`order_unconfirmed`] has been looked up for [`UNCONFIRMED_LOOKUP_MS`]. Stored as the
 /// order's reason and matched as text, so it must stay fixed for a venue.
@@ -440,6 +446,17 @@ struct State {
     rebuild_misses: HashMap<(String, bool), Miss>,
     /// While rebuilding: the symbols and closing sides already rebuilt or found closed.
     rebuild_settled: HashSet<(String, bool)>,
+    /// Per fill's stop row: when this engine first got an answer that the exchange has no
+    /// record of it. Only an answer counts; a failed lookup says nothing.
+    not_found_at: HashMap<String, i64>,
+    /// Per instId and position side: the latest pass that saw no position on that side.
+    absent_at: HashMap<(String, PositionSide), i64>,
+    /// Fill's stop rows confirmed absent that are never placed again: their position may not be
+    /// the one held now, the exchange refused, or a lookup found them after all.
+    not_replaced: HashSet<String>,
+    /// Fill's stop rows this engine handed to the exchange. Only these may be placed again: a
+    /// request from an earlier engine may still be in flight.
+    sent_fill_stops: HashSet<String>,
 }
 
 /// One exchange account's trading. Cheap to share: callers hold it in an `Arc`.

@@ -233,6 +233,16 @@ fn hosts_per_environment() {
     assert_eq!(BinanceEnv::Live.as_str(), "BINANCE_LIVE");
 }
 
+/// The engine places a fill's stop again only once a request signed with this recvWindow can no
+/// longer be accepted: Binance's window, plus a minute for the plugin's queue and clock skew.
+#[test]
+fn fill_stop_wait_is_recv_window_plus_a_minute() {
+    assert_eq!(
+        mochi_binance::client::RECV_WINDOW.parse::<i64>().unwrap() + 60_000,
+        mochi_exchange::engine::FILL_STOP_REPLACE_AFTER_MS
+    );
+}
+
 #[tokio::test]
 async fn lost_answer_is_unknown() {
     // Each cause of a write with no usable answer, against canned answers.

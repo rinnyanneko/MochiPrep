@@ -706,36 +706,196 @@ async fn unattached_unknown_stop_resolved_by_lookup() {
     assert_eq!(h.order_row(&id).status, OrderStatus::Open);
 }
 
-/// A lost answer that never reached the exchange: lookup finds nothing, and the stop is still
-/// not sent again.
+/// A lost request that never reached the exchange: two lookups by its client id, the second at
+/// least `FILL_STOP_REPLACE_AFTER_MS` after the first, find nothing, and the stop is placed once
+/// more under a new id. The old row keeps its own id, so a late arrival of it stays ours.
 #[tokio::test]
-async fn unattached_dropped_stop_is_never_resent() {
+async fn unattached_lost_stop_placed_again_once_after_two_misses() {
     let h = connect().await;
     h.okx.state().drop_next_algo_request = true;
     let opened = h.engine.place_order(order()).await.unwrap();
-    let id = h.fill_stops(&opened.order)[0].id.clone();
+    let entry = opened.order;
+    let old = h.fill_stops(&entry)[0].id.clone();
     assert!(h
-        .order_row(&id)
+        .order_row(&old)
         .reject_reason
         .as_deref()
         .is_some_and(|r| r.starts_with("Awaiting confirmation")));
-    for _ in 0..3 {
-        h.advance(30);
-        h.sync().await;
-    }
-    let sends = h
-        .calls()
-        .iter()
-        .filter(|c| *c == "POST /api/v5/trade/order-algo")
-        .count();
-    assert_eq!(sends, 1);
-    assert_eq!(h.fill_stops(&opened.order).len(), 1);
-    let row = h.order_row(&id);
-    assert_eq!(row.status, OrderStatus::Canceled);
+
+    h.advance(30);
+    h.sync().await;
+    h.advance(30);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 1);
     assert_eq!(
-        row.reject_reason.as_deref(),
+        h.order_row(&old).reject_reason.as_deref(),
         Some("TESTX has no record of this algo")
     );
+    assert_eq!(
+        h.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+    let stops = h.fill_stops(&entry);
+    assert_eq!(stops.len(), 2);
+    let new = stops
+        .iter()
+        .find(|row| row.id != old)
+        .expect("a new stop row")
+        .clone();
+    assert!(new.id.ends_with(":again:sl"), "{}", new.id);
+    assert_eq!(new.status, OrderStatus::Open);
+    assert!(new.exchange_order_id.is_some());
+    let old_row = h.order_row(&old);
+    assert_eq!(old_row.status, OrderStatus::Canceled);
+    assert_eq!(
+        old_row.reject_reason.as_deref(),
+        Some("TESTX has no record of this algo; placed again under a new id")
+    );
+    let placed = h.algo_placed();
+    let last = placed.last().unwrap();
+    assert_eq!(
+        text(last, "algoClOrdId"),
+        Some(to_algo_cl_ord_id(&new.id).as_str())
+    );
+    assert_ne!(to_algo_cl_ord_id(&new.id), to_algo_cl_ord_id(&old));
+    assert_eq!(text(last, "sz"), Some("0.2"));
+    assert_eq!(text(last, "slTriggerPx"), Some("74000"));
+    assert_eq!(text(last, "side"), Some("sell"));
+    assert_eq!(last.get("reduceOnly"), Some(&Value::Bool(true)));
+
+    h.advance(5);
+    h.sync().await;
+    assert_eq!(h.stop_loss().as_deref(), Some("74000"));
+    assert!(h.unprotected().is_none());
+
+    h.advance(200);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+}
+
+/// The wait counts from the first lookup that found nothing, not from the send: lookups that
+/// failed say nothing about whether the stop arrived.
+#[tokio::test]
+async fn unattached_lost_stop_wait_counts_from_the_first_miss() {
+    let h = connect().await;
+    h.okx.state().algo_lookup_down = true;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(61);
+    assert!(h.engine.sync().await.is_err());
+    h.okx.state().algo_lookup_down = false;
+
+    // The first miss, at +62, then +122: under 65 s apart.
+    h.advance(1);
+    h.sync().await;
+    h.advance(60);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 1);
+
+    // +128: 66 s after the first miss.
+    h.advance(6);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+}
+
+/// A failed lookup never confirms the stop absent, however long since the first miss.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_while_lookups_fail() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    h.okx.state().algo_lookup_down = true;
+
+    h.advance(65);
+    assert!(h.engine.sync().await.is_err());
+    assert_eq!(h.post_count("order-algo"), 1);
+
+    h.okx.state().algo_lookup_down = false;
+    h.advance(1);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+}
+
+/// A stop sent by an earlier process may still have been in flight when it stopped: it is only
+/// reported, never placed again.
+#[tokio::test]
+async fn unattached_lost_stop_from_before_a_restart_is_not_placed_again() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    let h = h.restart();
+    for _ in 0..4 {
+        h.advance(60);
+        h.sync().await;
+    }
+    assert_eq!(h.post_count("order-algo"), 1);
+    assert_eq!(
+        h.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+}
+
+/// At most once per fill: a replacement that is lost too is only reported.
+#[tokio::test]
+async fn unattached_lost_replacement_is_not_placed_a_third_time() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
+
+    for _ in 0..4 {
+        h.advance(60);
+        h.sync().await;
+    }
+    assert_eq!(h.post_count("order-algo"), 2);
+    assert_eq!(
+        h.unprotected().as_deref(),
+        Some("The stop loss for a fill never reached TESTX")
+    );
+}
+
+/// A position seen closed after the stop was written may have been closed and reopened: the
+/// position held now is not the one the lost stop was for.
+#[tokio::test]
+async fn unattached_lost_stop_not_placed_again_once_its_position_was_seen_closed() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.advance(60);
+    h.sync().await;
+    let p = h.okx.state().position.take();
+    h.advance(1);
+    h.sync().await;
+
+    h.okx.state().position = p;
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 1);
+}
+
+/// A stop guards a position already held, so it is placed again while disarmed too.
+#[tokio::test]
+async fn unattached_lost_stop_placed_again_while_disarmed() {
+    let h = connect().await;
+    h.okx.state().drop_next_algo_request = true;
+    h.engine.place_order(order()).await.unwrap();
+    h.armed.store(false, Ordering::SeqCst);
+    h.advance(60);
+    h.sync().await;
+    h.advance(65);
+    h.sync().await;
+    assert_eq!(h.post_count("order-algo"), 2);
 }
 
 /// A stop refused as already crossed waits for a quote seen after the refusal; still crossed,
