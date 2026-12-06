@@ -19,8 +19,16 @@ export function useAgentTemplates() {
  * The agent settings shared by the agent form and the template editor. `source` is the data
  * source of the agent being edited; a template has none, since it can be used on either.
  */
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource }>) {
+function trailingNote(trails: boolean, allowed: boolean): string {
+  if (trails) return 'On, because this agent trails instead of taking profit.';
+  if (allowed) return 'On: this agent can set, change and remove trailing stops.';
+  return 'Off: this agent cannot set, change or remove trailing stops.';
+}
+
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
+  const trails = value.risk.trailInsteadOfTakeProfit === true;
   const number = (label: string, key: keyof RiskSettings) => (
     <Field label={label}>
       <Input type="number" step="any" min={0} value={value.risk[key] as number} onChange={(e) => setRisk({ [key]: Number(e.target.value) })} />
@@ -68,7 +76,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           <Textarea value={value.strategy} onChange={(e) => onChange({ strategy: e.target.value })} placeholder="Trade pullbacks in the direction of the 1h trend..." />
         </Field>
       </div>
-      <h3 className="mt-4 mb-2 font-display text-sm font-extrabold">Risk limits</h3>
+      <h3 className="mt-4 mb-2 text-sm font-semibold">Risk limits</h3>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {number('Max leverage (x)', 'maxLeverage')}
         {number('Risk per trade (%)', 'maxRiskPerTradePct')}
@@ -76,18 +84,50 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
         {number('Max open positions', 'maxOpenPositions')}
         {number('Max quote age (s)', 'maxQuoteAgeSec')}
         {number('Max notional (USDT)', 'maxNotional')}
+        <Field label="Min confidence (%)" className="col-span-2 sm:col-span-3" hint="New positions only open when the model states at least this confidence. 0 is off. Closing and protecting a position are never held back. The model's confidence is its own, uncalibrated guess.">
+          <Input
+            type="number"
+            step={5}
+            min={0}
+            max={100}
+            value={Math.round((value.risk.minConfidence ?? 0) * 100)}
+            onChange={(e) => setRisk({ minConfidence: Math.min(100, Math.max(0, Number(e.target.value) || 0)) / 100 })}
+          />
+        </Field>
       </div>
       <label className="mt-3 flex items-center gap-2 text-xs text-ink-2">
         <input type="checkbox" checked={value.risk.requireStopLoss} onChange={(e) => setRisk({ requireStopLoss: e.target.checked })} className="accent-[var(--accent)]" />{' '}
         Require a stop loss on new positions
       </label>
-      <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
-        <input type="checkbox" checked={value.allowTrailingStop} onChange={(e) => onChange({ allowTrailingStop: e.target.checked })} className="mt-0.5 accent-[var(--accent)]" />
+      {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+        <input
+          type="checkbox"
+          checked={value.allowTrailingStop || trails}
+          disabled={trails}
+          onChange={(e) => onChange({ allowTrailingStop: e.target.checked })}
+          className="mt-0.5 accent-[var(--accent)]"
+        />
         <span>
           Allow trailing stops{' '}
-          <span className="block text-[11px] text-ink-3">Off: this agent cannot set, change or remove trailing stops.</span>
+          <span className="block text-[11px] text-ink-3">{trailingNote(trails, value.allowTrailingStop)}</span>
         </span>
-      </label>
+      </label>}
+      {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+        <input
+          type="checkbox"
+          checked={trails}
+          // Turning it on also turns trailing stops on, so the saved agent reads the same without it.
+          onChange={(e) => onChange({ allowTrailingStop: value.allowTrailingStop || e.target.checked, risk: { ...value.risk, trailInsteadOfTakeProfit: e.target.checked } })}
+          className="mt-0.5 accent-[var(--accent)]"
+          data-testid="trail-instead"
+        />
+        <span>
+          Trail instead of take profit{' '}
+          <span className="block text-[11px] text-ink-3">
+            New positions carry no take profit. Each needs a trailing stop with an activation price, so it only starts following the price once the trade is in profit. A stop loss stays required. Positions that already have a take profit keep it.
+          </span>
+        </span>
+      </label>}
     </>
   );
 }
@@ -247,7 +287,7 @@ function ImportDialog({ existing, onClose }: Readonly<{ existing: AgentTemplate[
         <input type="file" accept="application/json,.json" aria-label="Template file" disabled={busy} onChange={(e) => void pick(e.target.files?.[0])} className="text-xs" />
       </label>
       <Textarea aria-label="Template export text" value={text} readOnly={busy} onChange={(e) => edit(e.target.value)} placeholder="Paste an exported template file here" className="h-48 font-mono text-[11px]" />
-      <p className="mt-2 rounded-xl bg-warn-soft px-3 py-2 text-xs text-warn">
+      <p className="mt-2 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">
         Only import files you trust, and review each template before using it. Strategy text is sent to the AI model, and an imported template may use Trade automatically. Every order is still limited by the risk checks.
       </p>
       <div className="mt-4 flex justify-end gap-2">
@@ -279,10 +319,10 @@ export function TemplatesDialog({ onClose }: Readonly<{ onClose(): void }>) {
     <Dialog open onOpenChange={onClose} title="Agent templates" description="Pick one when creating an agent to pre-fill its settings. Built-ins are read-only: duplicate one to change it." wide>
       <ul className="max-h-[60vh] space-y-2 overflow-y-auto">
         {templates.map((t) => (
-          <li key={t.id} className="flex items-start gap-3 rounded-xl border border-line px-3 py-2" data-testid="template-row">
+          <li key={t.id} className="flex items-start gap-3 rounded-md border border-line px-3 py-2" data-testid="template-row">
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2">
-                <span className="truncate text-sm font-bold">{t.name}</span>
+                <span className="truncate text-sm font-semibold">{t.name}</span>
                 {t.builtIn && <Badge>Built-in</Badge>}
                 <Badge tone={t.executionMode === 'AUTO' ? 'accent' : 'info'}>{t.executionMode === 'AUTO' ? 'Auto' : 'Suggest'}</Badge>
               </span>

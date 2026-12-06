@@ -1,17 +1,17 @@
 //! Lifecycle and provider ownership. Slow work is owned by the actor, never by a self-handle.
-use super::{Runtime, RuntimeHandle};
+use super::{LiveFeed, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use mochi_ai::{
-    AiProvider, MockProvider, ProviderConfig, ProviderError, ProviderErrorCode, ProviderKind,
-    RemoteProvider,
+    AiProvider, ProviderConfig, ProviderError, ProviderErrorCode, ProviderKind, RemoteProvider,
 };
-use mochi_domain::{DataSource, Topic, VaultStatus};
+use mochi_domain::registry::Instruments;
+use mochi_domain::{DataSource, Environment, ExchangeId, PaperAccount, Topic, VaultStatus};
 use mochi_store::rows;
 use mochi_vault::{provider_context, seal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 
 pub type ProviderFactory =
@@ -22,6 +22,8 @@ pub enum CycleTrigger {
     Analyze,
     RunOnce,
     Schedule,
+    /// A position on one of its pairs changed while the agent waited.
+    PositionChange,
 }
 pub(super) type CycleReply = oneshot::Sender<Result<Option<Value>, ApiError>>;
 #[derive(Default)]
@@ -31,6 +33,31 @@ pub(super) struct Agents {
     pub active: HashMap<String, String>,
     pub generations: HashMap<String, u64>,
     pub pending: FuturesUnordered<BoxFuture<'static, super::agent_cycle::Completion>>,
+    /// Messages from the user per agent, oldest first, waiting for that agent's next model call,
+    /// each with the number it was handed in under. In memory only: a message is about the
+    /// market right now, and a restart makes it stale.
+    pub messages: HashMap<String, Vec<(u64, String)>>,
+    pub next_message: u64,
+    pub(super) watch: super::position_watch::PositionWatch,
+}
+
+/// Characters of messages that may wait for one agent's next call, all of them together, and
+/// how many messages. Both bound what one prompt can grow by while a cycle is busy.
+const WAITING_MESSAGES_MAX: usize = 4000;
+const WAITING_MESSAGES_COUNT: usize = 10;
+
+impl Agents {
+    /// Every message waiting for `agent`, oldest first, as the one text its next prompt gets.
+    pub(super) fn take_messages(&mut self, agent: &str) -> Option<String> {
+        let waiting = self.messages.remove(agent)?;
+        Some(
+            waiting
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        )
+    }
 }
 impl RuntimeHandle {
     pub async fn run_cycle(
@@ -43,6 +70,51 @@ impl RuntimeHandle {
         self.call(move |r| r.begin_cycle(&id, trigger, Some(reply)))
             .await??;
         done.await.map_err(|_| self.reply_error())?
+    }
+
+    /// Hands the agent a message for its next model call, and starts that cycle now. When a
+    /// cycle is already running, or this one ends before asking the model, the message waits
+    /// for the next one; a cycle that cannot start at all drops it, so it never surprises later.
+    pub async fn message_agent(
+        &self,
+        id: impl Into<String>,
+        text: String,
+    ) -> Result<Option<Value>, ApiError> {
+        let id = id.into();
+        let key = id.clone();
+        // A second message while the first still waits joins it, rather than replacing it.
+        let number = self
+            .call(move |r| {
+                r.api_agent(&key)?;
+                let number = r.agents.next_message;
+                let waiting = r.agents.messages.entry(key).or_default();
+                let used: usize = waiting.iter().map(|(_, t)| t.chars().count()).sum();
+                if waiting.len() >= WAITING_MESSAGES_COUNT
+                    || used + text.chars().count() > WAITING_MESSAGES_MAX
+                {
+                    return Err(ApiError::conflict(
+                        "Too many messages are waiting for this agent's next cycle",
+                    ));
+                }
+                waiting.push((number, text));
+                r.agents.next_message += 1;
+                Ok(number)
+            })
+            .await??;
+        let result = self.run_cycle(id.clone(), CycleTrigger::RunOnce).await;
+        if result.is_err() {
+            // Only this request's message: another may have arrived meanwhile and still waits.
+            self.call(move |r| {
+                if let Some(waiting) = r.agents.messages.get_mut(&id) {
+                    waiting.retain(|(n, _)| *n != number);
+                    if waiting.is_empty() {
+                        r.agents.messages.remove(&id);
+                    }
+                }
+            })
+            .await?;
+        }
+        result
     }
 }
 impl Runtime {
@@ -63,6 +135,9 @@ impl Runtime {
         let mut a = self.require_agent(id)?;
         self.assert_can_run(&a)?;
         let source = self.require_account(&a.account_id)?.source;
+        if source == DataSource::Replay {
+            self.assert_replay_loaded()?;
+        }
         a.running = true;
         a.status = "WAITING".into();
         a.next_run_at = Some(self.market_now(source));
@@ -191,7 +266,13 @@ impl Runtime {
             .get(&c.id)
             .map(String::as_str)
             .unwrap_or("");
-        if c.kind != ProviderKind::Mock && key.is_empty() {
+        if c.kind == ProviderKind::Mock {
+            return Err(ProviderError::new(
+                ProviderErrorCode::BadResponse,
+                "Mock AI was removed. Pick another AI provider for this agent.",
+            ));
+        }
+        if key.is_empty() {
             return Err(ProviderError::new(
                 ProviderErrorCode::NoKey,
                 if self
@@ -208,15 +289,10 @@ impl Runtime {
                 },
             ));
         }
-        let provider: Arc<dyn AiProvider> = if c.kind == ProviderKind::Mock {
-            Arc::new(MockProvider)
-        } else {
-            match &self.agents.factory {
-                Some(f) => f(c, key)?,
-                None => Arc::new(RemoteProvider::new(c.clone(), key.into())?),
-            }
-        };
-        Ok(provider)
+        Ok(match &self.agents.factory {
+            Some(f) => f(c, key)?,
+            None => Arc::new(RemoteProvider::new(c.clone(), key.into())?),
+        })
     }
     pub(super) fn market_now(&self, source: DataSource) -> i64 {
         match source {
@@ -224,15 +300,97 @@ impl Runtime {
             DataSource::Live => super::unix_ms(),
         }
     }
+    /// The exchange whose market data an account's agents read on live data: the one it trades
+    /// on, or OKX for a paper account, whose engine fills against OKX's quotes.
+    pub(super) fn market_exchange(account: &PaperAccount) -> ExchangeId {
+        super::execution::exchange_of(&account.venue)
+            .map_or_else(ExchangeId::okx, |(exchange, _)| exchange)
+    }
+
+    /// The live feed an account's agents read quotes and candles from: its exchange's, never
+    /// another's. `None` while that exchange's feed does not run.
+    pub(super) fn market_feed(&self, account: &PaperAccount) -> Option<Arc<dyn LiveFeed>> {
+        self.feeds.get(&Self::market_exchange(account))
+    }
+
+    /// The quote an account's agent decides and is risk-checked on: the replay's, or the live
+    /// one of the account's own exchange.
     pub(super) fn market_quote(
         &self,
-        source: DataSource,
+        account: &PaperAccount,
         symbol: &str,
     ) -> Option<mochi_domain::Quote> {
-        match source {
+        match account.source {
             DataSource::Replay => super::lock(&self.replay).get_quote(symbol),
-            DataSource::Live => self.live.get_quote(symbol),
+            DataSource::Live => self.market_feed(account)?.get_quote(symbol),
         }
+    }
+
+    /// Why an agent on `account` skips `symbol`: its exchange does not list it (ruling 7), or
+    /// lists it with a spec still waiting for its brackets, which is not tradable yet (ruling 2).
+    /// A pending pair the account holds a position on is not skipped, so the agent can still
+    /// exit or protect it; its entries are refused in [`Self::assess`].
+    /// OKX's pairs and paper accounts are as before: every registered pair is OKX's own.
+    pub(super) fn unlisted(&self, account: &PaperAccount, symbol: &str) -> Option<String> {
+        let exchange = Self::market_exchange(account);
+        if exchange == ExchangeId::okx() {
+            return None;
+        }
+        let environment = super::execution::exchange_of(&account.venue)
+            .map_or(Environment::Demo, |(_, environment)| environment);
+        let waits = self.awaits_brackets_in(&exchange, environment, symbol);
+        // A pair only the other environment's read completed is not listed for this account.
+        let listed = !waits
+            && self
+                .contract_registry(&exchange)
+                .is_some_and(|registry| registry.get(symbol).is_some());
+        let name = super::plugins::display_name(&exchange);
+        if !listed && waits && self.holds(account, symbol) {
+            return None;
+        }
+        (!listed).then(|| {
+            if waits {
+                format!(
+                    "{name} has not reported {symbol}'s leverage brackets yet, so this agent skips it"
+                )
+            } else {
+                format!("{name} does not list {symbol}, so this agent skips it")
+            }
+        })
+    }
+
+    /// Whether `account`'s exchange session holds a position on `symbol`.
+    fn holds(&self, account: &PaperAccount, symbol: &str) -> bool {
+        self.exchange_session(&account.id).is_some_and(|session| {
+            session
+                .engine
+                .positions()
+                .iter()
+                .any(|view| view.position.symbol == symbol)
+        })
+    }
+
+    /// The contract specs an agent on `account` is risk-checked and sized by: its exchange's own,
+    /// with the pairs waiting for their brackets, which only a held position's exit or
+    /// protection reaches (entries on them are refused before sizing, see [`Self::assess`]).
+    /// Paper and OKX accounts keep the paper engine's registry, which is OKX's.
+    pub(super) fn risk_instruments(&self, account: &PaperAccount) -> Cow<'_, Instruments> {
+        let exchange = Self::market_exchange(account);
+        if exchange == ExchangeId::okx() {
+            return Cow::Borrowed(self.engine.instruments());
+        }
+        let Some(tradable) = self.contract_registry(&exchange) else {
+            return Cow::Owned(Instruments::empty());
+        };
+        // Every cycle asks, so the registry is copied only when pending pairs must join it.
+        if !self.has_pending_pairs(&exchange) {
+            return Cow::Borrowed(tradable);
+        }
+        let mut registry = Instruments::empty();
+        for spec in self.exchange_specs(&exchange).iter() {
+            registry.register(spec.clone());
+        }
+        Cow::Owned(registry)
     }
     pub(super) fn tick_agents(&mut self, source: DataSource) -> Result<(), ApiError> {
         self.expire_signals(source)?;
@@ -241,12 +399,22 @@ impl Runtime {
             // An agent whose lost-sync pause is still owed stays unscheduled until the pause
             // lands: it was reported paused, so it must not trade meanwhile.
             let pause_owed = self.pause_owed.contains(&a.account_id);
-            if a.running
-                && !pause_owed
-                && a.next_run_at.is_some_and(|at| at <= now)
-                && self.require_account(&a.account_id)?.source == source
+            if !a.running {
+                self.forget_positions(&a.id);
+                continue;
+            }
+            if pause_owed
+                || self.is_agent_busy(&a.id)
+                || self.require_account(&a.account_id)?.source != source
             {
+                continue;
+            }
+            // Read every tick, so a change is reported once even when the schedule is due too.
+            let changed = self.positions_changed(&a);
+            if a.next_run_at.is_some_and(|at| at <= now) {
                 self.begin_cycle(&a.id, CycleTrigger::Schedule, None)?;
+            } else if changed {
+                self.begin_cycle(&a.id, CycleTrigger::PositionChange, None)?;
             }
         }
         Ok(())

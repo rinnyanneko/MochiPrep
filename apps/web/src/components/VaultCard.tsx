@@ -26,14 +26,14 @@ export function UnlockBanner() {
     setBusy(false);
     if (applyStatus(result)) {
       setPassword('');
-      useApp.getState().toast('info', result!.failed.length ? 'Unlocked. Some OKX accounts could not reconnect.' : 'Unlocked.');
+      useApp.getState().toast('info', result!.failed.length ? 'Unlocked. Some exchange accounts could not reconnect.' : 'Unlocked.');
     }
   };
 
   return (
     <form onSubmit={unlock} className="flex flex-wrap items-center gap-2 bg-warn-soft px-4 py-2 text-xs font-medium text-warn" data-testid="unlock-banner">
       <Lock className="size-3.5 shrink-0" />
-      <span className="mr-auto">Locked. Saved AI and OKX keys stay sealed until you enter your master password.</span>
+      <span className="mr-auto">Locked. Saved AI and exchange keys stay sealed until you enter your master password.</span>
       <Input
         type="password"
         autoComplete="current-password"
@@ -67,7 +67,7 @@ function CreateDialog({ onClose }: { onClose(): void }) {
   };
 
   return (
-    <Dialog open onOpenChange={onClose} title="Set a master password" description="Encrypts saved AI keys, and lets you save OKX keys. You enter it once after every backend restart.">
+    <Dialog open onOpenChange={onClose} title="Set a master password" description="Encrypts saved AI keys, and lets you save exchange keys. You enter it once after every backend restart.">
       <div className="space-y-3">
         <Field label="Master password" hint={`At least ${MIN_LENGTH} characters. A passphrase of several words works well.`}>
           <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -75,7 +75,7 @@ function CreateDialog({ onClose }: { onClose(): void }) {
         <Field label="Repeat it" hint={mismatch ? 'Does not match.' : undefined}>
           <Input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </Field>
-        <p className="flex items-start gap-2 rounded-xl bg-warn-soft px-3 py-2 text-[13px] font-semibold text-warn">
+        <p className="flex items-start gap-2 rounded-md bg-warn-soft px-3 py-2 text-[13px] font-semibold text-warn">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
           There is no recovery. If you forget it, the saved keys are lost and you enter them again. Your accounts and trade history are not affected.
         </p>
@@ -133,7 +133,7 @@ function DisableDialog({ onClose }: { onClose(): void }) {
     if (ok) onClose();
   };
   return (
-    <Dialog open onOpenChange={onClose} title="Turn off the master password?" description="AI keys go back to being saved unencrypted. Saved OKX keys are deleted, since they are never stored unencrypted. Connected accounts stay connected until the next restart.">
+    <Dialog open onOpenChange={onClose} title="Turn off the master password?" description="AI keys go back to being saved unencrypted. Saved exchange keys are deleted, since they are never stored unencrypted. Connected accounts stay connected until the next restart.">
       <Field label="Master password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>Cancel</Button>
@@ -149,7 +149,7 @@ function ResetDialog({ onClose }: { onClose(): void }) {
     if (applyStatus(await attempt(() => api.post<{ status: VaultStatus }>('/vault/reset', { confirmation: phrase })))) onClose();
   };
   return (
-    <Dialog open onOpenChange={onClose} title="Forgot the master password?" description="It cannot be recovered. Resetting deletes every saved AI key and saved OKX key, then you enter them again. Accounts, agents and trade history stay.">
+    <Dialog open onOpenChange={onClose} title="Forgot the master password?" description="It cannot be recovered. Resetting deletes every saved AI key and saved exchange key, then you enter them again. Accounts, agents and trade history stay.">
       <Field label={`Type ${VAULT_RESET_PHRASE} to confirm`}>
         <Input autoComplete="off" aria-label="Reset confirmation" value={phrase} onChange={(e) => setPhrase(e.target.value)} />
       </Field>
@@ -162,9 +162,9 @@ function ResetDialog({ onClose }: { onClose(): void }) {
 }
 
 const DESCRIPTION: Record<VaultStatus, string> = {
-  OFF: 'Off. AI keys are saved unencrypted, and OKX keys are never saved.',
+  OFF: 'Off. AI keys are saved unencrypted, and exchange keys are never saved.',
   LOCKED: 'Locked. Enter the password in the bar at the top to load saved keys.',
-  UNLOCKED: 'On. AI keys and any OKX keys you choose to save are encrypted with AES-256-GCM. The password itself is never stored.',
+  UNLOCKED: 'On. AI keys and any exchange keys you choose to save are encrypted with AES-256-GCM. The password itself is never stored.',
 };
 
 export function VaultCard() {

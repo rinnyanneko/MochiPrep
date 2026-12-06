@@ -82,6 +82,10 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Grouping columns added after the Node fixtures were frozen.
+                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                    continue;
+                }
                 let v = match r.get::<_, SqlValue>(i)? {
                     SqlValue::Null => Value::Null,
                     SqlValue::Integer(n) => json!(n),
@@ -397,4 +401,209 @@ fn failed_commit_rolls_back_and_leaves_store_usable() {
     assert!(store.connection().is_autocommit());
     assert!(account_ids(&store).is_empty());
     assert_usable(&store);
+}
+
+/// A sub-account's main-account uid and group name, which migration 020 adds.
+fn grouped_account(master_uid: Option<&str>) -> PaperAccount {
+    let mut account: PaperAccount = serde_json::from_value(json!({
+        "id": "acct_sub", "name": "Sub", "source": "LIVE", "venue": "OKX_LIVE",
+        "exchangeUid": "901", "liveLimits": null, "isDemo": false,
+        "initialBalance": "1000", "walletBalance": "0", "usedMargin": "0",
+        "realizedPnl": "0", "feesPaid": "0", "fundingPaid": "0",
+        "config": mochi_domain::default_account_config(), "createdAt": 1
+    }))
+    .unwrap();
+    account.master_uid = master_uid.map(String::from);
+    account
+}
+
+#[test]
+fn account_groups_round_trip() {
+    let store = new_store();
+    store.insert_account(&grouped_account(Some("900"))).unwrap();
+    let read = |s: &SqlitePaperStore| s.list_accounts().unwrap().remove(0);
+    assert_eq!(read(&store).master_uid.as_deref(), Some("900"));
+    assert_eq!(read(&store).group_label, None);
+
+    assert!(store
+        .set_account_group_label("acct_sub", Some("Desk A"))
+        .unwrap());
+    assert_eq!(read(&store).group_label.as_deref(), Some("Desk A"));
+    assert!(store.set_account_group_label("acct_sub", None).unwrap());
+    assert_eq!(read(&store).group_label, None);
+    assert!(!store.set_account_group_label("nope", None).unwrap());
+}
+
+#[test]
+fn save_account_profile_writes_master_uid() {
+    let store = new_store();
+    let mut account = grouped_account(Some("900"));
+    store.insert_account(&account).unwrap();
+    account.master_uid = Some("901".into());
+    store.save_account_profile(&account).unwrap();
+    assert_eq!(
+        store
+            .get_account("acct_sub")
+            .unwrap()
+            .unwrap()
+            .master_uid
+            .as_deref(),
+        Some("901")
+    );
+}
+
+/// A stored order with only the columns `list_fill_stop_history` reads set; the table in the
+/// test below reads best with every column spelled out.
+#[allow(clippy::too_many_arguments)]
+fn stop_row(
+    account: &str,
+    id: &str,
+    symbol: &str,
+    side: &str,
+    order_type: &str,
+    close_position: bool,
+    status: &str,
+    reason: Option<&str>,
+    (created_at, updated_at): (i64, i64),
+) -> Order {
+    serde_json::from_value(json!({
+        "id": id, "accountId": account, "clientOrderId": id, "symbol": symbol,
+        "side": side, "type": order_type, "quantity": "1", "price": null,
+        "triggerPrice": null, "leverage": 1, "reduceOnly": false,
+        "closePosition": close_position, "status": status, "filledQuantity": "0",
+        "avgFillPrice": null, "reservedMargin": "0", "attachedStopLoss": null,
+        "attachedTakeProfit": null, "trailingKind": null, "trailingCallback": null,
+        "trailingActivationPrice": null, "trailingExtreme": null,
+        "attachedTrailingStop": null, "rejectReason": reason,
+        "exchangeOrderId": null, "agentId": null, "decisionId": null,
+        "createdAt": created_at, "updatedAt": updated_at
+    }))
+    .unwrap()
+}
+
+#[test]
+fn list_fill_stop_history_reads_past_the_last_close() {
+    let store = new_store();
+    account(&store, "a1");
+    account(&store, "a2");
+    let sl = |id: &str, symbol: &str, side: &str, close: bool, status: &str, reason, at| {
+        stop_row(
+            "a1",
+            id,
+            symbol,
+            side,
+            "STOP_MARKET",
+            close,
+            status,
+            reason,
+            at,
+        )
+    };
+    let rows = [
+        sl(
+            "e1:fill:s1:sl",
+            "BTCUSDT",
+            "SELL",
+            true,
+            "REJECTED",
+            None,
+            (100, 100),
+        ),
+        sl(
+            "e0:sl",
+            "BTCUSDT",
+            "SELL",
+            true,
+            "CANCELED",
+            Some("Position closed"),
+            (50, 150),
+        ),
+        sl(
+            "e2:fill:s2:sl",
+            "BTCUSDT",
+            "SELL",
+            false,
+            "REJECTED",
+            None,
+            (200, 200),
+        ),
+        sl(
+            "e3:fill:s3:sl",
+            "BTCUSDT",
+            "BUY",
+            false,
+            "REJECTED",
+            None,
+            (90, 90),
+        ),
+        sl(
+            "e4:fill:s4:sl",
+            "ETHUSDT",
+            "SELL",
+            false,
+            "REJECTED",
+            None,
+            (10, 10),
+        ),
+        // The prefix match: the closing reason carries a detail after the shared start.
+        sl(
+            "e5:sl",
+            "ETHUSDT",
+            "SELL",
+            true,
+            "CANCELED",
+            Some("Stop loss canceled: the position is no longer present"),
+            (1, 5),
+        ),
+        // An entry shares the e2 stem but is no stop.
+        stop_row(
+            "a1",
+            "e2",
+            "BTCUSDT",
+            "BUY",
+            "LIMIT",
+            false,
+            "FILLED",
+            None,
+            (199, 199),
+        ),
+        stop_row(
+            "a2",
+            "x:fill:s9:sl",
+            "BTCUSDT",
+            "SELL",
+            "STOP_MARKET",
+            false,
+            "REJECTED",
+            None,
+            (300, 300),
+        ),
+    ];
+    for row in &rows {
+        store.insert_order(row).unwrap();
+    }
+    let ids: Vec<String> = store
+        .list_fill_stop_history(
+            "a1",
+            ":fill:",
+            &["Position closed", "Removed"],
+            &[
+                "Stop loss canceled: the position",
+                "Stop loss canceled: position changed side",
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "e2:fill:s2:sl",
+            "e3:fill:s3:sl",
+            "e0:sl",
+            "e4:fill:s4:sl",
+            "e5:sl"
+        ]
+    );
 }

@@ -23,7 +23,10 @@ mod ai;
 mod exchange;
 mod vault;
 pub use ai::{AgentInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
-pub use exchange::{ArmInput, OkxConnectInput};
+pub use exchange::{
+    credential_refusal, exchange_connect, ArmInput, ExchangeConnectInput, OkxConnectInput,
+    PluginApproveInput, PluginInstallInput,
+};
 pub use vault::{VaultChangeInput, VaultCreateInput, VaultPasswordInput, VaultResetInput};
 
 /// Every message text, in one place so it can be audited against Zod and Fastify.
@@ -80,6 +83,8 @@ pub enum Schema {
     /// Agent template body, for `POST`/`PUT /api/agent-templates`. No Node counterpart.
     AgentTemplateInput,
     CreateAccount,
+    /// `PUT /api/accounts/{id}/group`: `{groupLabel: string | null}`. No Node counterpart.
+    GroupLabel,
     PlaceOrder,
     ClosePosition,
     Protection,
@@ -87,6 +92,10 @@ pub enum Schema {
     NewsSourceInput,
     NewsSourceToggle,
     ReplayControl,
+    /// `{from, to}` in ms: replay dates to estimate or load, or a span of saved bars to delete.
+    ReplayRange,
+    /// `{text}`: what the user tells an agent for its next decision.
+    AgentMessage,
     CandleQuery,
     SourceQuery,
     LimitQuery,
@@ -101,6 +110,10 @@ pub enum Schema {
     VaultReset,
     OkxConnect,
     Arm,
+    /// `POST /api/exchange-plugins/approve`. No Node counterpart.
+    PluginApprove,
+    /// `POST /api/exchange-plugins/install`. No Node counterpart.
+    PluginInstall,
 }
 
 // ---- typed results ---------------------------------------------------------------------------
@@ -120,6 +133,12 @@ pub struct CreateAccountInput {
     pub name: String,
     pub source: DataSource,
     pub initial_balance: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLabelInput {
+    pub group_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -247,6 +266,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::AgentInput => ai::agent_input(input),
         Schema::AgentTemplateInput => ai::agent_template_input(input),
         Schema::CreateAccount => create_account(input),
+        Schema::GroupLabel => group_label(input),
         Schema::PlaceOrder => place_order(input),
         Schema::ClosePosition => close_position(input),
         Schema::Protection => protection(input),
@@ -254,6 +274,8 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::NewsSourceInput => news_source_input(input),
         Schema::NewsSourceToggle => news_source_toggle(input),
         Schema::ReplayControl => replay_control(input),
+        Schema::ReplayRange => replay_range(input),
+        Schema::AgentMessage => agent_message(input),
         Schema::CandleQuery => candle_query(input),
         Schema::SourceQuery => source_query(input),
         Schema::LimitQuery => limit_query(input),
@@ -266,6 +288,8 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::VaultReset => vault::vault_reset(input),
         Schema::OkxConnect => exchange::okx_connect(input),
         Schema::Arm => exchange::arm(input),
+        Schema::PluginApprove => exchange::plugin_approve(input),
+        Schema::PluginInstall => exchange::plugin_install(input),
     };
     result.map_err(|issues| ApiError::bad_request(format_issues(&issues)))
 }
@@ -320,6 +344,13 @@ fn create_account(input: Input) -> Checked {
     fields.required("name", |v| check_string(v, &StringRule::trimmed(60)));
     fields.required("source", |v| check_enum(v, SOURCES));
     fields.defaulted("initialBalance", json!("10000"), decimal);
+    fields.strict()
+}
+
+/// The label's length and characters are the route's to refuse, with its own texts.
+fn group_label(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.nullable("groupLabel", |v| check_string(v, &StringRule::PLAIN));
     fields.strict()
 }
 
@@ -410,6 +441,25 @@ fn replay_control(input: Input) -> Checked {
     fields.optional("steps", |v| check_number(v, &NumberRule::int(1.0, 1440.0)));
     fields.strict()
 }
+
+fn replay_range(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    // Milliseconds since 1970, well inside the integers an f64 holds exactly.
+    let time = |v: Input| check_number(v, &NumberRule::int(0.0, 8.64e15));
+    fields.required("from", time);
+    fields.required("to", time);
+    fields.strict()
+}
+
+fn agent_message(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("text", |v| {
+        check_string(v, &StringRule::trimmed(MESSAGE_MAX))
+    });
+    fields.strict()
+}
+/// Characters in one message to an agent: a correction, not a second strategy.
+pub const MESSAGE_MAX: usize = 1000;
 
 // Query schemas are `z.object` (not strict): unknown keys are dropped, not refused.
 
@@ -1008,6 +1058,20 @@ pub fn read_body(headers: &HeaderMap, bytes: &[u8]) -> Result<Option<Value>, Api
 /// is too large.
 pub fn check_media_type(headers: &HeaderMap) -> Result<(), ApiError> {
     body_kind(headers).map(|_| ())
+}
+
+/// A plugin upload's body is the package itself: `application/octet-stream`, or the same 415.
+pub fn check_package_type(headers: &HeaderMap) -> Result<(), ApiError> {
+    let media = headers
+        .get(CONTENT_TYPE)
+        .and_then(|content_type| media_type(content_type.as_bytes()));
+    match media.as_deref() {
+        Some("application/octet-stream") => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            msg::UNSUPPORTED_MEDIA_TYPE,
+        )),
+    }
 }
 
 /// Which of Fastify's parsers a request's headers select.

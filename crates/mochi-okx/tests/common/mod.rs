@@ -1,7 +1,11 @@
 //! Shared by the integration tests: a transport that records what it was sent and answers from a
-//! fixed reply, and a way to call any client endpoint by its Node name.
+//! fixed reply, a way to call any client endpoint by its Node name, and the engine tests' pieces
+//! (`engine`).
 
 #![allow(dead_code)]
+
+#[macro_use]
+pub mod engine;
 
 use std::sync::{Arc, Mutex};
 

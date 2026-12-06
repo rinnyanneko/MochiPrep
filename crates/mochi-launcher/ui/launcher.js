@@ -69,8 +69,10 @@ function setUpSettings() {
   const port = document.getElementById("port");
   const autostart = document.getElementById("autostart");
   const checkUpdates = document.getElementById("check-updates");
+  const updateChannel = document.getElementById("update-channel");
   const save = document.getElementById("save");
   const saved = document.getElementById("saved");
+  let previous;
 
   // The form is locked until the stored settings arrive, and while a save is out: an edit made
   // meanwhile would be overwritten by the loaded values, or shown as "Saved." when it was not.
@@ -78,15 +80,23 @@ function setUpSettings() {
     port.disabled = locked;
     autostart.disabled = locked;
     checkUpdates.disabled = locked;
+    updateChannel.disabled = locked;
     save.disabled = locked;
+  }
+
+  function render(settings) {
+    previous = settings;
+    port.value = String(settings.port);
+    autostart.checked = settings.autostart;
+    checkUpdates.checked = settings.checkUpdates;
+    updateChannel.querySelector('[value="dev"]').disabled = !settings.devAvailable;
+    updateChannel.value = settings.updateChannel;
   }
 
   setLocked(true);
   invoke("get_settings")
     .then((settings) => {
-      port.value = String(settings.port);
-      autostart.checked = settings.autostart;
-      checkUpdates.checked = settings.checkUpdates;
+      render(settings);
       setLocked(false);
     })
     // Without the stored values a save would overwrite them with whatever the form holds.
@@ -100,12 +110,16 @@ function setUpSettings() {
     clearError();
     saved.hidden = true;
     setLocked(true);
-    invoke("save_settings", {
-      port: port.value,
-      autostart: autostart.checked,
-      checkUpdates: checkUpdates.checked,
-    })
-      .then(() => { saved.hidden = false; })
+    const changes = {};
+    if (port.value !== String(previous.port)) changes.port = port.value;
+    if (autostart.checked !== previous.autostart) changes.autostart = autostart.checked;
+    if (checkUpdates.checked !== previous.checkUpdates) changes.checkUpdates = checkUpdates.checked;
+    if (updateChannel.value !== previous.updateChannel) changes.updateChannel = updateChannel.value;
+    invoke("save_settings", { changes })
+      .then((settings) => {
+        render(settings);
+        saved.hidden = false;
+      })
       .catch(showError)
       .finally(() => setLocked(false));
   });
@@ -155,6 +169,7 @@ function setUpPanel() {
     const update = button("update");
     update.textContent = view.update ?? "";
     update.hidden = view.update === null;
+    update.dataset.updateAction = view.updateAction ?? "";
   }
 
   // Listening first, so a change between the two calls is not lost. Every state change emits an
@@ -173,7 +188,8 @@ function setUpPanel() {
   document.querySelectorAll("[data-action]").forEach((element) => {
     element.addEventListener("click", () => {
       clearError();
-      invoke("panel_action", { action: element.dataset.action }).catch(showError);
+      const action = element.dataset.action === "update" ? element.dataset.updateAction : element.dataset.action;
+      if (action) invoke("panel_action", { action }).catch(showError);
     });
   });
 }

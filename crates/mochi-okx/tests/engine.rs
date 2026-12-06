@@ -11,11 +11,15 @@ use mochi_domain::{
     InstrumentSpecification, OrderRequest, OrderSide, OrderStatus, PaperAccount, Quote,
     RiskSettings,
 };
-use mochi_okx::engine::{OkxEngine, OkxEngineDeps, Rows, StoreAccess, StoreWork};
+use mochi_exchange::engine::{EngineDeps, ExchangeEngine, Rows, StoreAccess, StoreWork};
 use mochi_okx::fake::{self, FakeOkx, Refusal};
 use mochi_okx::{BoxFuture, HttpReply, HttpRequest, OkxClient, Transport, Venue};
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::{json, Value};
+
+mod common;
+
+use common::engine::{armed_of, ids_of, market_buy, now_of};
 
 const ACCOUNT: &str = "acct_okx";
 /// 2027-01-15T08:00:00Z: far from a UTC day boundary, so the daily-loss base is stable.
@@ -73,7 +77,7 @@ struct Prices {
 
 struct Harness {
     okx: Arc<FakeOkx>,
-    engine: Arc<OkxEngine>,
+    engine: Arc<ExchangeEngine>,
     store: Arc<Local>,
     clock: Arc<AtomicI64>,
     armed: Arc<AtomicBool>,
@@ -87,8 +91,10 @@ fn account(limits: RiskSettings) -> PaperAccount {
         id: ACCOUNT.into(),
         name: "OKX".into(),
         source: DataSource::Live,
-        venue: AccountVenue::OkxLive,
+        venue: AccountVenue::okx_live(),
         exchange_uid: Some("42".into()),
+        master_uid: None,
+        group_label: None,
         live_limits: Some(limits),
         is_demo: false,
         initial_balance: "1000".into(),
@@ -103,7 +109,7 @@ fn account(limits: RiskSettings) -> PaperAccount {
 }
 
 fn pepe() -> InstrumentSpecification {
-    mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",
@@ -139,10 +145,9 @@ async fn connect(limits: RiskSettings, extra: Vec<InstrumentSpecification>) -> H
         .with_base_url("https://okx.invalid")
         .with_clock(move || ticks.load(Ordering::SeqCst));
     let ids = Arc::new(AtomicU64::new(0));
-    let engine = OkxEngine::new(OkxEngineDeps {
+    let engine = ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
-        venue: Venue::OkxLive,
-        client,
+        venue: Arc::new(mochi_okx::OkxAdapter::new(client)),
         store: store.clone(),
         get_quote: {
             let (clock, age, prices) = (clock.clone(), quote_age_ms.clone(), prices.clone());
@@ -162,17 +167,9 @@ async fn connect(limits: RiskSettings, extra: Vec<InstrumentSpecification>) -> H
                 })
             })
         },
-        now: {
-            let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        is_armed: {
-            let armed = armed.clone();
-            Arc::new(move || armed.load(Ordering::SeqCst))
-        },
-        new_id: Arc::new(move |prefix: &str| {
-            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
-        }),
+        now: now_of(&clock),
+        is_armed: armed_of(&armed),
+        new_id: ids_of(ids),
     });
     engine.sync().await.unwrap();
     Harness {
@@ -191,26 +188,9 @@ async fn connect_default() -> Harness {
     connect(default_live_limits(), Vec::new()).await
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
-
 /// Node's `order(accountId, overrides)`: a small BTC long with a stop, under a fresh key.
 fn order() -> OrderRequest {
-    OrderRequest {
-        account_id: ACCOUNT.into(),
-        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
-        symbol: "BTCUSDT".into(),
-        side: OrderSide::Buy,
-        order_type: EntryOrderType::Market,
-        quantity: "0.001".into(),
-        price: None,
-        leverage: 3,
-        reduce_only: None,
-        stop_loss: Some("74000".into()),
-        take_profit: None,
-        trailing_stop: None,
-        agent_id: None,
-        decision_id: None,
-    }
+    market_buy(ACCOUNT, "0.001", Some("74000"))
 }
 
 impl Harness {

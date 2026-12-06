@@ -13,6 +13,7 @@ use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
 
 fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let launcher = tauri::Builder::default()
         // First, so a second launch exits before any other plugin or the setup runs.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -37,7 +38,13 @@ fn main() {
             panel::panel_state,
             panel::panel_action,
             windows::interface_status,
-            windows::interface_quit
+            windows::interface_quit,
+            windows::interface_get_settings,
+            windows::interface_save_settings,
+            windows::interface_check_update,
+            windows::interface_install_update,
+            windows::interface_restart,
+            windows::interface_disarm,
         ])
         .setup(|app| app::setup(app.handle()))
         .build(tauri::generate_context!())
@@ -54,10 +61,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use mochi_launcher_core::settings::TERMS_VERSION;
+
     const TERMS: &str = include_str!("../ui/terms.html");
     const SPEC: &str =
         include_str!("../../../docs/superpowers/specs/2026-11-07-rust-backend-desktop-design.md");
-    const EXCHANGE_STATUS_LINE: &str = "The OKX integration in this version has been tested only against a simulated exchange, not against OKX Demo Trading or a real OKX account.";
+    const EXCHANGE_STATUS_LINE: &str = "The OKX, Bybit and Binance integrations in this version are tested only against simulated exchanges. The developer has tried OKX on a real account, but not every part of it. Bybit and Binance have never run against Demo Trading or a real account.";
 
     fn normalise_whitespace(text: &str) -> String {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -100,8 +109,8 @@ mod tests {
     }
 
     #[test]
-    fn terms_are_version_1_with_the_exchange_status_line() {
-        assert!(TERMS.contains("Version 1"));
+    fn terms_are_version_2_with_the_exchange_status_line() {
+        assert!(TERMS.contains(&format!("Version {TERMS_VERSION}")));
         assert!(TERMS.contains(EXCHANGE_STATUS_LINE));
     }
 

@@ -384,6 +384,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2498,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-ai"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "indexmap 2.14.2",
@@ -2512,8 +2521,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-binance"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "hmac",
+ "mochi-binance",
+ "mochi-decimal",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-bybit"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "hmac",
+ "mochi-bybit",
+ "mochi-decimal",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "mochi-decimal",
  "mochi-domain",
@@ -2524,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-decimal"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -2535,17 +2586,87 @@ dependencies = [
 
 [[package]]
 name = "mochi-domain"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
+ "mochi-decimal",
  "serde",
  "serde_json",
 ]
 
 [[package]]
+name = "mochi-exchange"
+version = "0.2.0"
+dependencies = [
+ "mochi-core",
+ "mochi-decimal",
+ "mochi-domain",
+ "mochi-plugin-protocol",
+ "mochi-store",
+ "reqwest",
+ "rustls",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-exchange-binance"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "mochi-binance",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-binance",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "mochi-exchange-bybit"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "mochi-bybit",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-bybit",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "mochi-exchange-okx"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-okx",
+ "mochi-okx",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "mochi-launcher"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "mochi-launcher-core",
+ "reqwest",
+ "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -2556,13 +2677,14 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "time",
  "tokio",
  "zbus",
 ]
 
 [[package]]
 name = "mochi-launcher-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2576,11 +2698,10 @@ dependencies = [
 
 [[package]]
 name = "mochi-market"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
- "mochi-decimal",
  "mochi-domain",
  "regex",
  "reqwest",
@@ -2590,40 +2711,93 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
- "tower",
  "url",
  "webpki-roots 1.0.11",
 ]
 
 [[package]]
 name = "mochi-okx"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
+ "futures-util",
  "hmac",
  "indexmap 2.14.2",
  "mochi-core",
  "mochi-decimal",
  "mochi-domain",
- "mochi-market",
+ "mochi-exchange",
  "mochi-okx",
+ "mochi-plugin-sdk",
  "mochi-store",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
+ "tower",
  "url",
- "webpki-roots 1.0.11",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-plugin-host"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake2",
+ "minisign-verify",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-host",
+ "mochi-plugin-protocol",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "mochi-plugin-protocol"
+version = "0.2.0"
+dependencies = [
+ "mochi-decimal",
+ "mochi-domain",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mochi-plugin-sdk"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "mochi-domain",
+ "mochi-exchange",
+ "mochi-plugin-protocol",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
  "zeroize",
 ]
 
 [[package]]
 name = "mochi-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2633,18 +2807,25 @@ dependencies = [
  "mochi-core",
  "mochi-decimal",
  "mochi-domain",
+ "mochi-exchange",
+ "mochi-exchange-binance",
+ "mochi-exchange-bybit",
+ "mochi-exchange-okx",
  "mochi-launcher-core",
  "mochi-market",
- "mochi-okx",
+ "mochi-plugin-host",
+ "mochi-plugin-protocol",
  "mochi-server",
  "mochi-store",
  "mochi-vault",
  "rand 0.8.8",
  "regex",
+ "reqwest",
  "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
@@ -2660,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-store"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "mochi-ai",
  "mochi-core",
@@ -2675,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-vault"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3940,7 +4121,7 @@ checksum = "3fbf2ae1b8bc8e02df939598064d22402220cd5bbcca1c76f7d6a310974d5615"
 dependencies = [
  "dyn-clone",
  "indexmap 1.9.3",
- "schemars_derive",
+ "schemars_derive 0.8.22",
  "serde",
  "serde_json",
  "url",
@@ -3967,6 +4148,7 @@ checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
  "ref-cast",
+ "schemars_derive 1.2.3",
  "serde",
  "serde_json",
 ]
@@ -3979,8 +4161,20 @@ checksum = "32e265784ad618884abaea0600a9adf15393368d840e0222d101a072f3f7534d"
 dependencies = [
  "proc-macro2",
  "quote",
- "serde_derive_internals",
+ "serde_derive_internals 0.29.1",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "schemars_derive"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_derive_internals 0.30.0",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -4121,6 +4315,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "serde_derive_internals"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]

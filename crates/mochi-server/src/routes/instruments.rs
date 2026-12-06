@@ -5,7 +5,7 @@
 //! or other requests. Specs always come from OKX at the moment of adding, never from a guess.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
@@ -20,18 +20,59 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/instruments", get(list).post(add))
         .route("/api/instruments/available", get(available))
+        .route("/api/instruments/pending", get(pending))
         .route("/api/instruments/{symbol}", delete(remove))
 }
 
-/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`.
+/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`. With `?exchange=bybit`,
+/// that exchange's own registry instead, by symbol: the pairs its accounts and agents can trade
+/// there, with its own contract specs. Empty until an account of it has connected. A pair its
+/// partial listing left waiting for a bracket read is not in it, never shown with a guessed
+/// leverage or margin rate.
 async fn list(
     State(state): State<AppState>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<InstrumentSpecification>>, ApiError> {
+    let exchange = super::market::other_exchange(query.as_deref())?;
     let specs = state
         .runtime
-        .call(|runtime| runtime.instruments().to_vec())
+        .call(move |runtime| match exchange {
+            Some(exchange) => runtime.contract_specs(&exchange),
+            None => runtime.instruments().to_vec(),
+        })
         .await?;
     Ok(Json(specs))
+}
+
+/// A pair listed but waiting for its brackets (ruling 2): its public spec, enough to size a
+/// reduce-only exit, and the text an entry on it is refused with.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingPair {
+    #[serde(flatten)]
+    spec: InstrumentSpecification,
+    not_tradable: String,
+}
+
+/// With `?exchange=binance`, the pairs that exchange lists but has not reported brackets for.
+/// Always empty for OKX and for an exchange whose listing is complete, so nothing changes there.
+async fn pending(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<Vec<PendingPair>>, ApiError> {
+    let Some(exchange) = super::market::other_exchange(query.as_deref())? else {
+        return Ok(Json(Vec::new()));
+    };
+    let pairs = state
+        .runtime
+        .call(move |runtime| runtime.pending_pairs(&exchange))
+        .await?;
+    Ok(Json(
+        pairs
+            .into_iter()
+            .map(|(spec, not_tradable)| PendingPair { spec, not_tradable })
+            .collect(),
+    ))
 }
 
 /// A failed OKX request as Node's error handler answers it: a 400 with secrets removed.

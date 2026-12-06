@@ -28,15 +28,21 @@ export function forgetToken() {
   token = null;
 }
 
+/** A file's bytes, sent as they are: the one route that takes them is a plugin upload. */
+class Upload {
+  constructor(readonly bytes: Blob) {}
+}
+
 async function request<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   const auth = await getToken();
+  const raw = body instanceof Upload ? body : null;
   const response = await fetch(`/api${path}`, {
     method,
     headers: {
       authorization: `Bearer ${auth}`,
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(body === undefined ? {} : { 'content-type': raw ? 'application/octet-stream' : 'application/json' }),
     },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : { body: raw ? raw.bytes : JSON.stringify(body) }),
   });
   if (response.status === 401 && !retried) {
     token = null;
@@ -54,4 +60,5 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
+  upload: <T>(path: string, bytes: Blob) => request<T>('POST', path, new Upload(bytes)),
 };

@@ -1,18 +1,19 @@
 import { useState } from 'react';
-import { TIMEFRAMES, type Candle, type SymbolId, type Timeframe } from '@mochiprep/shared';
+import { TIMEFRAMES, type Candle, type DataSource, type SymbolId, type Timeframe } from '@mochiprep/shared';
 import { ChartTradeSummary, MarketChart } from '@/components/charts';
 import { NewsPanel } from '@/components/NewsPanel';
 import { AccountPicker, useCurrentAccount } from '@/components/trading';
 import { useTradeOverlay } from '@/components/useTradeOverlay';
 import { FeedBadge, PageTitle } from '@/components/Shell';
-import { Badge, Card, Segmented, Select, Stat } from '@/components/ui';
+import { Badge, Card, Segmented, Select, Stat, StatStrip } from '@/components/ui';
 import { api } from '@/lib/api';
 import { isBoolean, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { pct, pnlClass, price } from '@/lib/format';
-import { useApp, useDateTime, useQuery, useSymbols } from '@/store';
+import { useApp, useDateTime, useQuery, useRecordedReplay, useSymbols } from '@/store';
 import { useEffect } from 'react';
 
-export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400) {
+/** `exchange` is another exchange than OKX, whose own candles are read. */
+export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400, exchange?: string) {
   const source = useApp((s) => s.source);
   const [tick, setTick] = useState(0);
   // Periodic reload brings in closed-bar volume and indicator values the quote stream lacks.
@@ -21,9 +22,16 @@ export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400) 
     return () => clearInterval(timer);
   }, [source]);
   return useQuery(
-    () => api.get<Candle[]>(`/market/candles?source=${source}&symbol=${symbol}&timeframe=${timeframe}&limit=${limit}`),
-    [source, symbol, timeframe, tick],
+    () => api.get<Candle[]>(`/market/candles?source=${source}&symbol=${symbol}&timeframe=${timeframe}&limit=${limit}${exchange ? `&exchange=${exchange}` : ''}`),
+    [source, symbol, timeframe, tick, exchange],
   );
+}
+
+/** What the prices on this page are. */
+function marketsNote(source: DataSource, recorded: boolean): string {
+  if (source === 'LIVE') return 'USDT perpetuals from the OKX public feed. No API key needed.';
+  if (recorded) return 'Recorded OKX one-minute bars, played back. These prices are past, not live.';
+  return 'Synthetic replay tape. These prices are not real.';
 }
 
 export function MarketsPage() {
@@ -43,11 +51,12 @@ export function MarketsPage() {
   const first = candles?.[Math.max(0, candles.length - Math.round(86_400_000 / { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 }[timeframe]))];
   const change = quote && first ? ((Number(quote.last) - first.open) / first.open) * 100 : null;
 
+  const recorded = useRecordedReplay();
   return (
     <>
       <PageTitle
         title="Markets"
-        description={source === 'REPLAY' ? 'Synthetic replay tape. These prices are not real.' : 'USDT perpetuals from the OKX public feed. No API key needed.'}
+        description={marketsNote(source, recorded)}
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Select aria-label="Symbol" className="h-8 w-36 text-xs" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
@@ -57,13 +66,13 @@ export function MarketsPage() {
           </div>
         }
       />
-      <div className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-5">
+      <StatStrip className="mb-3">
         <Stat label={`${symbol} last`} value={<span data-testid="ticker-last">{price(quote?.last, symbol)}</span>} sub={change === null ? undefined : <span className={pnlClass(change)}>{pct(change)} 24h</span>} />
-        <Stat label="Bid / Ask" value={<span className="text-sm">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>} />
+        <Stat label="Bid / Ask" value={<span className="text-sm whitespace-normal">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>} />
         <Stat label="Mark price" value={price(quote?.mark, symbol)} sub={quote?.markEstimated ? 'Estimated from mid' : undefined} />
         <Stat label="Funding rate" value={quote?.fundingRate ? pct(Number(quote.fundingRate) * 100, 4) : '–'} sub={quote?.nextFundingTime ? `Next ${dateTime(quote.nextFundingTime)}` : undefined} />
         <Stat label="Connection" value={<FeedBadge />} sub={quote ? `Quote ${dateTime(quote.ts)}` : 'Waiting for a quote'} />
-      </div>
+      </StatStrip>
       <Card className="p-3">
         <div className="mb-2 flex flex-wrap gap-2 px-2 text-xs text-ink-2">
           <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-3.5 rounded-full" style={{ background: 'var(--series-2)' }} />EMA 20</span>

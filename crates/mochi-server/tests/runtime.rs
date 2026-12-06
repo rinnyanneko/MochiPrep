@@ -9,11 +9,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{
     default_instrument, DataSource, FeedState, FeedStatus, OrderRequest, Quote, ServerEvent,
-    ToastLevel, Topic, VaultStatus,
+    ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
 use mochi_market::tape::WARMUP_MINUTES;
 use mochi_server::runtime::{LiveFeed, ReplayClock, RuntimeHandle, RuntimeOptions};
-use mochi_store::{get_setting, open_database, open_in_memory, save_instrument, set_setting};
+use mochi_store::{get_setting, open_database, open_in_memory, save_instrument};
 use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout, Instant};
@@ -76,10 +76,14 @@ async fn replay_batch_steps_floor_of_credit() {
     // Each batch emits the last step's quotes once, one per default symbol, then the state.
     let sent = drain(&mut events);
     assert!(matches!(&sent[0], ServerEvent::Replay { state } if state.playing));
-    let batch: Vec<&ServerEvent> = sent[1..5].iter().collect();
-    for (event, symbol) in batch.iter().zip(["BTCUSDT", "ETHUSDT", "SOLUSDT"]) {
+    let pairs = DEFAULT_SYMBOLS.len();
+    let batch: Vec<&ServerEvent> = sent[1..pairs + 2].iter().collect();
+    for (event, symbol) in batch.iter().zip(DEFAULT_SYMBOLS) {
         match event {
-            ServerEvent::Quote { quote } => {
+            ServerEvent::Quote {
+                quote,
+                exchange: None,
+            } => {
                 assert_eq!(quote.symbol, symbol);
                 assert_eq!(quote.ts, begin_now + 2 * MINUTE);
             }
@@ -87,13 +91,13 @@ async fn replay_batch_steps_floor_of_credit() {
         }
     }
     assert!(
-        matches!(batch[3], ServerEvent::Replay { state } if state.now == Some(begin_now + 2 * MINUTE))
+        matches!(batch[pairs], ServerEvent::Replay { state } if state.now == Some(begin_now + 2 * MINUTE))
     );
     let quotes = sent
         .iter()
         .filter(|event| matches!(event, ServerEvent::Quote { .. }))
         .count();
-    assert_eq!(quotes, 6, "two batches of three quotes");
+    assert_eq!(quotes, 2 * pairs, "two batches of one quote per pair");
 
     // Speed 5 earns half a step per tick, so a step lands on every second tick.
     rt.set_speed(5).await.unwrap();
@@ -362,51 +366,49 @@ impl LiveFeed for RecordingFeed {
     }
 }
 
-fn doge() -> mochi_domain::InstrumentSpecification {
-    let mut doge = default_instrument("SOLUSDT").unwrap();
-    doge.symbol = "DOGEUSDT".into();
-    doge.base_currency = "DOGE".into();
-    doge
+fn ada() -> mochi_domain::InstrumentSpecification {
+    let mut ada = default_instrument("SOLUSDT").unwrap();
+    ada.symbol = "ADAUSDT".into();
+    ada.base_currency = "ADA".into();
+    ada
 }
 
 #[tokio::test]
 async fn instruments_rows_register_in_engine_registry() {
     let db = open_in_memory().unwrap();
-    save_instrument(&db, &doge()).unwrap();
+    save_instrument(&db, &ada()).unwrap();
     let feed = Arc::new(RecordingFeed::default());
     let mut options = RuntimeOptions::new(db);
     options.live = feed.clone();
     let rt = RuntimeHandle::start(options).unwrap();
 
-    assert_eq!(*feed.tracked.lock().unwrap(), vec!["DOGEUSDT".to_string()]);
+    assert_eq!(*feed.tracked.lock().unwrap(), vec!["ADAUSDT".to_string()]);
     let in_engine = rt
-        .call(|rt| rt.engine().instruments().get("DOGEUSDT").cloned())
+        .call(|rt| rt.engine().instruments().get("ADAUSDT").cloned())
         .await
         .unwrap();
-    assert_eq!(in_engine, Some(doge()));
+    assert_eq!(in_engine, Some(ada()));
 
     // `/api/state` lists the built-ins first, then added pairs, like Node's INSTRUMENTS object.
     let state = serde_json::to_value(rt.state().await.unwrap()).unwrap();
     let symbols: Vec<&String> = state["instruments"].as_object().unwrap().keys().collect();
-    assert_eq!(symbols, ["BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT"]);
+    let mut expected: Vec<&str> = DEFAULT_SYMBOLS.to_vec();
+    expected.push("ADAUSDT");
+    assert_eq!(symbols, expected);
     assert_eq!(
-        state["instruments"]["DOGEUSDT"]["baseCurrency"],
-        json!("DOGE")
+        state["instruments"]["ADAUSDT"]["baseCurrency"],
+        json!("ADA")
     );
     rt.shutdown().await;
 }
 
 #[tokio::test]
-async fn state_reports_demo_vault_feeds_and_replay() {
+async fn state_reports_vault_feeds_and_replay() {
     let db = open_in_memory().unwrap();
     let rt = start(db, None);
     let state = serde_json::to_value(rt.state().await.unwrap()).unwrap();
     let keys: Vec<&String> = state.as_object().unwrap().keys().collect();
-    assert_eq!(
-        keys,
-        ["demoActive", "vault", "replay", "feeds", "instruments"]
-    );
-    assert_eq!(state["demoActive"], json!(false));
+    assert_eq!(keys, ["vault", "replay", "feeds", "instruments"]);
     assert_eq!(state["vault"], json!("OFF"));
     assert_eq!(state["replay"]["loaded"], json!(true));
     assert_eq!(state["replay"]["playing"], json!(false));
@@ -424,7 +426,6 @@ async fn state_reports_demo_vault_feeds_and_replay() {
     );
 
     rt.call(|rt| {
-        set_setting(rt.connection(), "demo.active", &true).unwrap();
         rt.connection()
             .execute(
                 "INSERT INTO vault_keys (id,kind,params,created_at) VALUES ('password','password','{}',1)",
@@ -435,7 +436,6 @@ async fn state_reports_demo_vault_feeds_and_replay() {
     .await
     .unwrap();
     let state = rt.state().await.unwrap();
-    assert!(state.demo_active);
     assert_eq!(state.vault, VaultStatus::Locked);
     rt.shutdown().await;
 }
@@ -514,7 +514,13 @@ async fn live_quotes_reach_the_engine_and_liquidation_toasts() {
     };
     // The toast comes first, then the quote goes out to subscribers.
     let at = |wanted: &ServerEvent| seen.iter().position(|e| e == wanted).unwrap();
-    assert!(at(&toast) < at(&ServerEvent::Quote { quote: crash }));
+    assert!(
+        at(&toast)
+            < at(&ServerEvent::Quote {
+                quote: crash,
+                exchange: None,
+            })
+    );
     assert_eq!(
         topics,
         vec![
@@ -716,5 +722,56 @@ async fn set_playing_emits_on_change_and_set_speed_always() {
         2,
         "speed always emits, even unchanged"
     );
+    rt.shutdown().await;
+}
+
+/// The pairs in registry order, the paper engine's registry and OKX's contract registry change
+/// together: an added pair, a replaced built-in, and removing both.
+#[tokio::test]
+async fn instrument_registries_stay_in_step() {
+    let rt = start(open_in_memory().unwrap(), Some(WARMUP_MINUTES + 10));
+    rt.call(|r| {
+        let okx = mochi_domain::ExchangeId::okx();
+        let in_step = |r: &mochi_server::runtime::Runtime| {
+            assert_eq!(r.contract_specs(&okx), r.instruments());
+            // Nothing left behind in OKX's registry that the list no longer has.
+            let registry = r.contract_registry(&okx).unwrap();
+            assert_eq!(registry.specs().count(), r.instruments().len());
+            for spec in r.instruments() {
+                assert_eq!(r.engine().instruments().get(&spec.symbol), Some(spec));
+            }
+        };
+        in_step(r);
+
+        let mut ada = default_instrument("SOLUSDT").unwrap();
+        ada.symbol = "ADAUSDT".into();
+        ada.base_currency = "ADA".into();
+        r.register_instrument(ada.clone());
+        assert_eq!(r.instruments().last(), Some(&ada));
+        in_step(r);
+
+        let mut btc = default_instrument("BTCUSDT").unwrap();
+        btc.max_leverage = 20;
+        r.register_instrument(btc.clone());
+        assert_eq!(r.instruments()[0], btc, "a replaced pair keeps its place");
+        assert_eq!(r.instruments().len(), DEFAULT_SYMBOLS.len() + 1);
+        in_step(r);
+
+        r.unregister_instrument("ADAUSDT");
+        assert!(r.engine().instruments().get("ADAUSDT").is_none());
+        let registry = r.contract_registry(&okx).unwrap();
+        assert!(registry.get("ADAUSDT").is_none());
+        assert_eq!(registry.specs().count(), DEFAULT_SYMBOLS.len());
+        assert!(!r.has_instrument("ADAUSDT"));
+        in_step(r);
+
+        // A built-in stays everywhere, as last registered.
+        r.unregister_instrument("BTCUSDT");
+        assert_eq!(r.instruments()[0], btc);
+        assert_eq!(r.instruments().len(), DEFAULT_SYMBOLS.len());
+        in_step(r);
+    })
+    .await
+    .unwrap();
     rt.shutdown().await;
 }

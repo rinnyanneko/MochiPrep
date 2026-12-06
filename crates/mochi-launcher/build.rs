@@ -15,6 +15,12 @@ fn main() {
             "panel_action",
             "interface_status",
             "interface_quit",
+            "interface_get_settings",
+            "interface_save_settings",
+            "interface_check_update",
+            "interface_install_update",
+            "interface_restart",
+            "interface_disarm",
         ]),
     ))
     .expect("tauri build step failed");

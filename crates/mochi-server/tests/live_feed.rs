@@ -16,7 +16,7 @@ use mochi_domain::{
     default_instrument, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote,
     ServerEvent, Topic,
 };
-use mochi_market::okx_public::OkxPublicFeed;
+use mochi_exchange_okx::OkxPluginOptions;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::LiveFeed;
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
@@ -25,6 +25,9 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
+
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 
@@ -86,7 +89,7 @@ struct FakeFeed {
 
 impl FakeFeed {
     fn list() -> Vec<InstrumentSpecification> {
-        vec![spec("DOGEUSDT", "DOGE"), spec("PEPEUSDT", "PEPE")]
+        vec![spec("ADAUSDT", "ADA"), spec("PEPEUSDT", "PEPE")]
     }
 }
 
@@ -140,7 +143,7 @@ async fn instrument_add_and_remove_texts() {
         .iter()
         .map(|s| s["symbol"].as_str().unwrap())
         .collect();
-    assert_eq!(symbols, ["DOGEUSDT", "PEPEUSDT"]);
+    assert_eq!(symbols, ["ADAUSDT", "PEPEUSDT"]);
     assert!(
         !feed.listed.lock().unwrap()[0].0,
         "the list may come from cache"
@@ -156,24 +159,24 @@ async fn instrument_add_and_remove_texts() {
         error(400, "FAKEUSDT is not a live USDT crypto perpetual on OKX")
     );
     assert_eq!(
-        send(&state, "POST", "/api/instruments", add("doge")).await,
+        send(&state, "POST", "/api/instruments", add("ada")).await,
         error(400, "symbol: expected a pair like DOGEUSDT")
     );
-    let (status, added) = send(&state, "POST", "/api/instruments", add("DOGEUSDT")).await;
+    let (status, added) = send(&state, "POST", "/api/instruments", add("ADAUSDT")).await;
     assert_eq!(status, 200);
-    assert_eq!(
-        added,
-        serde_json::to_value(spec("DOGEUSDT", "DOGE")).unwrap()
-    );
+    assert_eq!(added, serde_json::to_value(spec("ADAUSDT", "ADA")).unwrap());
     // Looked up fresh, never from cache: the spec decides real order sizes.
     assert!(feed.listed.lock().unwrap().last().unwrap().0);
-    assert_eq!(*feed.tracked.lock().unwrap(), ["DOGEUSDT"]);
+    assert_eq!(*feed.tracked.lock().unwrap(), ["ADAUSDT"]);
     assert_eq!(
-        send(&state, "POST", "/api/instruments", add("DOGEUSDT")).await,
-        error(400, "DOGEUSDT is already added")
+        send(&state, "POST", "/api/instruments", add("ADAUSDT")).await,
+        error(400, "ADAUSDT is already added")
     );
     let (_, list) = send(&state, "GET", "/api/instruments", None).await;
-    assert_eq!(list.as_array().unwrap().len(), 4);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        mochi_domain::DEFAULT_SYMBOLS.len() + 1
+    );
     let (_, available) = send(&state, "GET", "/api/instruments/available", None).await;
     assert_eq!(available.as_array().unwrap().len(), 1);
     let saved = state
@@ -181,7 +184,7 @@ async fn instrument_add_and_remove_texts() {
         .call(|rt| mochi_store::list_instruments(rt.connection()).unwrap())
         .await
         .unwrap();
-    assert_eq!(saved, [spec("DOGEUSDT", "DOGE")]);
+    assert_eq!(saved, [spec("ADAUSDT", "ADA")]);
     loop {
         if let ServerEvent::Invalidate { topics } = events.recv().await.unwrap() {
             assert_eq!(topics, [Topic::Instruments]);
@@ -196,11 +199,11 @@ async fn instrument_add_and_remove_texts() {
         error(400, "BTCUSDT is built in")
     );
     assert_eq!(
-        send(&state, "DELETE", &remove("XRPUSDT"), None).await,
-        error(400, "XRPUSDT is not an added pair")
+        send(&state, "DELETE", &remove("AVAXUSDT"), None).await,
+        error(400, "AVAXUSDT is not an added pair")
     );
     assert_eq!(
-        send(&state, "DELETE", &remove("doge"), None).await,
+        send(&state, "DELETE", &remove("ada"), None).await,
         error(400, "input: expected a pair like DOGEUSDT")
     );
 
@@ -208,14 +211,15 @@ async fn instrument_add_and_remove_texts() {
         &state,
         "POST",
         "/api/accounts",
-        Some(json!({ "name": "Doge desk", "source": "LIVE", "initialBalance": "1000" })),
+        Some(json!({ "name": "Ada desk", "source": "LIVE", "initialBalance": "1000" })),
     )
     .await;
     let account_id = account["id"].as_str().unwrap().to_string();
     let agent = format!(
-        "INSERT INTO agents (id,name,provider_id,model,symbol,timeframe,strategy,account_id,risk,
+        "INSERT OR IGNORE INTO providers (id,name,kind,base_url,default_model,input_price,output_price,extra_headers,created_at) VALUES ('p','Gateway','OPENAI_COMPATIBLE',NULL,'m',NULL,NULL,'{{}}',1);
+         INSERT INTO agents (id,name,provider_id,model,symbol,timeframe,strategy,account_id,risk,
          interval_sec,status,running,created_at)
-         VALUES ('agent_1','A','mock','m','DOGEUSDT','15m','','{account_id}','{{}}',900,'IDLE',0,1)"
+         VALUES ('agent_1','A','p','m','ADAUSDT','15m','','{account_id}','{{}}',900,'IDLE',0,1)"
     );
     let run = |statement: String| {
         state
@@ -224,14 +228,14 @@ async fn instrument_add_and_remove_texts() {
     };
     run(agent).await.unwrap();
     assert_eq!(
-        send(&state, "DELETE", &remove("DOGEUSDT"), None).await,
+        send(&state, "DELETE", &remove("ADAUSDT"), None).await,
         error(400, "Agents still use this pair")
     );
     run("DELETE FROM agents".into()).await.unwrap();
 
     let order = |client: &str, kind: &str, price: Value| {
         json!({
-            "accountId": account_id, "clientOrderId": client, "symbol": "DOGEUSDT", "side": "BUY",
+            "accountId": account_id, "clientOrderId": client, "symbol": "ADAUSDT", "side": "BUY",
             "type": kind, "quantity": "100", "price": price, "leverage": 2,
         })
     };
@@ -244,13 +248,13 @@ async fn instrument_add_and_remove_texts() {
     .await;
     assert_eq!(status, 200, "{placed}");
     assert_eq!(
-        send(&state, "DELETE", &remove("DOGEUSDT"), None).await,
-        error(400, "Doge desk has an open DOGEUSDT position")
+        send(&state, "DELETE", &remove("ADAUSDT"), None).await,
+        error(400, "Ada desk has an open ADAUSDT position")
     );
     let (status, _) = send(
         &state,
         "POST",
-        &format!("/api/positions/{account_id}/DOGEUSDT/close"),
+        &format!("/api/positions/{account_id}/ADAUSDT/close"),
         Some(json!({ "fraction": 1, "clientOrderId": "c1" })),
     )
     .await;
@@ -264,20 +268,23 @@ async fn instrument_add_and_remove_texts() {
     .await;
     assert_eq!(status, 200, "{placed}");
     assert_eq!(
-        send(&state, "DELETE", &remove("DOGEUSDT"), None).await,
-        error(400, "Doge desk has open DOGEUSDT orders")
+        send(&state, "DELETE", &remove("ADAUSDT"), None).await,
+        error(400, "Ada desk has open ADAUSDT orders")
     );
     let order_id = placed["order"]["id"].as_str().unwrap().to_string();
     let (status, _) = send(&state, "DELETE", &format!("/api/orders/{order_id}"), None).await;
     assert_eq!(status, 200);
 
     assert_eq!(
-        send(&state, "DELETE", &remove("DOGEUSDT"), None).await,
+        send(&state, "DELETE", &remove("ADAUSDT"), None).await,
         (200, json!({ "ok": true }))
     );
     assert!(feed.tracked.lock().unwrap().is_empty());
     let (_, list) = send(&state, "GET", "/api/instruments", None).await;
-    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        mochi_domain::DEFAULT_SYMBOLS.len()
+    );
     let saved = state
         .runtime
         .call(|rt| mochi_store::list_instruments(rt.connection()).unwrap())
@@ -286,7 +293,7 @@ async fn instrument_add_and_remove_texts() {
     assert!(saved.is_empty());
     let in_engine = state
         .runtime
-        .call(|rt| rt.engine().instruments().get("DOGEUSDT").is_some())
+        .call(|rt| rt.engine().instruments().get("ADAUSDT").is_some())
         .await
         .unwrap();
     assert!(!in_engine);
@@ -317,7 +324,7 @@ async fn the_offline_feed_says_so() {
             &state,
             "POST",
             "/api/instruments",
-            Some(json!({ "symbol": "DOGEUSDT" }))
+            Some(json!({ "symbol": "ADAUSDT" }))
         )
         .await,
         error(400, offline)
@@ -376,11 +383,19 @@ async fn local_okx() -> LocalOkx {
 async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     let okx = local_okx().await;
     let ws_url = format!("ws://{}/ws/v5/public", okx.ws.local_addr().unwrap());
-    let feed = OkxPublicFeed::new(&okx.rest_base, &ws_url);
-    let options = short_tape(RuntimeOptions::with_live_feed(
+    let mut options = short_tape(RuntimeOptions::with_live_feed(
         mochi_store::open_in_memory().unwrap(),
-        feed,
     ));
+    let rest_base = okx.rest_base.clone();
+    let plugin_ws_url = ws_url.clone();
+    okx_plugin::install(
+        &mut options,
+        okx_plugin::source(move || OkxPluginOptions {
+            rest_base: rest_base.clone(),
+            ws_url: plugin_ws_url.clone(),
+            ..OkxPluginOptions::default()
+        }),
+    );
     let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
     let mut events = state.runtime.subscribe();
     let wait = Duration::from_secs(10);
@@ -418,7 +433,11 @@ async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     server.send(Message::text(tick.to_string())).await.unwrap();
     let quote = timeout(wait, async {
         loop {
-            if let ServerEvent::Quote { quote } = events.recv().await.unwrap() {
+            if let ServerEvent::Quote {
+                quote,
+                exchange: None,
+            } = events.recv().await.unwrap()
+            {
                 return quote;
             }
         }
@@ -480,6 +499,129 @@ async fn okx_quotes_reach_the_paper_engine_and_candles_are_served() {
     assert_eq!(
         *okx.candle_urls.lock().unwrap(),
         ["/api/v5/market/candles?instId=BTC-USDT-SWAP&bar=4H&limit=300"]
+    );
+    state.runtime.shutdown().await;
+}
+
+/// Online without the OKX plugin: the live feed says it is needed, and live requests refuse.
+#[tokio::test]
+async fn without_the_okx_plugin_the_feed_says_so() {
+    let options = short_tape(RuntimeOptions::with_live_feed(
+        mochi_store::open_in_memory().unwrap(),
+    ));
+    let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
+    let (status, body) = send(&state, "GET", "/api/state", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["feeds"][1],
+        json!({
+            "source": "LIVE", "provider": "OKX public", "state": "DISCONNECTED",
+            "lastMessageAt": null, "detail": "Install the OKX plugin for live market data",
+        })
+    );
+    let needs = "Needs the OKX plugin. Install it in Settings > Exchanges.";
+    assert_eq!(
+        send(
+            &state,
+            "GET",
+            "/api/market/candles?source=LIVE&symbol=BTCUSDT&timeframe=1m",
+            None
+        )
+        .await,
+        error(400, needs)
+    );
+    assert_eq!(
+        send(&state, "GET", "/api/instruments/available", None).await,
+        error(400, needs)
+    );
+    state.runtime.shutdown().await;
+}
+
+/// A restarted OKX plugin is started on its feed again, with the pairs the owner added: the
+/// first run dies on the owner's `track`, and the next run hears `feed_start` and that `track`.
+#[tokio::test]
+async fn a_restarted_plugin_is_subscribed_again() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    // Each run's request methods and params, as the plugin received them.
+    type Requests = Vec<(String, Value)>;
+    let runs: Arc<Mutex<Vec<Requests>>> = Arc::default();
+    let seen = runs.clone();
+    let source = mochi_plugin_host::PluginSource::InProcess(Arc::new(move |input, output| {
+        let run = {
+            let mut runs = seen.lock().unwrap();
+            runs.push(Vec::new());
+            runs.len() - 1
+        };
+        let seen = seen.clone();
+        // Nothing listens there: the feed only tries to connect.
+        let options = OkxPluginOptions {
+            rest_base: "http://127.0.0.1:9".into(),
+            ws_url: "ws://127.0.0.1:9/ws/v5/public".into(),
+            ..OkxPluginOptions::default()
+        };
+        Box::pin(async move {
+            let (mut to_plugin, plugin_in) = tokio::io::duplex(1 << 16);
+            let pump = async {
+                let mut lines = tokio::io::BufReader::new(input).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let method = request["method"].as_str().unwrap_or_default().to_string();
+                    let params = request["params"].clone();
+                    seen.lock().unwrap()[run].push((method.clone(), params.clone()));
+                    if run == 0 && method == "track" && params["symbol"] == "ADAUSDT" {
+                        return;
+                    }
+                    to_plugin
+                        .write_all(format!("{line}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            };
+            let plugin =
+                mochi_exchange_okx::serve(tokio::io::BufReader::new(plugin_in), output, options);
+            tokio::select! {
+                () = plugin => {}
+                () = pump => {}
+            }
+        })
+    }));
+    let mut options = short_tape(RuntimeOptions::with_live_feed(
+        mochi_store::open_in_memory().unwrap(),
+    ));
+    okx_plugin::install(&mut options, source);
+    let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
+    state
+        .runtime
+        .call(|r| r.add_instrument(spec("ADAUSDT", "ADA")).unwrap())
+        .await
+        .unwrap();
+
+    let methods = |run: &[(String, Value)]| -> Vec<(String, Value)> {
+        run.iter()
+            .filter(|(method, _)| method != "hello")
+            .cloned()
+            .collect()
+    };
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let second = runs.lock().unwrap().get(1).map(|run| methods(run));
+            if second.as_ref().is_some_and(|run| run.len() >= 2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the plugin was started again and subscribed");
+    let runs = runs.lock().unwrap().clone();
+    assert_eq!(methods(&runs[0]).first().unwrap().0, "feed_start");
+    assert_eq!(
+        methods(&runs[1])[..2],
+        [
+            ("feed_start".to_string(), Value::Null),
+            ("track".to_string(), json!({ "symbol": "ADAUSDT" })),
+        ]
     );
     state.runtime.shutdown().await;
 }

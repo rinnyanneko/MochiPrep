@@ -23,20 +23,21 @@ Changing the port starts those saved preferences fresh, because they belong to t
 - On first start with an empty data folder, MochiPrep offers once to import an existing data folder, such as one from an earlier version. The original folder is not changed.
 - The backend uses port 8787 by default. You can change it in **Settings** (1024 to 65535). If the port is busy, the tray shows `Error: port <p> is in use`. MochiPrep does not pick another port by itself.
 - Closing the interface window does not stop the backend. Agents keep running in the tray.
+- Left-click the tray icon to open the interface, or to bring it to the front. Right-click it for the menu. On Linux, any click opens the menu, which has **Open interface**.
 - **Quit** and **Restart** ask `Stop MochiPrep's backend?` first if an agent is running, a real account is armed, or the backend's state cannot be read.
 - **Disarm all** is always safe and is available while a real account is armed.
-- On macOS there is no Dock icon. Quit is only in the tray menu, and it asks first.
+- On macOS there is no Dock icon. Quit is available in the tray menu and in the desktop interface.
 - On Linux without a tray (for example GNOME without the AppIndicator extension), a small panel window with the same items replaces the tray icon.
 - Quitting the launcher stops the backend cleanly.
-- The interface window loads the backend over http. Its only native access is two commands for its update notice and Quit button: reading whether an update is offered, and asking to quit. The launcher grants them to that window only while it shows the running backend's own address, and Quit still asks first as above. Any script running in the interface can use these two commands, and nothing more.
+- **Settings → Desktop** in the desktop interface provides the update channel, startup at login, the backend port, Restart, and Disarm all. The launcher's tray and native Settings window are also available. The launcher grants desktop commands to its own interface window while it shows the running backend's address. Regular browser tabs have no desktop controls.
 
 ## Updates
 
-Release builds check for a new version when they start and then every 24 hours. Turn this off with **Check for updates automatically** in Settings.
+**Stable** is the default channel. It checks at startup and every 24 hours. When available, **Dev** checks at startup and every 15 minutes for the latest successfully published build of the `dev` branch. Desktop Settings shows the installed and available versions, with their short commit SHA when included in the build. Use **Check and download updates automatically** to disable background updates, or **Check for updates** to refresh the enabled channel.
 
-A check only looks for a new version. Nothing is downloaded or installed until you click the update item, which appears only when a newer release exists.
-
-- **Windows, the macOS app and the Linux AppImage** update themselves. The item reads `Update to v<version>`. Clicking it downloads the update while the backend keeps running, then asks before stopping the backend, installs the update and relaunches. A failed download stops nothing. A failed install starts the backend again.
+- **Windows, the macOS app and the Linux AppImage** download and verify the update while the backend runs. Choose **Install and restart** in the desktop interface or the update item in the tray when it is ready. The launcher asks before stopping the backend if agents are running, a real account is armed, or it cannot read the state. If the launcher detects an installation error, it restarts the previous backend. On Windows, reopen MochiPrep if you cancel the installer after it has opened.
 - **A `.deb` or a distribution package** updates through your package manager. The item reads `v<version> available` and opens the release page.
+
+Switching from an installed Dev build to Stable keeps the current app running and clears any pending Dev download. The launcher waits for a later Stable release that can upgrade the installed version. When the new package is ready, install it from the same update controls.
 
 Updates are signed, and an update without the right signature is refused.

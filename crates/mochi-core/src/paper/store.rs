@@ -128,6 +128,18 @@ pub trait PaperStore {
         account_id: &str,
         exchange_order_ids: &[String],
     ) -> Result<Vec<Order>, StoreFailure>;
+    /// The rows a restart rebuilds unprotected-fill reports from, however old: per symbol and
+    /// side, the newest CANCELED stop-loss leg (type STOP_MARKET, close_position) whose reason is
+    /// one of `closed_reasons` or starts with one of `closed_prefixes`, and every row whose id
+    /// contains `fill_tag` and ends in ":sl" created strictly after that leg's updated_at (every
+    /// such row where there is none). Newest first (created_at, then rowid), like list_orders.
+    fn list_fill_stop_history(
+        &self,
+        account_id: &str,
+        fill_tag: &str,
+        closed_reasons: &[&str],
+        closed_prefixes: &[&str],
+    ) -> Result<Vec<Order>, StoreFailure>;
 
     fn insert_fill(&self, fill: &Fill) -> Result<(), StoreFailure>;
     fn list_fills_by_order(&self, order_id: &str) -> Result<Vec<Fill>, StoreFailure>;

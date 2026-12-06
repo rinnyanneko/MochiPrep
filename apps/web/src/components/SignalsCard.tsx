@@ -4,11 +4,12 @@ import type { DecisionRecord } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { money, price, qty } from '@/lib/format';
 import { trailingText } from '@/lib/protection';
-import { attempt, useApp, useDateTime, useSourceSignals } from '@/store';
+import { isLiveVenue } from '@/lib/venue';
+import { attempt, useApp, useDateTime, usePriceTicks, useSourceSignals } from '@/store';
 import { actionTone, VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog } from './ui';
 
-function SignalRow({ signal, onExecute }: { signal: DecisionRecord; onExecute(): void }) {
+function SignalRow({ signal, tick, onExecute }: { signal: DecisionRecord; tick: string | undefined; onExecute(): void }) {
   const dateTime = useDateTime();
   const ai = signal.decision!;
   const sized = signal.risk?.sized;
@@ -28,9 +29,9 @@ function SignalRow({ signal, onExecute }: { signal: DecisionRecord; onExecute():
       </div>
       {sized && (
         <div className="num mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-ink-2">
-          <span>Entry ~{price(sized.referencePrice, signal.symbol)}</span>
-          <span>SL {ai.stopLoss === null ? '–' : price(ai.stopLoss, signal.symbol)}</span>
-          <span>TP {ai.takeProfit === null ? '–' : price(ai.takeProfit, signal.symbol)}</span>
+          <span>Entry ~{price(sized.referencePrice, signal.symbol, tick)}</span>
+          <span>SL {ai.stopLoss === null ? '–' : price(ai.stopLoss, signal.symbol, tick)}</span>
+          <span>TP {ai.takeProfit === null ? '–' : price(ai.takeProfit, signal.symbol, tick)}</span>
           <span>Size {qty(sized.quantity)}</span>
           <span>Notional {money(sized.notional)}</span>
           <span>Risk {money(sized.riskAmount)}</span>
@@ -38,8 +39,8 @@ function SignalRow({ signal, onExecute }: { signal: DecisionRecord; onExecute():
       )}
       {ai.action === 'PROTECT' && (
         <div className="num mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-ink-2">
-          <span>New SL {ai.stopLoss === null ? 'none' : price(ai.stopLoss, signal.symbol)}</span>
-          <span>New TP {ai.takeProfit === null ? 'none' : price(ai.takeProfit, signal.symbol)}</span>
+          <span>New SL {ai.stopLoss === null ? 'none' : price(ai.stopLoss, signal.symbol, tick)}</span>
+          <span>New TP {ai.takeProfit === null ? 'none' : price(ai.takeProfit, signal.symbol, tick)}</span>
           {ai.trailingStop !== undefined && <span>Trailing {ai.trailingStop === null ? 'removed' : trailingText(ai.trailingStop)}</span>}
         </div>
       )}
@@ -52,6 +53,8 @@ function SignalRow({ signal, onExecute }: { signal: DecisionRecord; onExecute():
 export function SignalsCard() {
   const signals = useSourceSignals();
   const accounts = useApp((s) => s.accounts);
+  // One load of the exchanges' ticks for every row.
+  const tickOf = usePriceTicks();
   const toast = useApp((s) => s.toast);
   const [confirming, setConfirming] = useState<DecisionRecord | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,16 +80,16 @@ export function SignalsCard() {
   return (
     <Card data-testid="signals-card">
       <CardHeader title={`AI suggestions (${signals.length})`} description="Size and risk are checked again at current prices when you accept. AI output can be wrong. DYOR." />
-      {signals.map((signal) => <SignalRow key={signal.id} signal={signal} onExecute={() => onExecute(signal)} />)}
+      {signals.map((signal) => <SignalRow key={signal.id} signal={signal} tick={tickOf(signal.accountId, signal.symbol)} onExecute={() => onExecute(signal)} />)}
       <Dialog open={confirming !== null} onOpenChange={() => setConfirming(null)} title={`${confirming?.decision?.action} ${confirming?.symbol}?`} description="The order is sized again at current prices, so it can differ from the suggestion.">
-        {confirming?.venue === 'OKX_LIVE' && (
-          <p className="mb-3 flex items-start gap-2 rounded-xl bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
+        {isLiveVenue(confirming?.venue) && (
+          <p className="mb-3 flex items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" /> This places a real order with real money. It cannot be undone.
           </p>
         )}
         <div className="flex justify-end gap-2">
           <Button onClick={() => setConfirming(null)}>Cancel</Button>
-          <Button variant="danger" disabled={busy} onClick={() => confirming && run(confirming)}>{confirming?.venue === 'OKX_LIVE' ? 'Place real order' : 'Place order'}</Button>
+          <Button variant="danger" disabled={busy} onClick={() => confirming && run(confirming)}>{isLiveVenue(confirming?.venue) ? 'Place real order' : 'Place order'}</Button>
         </div>
       </Dialog>
     </Card>

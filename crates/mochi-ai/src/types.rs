@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 use mochi_domain::{
-    AccountBalance, Candle, NewsItem, PositionView, Quote, RiskSettings, Timeframe,
+    AccountBalance, Candle, NewsItem, PositionSide, PositionView, Quote, RiskSettings, Timeframe,
 };
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
@@ -8,6 +8,7 @@ use std::{future::Future, pin::Pin};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProviderKind {
+    /// Only read back from databases made before the mock AI was removed; never runs.
     Mock,
     OpenaiCompatible,
     Openai,
@@ -53,6 +54,18 @@ pub struct MarketContext {
     pub strategy: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub news: Option<Vec<NewsItem>>,
+    /// The pair's position has a fill whose exchange-held stop could not be placed (an exchange
+    /// that places the stop after the fill), so the model can close or protect it. Never set on
+    /// OKX, Bybit or paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unprotected_fill: Option<UnprotectedFillNote>,
+}
+
+/// What the model is told about an unprotected fill: only its side and why, already redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnprotectedFillNote {
+    pub side: PositionSide,
+    pub reason: String,
 }
 
 #[derive(Clone)]

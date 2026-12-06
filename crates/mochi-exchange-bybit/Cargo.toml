@@ -1,0 +1,36 @@
+[package]
+name = "mochi-exchange-bybit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "mochi_exchange_bybit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mochi-exchange-bybit"
+path = "src/main.rs"
+
+[features]
+# The in-memory Bybit for tests; the binary then also reads MOCHI_BYBIT_REST_BASE and
+# MOCHI_BYBIT_WS_URL, so a test can point the real program at a fake.
+fake = ["mochi-bybit/fake"]
+
+[dependencies]
+mochi-bybit = { path = "../mochi-bybit" }
+mochi-domain = { path = "../mochi-domain" }
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+# The serve loop and the public feed driver both plugins share.
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+mochi-exchange = { path = "../mochi-exchange" }
+mochi-exchange-bybit = { path = ".", features = ["fake"] }
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+tokio-tungstenite = { workspace = true }

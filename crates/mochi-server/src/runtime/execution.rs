@@ -10,17 +10,21 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
 use mochi_domain::{
-    AccountBalance, AccountVenue, Order, OrderRequest, OrderResult, PaperAccount, PositionView,
-    Protection, Topic,
+    AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
+    PaperAccount, PositionView, Protection, Topic,
 };
-use mochi_okx::engine::{
-    EngineError, OkxEngine, OkxEngineDeps, Rows, StoreAccess, StoreWork, UnsentOrder,
+use mochi_exchange::engine::{
+    EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
+    UnsentOrder,
 };
-use mochi_okx::{Clock, Credentials, NetTransport, OkxClient, Transport, Venue};
+use mochi_exchange::venue::{BoxFuture as VenueFuture, VenueAdapter};
+#[cfg(feature = "test-seams")]
+use mochi_plugin_host::PluginVenue;
 use tokio::sync::{broadcast, mpsc};
 use zeroize::Zeroizing;
 
-use super::{stopped, unix_ms, Command, LiveFeed, Runtime, RuntimeHandle};
+use super::plugins::{display_name, needs_plugin};
+use super::{stopped, Command, LiveFeed, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 
 /// Who asked for a protection change, as Node's `setProtection` meta.
@@ -33,7 +37,7 @@ pub struct ProtectionMeta {
     /// the same serialized step as the change, so a concurrent trailing edit is never undone.
     pub keep_trailing: bool,
     pub keep_take_profit: bool,
-    pub checked: Option<mochi_okx::engine::CheckedProtection>,
+    pub checked: Option<mochi_exchange::engine::CheckedProtection>,
 }
 
 /// A refused protection change. `after` is Node's `ProtectionChangeError.after`: set when the
@@ -105,59 +109,28 @@ pub trait ExecutionEngine: Send + Sync {
 #[derive(Clone)]
 pub enum ExecutionTarget {
     Paper,
-    Okx(Arc<OkxEngine>),
-}
-
-/// How OKX is reached. Tests inject an in-process fake and a fixed clock.
-#[derive(Clone)]
-pub struct OkxOptions {
-    /// `None`: the real network, through `NetTransport`.
-    pub transport: Option<Arc<dyn Transport>>,
-    /// Node's `okx.baseUrl`: overrides the venue's host.
-    pub base_url: Option<String>,
-    /// Signs requests and timestamps engine decisions, in Unix milliseconds.
-    pub now: Clock,
-}
-
-impl Default for OkxOptions {
-    fn default() -> Self {
-        OkxOptions {
-            transport: None,
-            base_url: None,
-            now: Arc::new(unix_ms),
-        }
-    }
-}
-
-impl OkxOptions {
-    fn transport(&self) -> Arc<dyn Transport> {
-        self.transport
-            .clone()
-            .unwrap_or_else(|| Arc::new(NetTransport::new()))
-    }
-
-    /// A signed client for this key, on the venue's host unless a test overrides it.
-    pub(super) fn client(&self, credentials: Credentials, venue: Venue) -> OkxClient {
-        let mut client = OkxClient::new(credentials, venue, self.transport());
-        if let Some(base) = &self.base_url {
-            client = client.with_base_url(base.clone());
-        }
-        let now = self.now.clone();
-        client.with_clock(move || now())
-    }
+    Exchange(Arc<ExchangeEngine>),
 }
 
 /// A connected exchange account. Sessions live in memory only, so a restart forgets them.
 pub(super) struct ExchangeSession {
-    pub engine: Arc<OkxEngine>,
+    pub engine: Arc<ExchangeEngine>,
+    /// The exchange and environment, from the account's venue; fixed for the session's life.
+    pub exchange: ExchangeId,
+    pub environment: Environment,
     pub armed: Arc<AtomicBool>,
-    /// The key, secret and passphrase (Node's `session.secrets`), so every text that leaves the
-    /// runtime has them removed. Wiped when the session goes.
-    pub secrets: [Zeroizing<String>; 3],
+    /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
+    /// every text that leaves the runtime has them removed. Wiped when the session goes.
+    pub secrets: Vec<Zeroizing<String>>,
     /// Whether the last sync succeeded: only the change to unhealthy pauses agents.
     pub was_healthy: bool,
     /// What its engine's store writes are checked against.
     pub link: Arc<SessionLink>,
+    /// The key can move funds out of the account, as the connect found it.
+    pub can_transfer: bool,
+    /// The exchange could not report the key's permissions, which connect accepts only on Demo
+    /// (see `permissions_unverified_warning`).
+    pub permissions_unverified: bool,
 }
 
 /// Ties an engine's store writes to its session. Until the session registers, they are allowed
@@ -190,32 +163,43 @@ impl ExchangeSession {
     }
 }
 
-/// The venue an exchange account trades on.
-pub(super) fn okx_venue(venue: AccountVenue) -> Option<Venue> {
+/// The exchange and environment an account trades on; `None` for paper.
+pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environment)> {
     match venue {
-        AccountVenue::OkxDemo => Some(Venue::OkxDemo),
-        AccountVenue::OkxLive => Some(Venue::OkxLive),
         AccountVenue::Paper => None,
+        AccountVenue::Exchange {
+            exchange,
+            environment,
+        } => Some((exchange.clone(), *environment)),
     }
 }
 
-/// Node's `new OkxExecutionEngine({...})` for one account. Arming is read through `armed`.
-pub(super) fn okx_engine(
+/// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
+/// `live` is that exchange's own feed, so every order is checked against its own quotes, and the
+/// store hands the engine that exchange's own contract specs. Arming is read through `armed`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn exchange_engine(
     runtime: WeakRuntimeHandle,
     account_id: &str,
-    client: OkxClient,
-    options: &OkxOptions,
+    exchange: ExchangeId,
+    environment: Environment,
+    venue: Arc<dyn VenueAdapter>,
+    now: Now,
     live: Arc<dyn LiveFeed>,
     armed: Arc<AtomicBool>,
     link: Arc<SessionLink>,
-) -> Arc<OkxEngine> {
-    OkxEngine::new(OkxEngineDeps {
+) -> Arc<ExchangeEngine> {
+    ExchangeEngine::new(EngineDeps {
         account_id: account_id.to_string(),
-        venue: client.venue(),
-        client,
-        store: Arc::new(ActorStore { runtime, link }),
+        venue,
+        store: Arc::new(ActorStore {
+            runtime,
+            link,
+            exchange,
+            environment,
+        }),
         get_quote: Arc::new(move |symbol: &str| live.get_quote(symbol)),
-        now: options.now.clone(),
+        now,
         is_armed: Arc::new(move || armed.load(Ordering::SeqCst)),
         new_id: Arc::new(|prefix: &str| format!("{prefix}_{}", uuid::Uuid::new_v4())),
     })
@@ -224,16 +208,22 @@ pub(super) fn okx_engine(
 impl Runtime {
     /// Node's `execution(accountId)`. An exchange account without a session cannot trade.
     pub fn execution(&self, account: &PaperAccount) -> Result<ExecutionTarget, ApiError> {
-        if account.venue == AccountVenue::Paper {
+        let Some((exchange, _)) = exchange_of(&account.venue) else {
             return Ok(ExecutionTarget::Paper);
+        };
+        if let Some(session) = self.exchanges.get(&account.id) {
+            return Ok(ExecutionTarget::Exchange(session.engine.clone()));
         }
-        match self.exchanges.get(&account.id) {
-            Some(session) => Ok(ExecutionTarget::Okx(session.engine.clone())),
-            None => Err(ApiError::bad_request(format!(
-                "{} is not connected to OKX. Enter its API key in Settings.",
-                account.name
-            ))),
+        // OKX accounts predate plugins and keep their text, which sends the owner to Settings;
+        // connecting there says the plugin is missing.
+        if exchange != ExchangeId::okx() && self.plugins.manifest(&exchange).is_none() {
+            return Err(ApiError::bad_request(needs_plugin(&exchange)));
         }
+        Err(ApiError::bad_request(format!(
+            "{} is not connected to {}. Enter its API key in Settings.",
+            account.name,
+            display_name(&exchange)
+        )))
     }
 
     /// `execution(accountId)` by id. A missing account is Node's plain `Unknown account` (400).
@@ -292,11 +282,12 @@ impl Runtime {
         let count = orders.len();
         let mut failure = None;
         {
+            let specs = self.account_specs(account_id);
             let rows = Rows {
                 store: self.engine().store(),
-                instruments: self.instruments(),
+                instruments: &specs,
             };
-            let now = (self.okx.now)();
+            let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
                 Ok(_) => false,
                 Err(error) => {
@@ -343,7 +334,7 @@ fn execution_engine(
 ) -> Arc<dyn ExecutionEngine> {
     match target {
         ExecutionTarget::Paper => Arc::new(PaperExecution { runtime }),
-        ExecutionTarget::Okx(engine) => Arc::new(OkxExecution { engine, runtime }),
+        ExecutionTarget::Exchange(engine) => Arc::new(ExchangeExecution { engine, runtime }),
     }
 }
 
@@ -390,7 +381,7 @@ impl WeakRuntimeHandle {
     }
 
     /// Runs `work` on the task, or answers 503 when the runtime has stopped.
-    async fn call<T: Send + 'static>(
+    pub(super) async fn call<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Runtime) -> T + Send + 'static,
     ) -> Result<T, ApiError> {
@@ -406,12 +397,19 @@ impl WeakRuntimeHandle {
 pub(super) struct ActorStore {
     pub runtime: WeakRuntimeHandle,
     pub link: Arc<SessionLink>,
+    /// The exchange whose contract specs the engine sizes and books by.
+    pub exchange: ExchangeId,
+    /// The account's environment: Demo and real accounts complete a partial listing from their
+    /// own bracket reads.
+    pub environment: Environment,
 }
 
 impl StoreAccess for ActorStore {
-    fn run(&self, work: StoreWork) -> mochi_okx::BoxFuture<'static, ()> {
+    fn run(&self, work: StoreWork) -> VenueFuture<'static, ()> {
         let runtime = self.runtime.upgrade();
         let link = self.link.clone();
+        let exchange = self.exchange.clone();
+        let environment = self.environment;
         Box::pin(async move {
             if let Some(runtime) = runtime {
                 // A runtime that stopped, or a session no longer current, drops the work unrun;
@@ -422,9 +420,10 @@ impl StoreAccess for ActorStore {
                             link.refused.store(true, Ordering::SeqCst);
                             return;
                         }
+                        let specs = runtime.environment_specs(&exchange, environment);
                         work(&Rows {
                             store: runtime.engine().store(),
-                            instruments: runtime.instruments(),
+                            instruments: &specs,
                         })
                     })
                     .await;
@@ -434,7 +433,10 @@ impl StoreAccess for ActorStore {
 
     fn refusal(&self) -> Option<String> {
         self.link.refused.load(Ordering::SeqCst).then(|| {
-            "This OKX session was replaced or disconnected, so its result was not recorded".into()
+            format!(
+                "This {} session was replaced or disconnected, so its result was not recorded",
+                display_name(&self.exchange)
+            )
         })
     }
 }
@@ -615,12 +617,12 @@ impl ExecutionEngine for PaperExecution {
     }
 }
 
-struct OkxExecution {
-    engine: Arc<OkxEngine>,
+struct ExchangeExecution {
+    engine: Arc<ExchangeEngine>,
     runtime: WeakRuntimeHandle,
 }
 
-impl OkxExecution {
+impl ExchangeExecution {
     /// A thrown engine error, as Node's handler answers it: 400, secrets removed on the task,
     /// the exchange keys included.
     async fn refused(&self, error: EngineError) -> ApiError {
@@ -638,11 +640,36 @@ impl OkxExecution {
             Err(error) => Err(self.refused(error).await),
         }
     }
+
+    /// An order submit. A fill whose stop could not be placed is on the account's status at once,
+    /// so the web app hears of it now rather than at the next sync.
+    async fn submit(
+        &self,
+        submit: impl std::future::Future<Output = Result<OrderResult, EngineError>>,
+    ) -> Result<OrderResult, ApiError> {
+        let before = self.engine.unprotected_fills();
+        let result = submit.await;
+        self.tell_if_unprotected_changed(before).await;
+        self.answer(result).await
+    }
+
+    /// Invalidates the exchange status when a submit or a protection edit changed the fills
+    /// without a working stop (`before` is the list it started from), so the account row's
+    /// warning shows or clears now rather than at the next sync.
+    async fn tell_if_unprotected_changed(&self, before: Vec<UnprotectedFill>) {
+        if self.engine.unprotected_fills() != before {
+            // A runtime that stopped has no web app to tell.
+            let _ = self
+                .runtime
+                .call(|r| r.invalidate(&[Topic::Exchange]))
+                .await;
+        }
+    }
 }
 
-impl ExecutionEngine for OkxExecution {
+impl ExecutionEngine for ExchangeExecution {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
-        Box::pin(async move { self.answer(self.engine.place_order(request).await).await })
+        Box::pin(async move { self.submit(self.engine.place_order(request)).await })
     }
 
     fn reduce_position(
@@ -651,7 +678,7 @@ impl ExecutionEngine for OkxExecution {
         position_id: String,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            self.answer(self.engine.reduce_position(request, position_id).await)
+            self.submit(self.engine.reduce_position(request, position_id))
                 .await
         })
     }
@@ -680,8 +707,13 @@ impl ExecutionEngine for OkxExecution {
         position_id: Option<String>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            let position_id = position_id
-                .ok_or_else(|| ApiError::bad_request("Select an OKX position to close."))?;
+            let position_id = position_id.ok_or_else(|| {
+                let name = self.engine.venue_name();
+                ApiError::bad_request(format!(
+                    "Select {} {name} position to close.",
+                    super::plugins::article(name).to_ascii_lowercase()
+                ))
+            })?;
             let result = self
                 .engine
                 .close_selected_position(
@@ -723,14 +755,16 @@ impl ExecutionEngine for OkxExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
+            // An edit can place a stop that covers an unprotected fill, or have one refused.
+            let before = self.engine.unprotected_fills();
             let result = self
                 .engine
                 .set_protection_order(
                     &account_id,
                     &symbol,
                     protection,
-                    mochi_okx::engine::ProtectionOrderOptions {
-                        retain: mochi_okx::engine::ProtectionRetention {
+                    mochi_exchange::engine::ProtectionOrderOptions {
+                        retain: mochi_exchange::engine::ProtectionRetention {
                             trailing_stop: meta.keep_trailing,
                             take_profit: meta.keep_take_profit,
                         },
@@ -740,6 +774,7 @@ impl ExecutionEngine for OkxExecution {
                     },
                 )
                 .await;
+            self.tell_if_unprotected_changed(before).await;
             match result {
                 Ok(result) => Ok(result),
                 Err(error) => {
@@ -779,39 +814,50 @@ impl RuntimeHandle {
         .await
     }
 
-    /// Builds an OKX session for an existing exchange account and runs its first full sync, with
-    /// none of the connect checks.
+    /// Opens a session on its exchange's plugin for an existing exchange account and runs its
+    /// first full sync, with none of the connect checks. `credentials` are the plugin's
+    /// credential fields.
     #[doc(hidden)]
     pub async fn attach_okx_for_test(
         &self,
         account_id: &str,
-        credentials: Credentials,
+        credentials: impl Into<std::collections::BTreeMap<String, Zeroizing<String>>>,
         armed: bool,
     ) -> Result<(), ApiError> {
+        let credentials = credentials.into();
         let id = account_id.to_string();
-        let (venue, options, live, epoch) = self
+        let (exchange, environment, plugin, now, live, epoch) = self
             .call(move |r| {
                 let account = r.require_account(&id)?;
-                let venue = okx_venue(account.venue)
+                let (exchange, environment) = exchange_of(&account.venue)
                     .ok_or_else(|| ApiError::bad_request("Not an exchange account"))?;
+                let plugin = r.plugins.venue(&exchange)?;
                 r.restore_retired_order(&id)
                     .map_err(|error| r.api_error(error))?;
-                Ok((venue, r.okx.clone(), r.live(), r.session_seq))
+                Ok((
+                    exchange.clone(),
+                    environment,
+                    plugin,
+                    r.exchange_clock.clone(),
+                    r.exchange_feed(&exchange),
+                    r.session_seq,
+                ))
             })
             .await??;
-        let secrets = [
-            Zeroizing::new(credentials.api_key().to_string()),
-            Zeroizing::new(credentials.secret_key().to_string()),
-            Zeroizing::new(credentials.passphrase().to_string()),
-        ];
-        let client = options.client(credentials, venue);
+        let (supervisor, manifest) = plugin;
+        let secrets = credentials.values().cloned().collect();
+        let venue = PluginVenue::open(supervisor, manifest, environment, credentials)
+            .await
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
         let flag = Arc::new(AtomicBool::new(armed));
         let link = SessionLink::new(account_id, epoch);
-        let engine = okx_engine(
+        let engine = exchange_engine(
             self.downgrade(),
             account_id,
-            client,
-            &options,
+            exchange.clone(),
+            environment,
+            Arc::new(venue),
+            now,
             live,
             flag.clone(),
             link.clone(),
@@ -824,10 +870,14 @@ impl RuntimeHandle {
         self.call(move |r| {
             let session = ExchangeSession {
                 engine,
+                exchange,
+                environment,
                 armed: flag,
                 secrets,
                 was_healthy: true,
                 link: link.clone(),
+                can_transfer: false,
+                permissions_unverified: false,
             };
             r.bump_session(&id);
             r.retire_exchange_session(&id)
@@ -837,6 +887,42 @@ impl RuntimeHandle {
             Ok(())
         })
         .await?
+    }
+
+    /// The latest quote of `symbol` in the live feed of exchange `id` (OKX's, or the one its
+    /// plugin runs for its accounts), as that exchange's engines see it.
+    #[doc(hidden)]
+    pub async fn exchange_quote_for_test(
+        &self,
+        id: &str,
+        symbol: &str,
+    ) -> Result<Option<mochi_domain::Quote>, ApiError> {
+        let exchange =
+            ExchangeId::new(id).ok_or_else(|| ApiError::bad_request("No such exchange"))?;
+        let symbol = symbol.to_string();
+        self.call(move |r| {
+            r.exchange_feed_if_running(&exchange)
+                .and_then(|feed| feed.get_quote(&symbol))
+        })
+        .await
+    }
+
+    /// An account's saved key in plain text, opened with the unlocked vault's data key.
+    #[doc(hidden)]
+    pub async fn open_saved_key_for_test(&self, account_id: &str) -> Option<String> {
+        let id = account_id.to_string();
+        self.call(move |r| {
+            let key = r.data_key()?;
+            let sealed = mochi_store::list_sealed_exchange_credentials(r.connection())
+                .ok()?
+                .into_iter()
+                .find(|(saved, _)| *saved == id)?
+                .1;
+            mochi_vault::open(key, &sealed, &mochi_vault::exchange_context(&id)).ok()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Arms or disarms a session without the phrase.

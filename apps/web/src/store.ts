@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { DEFAULT_SYMBOLS, registerInstrument } from '@mochiprep/shared';
 import type {
   AccountBalance,
+  AccountVenue,
   Agent,
   ArenaRow,
   DataSource,
@@ -10,6 +11,7 @@ import type {
   ExchangeStatus,
   FeedStatus,
   InstrumentSpecification,
+  PendingInstrument,
   PaperAccount,
   ProviderView,
   Quote,
@@ -21,6 +23,8 @@ import type {
 } from '@mochiprep/shared';
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
+import { UNKNOWN_TICK } from './lib/format';
+import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
 
@@ -34,12 +38,13 @@ export interface Toast {
 
 interface State {
   connected: boolean;
-  demoActive: boolean;
   /** Master password state. LOCKED means saved keys are sealed until the user unlocks. */
   vault: VaultStatus;
   replay: ReplayState | null;
   feeds: Partial<Record<DataSource, FeedStatus>>;
   quotes: Record<DataSource, Partial<Record<SymbolId, Quote>>>;
+  /** Live quotes of the exchanges other than OKX, by lowercase exchange id. They never mix with `quotes`. */
+  exchangeQuotes: Record<string, Partial<Record<SymbolId, Quote>>>;
   accounts: AccountView[];
   agents: Agent[];
   providers: ProviderView[];
@@ -102,11 +107,11 @@ const ALL_TOPICS: Topic[] = ['accounts', 'orders', 'positions', 'agents', 'decis
 
 export const useApp = create<State>((set, get) => ({
   connected: false,
-  demoActive: false,
   vault: 'OFF',
   replay: null,
   feeds: {},
   quotes: { REPLAY: {}, LIVE: {} },
+  exchangeQuotes: {},
   accounts: [],
   agents: [],
   providers: [],
@@ -167,9 +172,8 @@ export const useApp = create<State>((set, get) => ({
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
   },
   async refreshState() {
-    const state = await api.get<{ demoActive: boolean; vault: VaultStatus; replay: ReplayState; feeds: FeedStatus[] }>('/state');
+    const state = await api.get<{ vault: VaultStatus; replay: ReplayState; feeds: FeedStatus[] }>('/state');
     set({
-      demoActive: state.demoActive,
       vault: state.vault,
       replay: state.replay,
       feeds: Object.fromEntries(state.feeds.map((f) => [f.source, f])),
@@ -223,13 +227,20 @@ function applyQuote(quote: Quote) {
   }));
 }
 
+function applyExchangeQuote(exchange: string, quote: Quote) {
+  useApp.setState((s) => ({
+    exchangeQuotes: { ...s.exchangeQuotes, [exchange]: { ...s.exchangeQuotes[exchange], [quote.symbol]: quote } },
+  }));
+}
+
 function onEvent(event: ServerEvent) {
   const app = useApp.getState();
   switch (event.type) {
     case 'heartbeat':
       break;
     case 'quote':
-      applyQuote(event.quote);
+      if (event.exchange && event.exchange !== 'okx') applyExchangeQuote(event.exchange, event.quote);
+      else applyQuote(event.quote);
       break;
     case 'feed':
       useApp.setState((s) => ({ feeds: { ...s.feeds, [event.status.source]: event.status } }));
@@ -353,10 +364,128 @@ export async function attempt<T>(action: () => T | Promise<T>): Promise<T | unde
 }
 
 /** Pairs that exist on the data source in view. */
+/** The replay plays recorded OKX bars; false while it plays the bundled synthetic tape (offline). */
+export const useRecordedReplay = (): boolean => useApp((s) => s.feeds.REPLAY?.provider === 'OKX history replay');
+
 export const useSymbols = (): SymbolId[] => {
   const symbols = useApp((s) => s.symbols);
   const source = useApp((s) => s.source);
   return source === 'REPLAY' ? [...DEFAULT_SYMBOLS] : symbols;
+};
+
+/**
+ * The quote of a pair: from `exchange`'s own feed when it is not OKX, otherwise from the data
+ * source in view. The first read of an exchange also fetches its current quotes, since the
+ * stream only sends changes.
+ */
+export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string): Quote | undefined => {
+  const own = useApp((s) => (exchange ? s.exchangeQuotes[exchange]?.[symbol] : undefined));
+  const shared = useApp((s) => s.quotes[source][symbol]);
+  useEffect(() => {
+    if (!exchange) return;
+    void api
+      .get<Quote[]>(`/market/quotes?source=LIVE&exchange=${exchange}`)
+      .then((quotes) => {
+        for (const quote of quotes) applyExchangeQuote(exchange, quote);
+      })
+      .catch(() => undefined);
+  }, [exchange]);
+  return exchange ? own : shared;
+};
+
+/**
+ * Another exchange's own contract specifications, by pair, for agents and tickets on its accounts.
+ * Kept apart from the shared registry, which holds OKX's: the same pair has a different step,
+ * minimum and tick on each exchange. `specs` is null until known; OKX and paper use `INSTRUMENTS`.
+ * A failed load says why in `error`, and `reload` tries again.
+ */
+export const useExchangeInstruments = (
+  exchange: string | undefined,
+): { specs: Readonly<Record<SymbolId, InstrumentSpecification>> | null; error: string | null; reload(): void } => {
+  const { data, error, reload } = useQuery(
+    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`) : Promise.resolve(null)),
+    [exchange],
+    ['instruments', 'exchange'],
+  );
+  // An empty list is not "the exchange lists nothing": the registry is empty until the exchange's
+  // account has connected (after a restart with the vault locked, say). Treat it as not known yet.
+  const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
+  return { specs, error, reload };
+};
+
+/**
+ * The pairs another exchange lists but has not reported leverage brackets for (Binance), by pair,
+ * each with the server's text for why it cannot open a position. A held position on one still
+ * exits. Empty for paper, OKX and any exchange without such pairs. A failed load says why in
+ * `error`, and `reload` tries again.
+ */
+export const usePendingInstruments = (
+  exchange: string | undefined,
+): { pending: Readonly<Record<SymbolId, PendingInstrument>>; error: string | null; reload(): void } => {
+  // `useQuery` keeps the last result while a new request runs and after a failed one, so each
+  // result carries its exchange: another venue's pairs must never size this venue's exit ticket.
+  const { data, error, reload } = useQuery(
+    () =>
+      exchange
+        ? api.get<PendingInstrument[]>(`/instruments/pending?exchange=${exchange}`).then((pairs) => ({ exchange, pairs }))
+        : Promise.resolve({ exchange, pairs: [] as PendingInstrument[] }),
+    [exchange],
+    ['instruments', 'exchange'],
+  );
+  const pending = useMemo(
+    () => (data && data.exchange === exchange ? Object.fromEntries(data.pairs.map((pair) => [pair.symbol, pair])) : {}),
+    [data, exchange],
+  );
+  return { pending, error: exchange ? error : null, reload };
+};
+
+/** The pairs another exchange lists. Null until known (or while its list is empty); OKX and paper use `useSymbols`. */
+export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | null => {
+  const { specs } = useExchangeInstruments(exchange);
+  return useMemo(() => (specs ? Object.keys(specs) : null), [specs]);
+};
+
+/**
+ * The price tick to show a pair at on an account: its own exchange's when that is not OKX, since a
+ * pair can price far finer there; undefined for paper and OKX, which then use `INSTRUMENTS` as
+ * before. Until that exchange's specifications load, or if they cannot, `UNKNOWN_TICK`.
+ */
+export const usePriceTicks = (): ((accountId: string | undefined, symbol: SymbolId) => string | undefined) => {
+  const accounts = useApp((s) => s.accounts);
+  const key = [...new Set(accounts.map((a) => marketExchangeOf(a.venue)).filter((e): e is string => !!e))].sort((a, b) => a.localeCompare(b)).join(',');
+  const { data } = useQuery(
+    () =>
+      Promise.all(
+        (key ? key.split(',') : []).map((exchange) =>
+          api
+            .get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`)
+            .then((specs) => [exchange, Object.fromEntries(specs.map((spec) => [spec.symbol, spec.priceTick]))] as const)
+            // Display only: without the exchange's ticks, its prices show as a dash, not at OKX's tick.
+            .catch(() => [exchange, {}] as const),
+        ),
+      ).then((entries) => Object.fromEntries(entries) as Record<string, Record<SymbolId, string>>),
+    [key],
+    ['instruments', 'exchange'],
+  );
+  return useCallback((accountId: string | undefined, symbol: SymbolId) => accountPriceTick(accounts, data, accountId, symbol), [accounts, data]);
+};
+
+/** `usePriceTicks`' answer from the accounts and each non-OKX exchange's ticks by pair. */
+export const accountPriceTick = (
+  accounts: readonly Pick<AccountView, 'id' | 'venue'>[],
+  ticks: Readonly<Record<string, Readonly<Record<SymbolId, string>>>> | null,
+  accountId: string | undefined,
+  symbol: SymbolId,
+): string | undefined => {
+  const exchange = marketExchangeOf(accounts.find((a) => a.id === accountId)?.venue);
+  // Another exchange's tick, or UNKNOWN_TICK: never OKX's tick for a pair on a different exchange.
+  return exchange ? (ticks?.[exchange]?.[symbol] ?? UNKNOWN_TICK) : undefined;
+};
+
+/** The lowercase exchange id whose own market data an account uses: undefined for paper and OKX. */
+export const marketExchangeOf = (venue: AccountVenue | undefined): string | undefined => {
+  const id = venue ? exchangeIdOf(venue) : null;
+  return id && id !== 'okx' ? id : undefined;
 };
 
 /** Pending suggestions on the data source in view. */

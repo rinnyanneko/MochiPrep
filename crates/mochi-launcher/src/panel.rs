@@ -53,16 +53,18 @@ pub struct PanelView {
     can_open_interface: bool,
     can_disarm_all: bool,
     update: Option<String>,
+    update_action: Option<String>,
 }
 
-impl From<&MenuModel> for PanelView {
-    fn from(model: &MenuModel) -> Self {
+impl PanelView {
+    fn from_model(model: &MenuModel, update_action: Option<String>) -> Self {
         Self {
             status: model.status_label.clone(),
             armed: model.armed_label.clone(),
             can_open_interface: model.can_open_interface,
             can_disarm_all: model.can_disarm_all,
             update: model.update_label.clone(),
+            update_action,
         }
     }
 }
@@ -90,16 +92,21 @@ pub fn open_panel(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Pushes the current state to the panel; called wherever the tray menu is rebuilt.
-pub fn refresh_panel(app: &AppHandle, model: &MenuModel) {
+pub fn refresh_panel(app: &AppHandle, model: &MenuModel, update_action: Option<String>) {
     if app.get_webview_window(PANEL).is_some() {
-        let _ = app.emit_to(PANEL, STATE_EVENT, PanelView::from(model));
+        let _ = app.emit_to(
+            PANEL,
+            STATE_EVENT,
+            PanelView::from_model(model, update_action),
+        );
     }
 }
 
 /// The state when the page loads; later changes arrive as events.
 #[tauri::command]
 pub fn panel_state(app: AppHandle) -> PanelView {
-    PanelView::from(&tray::current_model(&app))
+    let (model, update_action) = tray::current_model(&app);
+    PanelView::from_model(&model, update_action)
 }
 
 /// Async so that it runs off the main thread: some actions build a window, which a synchronous

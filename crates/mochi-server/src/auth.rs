@@ -181,22 +181,30 @@ fn url_host(origin: &str) -> Option<String> {
 /// - Otherwise a content-type Fastify has no parser for is 415 before the size is looked at,
 ///   then a body past [`BODY_LIMIT`] is Fastify's 413 JSON.
 ///
-/// An empty body with no content-type passes untouched.
+/// An empty body with no content-type passes untouched. A plugin upload is the exception: its
+/// body is a package of up to [`routes::plugins::UPLOAD_LIMIT`], `application/octet-stream`.
 async fn limit_body(request: Request) -> Result<Request, ApiError> {
     let (parts, body) = request.into_parts();
     if parts.method == Method::GET || parts.method == Method::HEAD {
         return Ok(Request::from_parts(parts, Body::empty()));
     }
-    validate::check_media_type(&parts.headers)?;
+    let limit = if parts.method == Method::POST && parts.uri.path() == routes::plugins::UPLOAD_PATH
+    {
+        validate::check_package_type(&parts.headers)?;
+        routes::plugins::UPLOAD_LIMIT
+    } else {
+        validate::check_media_type(&parts.headers)?;
+        BODY_LIMIT
+    };
     // Refuse a declared oversize body before reading any of it.
     let declared = parts
         .headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > BODY_LIMIT as u64) {
+    if declared.is_some_and(|length| length > limit as u64) {
         return Err(ApiError::payload_too_large());
     }
-    let bytes = match Limited::new(body, BODY_LIMIT).collect().await {
+    let bytes = match Limited::new(body, limit).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(error) if error.is::<LengthLimitError>() => return Err(ApiError::payload_too_large()),
         Err(_) => return Err(ApiError::bad_request("Request body could not be read")),

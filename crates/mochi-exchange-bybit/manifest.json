@@ -1,0 +1,30 @@
+{
+  "id": "bybit",
+  "name": "Bybit",
+  "version": "0.2.0",
+  "protocol_version": 1,
+  "environments": ["demo", "live"],
+  "credential_fields": [
+    { "name": "api_key", "label": "API key", "secret": true },
+    { "name": "secret_key", "label": "Secret key", "secret": true }
+  ],
+  "capabilities": {
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": false },
+    "key_permissions": true,
+    "demo": true,
+    "client_order_lookup_window_secs": null,
+    "attached_algo_ids": false
+  },
+  "domains": ["api.bybit.com", "api-demo.bybit.com", "stream.bybit.com"],
+  "instrument_ids": {
+    "quote_suffix": "USDT",
+    "template": "{base}USDT",
+    "keep_if_contains": ""
+  },
+  "pages": {
+    "recent_fills": 100,
+    "execution_history": 100,
+    "positions_history": 100
+  },
+  "feed": { "provider": "Bybit public", "history_page": 0 }
+}

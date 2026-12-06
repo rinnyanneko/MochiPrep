@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use mochi_domain::{Quote, ServerEvent, Topic};
+use mochi_domain::{ExchangeId, Quote, ServerEvent, Topic};
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
@@ -27,6 +27,8 @@ pub struct EventHub {
     flush_at: Option<Instant>,
     /// When each symbol's last live quote went out.
     quote_sent_at: HashMap<String, Instant>,
+    /// The same for other exchanges' quotes, by exchange and symbol.
+    exchange_quote_sent_at: HashMap<(ExchangeId, String), Instant>,
 }
 
 impl EventHub {
@@ -37,6 +39,7 @@ impl EventHub {
             dirty: Vec::new(),
             flush_at: None,
             quote_sent_at: HashMap::new(),
+            exchange_quote_sent_at: HashMap::new(),
         }
     }
 
@@ -63,7 +66,29 @@ impl EventHub {
             }
         }
         self.quote_sent_at.insert(quote.symbol.clone(), now);
-        self.emit(ServerEvent::Quote { quote });
+        self.emit(ServerEvent::Quote {
+            quote,
+            exchange: None,
+        });
+    }
+
+    /// [`Self::emit_live_quote`] for another exchange's live quote: throttled per exchange and
+    /// symbol, and sent with its exchange, so the web app never takes it for OKX's.
+    pub fn emit_exchange_quote(&mut self, exchange: ExchangeId, quote: Quote) {
+        let now = Instant::now();
+        let throttle = Duration::from_millis(QUOTE_BROADCAST_MS);
+        let key = (exchange, quote.symbol.clone());
+        if let Some(sent_at) = self.exchange_quote_sent_at.get(&key) {
+            if now - *sent_at < throttle {
+                return;
+            }
+        }
+        let exchange = key.0.clone();
+        self.exchange_quote_sent_at.insert(key, now);
+        self.emit(ServerEvent::Quote {
+            quote,
+            exchange: Some(exchange),
+        });
     }
 
     /// Marks topics dirty. The first call arms one 200 ms timer; later calls only add topics.

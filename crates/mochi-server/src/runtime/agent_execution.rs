@@ -6,17 +6,20 @@
 //! order or protection change goes out through the `ExecutionEngine` trait, off the task, and its
 //! result comes back to be recorded.
 use super::execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
+use super::plugins::display_name;
 use super::{internal_error, Runtime, RuntimeHandle};
 use crate::error::ApiError;
+use futures_util::FutureExt;
 use mochi_core::{
     paper::{DailyRisk, PaperStore, ProtectionResult},
     risk::{evaluate_risk, RiskInput},
 };
 use mochi_decimal::Dec;
 use mochi_domain::{
-    AccountBalance, AiAction, AiDecisionData, AiTrailingStop, DataSource, EntryOrderType, Order,
-    OrderRequest, OrderResult, OrderSide, OrderStatus, PaperAccount, Position, PositionSide,
-    PositionView, Protection, Quote, RiskResult, RiskSettings, TrailingStopSpec,
+    AccountBalance, AiAction, AiDecisionData, AiTrailingStop, DataSource, EntryOrderType,
+    Environment, ExchangeId, Order, OrderRequest, OrderResult, OrderSide, OrderStatus,
+    PaperAccount, Position, PositionSide, PositionView, Protection, Quote, RiskResult,
+    RiskSettings, TrailingStopSpec,
 };
 use mochi_store::rows;
 use serde_json::{json, Value};
@@ -94,6 +97,10 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
             require_stop_loss: a.require_stop_loss || c.require_stop_loss,
             max_quote_age_sec: a.max_quote_age_sec.min(c.max_quote_age_sec),
             max_notional: a.max_notional.min(c.max_notional),
+            // The stricter floor: an account's own floor holds for every agent on it.
+            min_confidence: a.min_confidence.max(c.min_confidence),
+            trail_instead_of_take_profit: a.trail_instead_of_take_profit
+                || c.trail_instead_of_take_profit,
         },
     }
 }
@@ -120,8 +127,29 @@ pub(super) enum Acted {
 }
 
 impl Act {
-    /// Sends the act through the trait, as Node's runner awaits its engine.
+    /// Sends the act through the trait, as Node's runner awaits its engine. The future runs in
+    /// the agents' pending stream, outside the actor's panic guard, so a panic here would end
+    /// the runtime task: it is caught and answered as an error instead. An order may have
+    /// reached the exchange before the panic, so the error says the next sync settles it, and the
+    /// position watch treats it as a possibly lost answer.
     pub(super) async fn run(self, engine: Arc<dyn ExecutionEngine>) -> Acted {
+        let protect = matches!(self, Act::Protect { .. });
+        std::panic::AssertUnwindSafe(self.send(engine))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                let error = ApiError::bad_request(
+                    "The order step failed unexpectedly; the next account sync shows whether it went through",
+                );
+                if protect {
+                    Acted::Protected(Err(ProtectionFailure { error, after: None }))
+                } else {
+                    Acted::Placed(Err(error))
+                }
+            })
+    }
+
+    async fn send(self, engine: Arc<dyn ExecutionEngine>) -> Acted {
         match self {
             Act::Place(request) => Acted::Placed(engine.place_order(request).await.map(Box::new)),
             Act::CloseOkx {
@@ -149,6 +177,18 @@ impl Act {
 
 /// An act for an exchange: the engine to send it to, then the record to settle with the answer.
 pub(super) type Outgoing = (Arc<dyn ExecutionEngine>, Act);
+
+/// The display name of the exchange a decision record's account trades on, by the record's
+/// `venue`. Only exchange accounts reach the texts that use it; OKX is what they said before.
+fn record_exchange_name(r: &Value) -> String {
+    serde_json::from_value::<mochi_domain::AccountVenue>(r["venue"].clone())
+        .ok()
+        .and_then(|venue| super::execution::exchange_of(&venue))
+        .map_or_else(
+            || "OKX".to_string(),
+            |(exchange, _)| display_name(&exchange),
+        )
+}
 
 /// Node's `execute` and `protect` after the engine answers.
 pub(super) fn settle_acted(r: &mut Value, acted: Acted) {
@@ -201,7 +241,10 @@ pub(super) fn settle_acted(r: &mut Value, acted: Acted) {
                 settle(
                     r,
                     "ORDER_PLACED",
-                    Some("Protection change sent to OKX, awaiting confirmation".into()),
+                    Some(format!(
+                        "Protection change sent to {}, awaiting confirmation",
+                        record_exchange_name(r)
+                    )),
                 );
             } else if result.retired_deferred || !same_protection(&result.before, &result.after) {
                 settle(r, "EXECUTED", Some("Protection updated".into()));
@@ -269,7 +312,7 @@ impl Runtime {
                 .engine
                 .balance_of(account_id)
                 .map_err(|e| self.api_error(e)),
-            ExecutionTarget::Okx(engine) => engine.balance().map_err(|e| self.api_error(e)),
+            ExecutionTarget::Exchange(engine) => engine.balance().map_err(|e| self.api_error(e)),
         }
     }
 
@@ -284,7 +327,7 @@ impl Runtime {
                 .engine
                 .position_views(account_id)
                 .map_err(|e| self.api_error(e)),
-            ExecutionTarget::Okx(engine) => Ok(engine
+            ExecutionTarget::Exchange(engine) => Ok(engine
                 .positions()
                 .into_iter()
                 .filter(|view| view.close_supported == Some(true))
@@ -304,7 +347,7 @@ impl Runtime {
                 .store()
                 .list_open_positions(account_id)
                 .map_err(|e| self.api_error(e)),
-            ExecutionTarget::Okx(engine) => {
+            ExecutionTarget::Exchange(engine) => {
                 Ok(engine.positions().into_iter().map(|v| v.position).collect())
             }
         }
@@ -321,7 +364,7 @@ impl Runtime {
                 .engine
                 .open_orders(account_id)
                 .map_err(|e| self.api_error(e)),
-            ExecutionTarget::Okx(_) => self
+            ExecutionTarget::Exchange(_) => self
                 .engine
                 .store()
                 .list_open_orders(account_id)
@@ -339,7 +382,7 @@ impl Runtime {
                 .engine
                 .daily_risk(account_id)
                 .map_err(|e| self.api_error(e)),
-            ExecutionTarget::Okx(engine) => {
+            ExecutionTarget::Exchange(engine) => {
                 let equity = self
                     .engine
                     .store()
@@ -374,11 +417,71 @@ impl Runtime {
                     .map(Some)
                     .map_err(|e| self.api_error(e))
             }
-            ExecutionTarget::Okx(engine) => Ok(engine
+            ExecutionTarget::Exchange(engine) => Ok(engine
                 .positions()
                 .iter()
                 .any(|p| p.position.symbol == a.symbol && p.close_supported == Some(true))
                 .then(|| engine.protection_of(&a.symbol))),
+        }
+    }
+
+    /// Whether the agent exits by trailing stop instead of take profit, by its own limits or its
+    /// account's, as `effective_risk` combines them. The prompt says so up front; the risk
+    /// engine enforces it on every decision either way.
+    /// Never on an exchange that cannot hold a trailing stop: there every entry would need one
+    /// and every one would be refused, so the agent could never open a position.
+    pub(super) fn trails_instead(&self, a: &rows::Agent) -> bool {
+        let own = serde_json::from_str::<RiskSettings>(a.risk.get())
+            .is_ok_and(|r| r.trail_instead_of_take_profit);
+        (own || self
+            .require_account(&a.account_id)
+            .ok()
+            .and_then(|account| account.live_limits)
+            .is_some_and(|limits| limits.trail_instead_of_take_profit))
+            && self.venue_trails(&a.account_id)
+    }
+
+    /// Whether the account's exchange can hold a trailing stop for us, by its plugin's manifest
+    /// (`native_protection.trailing`). Paper always can; OKX can even before its plugin is
+    /// installed, as it always has. Any other exchange without a readable manifest cannot, which
+    /// errs to refusing trailing stops.
+    pub(super) fn venue_trails(&self, account_id: &str) -> bool {
+        let Ok(account) = self.require_account(account_id) else {
+            return true;
+        };
+        self.account_trails(&account)
+    }
+
+    /// Whether `account_id`'s exchange can trail by a price spread, not only a ratio
+    /// (`native_protection.trailing_spread`). Paper, and an exchange whose manifest is not known,
+    /// keep the spread, as their prompts always offered it.
+    pub(super) fn venue_trails_spread(&self, account_id: &str) -> bool {
+        let Ok(account) = self.require_account(account_id) else {
+            return true;
+        };
+        match super::execution::exchange_of(&account.venue) {
+            None => true,
+            Some((exchange, _)) => self
+                .plugins
+                .manifest(&exchange)
+                .is_none_or(|manifest| manifest.capabilities.native_protection.trailing_spread),
+        }
+    }
+
+    /// The display name of the exchange `account` trades on; OKX for paper, whose texts named
+    /// OKX before there was another exchange.
+    pub(super) fn exchange_name(&self, account: &PaperAccount) -> String {
+        display_name(&Self::market_exchange(account))
+    }
+
+    pub(super) fn account_trails(&self, account: &PaperAccount) -> bool {
+        match super::execution::exchange_of(&account.venue) {
+            None => true,
+            Some((exchange, _)) => self
+                .plugins
+                .manifest(&exchange)
+                .map(|manifest| manifest.capabilities.native_protection.trailing)
+                .unwrap_or(exchange == ExchangeId::okx()),
         }
     }
 
@@ -390,12 +493,43 @@ impl Runtime {
         quote: Option<Quote>,
         position_context: RiskPosition<'_>,
         target: &ExecutionTarget,
-    ) -> Result<(RiskResult, Option<mochi_okx::engine::CheckedProtection>), ApiError> {
+    ) -> Result<
+        (
+            RiskResult,
+            Option<mochi_exchange::engine::CheckedProtection>,
+        ),
+        ApiError,
+    > {
+        // Ruling 2: an entry on a pair waiting for its brackets would be sized on a leverage and
+        // margin rate nobody reported. Refused before sizing; exits and protection go on.
+        if matches!(d.action, AiAction::Long | AiAction::Short) {
+            let exchange = Self::market_exchange(account);
+            let environment = super::execution::exchange_of(&account.venue)
+                .map_or(Environment::Demo, |(_, environment)| environment);
+            if self.awaits_brackets_in(&exchange, environment, &a.symbol) {
+                let detail = self
+                    .not_tradable_in(&exchange, Some(environment), &a.symbol)
+                    .unwrap_or_default();
+                let label = "Pair tradable".to_string();
+                let result = RiskResult {
+                    approved: false,
+                    rejection_reasons: vec![format!("{label}: {detail}")],
+                    checks: vec![mochi_domain::RiskCheck {
+                        id: "tradable".into(),
+                        label,
+                        passed: false,
+                        detail,
+                    }],
+                    sized: None,
+                };
+                return Ok((result, None));
+            }
+        }
         let risk: RiskSettings =
             serde_json::from_str(a.risk.get()).map_err(|e| self.api_error(e))?;
         let daily = self.venue_daily_risk(target, &a.account_id)?;
         let (open_positions, checked) = if d.action == AiAction::Protect
-            && matches!(target, ExecutionTarget::Okx(_))
+            && matches!(target, ExecutionTarget::Exchange(_))
         {
             let mut positions = self
                 .venue_positions(target, &a.account_id)?
@@ -404,17 +538,21 @@ impl Runtime {
                 .filter(|position| position.symbol == a.symbol);
             let position = positions.next();
             if positions.next().is_some() {
-                return Err(ApiError::bad_request(
-                    "Several isolated OKX positions match",
-                ));
+                return Err(ApiError::bad_request(format!(
+                    "Several isolated {} positions match",
+                    self.exchange_name(account)
+                )));
             }
             let checked = position
                 .as_ref()
                 .map(|position| {
                     let before = position_context.protection.cloned().ok_or_else(|| {
-                        ApiError::bad_request("The OKX position changed while checking protection")
+                        ApiError::bad_request(format!(
+                            "The {} position changed while checking protection",
+                            self.exchange_name(account)
+                        ))
                     })?;
-                    Ok::<_, ApiError>(mochi_okx::engine::CheckedProtection {
+                    Ok::<_, ApiError>(mochi_exchange::engine::CheckedProtection {
                         position_id: position.id.clone(),
                         quantity: position.quantity.clone(),
                         before,
@@ -422,18 +560,22 @@ impl Runtime {
                 })
                 .transpose()?;
             (position.into_iter().collect(), checked)
-        } else if d.action == AiAction::Close && matches!(target, ExecutionTarget::Okx(_)) {
+        } else if d.action == AiAction::Close && matches!(target, ExecutionTarget::Exchange(_)) {
             // The model and the close command both bind to the manageable isolated position.
             let position = self.position_target(a, target, position_context.bound_id)?;
             (position.into_iter().collect(), None)
         } else {
             (self.venue_open_positions(target, &a.account_id)?, None)
         };
+        let venue_trails = self.account_trails(account);
+        let mut settings = effective_risk(&risk, account.live_limits.as_ref());
+        // As the prompt said: no trailing exit where the exchange cannot hold a trailing stop.
+        settings.trail_instead_of_take_profit &= venue_trails;
         let verdict = evaluate_risk(
             &RiskInput {
                 decision: d.clone(),
                 symbol: a.symbol.clone(),
-                settings: effective_risk(&risk, account.live_limits.as_ref()),
+                settings,
                 quote,
                 now: self.market_now(account.source),
                 balance: self.venue_balance(target, &a.account_id)?,
@@ -441,10 +583,18 @@ impl Runtime {
                 daily_pnl: daily.daily_pnl,
                 day_start_equity: daily.day_start_equity,
                 fees: account.config.clone(),
-                allow_trailing_stop: a.allow_trailing_stop,
+                allow_trailing_stop: a.allow_trailing_stop && venue_trails,
                 protection: position_context.protection.cloned(),
+                // The exchange, not the agent's switch, is why: the text the engine would give.
+                trailing_unavailable: (!venue_trails).then(|| {
+                    format!(
+                        "{} does not hold trailing stops",
+                        self.exchange_name(account)
+                    )
+                }),
             },
-            self.engine.instruments(),
+            // The account's own exchange's contracts, never another's.
+            &self.risk_instruments(account),
         );
         if let Some(c) = verdict.checks.iter().find(|c| c.id == "input" && !c.passed) {
             return Err(ApiError::bad_request(self.redact(&c.detail)));
@@ -480,16 +630,22 @@ impl Runtime {
         d: &AiDecisionData,
         r: &mut Value,
         target: &ExecutionTarget,
-        checked: Option<mochi_okx::engine::CheckedProtection>,
+        checked: Option<mochi_exchange::engine::CheckedProtection>,
     ) -> Result<Option<Outgoing>, ApiError> {
         let act = self.act_for(a, d, r, target, checked)?;
+        let before = self.before_own_order(a, target);
+        let moves = !matches!(act, Act::Protect { .. });
         match target {
             ExecutionTarget::Paper => {
                 let acted = self.act_now(act);
+                self.after_own_order(a, target, before, moves);
                 settle_acted(r, acted);
                 Ok(None)
             }
-            ExecutionTarget::Okx(_) => Ok(Some((self.engine_for(target.clone()), act))),
+            ExecutionTarget::Exchange(_) => {
+                self.after_own_order(a, target, before, moves);
+                Ok(Some((self.engine_for(target.clone()), act)))
+            }
         }
     }
 
@@ -501,7 +657,7 @@ impl Runtime {
         d: &AiDecisionData,
         r: &Value,
         target: &ExecutionTarget,
-        checked: Option<mochi_okx::engine::CheckedProtection>,
+        checked: Option<mochi_exchange::engine::CheckedProtection>,
     ) -> Result<Act, ApiError> {
         let decision_id = r["id"].as_str().map(String::from);
         if d.action == AiAction::Protect {
@@ -555,7 +711,7 @@ impl Runtime {
                 .ok_or_else(|| {
                     ApiError::bad_request("The position changed since it was analyzed")
                 })?;
-            if let ExecutionTarget::Okx(_) = target {
+            if let ExecutionTarget::Exchange(_) = target {
                 return Ok(Act::CloseOkx {
                     request,
                     position_id: p.id,
@@ -589,8 +745,16 @@ impl Runtime {
     /// A paper act, on the task.
     fn act_now(&mut self, act: Act) -> Acted {
         match act {
-            Act::CloseOkx { .. } => {
-                Acted::Placed(Err(ApiError::bad_request("An OKX position is required")))
+            // Only an exchange account's decision closes by position, and those never act here.
+            Act::CloseOkx { request, .. } => {
+                let name = self.require_account(&request.account_id).map_or_else(
+                    |_| "OKX".to_string(),
+                    |account| self.exchange_name(&account),
+                );
+                Acted::Placed(Err(ApiError::bad_request(format!(
+                    "{} {name} position is required",
+                    super::plugins::article(&name)
+                ))))
             }
             Act::Place(request) => {
                 let result = self.engine.place_order(request);
@@ -637,15 +801,23 @@ impl Runtime {
     /// trusted except the idea itself: the risk engine runs again on current prices and balances.
     pub(super) fn begin_signal(&mut self, id: &str) -> Result<SignalStep, ApiError> {
         let mut r = self.pending_signal(id)?;
-        let a = self.require_agent(r["agentId"].as_str().unwrap_or_default())?;
+        let mut a = self.require_agent(r["agentId"].as_str().unwrap_or_default())?;
         if self.is_agent_busy(&a.id) {
             return Err(ApiError::bad_request(
                 "This agent is busy. Try again in a moment.",
             ));
         }
         let account = self.require_account(&a.account_id)?;
+        // A suggestion is for one of the agent's pairs; everything below trades that pair.
+        let pair = r["symbol"].as_str().unwrap_or_default().to_string();
+        let traded = a.symbols.contains(&pair);
+        if traded {
+            a.symbol = pair;
+        }
         let expired = if r["accountId"] != account.id || r["source"] != json!(account.source) {
             Some("Account or market source changed since this suggestion")
+        } else if !traded {
+            Some("The agent no longer trades this pair")
         } else {
             (r["signalExpiresAt"].as_i64().unwrap_or(0) <= self.market_now(account.source))
                 .then_some("Expired before it was acted on")
@@ -686,7 +858,7 @@ impl Runtime {
             &a,
             &account,
             &d,
-            self.market_quote(account.source, &a.symbol),
+            self.market_quote(&account, &a.symbol),
             RiskPosition {
                 bound_id: position_id,
                 protection: protection.as_ref(),
@@ -740,6 +912,9 @@ impl Runtime {
         if self.agents.active.get(agent_id).map(String::as_str) == Some(token) {
             self.agents.active.remove(agent_id);
         }
+        if let Some(symbol) = record["symbol"].as_str().map(String::from) {
+            self.own_order_answered(agent_id, &symbol, &acted);
+        }
         settle_acted(&mut record, acted);
         self.save_signal(record)
     }
@@ -756,6 +931,17 @@ impl Runtime {
         predicate: impl Fn(&Value) -> bool,
         detail: &str,
     ) -> Result<(), ApiError> {
+        self.retire_signal_rows(predicate, detail)?;
+        self.invalidate(&[mochi_domain::Topic::Decisions]);
+        Ok(())
+    }
+    /// The store half of [`Self::retire_signals`], for a caller that holds a transaction and
+    /// invalidates once it commits.
+    pub(super) fn retire_signal_rows(
+        &self,
+        predicate: impl Fn(&Value) -> bool,
+        detail: &str,
+    ) -> Result<(), ApiError> {
         for raw in rows::list_pending_signals(self.connection()).map_err(|e| self.api_error(e))? {
             let mut r: Value = serde_json::from_str(raw.get()).map_err(|e| self.api_error(e))?;
             if predicate(&r) {
@@ -763,7 +949,6 @@ impl Runtime {
                 rows::save_decision(self.connection(), &r).map_err(|e| self.api_error(e))?;
             }
         }
-        self.invalidate(&[mochi_domain::Topic::Decisions]);
         Ok(())
     }
     pub fn retire_all_signals(&mut self) -> Result<(), ApiError> {
@@ -794,5 +979,78 @@ impl Runtime {
             mochi_domain::Topic::Positions,
             mochi_domain::Topic::Arena,
         ]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::future::BoxFuture;
+
+    /// Panics in every call, as a bug in an engine would.
+    struct Panics;
+    impl ExecutionEngine for Panics {
+        fn place_order(&self, _: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+            Box::pin(async { panic!("place_order") })
+        }
+        fn cancel_order(&self, _: String) -> BoxFuture<'_, Result<(), ApiError>> {
+            Box::pin(async { panic!("cancel_order") })
+        }
+        fn close_position(
+            &self,
+            _: String,
+            _: String,
+            _: f64,
+            _: String,
+            _: Option<String>,
+        ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+            Box::pin(async { panic!("close_position") })
+        }
+        fn positions(&self, _: String) -> BoxFuture<'_, Result<Vec<PositionView>, ApiError>> {
+            Box::pin(async { panic!("positions") })
+        }
+        fn open_orders(&self, _: String) -> BoxFuture<'_, Result<Vec<Order>, ApiError>> {
+            Box::pin(async { panic!("open_orders") })
+        }
+        fn balance(&self, _: String) -> BoxFuture<'_, Result<AccountBalance, ApiError>> {
+            Box::pin(async { panic!("balance") })
+        }
+        fn daily_risk(&self, _: String) -> BoxFuture<'_, Result<DailyRisk, ApiError>> {
+            Box::pin(async { panic!("daily_risk") })
+        }
+        fn set_protection(
+            &self,
+            _: String,
+            _: String,
+            _: Protection,
+            _: ProtectionMeta,
+        ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
+            Box::pin(async { panic!("set_protection") })
+        }
+        fn protection_of(
+            &self,
+            _: String,
+            _: String,
+        ) -> BoxFuture<'_, Result<Protection, ApiError>> {
+            Box::pin(async { panic!("protection_of") })
+        }
+    }
+
+    /// The agent's act runs off the actor's panic guard, so a panic must come back as an answer
+    /// (an order whose outcome the next sync settles) rather than unwind through the actor.
+    #[tokio::test]
+    async fn a_panicking_engine_is_an_unknown_outcome() {
+        let request: OrderRequest = serde_json::from_value(json!({
+            "accountId": "a", "clientOrderId": "c", "symbol": "BTCUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "0.01", "leverage": 1
+        }))
+        .unwrap();
+        let mut record = json!({});
+        settle_acted(&mut record, Act::Place(request).run(Arc::new(Panics)).await);
+        assert_eq!(record["outcome"], "ORDER_REJECTED");
+        assert!(record["outcomeDetail"]
+            .as_str()
+            .unwrap()
+            .contains("the next account sync"));
     }
 }

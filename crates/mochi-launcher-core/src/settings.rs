@@ -5,9 +5,22 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Bump when the terms text changes; stored consent for another version does not count.
-pub const TERMS_VERSION: u32 = 1;
+pub const TERMS_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 8787;
 const PORT_ERROR: &str = "Port must be a number from 1024 to 65535";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Dev,
+}
+
+fn lenient_channel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<UpdateChannel, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -17,9 +30,10 @@ pub struct LauncherSettings {
     pub port: u16,
     pub autostart: bool,
     pub import_offered: bool,
-    /// Whether the launcher looks for a new release by itself. Nothing is downloaded until the
-    /// owner clicks the update item.
     pub check_updates: bool,
+    #[serde(deserialize_with = "lenient_channel")]
+    pub update_channel: UpdateChannel,
+    pub waiting_for_stable_since: Option<i64>,
 }
 
 impl Default for LauncherSettings {
@@ -30,6 +44,8 @@ impl Default for LauncherSettings {
             autostart: false,
             import_offered: false,
             check_updates: true,
+            update_channel: UpdateChannel::Stable,
+            waiting_for_stable_since: None,
         }
     }
 }
@@ -124,11 +140,12 @@ mod tests {
     #[test]
     fn older_terms_version_is_not_accepted() {
         assert!(!terms_accepted(&with_version(0)));
+        assert!(!terms_accepted(&with_version(TERMS_VERSION - 1)));
     }
 
     #[test]
     fn newer_terms_version_is_not_accepted() {
-        assert!(!terms_accepted(&with_version(2)));
+        assert!(!terms_accepted(&with_version(TERMS_VERSION + 1)));
     }
 
     #[test]
@@ -181,7 +198,8 @@ mod tests {
         let s = load_settings(&p);
         assert!(s.check_updates);
         assert_eq!(s.accepted_terms_version, Some(1));
-        assert!(terms_accepted(&s));
+        // Consent to the first terms is kept, but no longer counts for the current ones.
+        assert!(!terms_accepted(&s));
     }
 
     #[test]
@@ -202,6 +220,8 @@ mod tests {
             autostart: true,
             import_offered: true,
             check_updates: false,
+            update_channel: UpdateChannel::Dev,
+            waiting_for_stable_since: None,
         };
         save_settings(&p, &s).unwrap();
         assert_eq!(load_settings(&p), s);
@@ -218,4 +238,16 @@ mod tests {
         assert_eq!(validate_port("70000"), Err(msg.to_string()));
         assert_eq!(validate_port("x"), Err(msg.to_string()));
     }
+}
+#[test]
+fn unknown_update_channel_preserves_other_settings() {
+    let settings: LauncherSettings =
+        serde_json::from_str(r#"{"port":8899,"acceptedTermsVersion":1,"updateChannel":"nightly"}"#)
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap()["updateChannel"],
+        "stable"
+    );
+    assert_eq!(settings.port, 8899);
+    assert_eq!(settings.accepted_terms_version, Some(1));
 }

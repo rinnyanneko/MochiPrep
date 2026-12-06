@@ -81,7 +81,7 @@ impl LogDirectory {
 
     pub fn open(self, count: i32) -> io::Result<OperationLog> {
         let Self { dir, lease } = self;
-        let timestamp = mochi_okx::iso_string(now()).replace(':', "-");
+        let timestamp = mochi_domain::time::iso_string(now()).replace(':', "-");
         let archive_path = dir.join(format!(
             "session-{timestamp}-{}.log",
             uuid::Uuid::new_v4().simple()
@@ -147,7 +147,7 @@ impl OperationLog {
     }
 
     pub fn record(&self, event: fmt::Arguments<'_>) {
-        let line = format!("{} {event}\n", mochi_okx::iso_string(now()));
+        let line = format!("{} {event}\n", mochi_domain::time::iso_string(now()));
         if self.commands.send(Command::Record(line)).is_err() {
             tracing::warn!("Operation log writer stopped");
         }

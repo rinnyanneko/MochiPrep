@@ -1,22 +1,24 @@
 //! Keeping exchange accounts in step with OKX: the sync every 5 s inside the live tick, which
 //! pauses agents when sync is lost, and unlock's reconnect of saved keys.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
 use mochi_core::paper::PaperStore;
-use mochi_domain::{default_live_limits, ServerEvent, ToastLevel, Topic};
-use mochi_okx::engine::OkxEngine;
+use mochi_domain::{default_live_limits, AccountVenue, ExchangeId, ServerEvent, ToastLevel, Topic};
+use mochi_exchange::engine::ExchangeEngine;
+use mochi_plugin_protocol::manifest::Manifest;
 use mochi_vault::{exchange_context, open, DataKey};
 use serde::Deserialize;
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{Zeroize, Zeroizing};
 
-use super::execution::WeakRuntimeHandle;
+use super::exchange::{saved_name, ExchangeConnect};
+use super::execution::{exchange_of, WeakRuntimeHandle};
+use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
-use crate::validate::OkxConnectInput;
-use mochi_domain::AccountVenue;
 
 /// Node's `EXCHANGE_SYNC_MS`.
 pub(super) const EXCHANGE_SYNC: Duration = Duration::from_secs(5);
@@ -30,20 +32,50 @@ const SYNCED: &[Topic] = &[
     Topic::Arena,
 ];
 
-/// Node's `SavedOkxCredentials`, read back. Wiped when dropped.
-#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase")]
+/// A saved key read back (for OKX, Node's `SavedOkxCredentials`): the environment, and the
+/// credential fields under their saved names. Wiped when dropped.
+#[derive(Deserialize)]
 struct Saved {
-    api_key: String,
-    secret_key: String,
-    passphrase: String,
-    #[zeroize(skip)]
     environment: AccountVenue,
+    #[serde(flatten)]
+    fields: HashMap<String, String>,
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        for value in self.fields.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
+impl Saved {
+    /// The plugin's credential fields, by the names its manifest gives them. A key saved
+    /// without one of them is refused, never sent short.
+    fn credentials(
+        &mut self,
+        manifest: &Manifest,
+    ) -> Result<BTreeMap<String, Zeroizing<String>>, ApiError> {
+        let mut fields = BTreeMap::new();
+        for field in &manifest.credential_fields {
+            let Some(value) = self.fields.remove(&saved_name(&field.name)) else {
+                return Err(ApiError::bad_request(format!(
+                    "The saved key is missing its {}. Connect it again by hand.",
+                    field.label
+                )));
+            };
+            fields.insert(field.name.clone(), Zeroizing::new(value));
+        }
+        Ok(fields)
+    }
 }
 
 /// Node's `syncExchanges`: one full sync per session, one after another. The work reaches the
 /// runtime only through short calls, and holds no strong handle.
-async fn sync_all(runtime: WeakRuntimeHandle, sessions: Vec<(String, Arc<OkxEngine>)>) {
+async fn sync_all(
+    runtime: WeakRuntimeHandle,
+    (pass, sessions): (u64, Vec<(String, Arc<ExchangeEngine>)>),
+) {
     for (id, engine) in sessions {
         let result = engine.sync().await.map_err(|error| error.to_string());
         if result.is_ok() {
@@ -53,7 +85,7 @@ async fn sync_all(runtime: WeakRuntimeHandle, sessions: Vec<(String, Arc<OkxEngi
             return;
         };
         let _ = handle
-            .call(move |r| r.after_sync(&id, &engine, result))
+            .call(move |r| r.after_sync(&id, &engine, result, pass))
             .await;
     }
 }
@@ -69,9 +101,12 @@ impl RuntimeHandle {
     /// Node's unlock reconnect: each saved key, one after another, through every connect check.
     /// It never arms: a reconnected real account waits for the typed phrase. Returns the names of
     /// accounts that could not reconnect.
-    pub(super) async fn reconnect_saved_okx(
+    ///
+    /// `only`: just the accounts on that exchange, after its plugin was installed.
+    pub(super) async fn reconnect_saved(
         &self,
         data_key: &DataKey,
+        only: Option<&ExchangeId>,
     ) -> Result<Vec<String>, ApiError> {
         let saved = self
             .call(|r| {
@@ -82,48 +117,74 @@ impl RuntimeHandle {
         let mut failed = Vec::new();
         for (account_id, _) in saved {
             let id = account_id.clone();
+            let only = only.cloned();
             // The saved key is read again here, with the session count, in one step: an account
             // disconnected while an earlier one reconnected has no key left to use.
             let current = self
                 .call(move |r| {
                     let account = r.engine().store().get_account(&id).ok().flatten();
-                    let account = account.filter(|_| r.exchange_session(&id).is_none())?;
+                    let account = account.filter(|account| {
+                        r.exchange_session(&id).is_none()
+                            && only.as_ref().is_none_or(|only| {
+                                exchange_of(&account.venue).is_some_and(|(e, _)| e == *only)
+                            })
+                    })?;
                     let sealed = mochi_store::list_sealed_exchange_credentials(r.connection())
                         .ok()?
                         .into_iter()
                         .find(|(saved_id, _)| *saved_id == id)?
                         .1;
-                    Some((account, sealed, r.session_seq))
+                    // An account on an exchange without its plugin is reported, never connected,
+                    // whatever its saved key says.
+                    let manifest = match exchange_of(&account.venue) {
+                        Some((exchange, _)) => r.plugins.venue(&exchange).map(|(_, m)| m),
+                        None => Err(ApiError::bad_request("Not an exchange account")),
+                    };
+                    Some((account, sealed, manifest, r.session_seq))
                 })
                 .await?;
             // Gone, forgotten, or already connected by hand: nothing to reconnect.
-            let Some((account, sealed, epoch)) = current else {
+            let Some((account, sealed, manifest, epoch)) = current else {
                 continue;
             };
-            let result = match read_saved(data_key, &sealed, &account_id) {
-                Ok(saved) => {
-                    let input = OkxConnectInput {
-                        api_key: saved.api_key.clone(),
-                        secret_key: saved.secret_key.clone(),
-                        passphrase: saved.passphrase.clone(),
-                        name: account.name.clone(),
-                        environment: saved.environment,
-                        limits: account
-                            .live_limits
-                            .clone()
-                            .unwrap_or_else(default_live_limits),
-                        remember: true,
-                    };
-                    self.connect_now(input, Some(account_id.clone()), Some(epoch))
-                        .await
-                        .map(|_| ())
-                }
-                Err(text) => Err(ApiError::bad_request(text)),
+            let result = match manifest.and_then(|manifest| {
+                read_saved(data_key, &sealed, &account_id)
+                    .map(|saved| (saved, manifest))
+                    .map_err(ApiError::bad_request)
+            }) {
+                // The key goes only to the plugin of the account's own exchange and environment:
+                // a saved blob naming another is refused, never followed.
+                Ok((saved, _)) if saved.environment != account.venue => Err(ApiError::bad_request(
+                    "Its saved key is for a different exchange or environment. Connect it again in Settings.",
+                )),
+                Ok((mut saved, manifest)) => match saved.credentials(&manifest) {
+                    Ok(fields) => {
+                        let input = ExchangeConnect {
+                            name: account.name.clone(),
+                            environment: saved.environment.clone(),
+                            fields,
+                            limits: account
+                                .live_limits
+                                .clone()
+                                .unwrap_or_else(default_live_limits),
+                            remember: true,
+                        };
+                        self.connect_now(input, Some(account_id.clone()), Some(epoch))
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
             };
             if let Err(error) = result {
                 let name = account.name.clone();
                 let text = error.message().to_string();
                 let id = account_id.clone();
+                let exchange = exchange_of(&account.venue).map_or_else(
+                    || display_name(&ExchangeId::okx()),
+                    |(e, _)| display_name(&e),
+                );
                 // Disconnected, connected by hand or forgotten by the owner meanwhile: that is not
                 // a failure to report.
                 let reported = self
@@ -132,8 +193,10 @@ impl RuntimeHandle {
                         {
                             return false;
                         }
-                        let message =
-                            format!("{name}: could not reconnect to OKX. {}", r.redact(&text));
+                        let message = format!(
+                            "{name}: could not reconnect to {exchange}. {}",
+                            r.redact(&text)
+                        );
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -165,13 +228,16 @@ impl Runtime {
     pub(super) fn after_sync(
         &mut self,
         account_id: &str,
-        engine: &Arc<OkxEngine>,
+        engine: &Arc<ExchangeEngine>,
         result: Result<(), String>,
+        pass: u64,
     ) {
         let mut lost = None;
         let mut retry_pause = false;
+        let mut synced = false;
         if let Some(session) = self.exchanges.get_mut(account_id) {
             if Arc::ptr_eq(&session.engine, engine) {
+                synced = result.is_ok();
                 match result {
                     Ok(()) => session.was_healthy = true,
                     Err(text) if session.was_healthy => {
@@ -183,13 +249,17 @@ impl Runtime {
                 retry_pause = self.pause_owed.contains(account_id);
             }
         }
+        if synced {
+            self.settle_synced(account_id, pass);
+        }
         if lost.is_none() && !retry_pause {
             self.invalidate(SYNCED);
             return;
         }
         // The pause is retried while it is still owed (agents may keep trading otherwise); only
         // the change to unhealthy says so, so a retry never repeats the toast.
-        let paused = self.pause_account_agents(account_id, "Lost sync with OKX");
+        let exchange = self.exchange_name_of(account_id);
+        let paused = self.pause_account_agents(account_id, &format!("Lost sync with {exchange}"));
         if let Err(error) = &paused {
             tracing::warn!(error = %error.message(), "could not pause agents after a lost sync");
         }
@@ -208,7 +278,7 @@ impl Runtime {
                 .map(|a| a.name)
                 .unwrap_or_else(|| "undefined".to_string());
             let message = format!(
-                "{name}: lost sync with OKX. Agents paused. {}",
+                "{name}: lost sync with {exchange}. Agents paused. {}",
                 self.redact(&text)
             );
             self.emit(ServerEvent::Toast {
@@ -222,6 +292,8 @@ impl Runtime {
     /// Node's `liveTick`: every 5 s it syncs every exchange account first, then runs the agents.
     /// While a sync pass is out, later ticks are skipped, as Node's `liveTicking` guard does.
     pub(super) fn live_tick(&mut self) {
+        // Every tick, even one skipped while a sync is out: a plugin's idle time is wall time.
+        self.stop_idle_plugins();
         if self.live_ticking {
             return;
         }
@@ -232,7 +304,7 @@ impl Runtime {
         if due {
             self.last_exchange_sync_at = Some(now);
             let sessions = self.prepare_exchange_sync();
-            if let (false, Some(runtime)) = (sessions.is_empty(), self.handle.clone()) {
+            if let (false, Some(runtime)) = (sessions.1.is_empty(), self.handle.clone()) {
                 self.live_ticking = true;
                 self.tasks.push(Box::pin(async move {
                     let pass = std::panic::AssertUnwindSafe(sync_all(runtime, sessions));
@@ -246,5 +318,34 @@ impl Runtime {
             }
         }
         self.after_live_sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Saved;
+
+    /// A saved key that lacks a field the plugin asks for is refused, naming the field only.
+    #[test]
+    fn a_saved_key_missing_a_field_is_refused() {
+        let manifest = mochi_exchange_okx::manifest();
+        let mut saved: Saved = serde_json::from_str(
+            r#"{"apiKey":"key-1","secretKey":"secret-1","environment":"OKX_LIVE"}"#,
+        )
+        .unwrap();
+        let error = saved.credentials(&manifest).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "The saved key is missing its Passphrase. Connect it again by hand."
+        );
+
+        let mut saved: Saved = serde_json::from_str(
+            r#"{"apiKey":"key-1","secretKey":"secret-1","passphrase":"pass-1","environment":"OKX_LIVE"}"#,
+        )
+        .unwrap();
+        let fields = saved.credentials(&manifest).unwrap();
+        let names: Vec<_> = fields.keys().map(String::as_str).collect();
+        assert_eq!(names, ["api_key", "passphrase", "secret_key"]);
+        assert_eq!(fields["secret_key"].as_str(), "secret-1");
     }
 }

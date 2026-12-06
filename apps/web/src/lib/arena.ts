@@ -1,5 +1,21 @@
 import type { ArenaRow } from '@mochiprep/shared';
 
+/** The arena's views: the replay, live prices with paper money, and real or demo accounts on each exchange. */
+export type ArenaView = 'REPLAY' | 'LIVE' | 'OKX' | 'BYBIT' | 'BINANCE';
+export const ARENA_VIEWS: readonly ArenaView[] = ['REPLAY', 'LIVE', 'OKX', 'BYBIT', 'BINANCE'];
+
+/** Views that hold exchange accounts, whose rows chart their own P&L. */
+export const isExchangeView = (view: ArenaView): boolean => view === 'OKX' || view === 'BYBIT' || view === 'BINANCE';
+
+/** Views whose exchange keeps no record that rebuilds a closed position, so they count open positions only. */
+export const isOpenOnlyView = (view: ArenaView): boolean => view === 'BYBIT' || view === 'BINANCE';
+
+export function arenaView(row: Pick<ArenaRow, 'source' | 'venue'>): ArenaView {
+  if (row.venue === 'PAPER') return row.source;
+  if (row.venue.startsWith('BYBIT_')) return 'BYBIT';
+  return row.venue.startsWith('BINANCE_') ? 'BINANCE' : 'OKX';
+}
+
 type Ranked = Pick<ArenaRow, 'returnPct' | 'pnl'>;
 
 const known = (n: number | null): n is number => n !== null && Number.isFinite(n);

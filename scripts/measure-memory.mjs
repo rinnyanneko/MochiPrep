@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Measures the resident memory of the Rust backend with the interface closed, so the release
-// gate (<= 20 MiB working set on Windows x86_64, live OKX feed connected) is a number rather
-// than a belief. No dependencies: it runs on any machine that can run the release.
+// Measures the resident memory of the Rust backend and its plugin processes with the interface
+// closed, so the release gates (on Windows x86_64, with the live OKX feed connected: the backend
+// <= 32 MiB working set, each running plugin process <= 20 MiB) are numbers rather than beliefs. No dependencies: it runs on any machine that can run the release.
 //
-//   node scripts/measure-memory.mjs --binary <path> [--port 8987] [--idle 12] [--out report.json] [--gate]
+//   node scripts/measure-memory.mjs --binary <path> [--plugin <okx package>] [--port 8987] [--idle 12] [--out report.json] [--gate]
 //   node scripts/measure-memory.mjs --pid <launcher pid> --port <launcher backend port> [--idle 12] [--out ...]
 //
 // With --pid the backend was started by the launcher (not by this script, so --binary is refused):
@@ -11,21 +11,38 @@
 // settings (8787 unless changed), reports the launcher's mochi-server child as the backend and
 // adds the whole launcher process tree as `launcherTree`.
 //
+// With --plugin the OKX plugin package is signed with a fresh key, uploaded and approved through
+// the API as a third-party plugin, so the live feed runs in its own process as it does for the
+// owner. The report then has `backend`, `plugins` (each process under the backend, by name) and
+// `total`. The budgets are split: the backend is gated at GATE_MIB and each plugin process at
+// PLUGIN_GATE_MIB. The total is reported, not gated: each process's working set counts the shared
+// libraries it maps (TLS, HTTP, the runtime) again, so a sum double-counts what a second process
+// shares. `bytes` and `mib` stay the backend's, as before plugins. Without --plugin only the
+// backend is measured.
+//
 // The feed must still be connected when memory is sampled: if the event stream ends early the
 // feed is reported as `unknown`, which fails the gate.
 //
 // The report's `target` is Node's `<platform>-<arch>` (win32-x64, linux-arm64, darwin-arm64...).
 //
 // Exit codes: 0 a number was read, 1 the backend did not start or nothing could be read,
-// 2 (only with --gate) the win32-x64 gate failed.
+// 2 (only with --gate) a win32-x64 gate failed.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
+import { generateKey } from './minisign.mjs';
+import { installThirdParty } from './plugin-install.mjs';
+import { resignPackage } from './plugin-package.mjs';
 
-export const GATE_MIB = 20;
-// The 20 MiB budget was set and measured on Windows x86_64 only; Windows ARM64 is reported.
+// 20 MiB until 2026-11-22, when the built-in pairs went from three to ten: each replay tape holds
+// 18 days of one-minute bars in memory, and the release measured 30.2 MiB with the live feed on.
+export const GATE_MIB = 32;
+// Each plugin process on its own (owner's decision, 2026-11-29). The OKX plugin measured about
+// 17.8 MiB working set (7 MiB private) with the live feed connected.
+export const PLUGIN_GATE_MIB = 20;
+// The budget was set and measured on Windows x86_64 only; Windows ARM64 is reported.
 export const GATED_TARGET = 'win32-x64';
 const READY_PREFIX = 'MochiPrep backend on http://127.0.0.1:';
 const MIB = 1024 * 1024;
@@ -60,9 +77,53 @@ export function parseWorkingSet(text) {
 export function gateFailures(report) {
   if (report.target !== GATED_TARGET) return [];
   const failures = [];
-  if (report.mib > GATE_MIB) failures.push(`working set ${report.mib} MiB is over the ${GATE_MIB} MiB limit`);
+  // The backend's own number: with plugins the total is reported, never gated.
+  const backend = report.backend?.mib ?? report.mib;
+  if (backend > GATE_MIB) failures.push(`backend working set ${backend} MiB is over the ${GATE_MIB} MiB limit`);
+  if (Array.isArray(report.plugins)) {
+    if (report.plugins.length === 0) failures.push('no plugin process was running');
+    for (const plugin of report.plugins) {
+      if (plugin.mib > PLUGIN_GATE_MIB) {
+        failures.push(`plugin process "${plugin.name}" working set ${plugin.mib} MiB is over the ${PLUGIN_GATE_MIB} MiB limit`);
+      }
+    }
+  }
   if (report.liveFeed !== 'connected') failures.push(`live OKX feed was ${report.liveFeed}, not connected`);
   return failures;
+}
+
+// The exchange plugins, by the id in `mochi-exchange-<id>`, the program each one runs as.
+export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
+
+/**
+ * The ids in PLUGIN_IDS with no process among `plugins`. A plugin only runs while an account of
+ * its exchange is connected, so Bybit and Binance are usually "not running" here; that is reported,
+ * not a gate failure, and a running one is measured and gated like any other plugin process.
+ */
+export function pluginsNotRunning(plugins) {
+  return PLUGIN_IDS.filter((id) => !plugins.some((plugin) => (plugin.id ?? pluginId(plugin.name, '')) === id));
+}
+
+/**
+ * The exchange id of a plugin process. An installed plugin runs as `<data>/plugins/<id>/<version>/plugin`,
+ * so its path names it; a dev run is a program called `mochi-exchange-<id>`. Undefined for anything else.
+ */
+export function pluginId(name, exePath) {
+  const installed = /[\\/]plugins[\\/]([a-z0-9_-]+)[\\/]/i.exec(exePath ?? '');
+  if (installed) return installed[1].toLowerCase();
+  const dev = /mochi-exchange-([a-z0-9_]+)/i.exec(name ?? '');
+  return dev ? dev[1].toLowerCase() : undefined;
+}
+
+/** The backend, each plugin process (`{ name, bytes }`), the plugins not running and the sum, each also in MiB. */
+export function memoryParts(backendBytes, plugins) {
+  const total = plugins.reduce((sum, plugin) => sum + plugin.bytes, backendBytes);
+  return {
+    notRunning: pluginsNotRunning(plugins),
+    backend: { bytes: backendBytes, mib: round(backendBytes / MIB) },
+    plugins: plugins.map(({ id, name, bytes }) => ({ ...(id ? { id } : {}), name, bytes, mib: round(bytes / MIB) })),
+    total: { bytes: total, mib: round(total / MIB) },
+  };
 }
 
 /** The OKX feed state in one SSE message ("data: {...}"), or undefined for anything else, malformed JSON included. */
@@ -184,16 +245,45 @@ function launcherTree(pids) {
   return { bytes, mib: round(bytes / MIB), processes };
 }
 
+function processName(pid) {
+  const name =
+    process.platform === 'win32'
+      ? powershell(`(Get-Process -Id ${pid}).ProcessName`)
+      : execFileSync(PS, ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8' });
+  return name.trim();
+}
+
+/** The executable's full path, or '' when it cannot be read. */
+function processPath(pid) {
+  try {
+    if (process.platform === 'win32') return powershell(`(Get-Process -Id ${pid}).Path`).trim();
+    if (process.platform === 'darwin') return execFileSync(PS, ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return '';
+  }
+}
+
 function isMochiServer(pid) {
   try {
-    const name =
-      process.platform === 'win32'
-        ? powershell(`(Get-Process -Id ${pid}).ProcessName`)
-        : execFileSync(PS, ['-o', 'comm=', '-p', String(pid)], { encoding: 'utf8' });
-    return /mochi-server/i.test(name);
+    return /mochi-server/i.test(processName(pid));
   } catch {
     return false;
   }
+}
+
+/** Every process under `backendPid`, as `{ name, bytes }`; one that exits mid-measurement is left out. */
+function samplePlugins(backendPid) {
+  const plugins = [];
+  for (const member of treePids(backendPid).filter((pid) => pid !== backendPid)) {
+    try {
+      const name = processName(member);
+      plugins.push({ id: pluginId(name, processPath(member)), name, bytes: sampleBytes(member) });
+    } catch {
+      // Gone before it could be read.
+    }
+  }
+  return plugins;
 }
 
 // ---- Driving the backend ----------------------------------------------------------------
@@ -205,7 +295,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--gate') options.gate = true;
-    else if (['--binary', '--port', '--idle', '--out', '--pid'].includes(arg)) {
+    else if (['--binary', '--port', '--idle', '--out', '--pid', '--plugin'].includes(arg)) {
       i += 1;
       options[arg.slice(2)] = argv[i];
     } else throw new Error(`unknown argument ${arg}`);
@@ -215,6 +305,8 @@ export function parseArgs(argv) {
   // With --pid the launcher's backend is measured, so starting another one here would measure
   // the wrong process tree and read the feed from the wrong port.
   if (options.binary && options.pid) throw new Error('--binary and --pid cannot be combined');
+  // The plugin is installed into the backend this script starts; a launcher's has its own data.
+  if (options.plugin && !options.binary) throw new Error('--plugin needs --binary');
   // The launcher's backend listens on the port in the launcher's settings (8787 unless changed);
   // guessing it would read another server's feed, so it must be given.
   if (options.pid && options.port === undefined) throw new Error('--pid needs --port <the launcher backend port>');
@@ -333,6 +425,10 @@ async function main() {
       child = started.child;
       await started.ready;
       pid = child.pid;
+      if (options.plugin) {
+        const installed = await installThirdParty(options.port, resignPackage(readFileSync(options.plugin, 'utf8'), generateKey()));
+        console.log(`installed the ${installed.name ?? installed.id} plugin ${installed.version} for measurement`);
+      }
     }
     // Idle is measured with the interface closed: this script never opens a browser.
     // The stream stays open through the idle wait, so the report carries the state at the end.
@@ -347,7 +443,10 @@ async function main() {
       tree = launcherTree(members);
       backendPid = pickBackendPid(members, pid, isMochiServer);
     }
-    const bytes = sampleBytes(backendPid);
+    const backendBytes = sampleBytes(backendPid);
+    // Every process under the backend is one of its plugins: it starts nothing else.
+    const parts = options.plugin ? memoryParts(backendBytes, samplePlugins(backendPid)) : undefined;
+    const bytes = backendBytes;
     // Read after sampling, while the stream is still open: the state then covers the sample.
     const liveFeed = feed.state();
     feed.stop();
@@ -360,10 +459,14 @@ async function main() {
       idleSeconds: options.idle,
       measuredAt: new Date().toISOString(),
       commit: gitCommit(),
+      ...parts,
       ...(tree ? { launcherTree: tree } : {}),
     };
     if (options.out) writeFileSync(options.out, `${JSON.stringify(report, null, 2)}\n`);
-    console.log(`${report.target} ${report.metric}: ${report.mib} MiB, live feed ${report.liveFeed}, idle ${report.idleSeconds}s`);
+    const split = parts
+      ? `${parts.plugins.map((plugin) => (plugin.id ? `, ${plugin.id} plugin ${plugin.mib} MiB` : `, plugin process "${plugin.name}" ${plugin.mib} MiB`)).join('')}${parts.notRunning.map((id) => `, ${id} plugin not running`).join('')}, total ${parts.total.mib} MiB (not gated)`
+      : '';
+    console.log(`${report.target} ${report.metric}: backend ${report.mib} MiB${split}, live feed ${report.liveFeed}, idle ${report.idleSeconds}s`);
     const failures = gateFailures(report);
     for (const failure of failures) console.error(`GATE FAIL: ${failure}`);
     return options.gate && failures.length ? 2 : 0;

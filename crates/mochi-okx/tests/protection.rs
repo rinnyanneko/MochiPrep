@@ -15,8 +15,8 @@ use mochi_domain::{
     OrderSide, OrderStatus, OrderType, PaperAccount, PositionView, Protection, Quote, RiskSettings,
     TrailingKind, TrailingStopSpec, TrailingStopView,
 };
-use mochi_okx::engine::{
-    CheckedProtection, EngineError, OkxEngine, OkxEngineDeps, ProtectionOrderOptions, Rows,
+use mochi_exchange::engine::{
+    CheckedProtection, EngineDeps, EngineError, ExchangeEngine, ProtectionOrderOptions, Rows,
     StoreAccess, StoreWork,
 };
 use mochi_okx::fake::{self, FakeOkx, Refusal};
@@ -25,6 +25,10 @@ use mochi_okx::{
 };
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::{json, Value};
+
+mod common;
+
+use common::engine::{armed_of, ids_of, market_buy, now_of, NEXT_KEY};
 
 const ACCOUNT: &str = "acct_okx";
 /// 2027-01-15T08:00:00Z: far from a UTC day boundary.
@@ -103,7 +107,7 @@ impl Transport for SyncDown {
 
 struct Harness {
     okx: Arc<FakeOkx>,
-    engine: Arc<OkxEngine>,
+    engine: Arc<ExchangeEngine>,
     store: Arc<Local>,
     clock: Arc<AtomicI64>,
     quote_time: Arc<AtomicI64>,
@@ -117,8 +121,10 @@ fn account(limits: RiskSettings) -> PaperAccount {
         id: ACCOUNT.into(),
         name: "OKX".into(),
         source: DataSource::Live,
-        venue: AccountVenue::OkxLive,
+        venue: AccountVenue::okx_live(),
         exchange_uid: Some("42".into()),
+        master_uid: None,
+        group_label: None,
         live_limits: Some(limits),
         is_demo: false,
         initial_balance: "1000".into(),
@@ -133,7 +139,7 @@ fn account(limits: RiskSettings) -> PaperAccount {
 }
 
 fn pepe() -> InstrumentSpecification {
-    mochi_market::instrument_parse::parse_okx_instrument(&json!({
+    mochi_okx::instrument_parse::parse_okx_instrument(&json!({
         "instId": "PEPE-USDT-SWAP", "settleCcy": "USDT", "ctType": "linear", "state": "live",
         "ruleType": "normal", "instCategory": "1", "ctValCcy": "PEPE", "ctVal": "10000000",
         "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.0000000001", "lever": "50",
@@ -175,10 +181,9 @@ async fn connect(extra: Vec<InstrumentSpecification>) -> Harness {
         .with_base_url("https://okx.invalid")
         .with_clock(move || ticks.load(Ordering::SeqCst));
     let ids = Arc::new(AtomicU64::new(0));
-    let engine = OkxEngine::new(OkxEngineDeps {
+    let engine = ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
-        venue: Venue::OkxLive,
-        client,
+        venue: Arc::new(mochi_okx::OkxAdapter::new(client)),
         store: store.clone(),
         get_quote: {
             let (clock, prices, quote_time) = (clock.clone(), prices.clone(), quote_time.clone());
@@ -201,17 +206,9 @@ async fn connect(extra: Vec<InstrumentSpecification>) -> Harness {
                 })
             })
         },
-        now: {
-            let clock = clock.clone();
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        },
-        is_armed: {
-            let armed = armed.clone();
-            Arc::new(move || armed.load(Ordering::SeqCst))
-        },
-        new_id: Arc::new(move |prefix: &str| {
-            format!("{prefix}_{}", ids.fetch_add(1, Ordering::SeqCst) + 1)
-        }),
+        now: now_of(&clock),
+        is_armed: armed_of(&armed),
+        new_id: ids_of(ids),
     });
     engine.sync().await.unwrap();
     Harness {
@@ -226,26 +223,9 @@ async fn connect(extra: Vec<InstrumentSpecification>) -> Harness {
     }
 }
 
-static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
-
 /// Node's `order(accountId, overrides)`: a small BTC long with a stop at 74000.
 fn order() -> OrderRequest {
-    OrderRequest {
-        account_id: ACCOUNT.into(),
-        client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
-        symbol: "BTCUSDT".into(),
-        side: OrderSide::Buy,
-        order_type: EntryOrderType::Market,
-        quantity: "0.001".into(),
-        price: None,
-        leverage: 3,
-        reduce_only: None,
-        stop_loss: Some("74000".into()),
-        take_profit: None,
-        trailing_stop: None,
-        agent_id: None,
-        decision_id: None,
-    }
+    market_buy(ACCOUNT, "0.001", Some("74000"))
 }
 
 fn stop(price: &str) -> Protection {
@@ -596,7 +576,7 @@ async fn an_sl_only_edit_started_during_a_trailing_edit_keeps_the_new_trailing_s
         ACCOUNT,
         "BTCUSDT",
         stop("74500"),
-        mochi_okx::engine::ProtectionRetention {
+        mochi_exchange::engine::ProtectionRetention {
             trailing_stop: true,
             ..Default::default()
         },
@@ -1997,7 +1977,7 @@ async fn deferred_trailing_survives_disarming_before_fill() {
     );
 }
 
-fn restart(h: &Harness) -> Arc<OkxEngine> {
+fn restart(h: &Harness) -> Arc<ExchangeEngine> {
     let clock = h.clock.clone();
     let client = OkxClient::new(fake::credentials(), Venue::OkxLive, h.sync_down.clone())
         .with_base_url("https://okx.invalid")
@@ -2006,10 +1986,9 @@ fn restart(h: &Harness) -> Arc<OkxEngine> {
     let prices = h.prices.clone();
     let now = h.clock.clone();
     let armed = h.armed.clone();
-    OkxEngine::new(OkxEngineDeps {
+    ExchangeEngine::new(EngineDeps {
         account_id: ACCOUNT.into(),
-        venue: Venue::OkxLive,
-        client,
+        venue: Arc::new(mochi_okx::OkxAdapter::new(client)),
         store: h.store.clone(),
         get_quote: Arc::new(move |symbol| {
             let (bid, ask, last) = prices.lock().unwrap().clone();
@@ -2167,7 +2146,7 @@ async fn protection_edits_do_not_cancel_trailing_for_a_resting_entry() {
                 take_profit: None,
                 trailing_stop: None,
             },
-            mochi_okx::engine::ProtectionRetention {
+            mochi_exchange::engine::ProtectionRetention {
                 trailing_stop: true,
                 ..Default::default()
             },
@@ -2343,7 +2322,7 @@ async fn each_resting_entry_keeps_its_take_profit_when_both_fill_before_sync() {
             ACCOUNT,
             "BTCUSDT",
             stop("74025"),
-            mochi_okx::engine::ProtectionRetention {
+            mochi_exchange::engine::ProtectionRetention {
                 take_profit: true,
                 trailing_stop: true,
             },
@@ -2697,7 +2676,7 @@ async fn a_partially_filled_canceled_entry_can_use_a_replacement_fixed_stop() {
                 ACCOUNT,
                 "BTCUSDT",
                 stop("74300"),
-                mochi_okx::engine::ProtectionRetention {
+                mochi_exchange::engine::ProtectionRetention {
                     trailing_stop: true,
                     take_profit: true,
                 },
@@ -4677,7 +4656,7 @@ async fn a_fixed_stop_edit_keeps_unsent_optional_exits_on_the_filled_entry() {
             ACCOUNT,
             "BTCUSDT",
             stop("74500"),
-            mochi_okx::engine::ProtectionRetention {
+            mochi_exchange::engine::ProtectionRetention {
                 trailing_stop: true,
                 take_profit: true,
             },

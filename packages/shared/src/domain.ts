@@ -26,17 +26,34 @@ export interface InstrumentSpecification {
   venueLotSize: string;
 }
 
-/** Always available, and the only pairs on the replay tape. */
-export const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] as const;
+/**
+ * Always available, and the only pairs on the replay tape: the ten largest coins by market cap
+ * that OKX lists as USDT perpetuals, stablecoins left out (2026-11-22). Mirrors the Rust list.
+ */
+export const DEFAULT_SYMBOLS = [
+  'BTCUSDT',
+  'ETHUSDT',
+  'BNBUSDT',
+  'XRPUSDT',
+  'SOLUSDT',
+  'TRXUSDT',
+  'HYPEUSDT',
+  'ZECUSDT',
+  'DOGEUSDT',
+  'LINKUSDT',
+] as const;
 export type DefaultSymbol = (typeof DEFAULT_SYMBOLS)[number];
 /** A registered instrument symbol, such as DOGEUSDT. Users can add pairs, so this is open. */
 export type SymbolId = string;
 
+/** quantityStep is OKX's ctVal x lotSz. */
 const perp = (
   base: string,
   quantityStep: string,
   priceTick: string,
+  maxLeverage: number,
   venueContractValue: string,
+  venueLotSize: string,
 ): InstrumentSpecification => ({
   symbol: `${base}USDT`,
   marketType: 'CRYPTO_PERP',
@@ -47,18 +64,25 @@ const perp = (
   quantityStep,
   minQuantity: quantityStep,
   priceTick,
-  maxLeverage: 100,
+  maxLeverage,
   maintenanceMarginRate: '0.005',
   fundingIntervalHours: 8,
   venueContractValue,
-  venueLotSize: '0.01',
+  venueLotSize,
 });
 
-/** Steps mirror OKX USDT swaps (ctVal x lotSz): 0.01 x 0.01 BTC, 0.1 x 0.01 ETH, 1 x 0.01 SOL. */
+/** Copied from OKX's public SWAP instrument list on 2026-11-22 (ctVal, lotSz, tickSz, lever). */
 export const INSTRUMENTS: Record<SymbolId, InstrumentSpecification> = {
-  BTCUSDT: perp('BTC', '0.0001', '0.1', '0.01'),
-  ETHUSDT: perp('ETH', '0.001', '0.01', '0.1'),
-  SOLUSDT: perp('SOL', '0.01', '0.01', '1'),
+  BTCUSDT: perp('BTC', '0.0001', '0.1', 100, '0.01', '0.01'),
+  ETHUSDT: perp('ETH', '0.001', '0.01', 100, '0.1', '0.01'),
+  BNBUSDT: perp('BNB', '0.01', '0.01', 50, '0.01', '1'),
+  XRPUSDT: perp('XRP', '1', '0.0001', 100, '100', '0.01'),
+  SOLUSDT: perp('SOL', '0.01', '0.01', 100, '1', '0.01'),
+  TRXUSDT: perp('TRX', '10', '0.00001', 50, '1000', '0.01'),
+  HYPEUSDT: perp('HYPE', '0.1', '0.001', 50, '0.1', '1'),
+  ZECUSDT: perp('ZEC', '0.01', '0.01', 75, '0.01', '1'),
+  DOGEUSDT: perp('DOGE', '10', '0.00001', 50, '1000', '0.01'),
+  LINKUSDT: perp('LINK', '0.1', '0.001', 50, '1', '0.1'),
 };
 
 export const isDefaultSymbol = (symbol: SymbolId) => (DEFAULT_SYMBOLS as readonly string[]).includes(symbol);
@@ -226,6 +250,12 @@ export interface Order {
   decisionId: string | null;
   createdAt: number;
   updatedAt: number;
+  /**
+   * Set only by the orders read, on a take profit or trailing stop an exchange that places
+   * protection after the fill (Binance) does not hold yet: it is sent once its entry is done and
+   * each fill's stop has been sent. Absent on every other row.
+   */
+  waitsForStop?: true;
 }
 
 export interface OrderResult {
@@ -299,8 +329,8 @@ export const DEFAULT_ACCOUNT_CONFIG: PaperAccountConfig = {
   impactBpsPerMillion: '5',
 };
 
-/** PAPER is simulated locally. OKX_DEMO uses OKX virtual funds. OKX_LIVE is real money. */
-export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE';
+/** PAPER is simulated locally. `<EXCHANGE>_DEMO` uses that exchange's virtual funds. `<EXCHANGE>_LIVE` is real money. */
+export type AccountVenue = 'PAPER' | 'OKX_DEMO' | 'OKX_LIVE' | 'BYBIT_DEMO' | 'BYBIT_LIVE' | 'BINANCE_DEMO' | 'BINANCE_LIVE';
 
 export interface PaperAccount {
   id: string;
@@ -308,6 +338,10 @@ export interface PaperAccount {
   source: DataSource;
   venue: AccountVenue;
   exchangeUid: string | null;
+  /** The main account's uid, only for a sub-account whose exchange reports it (OKX, Bybit; Binance cannot). Never the account's own uid. */
+  masterUid?: string;
+  /** The group name the owner gave this exchange account; it wins over the main account when grouping. */
+  groupLabel?: string;
   /** Hard ceilings on every order for an exchange account, whoever places it. */
   liveLimits: RiskSettings | null;
   isDemo: boolean;
@@ -380,6 +414,16 @@ export interface RiskSettings {
   /** Market data older than this blocks new positions. */
   maxQuoteAgeSec: number;
   maxNotional: number;
+  /**
+   * New positions need the model to state at least this confidence, 0 to 1. Absent or 0 is off.
+   * Exits and protection are never held back by it.
+   */
+  minConfidence?: number;
+  /**
+   * New positions exit by a trailing stop with an activation price instead of a take profit, and
+   * PROTECT cannot set a new take profit. Turns trailing stops on for the agent. Absent is off.
+   */
+  trailInsteadOfTakeProfit?: boolean;
 }
 
 export const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -444,7 +488,10 @@ export interface Agent {
   name: string;
   providerId: string;
   model: string;
+  /** The first of `symbols`. */
   symbol: SymbolId;
+  /** Every pair the agent trades, in the order picked. One model call decides them all. */
+  symbols: SymbolId[];
   timeframe: Timeframe;
   strategy: string;
   accountId: string;
@@ -492,6 +539,7 @@ export interface AgentTemplate extends AgentTemplateFields {
   updatedAt: number | null;
 }
 
+/** MOCK only appears on a provider row left from before the mock AI was removed; it cannot run. */
 export type ProviderKind = 'MOCK' | 'OPENAI_COMPATIBLE' | 'OPENAI' | 'ANTHROPIC' | 'GEMINI' | 'DEEPSEEK' | 'OPENCODE';
 
 export interface ProviderConfig {
@@ -552,6 +600,16 @@ export interface AiDecisionData {
   trailingStop?: AiTrailingStop | null;
 }
 
+/** One refused try of a cycle, as it stood before the model was asked again. */
+export interface DecisionAttempt {
+  rawResponse: string | null;
+  decision: DecisionRecord['decision'];
+  validationError: string | null;
+  risk: DecisionRecord['risk'];
+  outcome: DecisionRecord['outcome'];
+  outcomeDetail: string | null;
+}
+
 export interface DecisionRecord {
   id: string;
   agentId: string;
@@ -560,7 +618,8 @@ export interface DecisionRecord {
   source: DataSource;
   venue: AccountVenue;
   ts: number;
-  trigger: 'SCHEDULE' | 'RUN_ONCE' | 'ANALYZE';
+  /** POSITION_CHANGE: a position on one of its pairs changed while the agent waited. */
+  trigger: 'SCHEDULE' | 'RUN_ONCE' | 'ANALYZE' | 'POSITION_CHANGE';
   providerKind: ProviderKind | null;
   model: string;
   symbol: SymbolId;
@@ -580,6 +639,14 @@ export interface DecisionRecord {
   signalExpiresAt: number | null;
   orderId: string | null;
   fillIds: string[];
+  /** What the user told the agent for this decision, when it was sent with a message. */
+  ownerMessage?: string;
+  /**
+   * Earlier tries of this cycle, oldest first. A reply the risk checks refused, or one that did
+   * not parse, is shown to the model with the reasons and asked once more; the record's own
+   * fields are the last try. Absent when the first reply was not refused.
+   */
+  attempts?: DecisionAttempt[];
   /** PROTECT only: the protection the decision saw, which an accepted suggestion must still match. */
   protectionBefore?: Protection;
   /** PROTECT only: the protection in force after the change was made. */
@@ -608,6 +675,8 @@ export interface ArenaRow {
   providerName: string;
   model: string;
   symbol: SymbolId;
+  /** Every pair the agent trades; `symbol` is the first. */
+  symbols: SymbolId[];
   status: AgentStatus;
   initialBalance: string;
   /** The account's equity. On an exchange account it includes deposits and other agents' trading. */
@@ -623,7 +692,12 @@ export interface ArenaRow {
   tradeCount: number;
   decisionCount: number;
   estimatedAiCost: string | null;
+  /** A paper account's equity over time. Empty on exchange rows. */
   curve: { ts: number; equity: number }[];
+  /** An exchange agent's own P&L over time, from 0 when it was made. Empty on paper and shared rows. */
+  pnlCurve: { ts: number; pnl: number }[];
+  /** Why an exchange row has no results, e.g. "Needs the OKX plugin". Absent when it has them. */
+  historyUnavailable?: string;
 }
 
 export interface ExchangeStatus {
@@ -641,7 +715,105 @@ export interface ExchangeStatus {
   lastSyncAt: number | null;
   error: string | null;
   limits: RiskSettings;
+  /** The exchange's plugin. `missing` means none is installed and approved, so nothing can connect or close. */
+  plugin: ExchangePluginState;
+  /** The connected key can transfer funds out of the account. Absent when it cannot. */
+  canTransfer?: boolean;
+  /** The exchange could not report the connected Demo key's permissions (Binance Demo). Absent when it could. */
+  permissionsUnverified?: boolean;
+  /** Positions with a fill whose exchange-held stop could not be placed yet (Binance). Absent when none. */
+  unprotectedFills?: UnprotectedFill[];
 }
+
+/** A fill left without its exchange-held stop: the pair, its position's side, why (redacted), and since when (ms). */
+export interface UnprotectedFill {
+  symbol: string;
+  side: PositionSide;
+  reason: string;
+  since: number;
+}
+
+/** `GET /api/instruments/pending?exchange=<id>`: a pair listed but waiting for its leverage brackets, with the text an entry on it is refused with. */
+export interface PendingInstrument extends InstrumentSpecification {
+  notTradable: string;
+}
+
+/** A plugin's state in `ExchangeStatus`. `missing` appears only there, never in the plugin list. */
+export interface ExchangePluginState {
+  state: 'missing' | 'invalid' | 'stopped' | 'starting' | 'running' | 'crashed';
+  problem?: string;
+}
+
+export type ExchangePluginRunState = Exclude<ExchangePluginState['state'], 'missing'>;
+
+/** One installed exchange plugin. `publisherKey` is the whole key line: a key id is whatever its publisher chose. */
+export interface InstalledExchangePlugin {
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  state: ExchangePluginRunState;
+  problem?: string;
+  /** What the connect dialog and the controls an exchange lacks are built from. Absent when the manifest cannot be read. */
+  connect?: ExchangePluginConnect;
+}
+
+/** The parts of a plugin's manifest the web UI uses. */
+export interface ExchangePluginConnect {
+  environments: ('demo' | 'live')[];
+  credentialFields: { name: string; label: string; secret: boolean }[];
+  /** The exchange can hold a trailing stop (`native_protection.trailing`). */
+  trailingStop: boolean;
+  /** False when its trailing stop takes a ratio only, no price spread (Binance). Absent means it can. */
+  trailingSpread?: boolean;
+  /** False when the exchange places an entry's stop only after the fill (Binance). Absent means the stop comes with the entry. */
+  attachedProtection?: boolean;
+}
+
+/** An exchange the owner has accounts on but no plugin for. `problem` is why its install failed. */
+export interface NeededExchangePlugin {
+  id: string;
+  name: string;
+  problem?: string;
+}
+
+/** `GET /api/exchange-plugins`. */
+export interface ExchangePluginList {
+  installed: InstalledExchangePlugin[];
+  needed: NeededExchangePlugin[];
+  catalog: { available: { id: string; name: string; version: string }[]; error?: string };
+}
+
+/** A third-party upload waiting for the owner to type `TRUST <KEYID>`. */
+export interface PendingExchangePlugin {
+  token: string;
+  id: string;
+  name: string;
+  version: string;
+  keyId: string;
+  publisherKey: string;
+  /** The hosts the plugin says it talks to. */
+  domains: string[];
+}
+
+/** The answer to an upload: installed at once (official key or already trusted), or waiting for approval. */
+export type ExchangePluginUpload = { installed: InstalledExchangePlugin } | { pending: PendingExchangePlugin };
+
+/** `POST /api/exchange-plugins/install`: installs from the official catalog, and retries a failed auto-install. */
+export interface ExchangePluginInstallRequest {
+  id: string;
+}
+
+/** `POST /api/exchange-plugins/approve`. `confirmation` must be exactly `TRUST <KEYID>`. */
+export interface ExchangePluginApproveRequest {
+  token: string;
+  confirmation: string;
+}
+
+/** The phrase that approves a third-party plugin. */
+export const pluginTrustPhrase = (keyId: string): string => `TRUST ${keyId}`;
 
 /** Typed by the user to arm real-money orders. */
 export const ARM_PHRASE = 'TRADE REAL MONEY';
@@ -658,6 +830,7 @@ export const DEFAULT_LIVE_LIMITS: RiskSettings = {
 };
 
 export interface ReplayState {
+  /** The replay's bars are in memory. Recorded OKX history loads the first time the replay is used. */
   loaded: boolean;
   playing: boolean;
   speed: number;
@@ -666,11 +839,63 @@ export interface ReplayState {
   endTime: number | null;
   atEnd: boolean;
   progress: number;
+  /** 0..1 through downloading the replay's bars from OKX; absent unless downloading. */
+  downloading?: number;
+  /** Why the last load failed; absent unless it did. */
+  loadError?: string;
+}
+
+/** Whole UTC days: `from` included, `to` excluded. */
+export interface DateRange {
+  from: number;
+  to: number;
+}
+
+/** What loading a range of replay dates takes, worked out before anything is fetched. */
+export interface ReplayPlan {
+  range: DateRange;
+  /** The dates plus the warm-up days before them: what is downloaded and held. */
+  span: DateRange;
+  pairs: number;
+  /** Minutes still to download, summed over the pairs. */
+  missingMinutes: number;
+  requests: number;
+  /** A guess from the measured pace at OKX's rate limit. */
+  seconds: number;
+  downloadBytes: number;
+  /** Saved bars in the span that are reused. */
+  savedBytes: number;
+}
+
+export interface SavedReplayRange {
+  start: number;
+  end: number;
+  /** Every built-in pair is saved over the whole stretch. */
+  complete: boolean;
+  bytes: number;
+  /** The loaded replay plays part of it, so it cannot be deleted now. */
+  inUse: boolean;
+}
+
+export interface ReplayDataView {
+  /** False while the replay plays the synthetic tape (offline). */
+  history: boolean;
+  loaded: DateRange | null;
+  chosen: DateRange | null;
+  /** Every minute of `chosen` is saved, so it loads with no download. */
+  chosenReady: boolean;
+  saved: SavedReplayRange[];
+  /** The latest `to` that can be picked: the last UTC midnight. */
+  latest: number;
+  maxDays: number;
+  warmupDays: number;
+  bytesPerBar: number;
 }
 
 export type ServerEvent =
   | { type: 'heartbeat' }
-  | { type: 'quote'; quote: Quote }
+  /** `exchange` is set only for another exchange than OKX (`bybit`); OKX and replay quotes leave it out. */
+  | { type: 'quote'; quote: Quote; exchange?: string }
   | { type: 'feed'; status: FeedStatus }
   | { type: 'replay'; state: ReplayState }
   | { type: 'invalidate'; topics: Topic[] }

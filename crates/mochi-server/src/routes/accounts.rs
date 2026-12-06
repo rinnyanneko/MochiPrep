@@ -6,16 +6,17 @@
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use mochi_core::ledger::audit_ledger;
 use mochi_core::paper::{CreateAccountArgs, PaperStore, StoreFailure};
-use mochi_domain::{AccountVenue, Topic};
+use mochi_domain::{AccountVenue, DataSource, Topic};
+use mochi_exchange::engine::{holds_back_targets, stop_row_awaited};
 use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::runtime::Runtime;
-use crate::validate::{self, CreateAccountInput, LimitQuery, Schema};
+use crate::validate::{self, CreateAccountInput, GroupLabelInput, LimitQuery, Schema};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -23,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/accounts", get(list).post(create))
         .route("/api/accounts/{id}", delete(remove))
         .route("/api/accounts/{id}/reset", post(reset))
+        .route("/api/accounts/{id}/group", put(set_group))
         .route("/api/accounts/{id}/positions", get(positions))
         .route("/api/accounts/{id}/closed-positions", get(closed_positions))
         .route("/api/accounts/{id}/orders", get(orders))
@@ -62,6 +64,10 @@ async fn create(
     let view = state
         .runtime
         .call(move |runtime| {
+            // A replay account opens at replay time, which starts only once the bars are loaded.
+            if input.source == DataSource::Replay {
+                runtime.assert_replay_loaded()?;
+            }
             let account = runtime
                 .engine_mut()
                 .create_account(CreateAccountArgs {
@@ -102,6 +108,89 @@ async fn reset(
                 Topic::Decisions,
                 Topic::Arena,
             ]);
+            runtime.account_view(&id)
+        })
+        .await??;
+    Ok(Json(view))
+}
+
+/// The most characters a group name holds: it labels a row, not a note.
+const GROUP_LABEL_MAX: usize = 40;
+
+/// Every Unicode format character (category Cf, as of Unicode 15.1), which `char::is_control`
+/// (category Cc) lets through: bidi marks and overrides, zero-width and joiner marks, the BOM, the
+/// soft hyphen, tag characters and the rest. They draw nothing or reorder text, so they can make
+/// one label look like another. Listed by range to avoid a new dependency.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// A group name as stored: trimmed, and none when empty. A refusal is the text the owner sees.
+fn group_label_input(raw: Option<&str>) -> Result<Option<String>, String> {
+    let label = raw.map(str::trim).unwrap_or_default();
+    if label.is_empty() {
+        return Ok(None);
+    }
+    if label.chars().count() > GROUP_LABEL_MAX {
+        return Err(format!(
+            "A group name is at most {GROUP_LABEL_MAX} characters."
+        ));
+    }
+    if label.chars().any(|c| c.is_control() || is_format_char(c)) {
+        return Err("A group name cannot contain control characters.".into());
+    }
+    Ok(Some(label.to_string()))
+}
+
+async fn set_group(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = validate::read_body(&headers, &body)?;
+    let input: GroupLabelInput = validate::parse_input(Schema::GroupLabel, body.as_ref())?;
+    let view = state
+        .runtime
+        .call(move |runtime| {
+            let account = runtime.require_account(&id)?;
+            // A paper account has no exchange to share with other accounts.
+            if account.venue == AccountVenue::Paper {
+                return Err(ApiError::bad_request(
+                    "Only exchange accounts have a group.",
+                ));
+            }
+            let label =
+                group_label_input(input.group_label.as_deref()).map_err(ApiError::bad_request)?;
+            runtime
+                .engine()
+                .store()
+                .set_account_group_label(&id, label.as_deref())
+                .map_err(|e| runtime.api_error(e))?;
+            runtime.invalidate(&[Topic::Accounts]);
             runtime.account_view(&id)
         })
         .await??;
@@ -228,9 +317,49 @@ async fn orders(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
-        store_json(runtime, runtime.engine().store().list_orders(id, limit))
+        let store = runtime.engine().store();
+        let rows = store
+            .list_orders(id, limit)
+            .map_err(|e| runtime.api_error(e))?;
+        let held = held_for_stop(store, &rows).map_err(|e| runtime.api_error(e))?;
+        let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        if let Some(list) = value.as_array_mut() {
+            for index in held {
+                if let Some(row) = list.get_mut(index).and_then(Value::as_object_mut) {
+                    row.insert("waitsForStop".into(), Value::Bool(true));
+                }
+            }
+        }
+        Ok(value)
     })
     .await
+}
+
+/// The indexes of `rows` that are a take profit or trailing stop the engine holds back while
+/// their entry's stop loss waits for the entry to finish filling. The web labels them, since they
+/// show Open but are not on the exchange. Only an exchange without attached legs (Binance) writes
+/// that stop row, so OKX and Bybit rows never get the field and their JSON stays as it was. The
+/// stop row is read from the store when the page leaves it out.
+fn held_for_stop(
+    store: &impl PaperStore,
+    rows: &[mochi_domain::Order],
+) -> Result<Vec<usize>, StoreFailure> {
+    let mut held = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(stop_id) = stop_row_awaited(row) else {
+            continue;
+        };
+        let holds = match rows.iter().find(|other| other.id == stop_id) {
+            Some(stop) => holds_back_targets(stop),
+            None => store
+                .get_order(&stop_id)?
+                .is_some_and(|stop| holds_back_targets(&stop)),
+        };
+        if holds {
+            held.push(index);
+        }
+    }
+    Ok(held)
 }
 
 async fn fills(
@@ -297,4 +426,64 @@ async fn audit(
         })
         .await??;
     Ok(Json(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_label_input;
+
+    #[test]
+    fn an_empty_or_missing_label_clears_the_group() {
+        assert_eq!(group_label_input(None), Ok(None));
+        assert_eq!(group_label_input(Some("   ")), Ok(None));
+    }
+
+    #[test]
+    fn a_label_is_trimmed() {
+        assert_eq!(
+            group_label_input(Some("  Desk A ")),
+            Ok(Some("Desk A".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_label_is_at_most_forty_characters() {
+        assert_eq!(
+            group_label_input(Some(&"x".repeat(41))),
+            Err("A group name is at most 40 characters.".to_string())
+        );
+        let multibyte = "é".repeat(40);
+        assert_eq!(
+            group_label_input(Some(&multibyte)),
+            Ok(Some(multibyte.clone()))
+        );
+    }
+
+    #[test]
+    fn a_label_has_no_control_characters() {
+        assert_eq!(
+            group_label_input(Some("a\nb")),
+            Err("A group name cannot contain control characters.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_label_has_no_invisible_format_characters() {
+        for label in [
+            "Desk\u{202E}A",
+            "Desk\u{200B}A",
+            "Desk\u{061C}A",
+            "Desk\u{206A}A",
+            "Desk\u{E0041}A",
+        ] {
+            assert_eq!(
+                group_label_input(Some(label)),
+                Err("A group name cannot contain control characters.".to_string())
+            );
+        }
+        // Ordinary text, including scripts the format characters belong to, stays valid.
+        for label in ["Desk A", "مكتب", "Büro 2", "デスク"] {
+            assert_eq!(group_label_input(Some(label)), Ok(Some(label.to_string())));
+        }
+    }
 }

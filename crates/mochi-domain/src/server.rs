@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::accounting::ExchangeId;
 use crate::jsnum::js_number_raw;
 use crate::market::{DataSource, Quote};
 
@@ -39,7 +40,8 @@ fn serialize_js_number<S: Serializer>(x: &f64, serializer: S) -> Result<S::Ok, S
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayState {
-    /// Always true from the server; the web app starts from a placeholder that is not.
+    /// Whether the replay's bars are in memory. A replay of recorded OKX history loads them the
+    /// first time it is used; until then there is no clock and nothing to trade.
     pub loaded: bool,
     pub playing: bool,
     pub speed: u32,
@@ -50,6 +52,12 @@ pub struct ReplayState {
     /// 0..1 through the playable part of the tape. Display only, so `f64`.
     #[serde(serialize_with = "serialize_js_number")]
     pub progress: f64,
+    /// 0..1 through downloading the replay's bars from OKX; absent unless downloading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downloading: Option<f64>,
+    /// Why the last load failed; absent unless it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
 }
 
 /// What an `invalidate` event asks the web app to refetch.
@@ -83,11 +91,26 @@ pub enum ToastLevel {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerEvent {
     Heartbeat,
-    Quote { quote: Quote },
-    Feed { status: FeedStatus },
-    Replay { state: ReplayState },
-    Invalidate { topics: Vec<Topic> },
-    Toast { level: ToastLevel, message: String },
+    /// `exchange` names the exchange of a live quote that is not OKX's. OKX's quotes and the
+    /// replay's leave it out, so their events read exactly as before there was another exchange.
+    Quote {
+        quote: Quote,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<ExchangeId>,
+    },
+    Feed {
+        status: FeedStatus,
+    },
+    Replay {
+        state: ReplayState,
+    },
+    Invalidate {
+        topics: Vec<Topic>,
+    },
+    Toast {
+        level: ToastLevel,
+        message: String,
+    },
 }
 
 /// OFF: no master password, AI keys are stored unencrypted. LOCKED: secrets are sealed and not

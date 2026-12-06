@@ -18,25 +18,32 @@ struct Seed {
     volume: f64,
 }
 
+/// (symbol, PRNG seed, first price, typical base volume a minute). The first three are the
+/// TypeScript port's and are pinned by the golden fixtures. The rest were added later: their
+/// seeds continue the ASCII pattern ("p002".."p008"), and their prices and volumes are round
+/// figures of the right size, so each pair trades a few hundred thousand USDT a minute.
+const SEEDS: [(&str, i32, f64, f64); 10] = [
+    ("BTCUSDT", 0x6d6f6368, 68_000.0, 42.0),
+    ("ETHUSDT", 0x69707265, 3_400.0, 520.0),
+    ("SOLUSDT", 0x70303031, 150.0, 6_400.0),
+    ("BNBUSDT", 0x70303032, 600.0, 800.0),
+    ("XRPUSDT", 0x70303033, 2.5, 200_000.0),
+    ("TRXUSDT", 0x70303034, 0.3, 1_000_000.0),
+    ("HYPEUSDT", 0x70303035, 40.0, 8_000.0),
+    ("ZECUSDT", 0x70303036, 300.0, 1_000.0),
+    ("DOGEUSDT", 0x70303037, 0.2, 2_000_000.0),
+    ("LINKUSDT", 0x70303038, 15.0, 20_000.0),
+];
+
 fn seed_for(symbol: &str) -> Option<Seed> {
-    match symbol {
-        "BTCUSDT" => Some(Seed {
-            seed: 0x6d6f6368,
-            price: 68_000.0,
-            volume: 42.0,
-        }),
-        "ETHUSDT" => Some(Seed {
-            seed: 0x69707265,
-            price: 3_400.0,
-            volume: 520.0,
-        }),
-        "SOLUSDT" => Some(Seed {
-            seed: 0x70303031,
-            price: 150.0,
-            volume: 6_400.0,
-        }),
-        _ => None,
-    }
+    SEEDS
+        .iter()
+        .find(|(s, ..)| *s == symbol)
+        .map(|&(_, seed, price, volume)| Seed {
+            seed,
+            price,
+            volume,
+        })
 }
 
 /// Integer-only PRNG, so the tape is identical on every machine. JS runs this on int32 values
@@ -61,11 +68,14 @@ impl Mulberry32 {
 }
 
 /// One-minute bars stored column-wise, like the TypeScript `Float64Array`s.
-/// Times are implicit, `TAPE_START + i * 60_000`, since the tape has no gaps.
+/// Times are implicit, `start + i * 60_000`, since the tape has no gaps.
 ///
 /// The columns are private and only grow together through `push`, so they always have one
 /// length and `candle(i)` can index all five.
+#[derive(Debug, Clone)]
 pub struct Tape {
+    /// The open time of bar 0.
+    start: i64,
     open: Vec<f64>,
     high: Vec<f64>,
     low: Vec<f64>,
@@ -74,8 +84,9 @@ pub struct Tape {
 }
 
 impl Tape {
-    fn with_capacity(minutes: usize) -> Self {
+    fn with_capacity(start: i64, minutes: usize) -> Self {
         Tape {
+            start,
             open: Vec::with_capacity(minutes),
             high: Vec::with_capacity(minutes),
             low: Vec::with_capacity(minutes),
@@ -121,7 +132,27 @@ impl Tape {
     }
 
     pub fn time(&self, i: usize) -> i64 {
-        TAPE_START + i as i64 * 60_000
+        self.start + i as i64 * 60_000
+    }
+
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+
+    /// One-minute bars that open at `start` and follow each other with no gap, as a tape.
+    pub fn from_candles(start: i64, candles: &[Candle]) -> Result<Self, String> {
+        let mut tape = Tape::with_capacity(start, candles.len());
+        for (i, c) in candles.iter().enumerate() {
+            let want = start + i as i64 * 60_000;
+            if c.time != want {
+                return Err(format!(
+                    "A replay bar at {} where {want} was expected",
+                    c.time
+                ));
+            }
+            tape.push(c.open, c.high, c.low, c.close, c.volume);
+        }
+        Ok(tape)
     }
 
     pub fn candle(&self, i: usize) -> Candle {
@@ -155,7 +186,7 @@ pub fn generate_tape(symbol: &str, minutes: usize) -> Option<Tape> {
     };
     let mut rng = Mulberry32 { a: seed };
 
-    let mut tape = Tape::with_capacity(minutes);
+    let mut tape = Tape::with_capacity(TAPE_START, minutes);
     let mut price = start_price;
     let mut drift = 0.0_f64;
     let mut vol = 0.0005_f64;

@@ -58,6 +58,10 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Grouping columns added after the Node fixtures were frozen.
+                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                    continue;
+                }
                 let v = match r.get::<_, SqlValue>(i)? {
                     SqlValue::Null => Value::Null,
                     SqlValue::Integer(n) => json!(n),
@@ -124,7 +128,8 @@ impl Harness {
         let (q, c, e) = (quotes.clone(), clock.clone(), events.clone());
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
             store: SqlitePaperStore::new(open_in_memory().unwrap()),
-            instruments: Instruments::with_defaults(),
+            // The three pairs Node shipped: the scenarios use DOGEUSDT as an unknown pair.
+            instruments: Instruments::with_builtin(&["BTCUSDT", "ETHUSDT", "SOLUSDT"]),
             get_quote: Box::new(move |source, symbol| {
                 q.lock().unwrap().get(&source_key(source, symbol)).cloned()
             }),

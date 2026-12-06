@@ -1,0 +1,47 @@
+[package]
+name = "mochi-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# `PluginSource::InProcess`: a plugin run as a task over in-memory pipes, which skips the
+# signature check a real start needs. Only tests enable it (this crate's own dev-dependency on
+# itself, and mochi-server's test-seams).
+# It also enables `test_signer`, which signs packages with a throwaway key, and
+# `Installer::with_official_key`, so tests can stand in for the official key.
+test-seams = ["dep:ring", "dep:blake2"]
+
+# The scripted plugin for the real-process tests; a release build never builds it.
+[[bin]]
+name = "mochi-test-plugin"
+path = "src/bin/mochi-test-plugin.rs"
+required-features = ["test-seams"]
+
+[dependencies]
+base64 = "0.22"
+# Accepts both the legacy `Ed` and the prehashed `ED` minisign kinds; only `ED` is allowed here.
+minisign-verify = "0.3"
+mochi-domain = { path = "../mochi-domain" }
+mochi-exchange = { path = "../mochi-exchange" }
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util"] }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+# test-seams only: the test signer's Ed25519 (ring is already in the tree through rustls) and the
+# BLAKE2b-512 prehash.
+ring = { version = "0.17", optional = true }
+blake2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+mochi-plugin-host = { path = ".", features = ["test-seams"] }
+# Paused time for the restart and timeout tests.
+tokio = { workspace = true, features = ["test-util", "io-util"] }
+# Captures the plugin's stderr lines as the host logs them.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

@@ -6,6 +6,8 @@
 //! open-ended (instruments come from OKX). Optional TS fields (`?`) are skipped when `None`;
 //! `X | null` fields serialize as `null`.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::jsnum::js_number_raw;
@@ -133,7 +135,7 @@ pub enum OrderStatus {
     Rejected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum PositionSide {
     Long,
@@ -158,13 +160,142 @@ pub enum Liquidity {
     Liquidation,
 }
 
-/// PAPER is simulated locally, OKX_DEMO uses OKX virtual funds, OKX_LIVE is real money.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// The exchange an account trades on, by its lowercase id (`okx`). Open-ended, so an account
+/// row can name an exchange this build has no support for; the server refuses to trade it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExchangeId(Arc<str>);
+
+impl ExchangeId {
+    /// Lowercased, so `OKX` and `okx` are the same exchange. Only nonempty ASCII letters and
+    /// digits are accepted, so every id round-trips through `AccountVenue` text.
+    pub fn new(id: &str) -> Option<Self> {
+        let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        valid.then(|| ExchangeId(Arc::from(id.to_ascii_lowercase())))
+    }
+
+    pub fn okx() -> Self {
+        ExchangeId(Arc::from("okx"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Written as its id, `"bybit"`.
+impl Serialize for ExchangeId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ExchangeId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        ExchangeId::new(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("not an exchange id: {id:?}")))
+    }
+}
+
+/// Demo trades the exchange's virtual funds; Live is real money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    Demo,
+    Live,
+}
+
+/// PAPER is simulated locally; an exchange account is `<EXCHANGE>_DEMO` (virtual funds) or
+/// `<EXCHANGE>_LIVE` (real money), so the stored and sent strings stay `OKX_DEMO`/`OKX_LIVE`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AccountVenue {
     Paper,
-    OkxDemo,
-    OkxLive,
+    Exchange {
+        exchange: ExchangeId,
+        environment: Environment,
+    },
+}
+
+impl AccountVenue {
+    pub fn okx_demo() -> Self {
+        AccountVenue::Exchange {
+            exchange: ExchangeId::okx(),
+            environment: Environment::Demo,
+        }
+    }
+
+    pub fn okx_live() -> Self {
+        AccountVenue::Exchange {
+            exchange: ExchangeId::okx(),
+            environment: Environment::Live,
+        }
+    }
+
+    /// Real money, on any exchange.
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            AccountVenue::Exchange {
+                environment: Environment::Live,
+                ..
+            }
+        )
+    }
+
+    /// `PAPER`, or `<EXCHANGE upper>_<DEMO|LIVE>`.
+    pub fn as_text(&self) -> String {
+        match self {
+            AccountVenue::Paper => "PAPER".to_string(),
+            AccountVenue::Exchange {
+                exchange,
+                environment,
+            } => {
+                let environment = match environment {
+                    Environment::Demo => "DEMO",
+                    Environment::Live => "LIVE",
+                };
+                format!("{}_{environment}", exchange.as_str().to_ascii_uppercase())
+            }
+        }
+    }
+
+    /// `PAPER`, or a string matching `^[A-Z0-9]+_(DEMO|LIVE)$`; anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text == "PAPER" {
+            return Some(AccountVenue::Paper);
+        }
+        let (exchange, environment) = text.split_once('_')?;
+        let environment = match environment {
+            "DEMO" => Environment::Demo,
+            "LIVE" => Environment::Live,
+            _ => return None,
+        };
+        let valid = !exchange.is_empty()
+            && exchange
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        valid.then(|| AccountVenue::Exchange {
+            exchange: ExchangeId(Arc::from(exchange.to_ascii_lowercase())),
+            environment,
+        })
+    }
+}
+
+impl Serialize for AccountVenue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_text())
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountVenue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        AccountVenue::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "unknown account venue `{text}`, expected `PAPER` or `<EXCHANGE>_DEMO` or `<EXCHANGE>_LIVE`"
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +501,27 @@ pub struct RiskSettings {
     pub max_quote_age_sec: f64,
     #[serde(serialize_with = "serialize_js_number")]
     pub max_notional: f64,
+    /// New positions need the model to state at least this confidence, 0 to 1. Zero is off, and
+    /// is left out when written, so settings saved before it existed read and write unchanged.
+    #[serde(
+        default,
+        serialize_with = "serialize_js_number",
+        skip_serializing_if = "is_zero"
+    )]
+    pub min_confidence: f64,
+    /// New positions exit by a trailing stop with an activation price instead of a take profit:
+    /// an entry must carry one and no take profit, and PROTECT cannot set a new take profit. It
+    /// turns trailing stops on for the agent. Off is left out when written, like `min_confidence`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trail_instead_of_take_profit: bool,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub fn default_risk_settings() -> RiskSettings {
@@ -381,6 +533,8 @@ pub fn default_risk_settings() -> RiskSettings {
         require_stop_loss: true,
         max_quote_age_sec: 30.0,
         max_notional: 100_000.0,
+        min_confidence: 0.0,
+        trail_instead_of_take_profit: false,
     }
 }
 
@@ -401,6 +555,12 @@ pub struct PaperAccount {
     pub source: DataSource,
     pub venue: AccountVenue,
     pub exchange_uid: Option<String>,
+    /// The main account this sub-account belongs to. Grouping only, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_uid: Option<String>,
+    /// The owner's name for a group of accounts. Grouping only, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_label: Option<String>,
     /// Hard ceilings on every order for an exchange account, whoever places it.
     pub live_limits: Option<RiskSettings>,
     pub is_demo: bool,
@@ -567,4 +727,44 @@ pub struct RiskResult {
     pub checks: Vec<RiskCheck>,
     pub rejection_reasons: Vec<String>,
     pub sized: Option<SizedTrade>,
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn account(master_uid: Option<&str>, group_label: Option<&str>) -> PaperAccount {
+        PaperAccount {
+            id: "a".into(),
+            name: "A".into(),
+            source: DataSource::Live,
+            venue: AccountVenue::okx_live(),
+            exchange_uid: None,
+            master_uid: master_uid.map(String::from),
+            group_label: group_label.map(String::from),
+            live_limits: None,
+            is_demo: false,
+            initial_balance: "0".into(),
+            wallet_balance: "0".into(),
+            used_margin: "0".into(),
+            realized_pnl: "0".into(),
+            fees_paid: "0".into(),
+            funding_paid: "0".into(),
+            config: default_account_config(),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn paper_account_without_group_serializes_as_before() {
+        let plain = serde_json::to_value(account(None, None)).unwrap();
+        assert!(plain.get("masterUid").is_none());
+        assert!(plain.get("groupLabel").is_none());
+
+        let grouped = serde_json::to_value(account(Some("900"), Some("Desk A"))).unwrap();
+        assert_eq!(grouped["masterUid"], "900");
+        assert_eq!(grouped["groupLabel"], "Desk A");
+        let back: PaperAccount = serde_json::from_value(grouped).unwrap();
+        assert_eq!(back.master_uid.as_deref(), Some("900"));
+    }
 }
