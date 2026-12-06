@@ -69,6 +69,11 @@ const MAX_REDIRECTS: usize = 5;
 const KEEP_LISTING: Duration = Duration::from_secs(60 * 60);
 const KEEP_FAILURE: Duration = Duration::from_secs(60);
 
+/// Set when the owner removes the OKX plugin. The startup install exists for owners upgrading
+/// from before plugins, and a removal says they no longer want it, so it must not come back on
+/// the next start. Installing it by hand still works.
+pub(super) const OKX_REMOVED_KEY: &str = "plugins.okx.removedByOwner";
+
 const BAD_SIGNATURE: &str = "The plugin catalog's signature does not verify";
 const NOT_READABLE: &str = "The plugin catalog is not readable";
 
@@ -443,8 +448,19 @@ impl Runtime {
         self.invalidate(&[Topic::Exchange]);
     }
 
+    /// Whether the owner ever removed the OKX plugin. An unreadable marker counts as removed:
+    /// installing what the owner removed is the worse mistake, and the list still offers the
+    /// install.
+    pub(super) fn okx_removed_by_owner(&self) -> bool {
+        !matches!(
+            mochi_store::get_setting::<bool>(self.connection(), OKX_REMOVED_KEY),
+            Ok(None | Some(false))
+        )
+    }
+
     /// Whether to install the official OKX plugin at startup: there is a catalog and a plugins
-    /// folder, the owner has OKX accounts, and no OKX plugin is installed, approved or not.
+    /// folder, the owner has OKX accounts, no OKX plugin is installed, approved or not, and the
+    /// owner never removed one.
     fn wants_okx_from_catalog(&self) -> bool {
         let okx = ExchangeId::okx();
         if self.catalog.is_none()
@@ -457,6 +473,9 @@ impl Runtime {
             return false;
         };
         if records.iter().any(|record| record.id == okx.as_str()) {
+            return false;
+        }
+        if self.okx_removed_by_owner() {
             return false;
         }
         let Ok(accounts) = self.engine().store().list_accounts() else {
@@ -521,7 +540,8 @@ impl RuntimeHandle {
         };
         let handle = self.clone();
         tokio::spawn(async move {
-            let install = handle.catalog_install_now(catalog, installer, exchange.clone(), absent);
+            let install =
+                handle.catalog_install_now(catalog, installer, exchange.clone(), absent, startup);
             let result = AssertUnwindSafe(install)
                 .catch_unwind()
                 .await
@@ -542,6 +562,7 @@ impl RuntimeHandle {
         installer: Arc<Installer>,
         exchange: ExchangeId,
         absent: bool,
+        startup: bool,
     ) -> Result<InstalledPluginView, ApiError> {
         let name = display_name(&exchange);
         let plugins = catalog
@@ -566,6 +587,7 @@ impl RuntimeHandle {
         // way: a plugin the owner installed during the download is never replaced.
         let install = InstallAs {
             only_if_absent: absent,
+            unless_removed: startup,
             ..InstallAs::default()
         };
         self.install_plugin(verified, bytes, install).await

@@ -182,7 +182,11 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
       {environment === 'live' && (
         <p className="mt-3 flex items-start gap-2 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          This connects real funds. MochiPrep's {target.name} integration has only been tested against a simulated exchange, so use small limits, and try Demo Trading first.
+          This connects real funds.{' '}
+          {okx
+            ? "MochiPrep's OKX integration is tested against a simulated exchange and has had only its developer's trial on a real account"
+            : `MochiPrep's ${target.name} integration has only been tested against a simulated exchange`}
+          , so use small limits, and try Demo Trading first.
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">

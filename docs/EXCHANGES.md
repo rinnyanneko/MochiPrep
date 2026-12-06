@@ -12,7 +12,7 @@ MochiPrep itself decides every safety rule: the account limits, arming, the refu
 
 ## Official and third-party plugins
 
-- **Official plugins** are built and signed by the MochiPrep release process. Each release publishes a signed list of them (`plugins.json`). MochiPrep checks the list's signature against the MochiPrep updater key before it downloads anything, and checks each plugin's signature and hash again. On upgrade, if you already have OKX accounts, the OKX plugin installs automatically from this list. Otherwise press **Install** in **Settings > Exchanges**. With `MOCHIPREP_OFFLINE=1` nothing is downloaded.
+- **Official plugins** are built and signed by the MochiPrep release process. Each release publishes a signed list of them (`plugins.json`). MochiPrep checks the list's signature against the MochiPrep updater key before it downloads anything, and checks each plugin's signature and hash again. On upgrade, if you already have OKX accounts, the OKX plugin installs automatically from this list. Once you remove it, it is never installed automatically again. Otherwise press **Install** in **Settings > Exchanges**. With `MOCHIPREP_OFFLINE=1` nothing is downloaded.
 - **Third-party plugins** are anyone else's. You upload a `.mochiplugin` file in **Settings > Exchanges**. MochiPrep shows the publisher's key id and public key and the sites the plugin says it connects to, and warns you in these words: "This plugin is not made by MochiPrep. It receives your API key for this exchange and can place any order with it, and it could misreport positions or key permissions. MochiPrep's risk checks only cover orders placed through MochiPrep, and MochiPrep cannot limit which sites it connects to. Only use plugins you trust, with a sub-account that cannot withdraw and holds limited funds."
 
 To approve a third-party plugin you type `TRUST` and the publisher's key id, for example `TRUST 0123456789ABCDEF`. The key id is 16 upper-case hex digits. Typing it means you have read the key shown on screen. Check that it is the key the publisher announced somewhere else, such as their website. MochiPrep remembers the approval for that key only: a plugin signed by another key asks again. An upload that waits more than 10 minutes for your approval is dropped.
@@ -59,7 +59,7 @@ Not yet confirmed against OKX:
 
 ## What has not been verified
 
-This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each has only been run against its own in-process fake exchange. The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
+This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each is tested only against its own in-process fake exchange. The one exception is a trial of the OKX plugin on a real account (item 1 below). The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
 
 ---
 
@@ -67,7 +67,7 @@ This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades.
 
-> **Status: tested only against a simulated exchange.** The OKX client follows OKX's published API, and its signature format was accepted by the real endpoint, but no order has ever been placed on OKX Demo Trading or a real account. Real money can be lost, including through a bug in this software, and AI decisions can be wrong. You are responsible for every order.
+> **Status: tested against a simulated exchange, and tried by the owner on a real account.** The OKX client follows OKX's published API, and its signature format was accepted by the real endpoint. On 2026-12-06 the owner tried it on a real account and found no problems; which of the points below that trial exercised was not recorded, so they stay unconfirmed. Real money can be lost, including through a bug in this software, and AI decisions can be wrong. You are responsible for every order.
 
 ### Before your first real order
 
@@ -180,7 +180,7 @@ With a master password set, you can tick **Save encrypted with my master passwor
 
 These were added when OKX became a plugin. They have the same status as the OKX list above.
 
-1. **The OKX plugin on a real account.** Like OKX before it, the plugin has only been run against the in-process fake OKX, never OKX Demo Trading or a real account.
+1. **The OKX plugin on a real account.** The owner tried the OKX plugin on a real account on 2026-12-06 and found no problems. Which points of this appendix that trial exercised was not recorded, so each one stays unconfirmed until it is checked on its own.
 2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.
 3. **Release signing and upload.** The release workflow's plugin signing and upload have not run in CI.
 

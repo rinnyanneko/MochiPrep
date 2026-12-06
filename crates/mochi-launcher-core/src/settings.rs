@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Bump when the terms text changes; stored consent for another version does not count.
-pub const TERMS_VERSION: u32 = 1;
+pub const TERMS_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 8787;
 const PORT_ERROR: &str = "Port must be a number from 1024 to 65535";
 
@@ -140,11 +140,12 @@ mod tests {
     #[test]
     fn older_terms_version_is_not_accepted() {
         assert!(!terms_accepted(&with_version(0)));
+        assert!(!terms_accepted(&with_version(TERMS_VERSION - 1)));
     }
 
     #[test]
     fn newer_terms_version_is_not_accepted() {
-        assert!(!terms_accepted(&with_version(2)));
+        assert!(!terms_accepted(&with_version(TERMS_VERSION + 1)));
     }
 
     #[test]
@@ -197,7 +198,8 @@ mod tests {
         let s = load_settings(&p);
         assert!(s.check_updates);
         assert_eq!(s.accepted_terms_version, Some(1));
-        assert!(terms_accepted(&s));
+        // Consent to the first terms is kept, but no longer counts for the current ones.
+        assert!(!terms_accepted(&s));
     }
 
     #[test]

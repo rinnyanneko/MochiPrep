@@ -6,7 +6,7 @@ MochiPrep is a local AI trading terminal for USDT-margined crypto perpetuals. Yo
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades. Simulated results are not predictions of future performance.
 
-> **Real money:** OKX, Bybit and Binance trading have only been tested against simulated exchanges, not Demo Trading and not with real funds (Bybit and Binance have never run against their Demo Trading either). Read [Exchanges and exchange plugins](docs/EXCHANGES.md) before connecting a real account.
+> **Real money:** MochiPrep's tests run OKX, Bybit and Binance trading only against simulated exchanges. The developer has tried OKX on a real account and found no problems, but has not worked through every point that is still unconfirmed. Bybit and Binance have never run against Demo Trading or a real account. Read [Exchanges and exchange plugins](docs/EXCHANGES.md) before connecting a real account.
 
 ## Install
 
@@ -166,7 +166,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 ## Current limits
 
 - OKX, Bybit and Binance are the supported exchanges. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
-- OKX order handling has only been tested against a simulated exchange, not OKX Demo Trading and not a real account. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
+- OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every unverified point. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one 0.5% maintenance rate for every pair, while OKX uses tiers. Simulated liquidation is less accurate on small coins.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.

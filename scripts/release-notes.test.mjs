@@ -56,6 +56,7 @@ test('notes have Install and exchange sections', () => {
   assert.doesNotMatch(notes, /are unsigned/);
   assert.match(notes, /^## OKX, Bybit and Binance/m);
   assert.match(notes, /simulated exchanges/);
+  assert.match(notes, /tried OKX on a real account/);
   assert.match(notes, /not.*OKX Demo Trading/i);
   assert.match(notes, /Bybit Demo Trading/);
   assert.match(notes, /Binance Demo/);

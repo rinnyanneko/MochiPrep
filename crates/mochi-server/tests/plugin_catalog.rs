@@ -242,16 +242,7 @@ async fn start(setup: Setup, gate: Option<Hold>) -> World {
         let store = SqlitePaperStore::new(mochi_store::open_database(&db_path).unwrap());
         store.insert_account(&okx_account()).unwrap();
     }
-    let mut options = RuntimeOptions::new(mochi_store::open_database(&db_path).unwrap());
-    options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
-    options.news = NewsService::with_transport(Arc::new(OfflineNews), Arc::new(|| 0));
-    options.plugins_dir = Some(dir.path().join("plugins"));
-    options.official_key = Some(official.public_key_text());
-    if setup.online {
-        options.plugin_catalog = Some(Catalog::for_test(format!("http://{addr}{CATALOG}")));
-    }
-    options.startup_install_gate = gate;
-    let runtime = RuntimeHandle::start(options).unwrap();
+    let runtime = runtime(dir.path(), addr, &official, setup.online, gate);
     World {
         state: AppState::new(Arc::new(config()), runtime),
         files,
@@ -259,6 +250,27 @@ async fn start(setup: Setup, gate: Option<Hold>) -> World {
         addr,
         _dir: dir,
     }
+}
+
+/// A runtime over the database and plugins folder in `dir`.
+fn runtime(
+    dir: &std::path::Path,
+    addr: SocketAddr,
+    official: &TestKey,
+    online: bool,
+    gate: Option<Hold>,
+) -> RuntimeHandle {
+    let db_path = dir.join("mochiprep.sqlite");
+    let mut options = RuntimeOptions::new(mochi_store::open_database(&db_path).unwrap());
+    options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
+    options.news = NewsService::with_transport(Arc::new(OfflineNews), Arc::new(|| 0));
+    options.plugins_dir = Some(dir.join("plugins"));
+    options.official_key = Some(official.public_key_text());
+    if online {
+        options.plugin_catalog = Some(Catalog::for_test(format!("http://{addr}{CATALOG}")));
+    }
+    options.startup_install_gate = gate;
+    RuntimeHandle::start(options).unwrap()
 }
 
 impl World {
@@ -349,6 +361,18 @@ impl World {
 
     async fn shutdown(self) {
         self.state.runtime.shutdown().await;
+    }
+
+    /// Stops the runtime and starts another over the same data, online, waiting for its startup
+    /// install to be done or skipped.
+    async fn restart(self) -> World {
+        self.state.runtime.shutdown().await;
+        let runtime = runtime(self._dir.path(), self.addr, &self.official, true, None);
+        runtime.startup_install_for_test().await;
+        World {
+            state: AppState::new(Arc::new(config()), runtime),
+            ..self
+        }
     }
 }
 
@@ -718,5 +742,49 @@ async fn a_removal_clears_why_a_catalog_install_failed() {
     assert_eq!(status, 200);
     // Needed again, with no stale reason.
     assert_eq!(w.okx_problem().await, Value::Null);
+    w.shutdown().await;
+}
+
+/// The startup install is for owners upgrading from before plugins. Once the owner removes the
+/// OKX plugin, a restart must not put it back; installing it by hand still works.
+#[tokio::test]
+async fn a_removed_okx_plugin_stays_removed_after_a_restart() {
+    let w = world(UPGRADE).await;
+    assert_eq!(w.files.asked_for(PACKAGE), 1);
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+
+    let w = w.restart().await;
+    assert_eq!(w.files.asked_for(PACKAGE), 1);
+    assert!(w.records().await.is_empty());
+    assert_eq!(w.okx_problem().await, Value::Null);
+
+    let (status, body) = w.install().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.records().await.len(), 1);
+    w.shutdown().await;
+}
+
+/// A removal during the startup install's download also counts: the download that ends
+/// afterwards installs nothing.
+#[tokio::test]
+async fn a_removal_during_the_startup_download_is_kept() {
+    let (reached_tx, reached) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    let w = start(UPGRADE, Some((reached_tx, release_rx))).await;
+    reached.await.unwrap();
+    let (downloading, finish) = w.files.hold(PACKAGE);
+    release.send(()).unwrap();
+    downloading.await.unwrap();
+
+    let (status, body) = w.upload(package_at(&w.official, "9.9.8")).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    finish.send(()).unwrap();
+    w.state.runtime.startup_install_for_test().await;
+
+    assert!(w.records().await.is_empty());
+    assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
     w.shutdown().await;
 }

@@ -80,7 +80,7 @@ X-Title: MochiPrep
 
 ## OKX
 
-> **Real money warning:** MochiPrep's OKX order handling has only been tested against a simulated exchange. It has never placed an order on real OKX. Verify it on Demo Trading first, step by step, and read [Exchanges and OKX](EXCHANGES.md).
+> **Real money warning:** MochiPrep's OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every point that is still unconfirmed. Verify it on Demo Trading first, step by step, and read [Exchanges and OKX](EXCHANGES.md).
 
 You get three values, and you need all of them: the **API key**, the **Secret key** and the **Passphrase**.
 

@@ -176,7 +176,7 @@ agent 的 system prompt 和 context 格式要與現在一致，換後端不能�
 
 首次啟動和條款版本更新時，launcher 會顯示以下英文全文。`{Exchange status line}` 要依每個 Release 的實際測試狀態填寫，絕不能寫得比實際測試更樂觀。正式發佈前，建議請熟悉當地法規的人再看過一次。
 
-> **Risk warning and disclaimer** · Version 1
+> **Risk warning and disclaimer** · Version 2
 >
 > **MochiPrep is software, not advice.** Nothing it shows, including AI output, suggestions, backtests, replays, or the leaderboard, is financial, investment, legal, or tax advice. Do your own research.
 >

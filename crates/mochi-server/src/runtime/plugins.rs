@@ -814,6 +814,8 @@ pub(super) struct InstallAs {
     /// Only when nothing of the plugin is installed by the time the install begins: a catalog
     /// download that started with none.
     pub(super) only_if_absent: bool,
+    /// The startup install: not when the owner removed the OKX plugin during the download.
+    pub(super) unless_removed: bool,
 }
 
 /// A change under way: the installer, the exchange, and its plugin to shut down first.
@@ -1136,6 +1138,15 @@ impl Runtime {
             || self.plugins.state(&exchange) != PluginStatus::NotInstalled)
     }
 
+    /// Records that the owner removed the OKX plugin, before its record goes, so the startup
+    /// install never puts it back.
+    fn remember_removal(&self, exchange: &ExchangeId) -> Result<(), mochi_store::StoreError> {
+        if *exchange != ExchangeId::okx() {
+            return Ok(());
+        }
+        mochi_store::set_setting(self.connection(), super::catalog::OKX_REMOVED_KEY, &true)
+    }
+
     /// The second half: records the outcome, then loads whatever the record and the files now
     /// say, so a failed change leaves the earlier plugin running when its files are intact.
     fn finish_plugin_change(
@@ -1147,7 +1158,9 @@ impl Runtime {
         let written = match outcome {
             Ok(Some(record)) => mochi_store::upsert_plugin(self.connection(), &record)
                 .map_err(|e| self.api_error(e)),
-            Ok(None) => mochi_store::delete_plugin(self.connection(), exchange.as_str())
+            Ok(None) => self
+                .remember_removal(exchange)
+                .and_then(|()| mochi_store::delete_plugin(self.connection(), exchange.as_str()))
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
@@ -1322,6 +1335,7 @@ impl RuntimeHandle {
             approved_at: Some(unix_ms()),
             held: Some(token),
             only_if_absent: false,
+            unless_removed: false,
         };
         self.install_plugin(verified, bytes, install).await
     }
@@ -1353,6 +1367,7 @@ impl RuntimeHandle {
             approved_at,
             held,
             only_if_absent,
+            unless_removed,
         } = install;
         let id = verified.manifest().id.clone();
         let official = verified.official();
@@ -1372,6 +1387,11 @@ impl RuntimeHandle {
                             "The {name} plugin was installed while the catalog's plugin was \
                              downloading. Nothing was changed."
                         )));
+                    }
+                    if unless_removed && r.okx_removed_by_owner() {
+                        return Err(ApiError::conflict(
+                            "The OKX plugin was removed while the catalog's plugin was                              downloading. Nothing was changed.",
+                        ));
                     }
                     // An approval whose upload another approval installed meanwhile changes
                     // nothing. The token is only forgotten once an install succeeds.
