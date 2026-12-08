@@ -1827,6 +1827,38 @@ async fn syncs_failing_past_the_grace_period_pause_agents_once() {
     w.rt.shutdown().await;
 }
 
+/// A sync pass that is still out when the grace period ends does not hold back the pause, and
+/// its success afterwards does not undo it.
+#[tokio::test(start_paused = true)]
+async fn a_slow_sync_pass_does_not_hold_back_a_due_pause() {
+    let w = World::new().await;
+    w.set_grace(10).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = idle_agent(&w, &account.id).await;
+    let mut events = w.rt.subscribe();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    // The live tick's next pass stalls on its balance read, past the grace period.
+    let hold = w.okx.hold_next("GET", "/account/balance");
+    hold.reached().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(w.agent(&agent).await.running);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(!w.agent(&agent).await.running);
+    assert_eq!(toasts(&mut events).len(), 1);
+    hold.release();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    assert!(!w.agent(&agent).await.running);
+    assert!(toasts(&mut events).is_empty());
+    w.rt.shutdown().await;
+}
+
 /// While sync is failing inside the grace period, a due agent waits instead of asking the model,
 /// and runs once sync is back.
 #[tokio::test(start_paused = true)]
@@ -1892,8 +1924,9 @@ async fn sync_failures_are_written_to_the_operation_log() {
         1,
         "{text}"
     );
+    assert!(text.contains("exchange sync lost (okx) for 0 s"), "{text}");
     assert!(
-        text.contains("exchange sync lost (okx) for 0 s: agents paused"),
+        text.contains("agents paused after a lost exchange sync"),
         "{text}"
     );
     assert!(

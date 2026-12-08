@@ -292,9 +292,32 @@ fn read_saved(data_key: &DataKey, sealed: &str, account_id: &str) -> Result<Save
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Ends the grace period of `session`'s failure run once it has lasted `grace`: marks the sync
+/// lost and returns the last failure's text, so its agents pause now. Checked when a sync ends
+/// and on every live tick, since one sync pass can take longer than the grace period.
+fn overdue(
+    session: &mut ExchangeSession,
+    now: tokio::time::Instant,
+    grace: Duration,
+    notes: &mut Vec<String>,
+) -> Option<String> {
+    let failing = session.failing.as_ref()?;
+    let failing_for = now.duration_since(failing.since);
+    if !session.was_healthy || failing_for < grace {
+        return None;
+    }
+    session.was_healthy = false;
+    notes.push(format!(
+        "exchange sync lost ({}) for {} s",
+        session.exchange.as_str(),
+        failing_for.as_secs()
+    ));
+    Some(failing.text.clone())
+}
+
 /// Updates `session`'s failure run with one sync's result, adding the operation-log lines it
-/// calls for to `notes`. Returns the failure's text when this sync is the one that ends the grace
-/// period, so its agents pause now.
+/// calls for to `notes`. Returns the failure's text when the run has outlasted the grace period,
+/// so its agents pause now; a run that did so pauses them even if this sync succeeded.
 fn record_sync(
     session: &mut ExchangeSession,
     result: Result<(), SyncFailure>,
@@ -305,6 +328,7 @@ fn record_sync(
     let exchange = session.exchange.as_str().to_string();
     let failure = match result {
         Ok(()) => {
+            let lost = overdue(session, now, grace, notes);
             if let Some(failing) = session.failing.take() {
                 let seconds = now.duration_since(failing.since).as_secs();
                 notes.push(format!(
@@ -312,13 +336,14 @@ fn record_sync(
                 ));
             }
             session.was_healthy = true;
-            return None;
+            return lost;
         }
         Err(failure) => failure,
     };
     // A new run, or a new cause within one, is logged; the same cause again is not.
     if session
         .failing
+        .as_ref()
         .is_none_or(|failing| failing.kind != failure.kind)
     {
         notes.push(format!(
@@ -326,21 +351,16 @@ fn record_sync(
             failure.kind
         ));
     }
-    let since = session.failing.map_or(now, |failing| failing.since);
+    let since = session
+        .failing
+        .as_ref()
+        .map_or(now, |failing| failing.since);
     session.failing = Some(SyncFailing {
         since,
         kind: failure.kind,
+        text: failure.text,
     });
-    let failing_for = now.duration_since(since);
-    if !session.was_healthy || failing_for < grace {
-        return None;
-    }
-    session.was_healthy = false;
-    notes.push(format!(
-        "exchange sync lost ({exchange}) for {} s: agents paused",
-        failing_for.as_secs()
-    ));
-    Some(failure.text)
+    overdue(session, now, grace, notes)
 }
 
 impl Runtime {
@@ -358,10 +378,8 @@ impl Runtime {
         grace: Grace,
     ) {
         let grace = match grace {
-            Grace::Owners => {
-                std::time::Duration::from_secs(u64::from(sync_grace_seconds(self.connection())))
-            }
-            Grace::None => std::time::Duration::ZERO,
+            Grace::Owners => self.grace_period(),
+            Grace::None => Duration::ZERO,
         };
         let now = tokio::time::Instant::now();
         let mut lost = None;
@@ -375,24 +393,68 @@ impl Runtime {
                 retry_pause = self.pause_owed.contains(account_id);
             }
         }
-        if let Some(log) = &self.operation_logs {
-            for note in &notes {
-                log.record(format_args!("{note}"));
-            }
-        }
+        self.log_notes(&notes);
         if synced {
             self.settle_synced(account_id, pass);
         }
-        if lost.is_none() && !retry_pause {
-            self.invalidate(SYNCED);
-            return;
+        if lost.is_some() || retry_pause {
+            self.pause_for_lost_sync(account_id, lost);
         }
-        // The pause is retried while it is still owed (agents may keep trading otherwise); only
-        // the change to unhealthy says so, so a retry never repeats the toast.
+        self.invalidate(SYNCED);
+    }
+
+    fn grace_period(&self) -> Duration {
+        Duration::from_secs(u64::from(sync_grace_seconds(self.connection())))
+    }
+
+    fn log_notes(&self, notes: &[String]) {
+        if let Some(log) = &self.operation_logs {
+            for note in notes {
+                log.record(format_args!("{note}"));
+            }
+        }
+    }
+
+    /// Pauses the agents of every account whose failed syncs have outlasted the grace period
+    /// while a sync pass is still out, which a slow pass would otherwise hold back.
+    pub(super) fn pause_overdue_syncs(&mut self) {
+        let grace = self.grace_period();
+        let now = tokio::time::Instant::now();
+        let mut notes = Vec::new();
+        let lost: Vec<(String, String)> = self
+            .exchanges
+            .iter_mut()
+            .filter_map(|(id, session)| {
+                overdue(session, now, grace, &mut notes).map(|text| (id.clone(), text))
+            })
+            .collect();
+        self.log_notes(&notes);
+        for (account_id, text) in lost {
+            self.pause_for_lost_sync(&account_id, Some(text));
+        }
+        if !notes.is_empty() {
+            self.invalidate(SYNCED);
+        }
+    }
+
+    /// Pauses `account_id`'s agents after a lost sync. `lost` is set when the sync was just
+    /// found lost, which says so; otherwise this retries a pause still owed, silently. The pause
+    /// is retried while it is still owed (agents may keep trading otherwise).
+    fn pause_for_lost_sync(&mut self, account_id: &str, lost: Option<String>) {
         let exchange = self.exchange_name_of(account_id);
         let paused = self.pause_account_agents(account_id, &format!("Lost sync with {exchange}"));
         if let Err(error) = &paused {
             tracing::warn!(error = %error.message(), "could not pause agents after a lost sync");
+        }
+        // Logged once the pause has landed; a failed first attempt is logged too, but not each
+        // silent retry.
+        let note = match (&paused, lost.is_some()) {
+            (Ok(_), _) => Some("agents paused after a lost exchange sync"),
+            (Err(_), true) => Some("could not pause agents after a lost exchange sync; retrying"),
+            (Err(_), false) => None,
+        };
+        if let Some(note) = note {
+            self.log_notes(&[note.to_string()]);
         }
         if paused.is_ok() {
             self.pause_owed.remove(account_id);
@@ -447,6 +509,8 @@ impl Runtime {
     pub(super) fn live_tick(&mut self) {
         // Every tick, even one skipped while a sync is out: a plugin's idle time is wall time.
         self.stop_idle_plugins();
+        // Every tick too: a sync pass still out must not hold back a pause that is due.
+        self.pause_overdue_syncs();
         if self.live_ticking {
             return;
         }

@@ -113,10 +113,12 @@ pub enum ExecutionTarget {
 }
 
 /// A run of failed syncs on one session.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct SyncFailing {
     pub since: tokio::time::Instant,
     pub kind: &'static str,
+    /// The last failure's text, for the toast when the run outlasts the grace period.
+    pub text: String,
 }
 
 /// A connected exchange account. Sessions live in memory only, so a restart forgets them.
