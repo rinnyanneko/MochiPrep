@@ -1,0 +1,54 @@
+name: Publish Stable update to Forgejo
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: ${{ vars.MOCHIPREP_STABLE_UPDATER_ENABLED == 'true' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease) }}
+    runs-on: ubuntu-latest
+    environment: stable-updater-publish
+    permissions:
+      contents: write
+    env:
+      BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
+      CHANNEL: stable
+      PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download the published Stable release
+        id: release
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > stable-release.json
+          tag=$(jq -er .tag_name stable-release.json)
+          if [[ -n "$EVENT_TAG" && "$EVENT_TAG" != "$tag" ]]; then
+            echo "::notice::The published release is not GitHub's current Stable."
+            exit 0
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir bundles \
+            --pattern latest.json --pattern '*.msi' --pattern '*-setup.exe' \
+            --pattern '*.AppImage' --pattern '*.app.tar.gz' --pattern '*.sig'
+          node scripts/stable-update.mjs stable-release.json "$PACKAGE_BASE" bundles publication
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Publish signed Stable bundles
+        if: ${{ steps.release.outputs.tag != '' }}
+        env:
+          STABLE_TAG: ${{ steps.release.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          FORGEJO_USERNAME: ${{ vars.MOCHIPREP_STABLE_UPDATER_FORGEJO_USERNAME }}
+          FORGEJO_PACKAGE_TOKEN: ${{ secrets.STABLE_UPDATER_FORGEJO_PACKAGE_TOKEN }}
+        run: bash scripts/publish-forgejo-update.sh

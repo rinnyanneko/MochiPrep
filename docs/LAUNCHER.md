@@ -33,11 +33,13 @@ Changing the port starts those saved preferences fresh, because they belong to t
 
 ## Updates
 
-**Stable** is the default channel. It checks at startup and every 24 hours. When available, **Dev** checks at startup and every 15 minutes for the latest successfully published build of the `dev` branch. Desktop Settings shows the installed and available versions, with their short commit SHA when included in the build. Use **Check and download updates automatically** to disable background updates, or **Check for updates** to refresh the enabled channel.
+**Stable** is the default channel. It checks at startup and every 24 hours. When available, **Dev** checks at startup and every 15 minutes for the latest successfully published build of the `dev` branch. Forgejo-enabled builds download both channels from the MochiPrep Forgejo mirror. Desktop Settings shows the installed and available versions, with their short commit SHA when included in the build. Use **Check and download updates automatically** to disable background updates, or **Check for updates** to refresh the enabled channel.
 
 - **Windows, the macOS app and the Linux AppImage** download and verify the update while the backend runs. Choose **Install and restart** in the desktop interface or the update item in the tray when it is ready. The launcher asks before stopping the backend if agents are running, a real account is armed, or it cannot read the state. If the launcher detects an installation error, it restarts the previous backend. On Windows, reopen MochiPrep if you cancel the installer after it has opened.
 - **A `.deb` or a distribution package** updates through your package manager. The item reads `v<version> available` and opens the release page.
 
 Switching from an installed Dev build to Stable keeps the current app running and clears any pending Dev download. The launcher waits for a later Stable release that can upgrade the installed version. When the new package is ready, install it from the same update controls.
+
+If you installed a Dev build from before the Forgejo move, install a current Forgejo-enabled build manually to resume Dev updates. You can also switch the old build to Stable and wait for a newer Stable release from GitHub that includes the Forgejo feed.
 
 Updates are signed, and an update without the right signature is refused.
