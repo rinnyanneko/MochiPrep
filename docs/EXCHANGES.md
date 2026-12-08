@@ -89,7 +89,7 @@ Go through these steps in order, and stop at the first surprise.
 | Arm | Real orders stay off until you type `TRADE REAL MONEY`. Demo accounts do not need arming. |
 | Account limits | Order size, leverage, number of positions and daily loss, checked on every order from you or an agent. The default maximum is 100 USDT per order. |
 | Stop loss | Required on every new position. It is sent to OKX as an attached order, so it keeps working if MochiPrep stops. |
-| Sync | Balance, positions and orders refresh every 5 seconds. New positions are refused if sync has been lost for 30 seconds, and agents pause. |
+| Sync | Balance, positions and orders refresh every 5 seconds. New positions are refused while a sync is failing, or once the last good sync is more than 30 seconds old. Agents pause when syncs have kept failing for the grace period set in Settings under Exchange sync (60 seconds unless you change it; 0 pauses them at the first failed sync), and stay paused until you resume them. Each failure's cause, the pause and the recovery are written to the operation log. |
 | Stale prices | New positions are refused when the price is older than 10 seconds. |
 | Duplicates | Each order is saved before it is sent, so a repeated request does not send a second order. |
 | Unknown outcome | If OKX does not answer, MochiPrep looks the order up by its client ID. It is **never sent again**. |

@@ -112,6 +112,13 @@ pub enum ExecutionTarget {
     Exchange(Arc<ExchangeEngine>),
 }
 
+/// A run of failed syncs on one session.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SyncFailing {
+    pub since: tokio::time::Instant,
+    pub kind: &'static str,
+}
+
 /// A connected exchange account. Sessions live in memory only, so a restart forgets them.
 pub(super) struct ExchangeSession {
     pub engine: Arc<ExchangeEngine>,
@@ -122,8 +129,11 @@ pub(super) struct ExchangeSession {
     /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
     /// every text that leaves the runtime has them removed. Wiped when the session goes.
     pub secrets: Vec<Zeroizing<String>>,
-    /// Whether the last sync succeeded: only the change to unhealthy pauses agents.
+    /// False once a lost sync was reported and its agents paused; a successful sync sets it again.
     pub was_healthy: bool,
+    /// When the current run of failed syncs began, and what the last one failed on. Agents pause
+    /// only once the run outlasts the owner's grace period.
+    pub failing: Option<SyncFailing>,
     /// What its engine's store writes are checked against.
     pub link: Arc<SessionLink>,
     /// The key can move funds out of the account, as the connect found it.
@@ -875,6 +885,7 @@ impl RuntimeHandle {
                 armed: flag,
                 secrets,
                 was_healthy: true,
+                failing: None,
                 link: link.clone(),
                 can_transfer: false,
                 permissions_unverified: false,

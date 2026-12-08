@@ -403,7 +403,12 @@ impl Runtime {
                 self.forget_positions(&a.id);
                 continue;
             }
+            // While its account's sync is failing, an agent waits instead of asking the model:
+            // its orders would be refused as unsynced, and a cycle that is due runs as soon as
+            // sync is back. Inside the grace period it is still running; past it, it has been
+            // paused, and Resume is refused until a sync succeeds (`assert_can_run`).
             if pause_owed
+                || self.sync_failing(&a.account_id)
                 || self.is_agent_busy(&a.id)
                 || self.require_account(&a.account_id)?.source != source
             {

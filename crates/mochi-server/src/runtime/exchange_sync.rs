@@ -1,5 +1,6 @@
 //! Keeping exchange accounts in step with OKX: the sync every 5 s inside the live tick, which
-//! pauses agents when sync is lost, and unlock's reconnect of saved keys.
+//! pauses agents when sync stays lost past the owner's grace period, and unlock's reconnect of
+//! saved keys.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -8,20 +9,87 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{default_live_limits, AccountVenue, ExchangeId, ServerEvent, ToastLevel, Topic};
-use mochi_exchange::engine::ExchangeEngine;
+use mochi_exchange::engine::{EngineError, ExchangeEngine};
+use mochi_exchange::http::TIMEOUT_TEXT;
+use mochi_exchange::venue::VenueError;
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_vault::{exchange_context, open, DataKey};
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::exchange::{saved_name, ExchangeConnect};
-use super::execution::{exchange_of, WeakRuntimeHandle};
+use super::execution::{exchange_of, SyncFailing, WeakRuntimeHandle};
 use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 
 /// Node's `EXCHANGE_SYNC_MS`.
 pub(super) const EXCHANGE_SYNC: Duration = Duration::from_secs(5);
+
+/// The owner's setting: how many seconds syncs may keep failing before an account's agents
+/// pause. A dropped connection that comes back within it costs no pause, and no Resume.
+pub const SYNC_GRACE_SETTING: &str = "exchangeSyncGraceSeconds";
+/// One minute: rides out a router or Wi-Fi drop, while a longer outage still pauses.
+pub const DEFAULT_SYNC_GRACE_SECONDS: u32 = 60;
+pub const MAX_SYNC_GRACE_SECONDS: u32 = 3600;
+
+/// Reads the grace period. An unreadable or out-of-range value falls back to the default: the
+/// setting only delays a pause, and opening orders are refused while unsynced either way.
+pub fn sync_grace_seconds(db: &rusqlite::Connection) -> u32 {
+    match mochi_store::get_setting::<u32>(db, SYNC_GRACE_SETTING) {
+        Ok(Some(seconds)) if seconds <= MAX_SYNC_GRACE_SECONDS => seconds,
+        _ => DEFAULT_SYNC_GRACE_SECONDS,
+    }
+}
+
+/// A failed sync: the text the owner is shown, and a fixed name for its cause. Only the name
+/// goes to the operation log, which never holds upstream error messages.
+#[derive(Clone, Debug)]
+pub(super) struct SyncFailure {
+    pub text: String,
+    pub kind: &'static str,
+}
+
+impl SyncFailure {
+    pub fn new(error: &EngineError) -> Self {
+        SyncFailure {
+            text: error.to_string(),
+            kind: failure_kind(error),
+        }
+    }
+}
+
+fn failure_kind(error: &EngineError) -> &'static str {
+    match error {
+        EngineError::Venue(VenueError::Unknown(text))
+        | EngineError::LeverageSetup(VenueError::Unknown(text)) => {
+            if text.contains(TIMEOUT_TEXT) {
+                "timeout"
+            } else if text.contains("fetch failed") {
+                "network error"
+            } else {
+                "no answer"
+            }
+        }
+        EngineError::Venue(VenueError::Rejection { .. })
+        | EngineError::LeverageSetup(VenueError::Rejection { .. }) => "refused by the exchange",
+        EngineError::Venue(VenueError::Invalid(_))
+        | EngineError::LeverageSetup(VenueError::Invalid(_)) => "unreadable answer",
+        EngineError::Store(_) => "local database error",
+        EngineError::Stopped => "backend stopping",
+        EngineError::SessionRetired => "session replaced",
+        _ => "other error",
+    }
+}
+
+/// How long a failing sync may last before its agents pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Grace {
+    /// The owner's setting: for the syncs the live tick runs.
+    Owners,
+    /// None: for the sync of a connect, where nothing was running smoothly to ride out.
+    None,
+}
 
 /// What a sync pass changes in the web app, after each account.
 const SYNCED: &[Topic] = &[
@@ -77,7 +145,10 @@ async fn sync_all(
     (pass, sessions): (u64, Vec<(String, Arc<ExchangeEngine>)>),
 ) {
     for (id, engine) in sessions {
-        let result = engine.sync().await.map_err(|error| error.to_string());
+        let result = engine
+            .sync()
+            .await
+            .map_err(|error| SyncFailure::new(&error));
         if result.is_ok() {
             engine.spawn_position_history();
         }
@@ -85,7 +156,7 @@ async fn sync_all(
             return;
         };
         let _ = handle
-            .call(move |r| r.after_sync(&id, &engine, result, pass))
+            .call(move |r| r.after_sync(&id, &engine, result, pass, Grace::Owners))
             .await;
     }
 }
@@ -222,31 +293,83 @@ fn read_saved(data_key: &DataKey, sealed: &str, account_id: &str) -> Result<Save
 }
 
 impl Runtime {
-    /// Records one account's sync. The change from healthy to unhealthy pauses its agents and says
-    /// so, and an incomplete pause is retried silently on later syncs; agents are never un-paused automatically. A session replaced or removed
+    /// Records one account's sync. Failed syncs that last past the owner's grace period pause its
+    /// agents and say so, once; an incomplete pause is retried silently on later syncs; agents
+    /// are never un-paused automatically. The start of a failure run, a change in its cause, the
+    /// pause and the recovery are written to the operation log. A session replaced or removed
     /// while it synced is not the one this result belongs to.
     pub(super) fn after_sync(
         &mut self,
         account_id: &str,
         engine: &Arc<ExchangeEngine>,
-        result: Result<(), String>,
+        result: Result<(), SyncFailure>,
         pass: u64,
+        grace: Grace,
     ) {
+        let grace = match grace {
+            Grace::Owners => {
+                std::time::Duration::from_secs(u64::from(sync_grace_seconds(self.connection())))
+            }
+            Grace::None => std::time::Duration::ZERO,
+        };
+        let now = tokio::time::Instant::now();
         let mut lost = None;
         let mut retry_pause = false;
         let mut synced = false;
+        let mut notes = Vec::new();
         if let Some(session) = self.exchanges.get_mut(account_id) {
             if Arc::ptr_eq(&session.engine, engine) {
+                let exchange = session.exchange.as_str().to_string();
                 synced = result.is_ok();
                 match result {
-                    Ok(()) => session.was_healthy = true,
-                    Err(text) if session.was_healthy => {
-                        session.was_healthy = false;
-                        lost = Some(text);
+                    Ok(()) => {
+                        if let Some(failing) = session.failing.take() {
+                            let seconds = now.duration_since(failing.since).as_secs();
+                            notes.push(format!(
+                                "exchange sync recovered ({exchange}) after {seconds} s"
+                            ));
+                        }
+                        session.was_healthy = true;
                     }
-                    Err(_) => {}
+                    Err(failure) => {
+                        let since = match session.failing {
+                            Some(failing) => {
+                                if failing.kind != failure.kind {
+                                    notes.push(format!(
+                                        "exchange sync failed ({exchange}): {}",
+                                        failure.kind
+                                    ));
+                                }
+                                failing.since
+                            }
+                            None => {
+                                notes.push(format!(
+                                    "exchange sync failed ({exchange}): {}",
+                                    failure.kind
+                                ));
+                                now
+                            }
+                        };
+                        session.failing = Some(SyncFailing {
+                            since,
+                            kind: failure.kind,
+                        });
+                        if session.was_healthy && now.duration_since(since) >= grace {
+                            session.was_healthy = false;
+                            notes.push(format!(
+                                "exchange sync lost ({exchange}) for {} s: agents paused",
+                                now.duration_since(since).as_secs()
+                            ));
+                            lost = Some(failure.text);
+                        }
+                    }
                 }
                 retry_pause = self.pause_owed.contains(account_id);
+            }
+        }
+        if let Some(log) = &self.operation_logs {
+            for note in &notes {
+                log.record(format_args!("{note}"));
             }
         }
         if synced {
@@ -287,6 +410,28 @@ impl Runtime {
             });
         }
         self.invalidate(SYNCED);
+    }
+
+    /// Whether `account_id`'s syncs are failing (inside the grace period or past it).
+    pub(super) fn sync_failing(&self, account_id: &str) -> bool {
+        self.exchanges
+            .get(account_id)
+            .is_some_and(|session| session.failing.is_some())
+    }
+
+    /// The owner's grace period, in seconds (see [`SYNC_GRACE_SETTING`]).
+    pub fn sync_grace(&self) -> u32 {
+        sync_grace_seconds(self.connection())
+    }
+
+    pub fn set_sync_grace(&mut self, seconds: u32) -> Result<(), ApiError> {
+        if seconds > MAX_SYNC_GRACE_SECONDS {
+            return Err(ApiError::bad_request(format!(
+                "The sync grace period must be 0 to {MAX_SYNC_GRACE_SECONDS} seconds"
+            )));
+        }
+        mochi_store::set_setting(self.connection(), SYNC_GRACE_SETTING, &seconds)
+            .map_err(|error| self.api_error(error))
     }
 
     /// Node's `liveTick`: every 5 s it syncs every exchange account first, then runs the agents.

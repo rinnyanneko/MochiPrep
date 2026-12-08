@@ -15,6 +15,7 @@ pub mod providers;
 pub mod replay;
 pub mod state;
 pub mod static_files;
+mod sync_grace;
 pub mod templates;
 pub mod vault;
 
@@ -38,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .merge(market::router())
         .merge(news::router())
         .merge(operation_logs::router())
+        .merge(sync_grace::router())
         .merge(instruments::router())
         .merge(accounts::router())
         .merge(orders::router())

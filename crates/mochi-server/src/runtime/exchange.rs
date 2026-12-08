@@ -27,6 +27,7 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use super::exchange_sync::{Grace, SyncFailure};
 use super::execution::{
     exchange_engine, exchange_of, ExchangeSession, SessionLink, WeakRuntimeHandle,
 };
@@ -603,7 +604,7 @@ impl RuntimeHandle {
         let sync = engine
             .sync_before_registration()
             .await
-            .map_err(|error| error.to_string());
+            .map_err(|error| SyncFailure::new(&error));
         if let Err(error) = &sync {
             if engine.last_sync().is_none() {
                 // A sync whose writes were refused because the account changed meanwhile says why.
@@ -613,12 +614,13 @@ impl RuntimeHandle {
                     .await?;
                 return Err(match refusal {
                     Some(refusal) => refusal,
-                    None => self.refused(error.clone(), &secrets).await,
+                    None => self.refused(error.text.clone(), &secrets).await,
                 });
             }
         }
         let session = ExchangeSession {
             was_healthy: true,
+            failing: None,
             engine: engine.clone(),
             exchange,
             environment,
@@ -635,8 +637,9 @@ impl RuntimeHandle {
             let registered =
                 r.register_session(account, session, remember, &saved, reconnect, epoch);
             if sync.is_err() {
-                // A failed sync settles nothing, so its pass number does not matter.
-                r.after_sync(&account_id, &engine, sync, 0);
+                // A failed sync settles nothing, so its pass number does not matter. A connect
+                // whose first sync fails is no brief drop: its agents pause at once.
+                r.after_sync(&account_id, &engine, sync, 0, Grace::None);
             }
             registered.map(|account| Connected { account, warnings })
         })
