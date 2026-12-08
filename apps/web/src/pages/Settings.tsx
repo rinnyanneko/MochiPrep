@@ -238,6 +238,52 @@ function OperationLogsCard() {
   );
 }
 
+type SyncPreference = { graceSeconds: number };
+
+export const MAX_SYNC_GRACE_SECONDS = 3600;
+
+/** The grace period typed in the field, or null when the server would refuse it. */
+export function parseSyncGrace(text: string): number | null {
+  const seconds = Number(text);
+  return text.trim() !== '' && Number.isInteger(seconds) && seconds >= 0 && seconds <= MAX_SYNC_GRACE_SECONDS ? seconds : null;
+}
+
+function SyncGraceCard() {
+  const { data, error, reload } = useQuery(() => api.get<SyncPreference>('/settings/exchange-sync'), []);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const text = draft ?? String(data?.graceSeconds ?? '');
+  const graceSeconds = parseSyncGrace(text);
+  const save = async () => {
+    if (graceSeconds === null) return;
+    setSaving(true);
+    const saved = await attempt(() => api.put<SyncPreference>('/settings/exchange-sync', { graceSeconds }));
+    setSaving(false);
+    if (saved) {
+      setDraft(String(saved.graceSeconds));
+      reload();
+      useApp.getState().toast('info', 'Sync grace period saved');
+    }
+  };
+  return (
+    <Card>
+      <CardHeader
+        title="Exchange sync"
+        description="Exchange accounts sync every 5 seconds. New positions are refused while a sync is failing. Agents pause only once syncs have kept failing for this long, so a brief connection drop does not stop them; you resume paused agents yourself."
+      />
+      {error && <p className="px-5 pb-4 text-sm text-down">{error}</p>}
+      {data && (
+        <div className="flex flex-wrap items-end gap-3 px-5 pb-4">
+          <Field label="Grace period (seconds)" hint={`0 pauses agents at the first failed sync. Up to ${MAX_SYNC_GRACE_SECONDS}.`}>
+            <Input type="number" min={0} max={MAX_SYNC_GRACE_SECONDS} step={1} value={text} disabled={saving} onChange={(event) => setDraft(event.target.value)} />
+          </Field>
+          <Button disabled={saving || graceSeconds === null} onClick={save}>Save grace period</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function SettingsPage() {
   const providers = useApp((s) => s.providers);
   const vault = useApp((s) => s.vault);
@@ -275,6 +321,8 @@ export function SettingsPage() {
         <NewsSourcesCard />
 
         <ExchangesCard />
+
+        <SyncGraceCard />
 
         <ExchangeCard />
       </div>

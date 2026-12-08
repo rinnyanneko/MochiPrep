@@ -391,6 +391,15 @@ impl World {
         exchange_harness::send(&self.state, method, path, body).await
     }
 
+    /// The owner's grace period for failed syncs, in seconds.
+    async fn set_grace(&self, seconds: u32) {
+        self.rt
+            .call(move |r| r.set_sync_grace(seconds))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     fn placed(&self) -> usize {
         self.okx.state().placed.len()
     }
@@ -1626,6 +1635,8 @@ async fn exchange_secrets_are_redacted_from_errors() {
 #[tokio::test]
 async fn pauses_agents_and_refuses_orders_when_sync_with_okx_is_lost() {
     let w = World::new().await;
+    // Pauses at the first failed sync, as before the grace period existed.
+    w.set_grace(0).await;
     let account = w.connect("OKX_LIVE").await;
     w.arm(&account.id, ARM_PHRASE).await.unwrap();
     let agent = w.agent_on(&account.id, "AUTO").await;
@@ -1705,6 +1716,8 @@ async fn a_disarmed_real_account_can_still_exit_while_sync_with_okx_is_lost() {
 #[tokio::test(start_paused = true)]
 async fn the_live_tick_syncs_every_five_seconds() {
     let w = World::new().await;
+    // Pauses at the first failed sync, as before the grace period existed.
+    w.set_grace(0).await;
     let account = w.connect("OKX_LIVE").await;
     w.arm(&account.id, ARM_PHRASE).await.unwrap();
     let agent = w.agent_on(&account.id, "SIGNAL").await;
@@ -1738,6 +1751,220 @@ async fn the_live_tick_syncs_every_five_seconds() {
     assert_eq!(w.statuses().await[0]["healthy"], true);
     // Agents are never un-paused by a sync.
     assert_eq!(w.agent(&agent).await.status, "PAUSED");
+    w.rt.shutdown().await;
+}
+
+/// Starts an agent on `account_id` whose schedule is never due, so only the test runs cycles.
+async fn idle_agent(w: &World, account_id: &str) -> String {
+    let agent = w.agent_on(account_id, "AUTO").await;
+    let id = agent.clone();
+    w.rt.call(move |r| {
+        r.start_agent(&id).unwrap();
+        r.connection()
+            .execute(
+                "UPDATE agents SET next_run_at=? WHERE id=?",
+                rusqlite::params![i64::MAX, id],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    agent
+}
+
+/// A dropped connection that comes back inside the grace period pauses nothing and says nothing,
+/// while new positions are still refused until a sync succeeds.
+#[tokio::test]
+async fn a_failed_sync_inside_the_grace_period_pauses_no_agent() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = idle_agent(&w, &account.id).await;
+    let mut events = w.rt.subscribe();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    assert!(w.agent(&agent).await.running);
+    assert!(toasts(&mut events).is_empty());
+    assert_eq!(w.statuses().await[0]["healthy"], false);
+    let result = w.place(&account.id).await;
+    assert!(result["order"]["rejectReason"]
+        .as_str()
+        .unwrap()
+        .contains("EXCHANGE_NOT_SYNCED"));
+    assert_eq!(w.placed(), 0);
+    w.rt.sync_exchanges().await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    assert!(w.agent(&agent).await.running);
+    assert!(toasts(&mut events).is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Syncs that keep failing past the grace period pause the agents, and say so, once.
+#[tokio::test(start_paused = true)]
+async fn syncs_failing_past_the_grace_period_pause_agents_once() {
+    let w = World::new().await;
+    w.set_grace(30).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = idle_agent(&w, &account.id).await;
+    let mut events = w.rt.subscribe();
+    w.okx.state().down = true;
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(w.agent(&agent).await.running);
+    assert!(toasts(&mut events).is_empty());
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    let a = w.agent(&agent).await;
+    assert!(!a.running);
+    assert_eq!(a.status_detail.as_deref(), Some("Lost sync with OKX"));
+    assert_eq!(toasts(&mut events).len(), 1);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(toasts(&mut events).is_empty());
+    w.rt.shutdown().await;
+}
+
+/// A sync pass that is still out when the grace period ends does not hold back the pause, and
+/// its success afterwards does not undo it.
+#[tokio::test(start_paused = true)]
+async fn a_slow_sync_pass_does_not_hold_back_a_due_pause() {
+    let w = World::new().await;
+    w.set_grace(10).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = idle_agent(&w, &account.id).await;
+    let mut events = w.rt.subscribe();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    // The live tick's next pass stalls on its balance read, past the grace period.
+    let hold = w.okx.hold_next("GET", "/account/balance");
+    hold.reached().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(w.agent(&agent).await.running);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(!w.agent(&agent).await.running);
+    assert_eq!(toasts(&mut events).len(), 1);
+    hold.release();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    assert!(!w.agent(&agent).await.running);
+    assert!(toasts(&mut events).is_empty());
+    w.rt.shutdown().await;
+}
+
+/// While sync is failing inside the grace period, a due agent waits instead of asking the model,
+/// and runs once sync is back.
+#[tokio::test(start_paused = true)]
+async fn a_due_agent_waits_while_sync_is_failing() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = idle_agent(&w, &account.id).await;
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    let id = agent.clone();
+    w.rt.call(move |r| {
+        r.connection()
+            .execute(
+                "UPDATE agents SET next_run_at=0 WHERE id=?",
+                rusqlite::params![id],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert!(w.seen.lock().unwrap().is_empty());
+    w.okx.state().down = false;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    assert!(w.agent(&agent).await.running);
+    assert!(!w.seen.lock().unwrap().is_empty());
+    w.rt.shutdown().await;
+}
+
+/// The operation log names each failure's cause, the pause and the recovery, never the
+/// upstream message.
+#[tokio::test]
+async fn sync_failures_are_written_to_the_operation_log() {
+    let logs = tempfile::tempdir().unwrap();
+    let log = Arc::new(mochi_server::operation_log::OperationLog::open(logs.path(), -1).unwrap());
+    let opened = log.clone();
+    let w = World::with_boot(move |path, seen, answer, okx| {
+        let okx = okx.clone();
+        let plugin = okx_plugin::source(move || okx_plugin::trading_options(&okx));
+        boot_with_options(path, seen, answer, Some(plugin), |options| {
+            options.operation_logs = Some(opened);
+        })
+    })
+    .await;
+    w.set_grace(0).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    idle_agent(&w, &account.id).await;
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    w.rt.sync_exchanges().await.unwrap();
+    log.flush().await;
+    let text = std::fs::read_to_string(logs.path().join("logs").join("latest.log")).unwrap();
+    assert_eq!(
+        text.matches("exchange sync failed (okx): network error")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("exchange sync lost (okx) for 0 s"), "{text}");
+    assert!(
+        text.contains("agents paused after a lost exchange sync"),
+        "{text}"
+    );
+    assert!(
+        text.contains("exchange sync recovered (okx) after "),
+        "{text}"
+    );
+    assert!(
+        !text.contains("fetch failed") && !text.contains("No answer"),
+        "{text}"
+    );
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_sync_grace_period_is_set_through_the_api() {
+    let w = World::new().await;
+    let (status, body) = w.send("GET", "/api/settings/exchange-sync", None).await;
+    assert_eq!((status, body), (200, json!({ "graceSeconds": 60 })));
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/exchange-sync",
+            Some(json!({ "graceSeconds": 0 })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    for refused in [
+        json!({ "graceSeconds": 3601 }),
+        json!({ "graceSeconds": -1 }),
+        json!({}),
+    ] {
+        let (status, _) = w
+            .send("PUT", "/api/settings/exchange-sync", Some(refused))
+            .await;
+        assert_eq!(status, 400);
+    }
+    let (_, body) = w.send("GET", "/api/settings/exchange-sync", None).await;
+    assert_eq!(body, json!({ "graceSeconds": 0 }));
     w.rt.shutdown().await;
 }
 
@@ -1852,6 +2079,8 @@ async fn stop_all_disarms_even_when_stopping_agents_fails() {
 #[tokio::test]
 async fn lost_sync_pauses_every_agent_and_retries_a_failed_pause_without_new_toasts() {
     let w = World::new().await;
+    // Pauses at the first failed sync, as before the grace period existed.
+    w.set_grace(0).await;
     let account = w.connect("OKX_LIVE").await;
     w.arm(&account.id, ARM_PHRASE).await.unwrap();
     let mut ids = Vec::new();
@@ -1902,6 +2131,8 @@ async fn lost_sync_pauses_every_agent_and_retries_a_failed_pause_without_new_toa
 #[tokio::test(start_paused = true)]
 async fn an_agent_whose_lost_sync_pause_is_still_owed_is_not_scheduled() {
     let w = World::new().await;
+    // Pauses at the first failed sync, as before the grace period existed.
+    w.set_grace(0).await;
     let account = w.connect("OKX_LIVE").await;
     w.arm(&account.id, ARM_PHRASE).await.unwrap();
     let agent = w.agent_on(&account.id, "AUTO").await;
@@ -1954,6 +2185,8 @@ async fn an_agent_whose_lost_sync_pause_is_still_owed_is_not_scheduled() {
 #[tokio::test(start_paused = true)]
 async fn an_owed_lost_sync_pause_survives_connecting_the_account_anew() {
     let w = World::new().await;
+    // Pauses at the first failed sync, as before the grace period existed.
+    w.set_grace(0).await;
     let account = w.connect("OKX_LIVE").await;
     w.arm(&account.id, ARM_PHRASE).await.unwrap();
     let agent = w.agent_on(&account.id, "AUTO").await;
