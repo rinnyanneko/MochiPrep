@@ -18,7 +18,7 @@ use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::exchange::{saved_name, ExchangeConnect};
-use super::execution::{exchange_of, SyncFailing, WeakRuntimeHandle};
+use super::execution::{exchange_of, ExchangeSession, SyncFailing, WeakRuntimeHandle};
 use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
@@ -292,6 +292,57 @@ fn read_saved(data_key: &DataKey, sealed: &str, account_id: &str) -> Result<Save
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
+/// Updates `session`'s failure run with one sync's result, adding the operation-log lines it
+/// calls for to `notes`. Returns the failure's text when this sync is the one that ends the grace
+/// period, so its agents pause now.
+fn record_sync(
+    session: &mut ExchangeSession,
+    result: Result<(), SyncFailure>,
+    now: tokio::time::Instant,
+    grace: Duration,
+    notes: &mut Vec<String>,
+) -> Option<String> {
+    let exchange = session.exchange.as_str().to_string();
+    let failure = match result {
+        Ok(()) => {
+            if let Some(failing) = session.failing.take() {
+                let seconds = now.duration_since(failing.since).as_secs();
+                notes.push(format!(
+                    "exchange sync recovered ({exchange}) after {seconds} s"
+                ));
+            }
+            session.was_healthy = true;
+            return None;
+        }
+        Err(failure) => failure,
+    };
+    // A new run, or a new cause within one, is logged; the same cause again is not.
+    if session
+        .failing
+        .is_none_or(|failing| failing.kind != failure.kind)
+    {
+        notes.push(format!(
+            "exchange sync failed ({exchange}): {}",
+            failure.kind
+        ));
+    }
+    let since = session.failing.map_or(now, |failing| failing.since);
+    session.failing = Some(SyncFailing {
+        since,
+        kind: failure.kind,
+    });
+    let failing_for = now.duration_since(since);
+    if !session.was_healthy || failing_for < grace {
+        return None;
+    }
+    session.was_healthy = false;
+    notes.push(format!(
+        "exchange sync lost ({exchange}) for {} s: agents paused",
+        failing_for.as_secs()
+    ));
+    Some(failure.text)
+}
+
 impl Runtime {
     /// Records one account's sync. Failed syncs that last past the owner's grace period pause its
     /// agents and say so, once; an incomplete pause is retried silently on later syncs; agents
@@ -319,51 +370,8 @@ impl Runtime {
         let mut notes = Vec::new();
         if let Some(session) = self.exchanges.get_mut(account_id) {
             if Arc::ptr_eq(&session.engine, engine) {
-                let exchange = session.exchange.as_str().to_string();
                 synced = result.is_ok();
-                match result {
-                    Ok(()) => {
-                        if let Some(failing) = session.failing.take() {
-                            let seconds = now.duration_since(failing.since).as_secs();
-                            notes.push(format!(
-                                "exchange sync recovered ({exchange}) after {seconds} s"
-                            ));
-                        }
-                        session.was_healthy = true;
-                    }
-                    Err(failure) => {
-                        let since = match session.failing {
-                            Some(failing) => {
-                                if failing.kind != failure.kind {
-                                    notes.push(format!(
-                                        "exchange sync failed ({exchange}): {}",
-                                        failure.kind
-                                    ));
-                                }
-                                failing.since
-                            }
-                            None => {
-                                notes.push(format!(
-                                    "exchange sync failed ({exchange}): {}",
-                                    failure.kind
-                                ));
-                                now
-                            }
-                        };
-                        session.failing = Some(SyncFailing {
-                            since,
-                            kind: failure.kind,
-                        });
-                        if session.was_healthy && now.duration_since(since) >= grace {
-                            session.was_healthy = false;
-                            notes.push(format!(
-                                "exchange sync lost ({exchange}) for {} s: agents paused",
-                                now.duration_since(since).as_secs()
-                            ));
-                            lost = Some(failure.text);
-                        }
-                    }
-                }
+                lost = record_sync(session, result, now, grace, &mut notes);
                 retry_pause = self.pause_owed.contains(account_id);
             }
         }
