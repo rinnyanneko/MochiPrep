@@ -47,8 +47,9 @@ Consent and launcher settings never go into the backend's SQLite. A missing or c
 
 ## Updates
 
-Stable checks its GitHub Release manifest at startup and every 24 hours. Dev checks its own
-manifest at startup and every 15 minutes. Debug builds skip checks. The Settings switch
+Stable checks its manifest at startup and every 24 hours. Dev checks its own manifest
+at startup and every 15 minutes. The production manifests live on the Forgejo mirror.
+Builds without a configured Forgejo base still check GitHub for Stable. Debug builds skip checks. The Settings switch
 (`checkUpdates` in `launcher.json`, on by default) controls background checks and downloads.
 
 - Windows, the macOS app and Linux AppImage download and verify updates in the background.
@@ -112,7 +113,7 @@ These need the owner's machines and cannot run in CI. They are not done yet.
 | 38 | Publish a test Stable release, then update an older install from the tray | A signed download finishes before the update item appears. Choosing it installs and relaunches on the new version. |
 | 39 | Test Stable → Dev A → Dev B → Stable on the six targets | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers and the next eligible Stable installs over Dev, including equal Windows MSI ProductVersions. |
 
-## Dev update hosting
+## Forgejo update hosting
 
 The `Dev update` workflow runs on pushes to `dev` when the repository variable
 `MOCHIPREP_DEV_UPDATER_ENABLED` is `true`. It has read-only GitHub contents access. Configure
@@ -120,25 +121,29 @@ separate test hosting before allowing production downloads.
 Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
 when the release list or the workflow run number moves backwards.
 
-- Repository variables `MOCHIPREP_DEV_UPDATER_BASE` and `MOCHIPREP_DEV_UPDATER_PUBKEY` provide
-  the HTTPS download base and Dev Tauri public key. Both Stable and Dev build these public values
-  into the launcher. Generate a separate Tauri updater key pair for Dev.
+- Set the repository variable `MOCHIPREP_UPDATE_FEED_BASE` to
+  `https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/update-feed`. Launchers append
+  `/stable/latest.json` or `/dev/latest.json`. Keep the Dev Tauri public key in
+  `MOCHIPREP_DEV_UPDATER_PUBKEY`.
 - Restrict the `dev-updater-build` and `dev-updater-publish` Actions environments to the `dev`
   branch. Put `DEV_TAURI_SIGNING_PRIVATE_KEY` and `DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
   the build environment. No publishing credentials are needed at build time.
-- Use a public `mirukuneko/MochiPrep-updates` Forgejo repo with an initialized `main` branch.
-  Set `MOCHIPREP_DEV_UPDATER_BASE` to
-  `https://code.mirukuneko.cc/mirukuneko/MochiPrep-updates/raw/branch/main`.
-  The launcher appends `/dev/latest.json`.
-- Set the publishing account in the `dev-updater-publish` variable
+- Set the publishing account in the `dev-updater-publish` and `stable-updater-publish` variable
   `MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME`. Add the `DEV_UPDATER_FORGEJO_PACKAGE_TOKEN`
-  secret as a public-only token with `write:package` under the `mirukuneko` owner, and the
-  `DEV_UPDATER_FORGEJO_FEED_TOKEN` secret with `write:repository` limited to
-  `MochiPrep-updates`. Package downloads must work anonymously.
-- The workflow verifies the signature of each bundle and publishes it to the Forgejo
-  `mochiprep-dev` Generic Package version `<version>-<sha>-r<attempt>`. After verifying
-  the public download bytes, it advances the manifest with a normal Git push. The feed repo
-  is separate from the MochiPrep source mirror.
+  secret to each environment as a public-only token with `write:package` under `mirukuneko`.
+  Restrict Stable's environment to the default branch for manual dispatch and `v*` version tags.
+  Package downloads must work anonymously.
+- Dev uploads commit-addressed packages to `mochiprep-dev`. The Stable workflow copies the
+  current published GitHub Release into `mochiprep-stable`. Both workflows verify bundle
+  signatures and download the public bytes before advancing their manifest. Stable records the
+  original release publication date for clients returning from Dev.
+- Each publisher uses its GitHub workflow token to advance its file on the dedicated
+  `update-feed` branch. The existing Forgejo MochiPrep pull mirror must include that branch.
+  Publication becomes visible to launchers after the mirror syncs it.
+- For the transition, enable `MOCHIPREP_STABLE_UPDATER_ENABLED` and manually dispatch the Stable
+  publisher from the default branch to seed the feed. Verify both Forgejo downloads and the
+  mirrored Stable manifest. Then publish a Stable build with the Forgejo base configured through
+  the existing GitHub Release workflow so older installations receive the bridge update.
 - Before opening the public feed, test both Windows installer formats and both macOS and AppImage
   architectures with test keys and test data. Verify that Stable can open databases migrated by
   published Dev builds before offering that release to users switching back.

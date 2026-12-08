@@ -220,7 +220,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY) || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
-          MOCHIPREP_DEV_UPDATER_BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+          MOCHIPREP_UPDATE_FEED_BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
           MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
         with:
           projectPath: crates/mochi-launcher

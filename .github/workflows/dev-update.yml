@@ -26,11 +26,11 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+          BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
         run: |
           : "${BASE:?}"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > stable-releases.json
-          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "${BASE%/}/dev/latest.json")
+          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/update-feed/dev/latest.json")
           floor=()
           case "$status" in
             200) floor=(published-dev.json) ;;
@@ -59,12 +59,14 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     environment: dev-updater-publish
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
-      BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+      BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
+      CHANNEL: dev
       MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
-      FEED_REPO: https://code.mirukuneko.cc/mirukuneko/MochiPrep-updates.git
       PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev
     steps:
       - uses: actions/checkout@v4
@@ -79,5 +81,6 @@ jobs:
         env:
           FORGEJO_USERNAME: ${{ vars.MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME }}
           FORGEJO_PACKAGE_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_PACKAGE_TOKEN }}
-          FORGEJO_FEED_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_FEED_TOKEN }}
-        run: bash scripts/publish-dev-update.sh
+        run: |
+          node scripts/dev-update.mjs prepare "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$PACKAGE_BASE" bundles publication
+          bash scripts/publish-forgejo-update.sh

@@ -217,17 +217,24 @@ fn return_since(app: &AppHandle, since: Option<i64>) -> Option<i64> {
     since.filter(|_| installed_channel(app) == UpdateChannel::Dev)
 }
 
-fn dev_source() -> Option<(Url, &'static str)> {
-    let base = option_env!("MOCHIPREP_DEV_UPDATER_BASE")?;
-    let key = option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY")?.trim();
-    let url = Url::parse(&format!("{}/dev/latest.json", base.trim_end_matches('/'))).ok()?;
+fn feed_endpoint(base: &str, channel: &str) -> Option<Url> {
+    let url = Url::parse(&format!(
+        "{}/{channel}/latest.json",
+        base.trim_end_matches('/')
+    ))
+    .ok()?;
     (url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
-        && url.fragment().is_none()
-        && !key.is_empty())
-    .then_some((url, key))
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+fn dev_source() -> Option<(Url, &'static str)> {
+    let base = option_env!("MOCHIPREP_UPDATE_FEED_BASE")?;
+    let key = option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY")?.trim();
+    (!key.is_empty()).then_some((feed_endpoint(base, "dev")?, key))
 }
 
 pub fn can_select_dev() -> bool {
@@ -334,6 +341,17 @@ async fn find_and_download(
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .version_comparator(|current, remote| newer_version(&current, &remote.version));
+    let stable_feed = (channel == UpdateChannel::Stable)
+        .then(|| {
+            option_env!("MOCHIPREP_UPDATE_FEED_BASE").and_then(|base| feed_endpoint(base, "stable"))
+        })
+        .flatten();
+    let stable_from_forgejo = stable_feed.is_some();
+    if let Some(endpoint) = stable_feed {
+        builder = builder
+            .endpoints(vec![endpoint])
+            .map_err(|error| error.to_string())?;
+    }
     if channel == UpdateChannel::Dev {
         let (endpoint, key) = dev_source().ok_or("Dev updates are unavailable in this build")?;
         builder = builder
@@ -351,19 +369,26 @@ async fn find_and_download(
         .and_then(|value| value.as_str())
         .and_then(checked_commit)
         .map(str::to_owned);
-    if channel == UpdateChannel::Dev {
-        if !new_dev_commit(commit.as_deref(), build_commit())? {
+    if channel == UpdateChannel::Dev && !new_dev_commit(commit.as_deref(), build_commit())? {
+        return Ok(None);
+    }
+    if let Some(since) = since {
+        let eligible = if stable_from_forgejo {
+            let release: PublishedRelease = serde_json::from_value(found.raw_json.clone())
+                .map_err(|error| format!("Invalid Stable publication metadata: {error}"))?;
+            release_matches(&release, &found.version, since)
+        } else {
+            published_since(&found.version, since).await?
+        };
+        if !eligible {
             return Ok(None);
         }
+    }
+    if channel == UpdateChannel::Dev || stable_from_forgejo {
         found = updater
             .restore_update(found.raw_json)
             .map_err(|error| error.to_string())?
-            .ok_or("Dev update is no longer eligible")?;
-    }
-    if let Some(since) = since {
-        if !published_since(&found.version, since).await? {
-            return Ok(None);
-        }
+            .ok_or("Update is no longer eligible")?;
     }
     let id = format!(
         "{}:{}",
@@ -558,6 +583,20 @@ pub async fn apply_update(app: &AppHandle, requested: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgejo_channels_use_separate_manifests() {
+        let base = "https://code.example.org/user/MochiPrep/raw/branch/update-feed/";
+        assert_eq!(
+            feed_endpoint(base, "stable").unwrap().as_str(),
+            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/stable/latest.json"
+        );
+        assert_eq!(
+            feed_endpoint(base, "dev").unwrap().as_str(),
+            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/dev/latest.json"
+        );
+        assert!(feed_endpoint("http://code.example.org", "dev").is_none());
+    }
 
     fn candidate() -> Candidate {
         Candidate {
