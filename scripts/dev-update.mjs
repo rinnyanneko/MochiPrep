@@ -47,7 +47,7 @@ export function buildDevManifest({ version, commit, attempt, baseUrl, ...input }
   if (root.protocol !== 'https:' || root.username || root.password || root.search || root.hash) {
     throw new Error('Expected an HTTPS download base without credentials, query or fragment');
   }
-  root.pathname = `${root.pathname.replace(/\/$/, '')}/dev/builds/${commit}/${version}/${attempt}/`;
+  root.pathname = `${root.pathname.replace(/\/$/, '')}/${version}-${commit}-r${attempt}/`;
   return manifest({ ...input, version, commit, baseUrl: root, requireVersion: true,
     notes: `MochiPrep Dev ${commit}`, label: `Dev build ${version}` });
 }

@@ -188,10 +188,10 @@ test('Dev uses the next Stable patch base and publishes commit-addressed bundles
   const manifest = buildDevManifest(candidate);
   assert.equal(manifest.commit, commit);
   assert.equal(manifest.platforms['windows-x86_64-msi'].url,
-    'https://updates.example.com/dev/builds/' + commit + '/0.1.2-dev.42/1/MochiPrep_0.1.2-dev.42_x64_en-US.msi');
+    'https://updates.example.com/0.1.2-dev.42-' + commit + '-r1/MochiPrep_0.1.2-dev.42_x64_en-US.msi');
   const rerun = buildDevManifest({ ...candidate, attempt: '2' });
   assert.equal(rerun.version, manifest.version);
-  assert.match(rerun.platforms['windows-x86_64-msi'].url, /\/0\.1\.2-dev\.42\/2\//);
+  assert.match(rerun.platforms['windows-x86_64-msi'].url, /\/0\.1\.2-dev\.42-[a-f0-9]{40}-r2\//);
   assert.throws(() => buildDevManifest({ ...candidate, assets: assets.filter((name) => !name.endsWith('arm64_en-US.msi.sig')) }), /windows-aarch64-msi/);
   assert.throws(() => buildDevManifest({ ...candidate, signatures: signaturesOf(assets) }), /does not sign version/);
 });

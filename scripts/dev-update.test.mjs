@@ -89,32 +89,39 @@ node() {
   if [[ "$2" = prepare ]]; then
     mkdir publication
     printf bundle > publication/artifact
-    printf '{}\\n' > publication/latest.json
+    printf '{"platforms":{"windows-x86_64-nsis":{"url":"%s/package-version/artifact"}}}\\n' "$PACKAGE_BASE" > publication/latest.json
   elif [[ "$SCENARIO" = already-published ]]; then
     return 3
   fi
 }
-aws() {
-  echo "$*" >> trace
-  case "$2" in
-    list-objects-v2) if [[ -f live || "$SCENARIO" = already-published ]]; then echo dev/latest.json; else echo None; fi ;;
-    get-object)
-      if [[ "$*" = *prior.json* ]]; then printf '{}\\n' > prior.json; echo etag
-      elif [[ "$SCENARIO" = different-bytes ]]; then printf wrong > existing
-      else printf bundle > existing; fi ;;
-    put-object)
-      if [[ "$*" = *"--key dev/latest.json"* ]]; then
-        if [[ "$SCENARIO" = retry && ! -f live ]]; then touch live; return 1; fi
-      elif [[ "$SCENARIO" = retry || "$SCENARIO" = different-bytes ]]; then return 1
-      fi ;;
+git() {
+  echo "git $*" >> trace
+  if [[ "$1" = clone ]]; then
+    mkdir -p "$7/dev"
+    if [[ "$SCENARIO" = already-published || -f live ]]; then printf '{}' > "$7/dev/latest.json"; fi
+  elif [[ "$3" = push && "$SCENARIO" = retry && ! -f live ]]; then
+    touch live
+    return 1
+  fi
+}
+jq() { printf '%s/package-version/artifact\\n' "$PACKAGE_BASE"; }
+curl() {
+  case "$*" in
+    *--upload-file*)
+      echo upload >> trace
+      if [[ "$SCENARIO" = retry || "$SCENARIO" = different-bytes ]]; then printf 409; else printf 201; fi ;;
+    *'--output existing'*)
+      echo public-read >> trace
+      if [[ "$SCENARIO" = different-bytes ]]; then printf wrong > existing; else printf bundle > existing; fi ;;
   esac
 }
-curl() { echo "read $*" >> trace; }
 `);
   const result = spawnSync(bash, ['./publish.sh'], {
     cwd, encoding: 'utf8',
     env: { ...process.env, BASH_ENV: './mocks.sh', SCENARIO: scenario, VERSION: version,
-      BASE: 'https://updates.example.com', BUCKET: 'test', AWS_ENDPOINT_URL: 'https://s3.example.com',
+      BASE: 'https://code.example.com/test/feed/raw/branch/main',
+      FEED_REPO: 'https://code.example.com/test/feed.git', PACKAGE_BASE: 'https://code.example.com/packages',
+      FORGEJO_USERNAME: 'test', FORGEJO_PACKAGE_TOKEN: 'test', FORGEJO_FEED_TOKEN: 'test',
       MOCHIPREP_DEV_UPDATER_PUBKEY: publicKey, GITHUB_REPOSITORY: 'test/project', GITHUB_SHA: commit, GITHUB_RUN_ATTEMPT: '2' },
   });
   assert.equal(result.status, expectedStatus, result.stderr || result.error?.message);
@@ -126,26 +133,23 @@ test('a stale tip cannot publish before build verification or after upload', (t)
   if (obsolete === null) return;
   assert.equal(obsolete.trim(), 'tip');
   const changed = publish(t, 'changed');
-  assert.match(changed, /put-object .*\/2\/artifact .*--if-none-match \*/);
-  assert.doesNotMatch(changed, /put-object .*--key dev\/latest\.json/);
+  assert.match(changed, /upload/);
+  assert.doesNotMatch(changed, / push /);
 });
 
-test('publishing compares immutable bytes and refreshes the ETag on a pointer conflict', (t) => {
+test('publishing compares immutable bytes and reclones the feed after a push conflict', (t) => {
   const trace = publish(t, 'retry');
   if (trace === null) return;
-  assert.match(trace, /get-object .*\/2\/artifact.*existing/);
-  const pointer = trace.split('\n').filter((line) => line.includes('put-object') && line.includes('--key dev/latest.json'));
-  assert.equal(pointer.length, 2);
-  assert.match(pointer[0], /--if-none-match \*/);
-  assert.match(pointer[1], /--if-match etag/);
-  assert.ok(trace.indexOf('read ') < trace.indexOf(pointer[0]));
+  assert.match(trace, /public-read/);
+  assert.match(trace, /git -C feed-1 push.*[\s\S]*git clone .*feed-2[\s\S]*git -C feed-2 push/);
+  assert.ok(trace.indexOf('public-read') < trace.indexOf(' push '));
 });
 
 test('an already published candidate or conflicting immutable bytes leave the pointer alone', (t) => {
   const published = publish(t, 'already-published');
   if (published === null) return;
-  assert.doesNotMatch(published, /put-object /);
+  assert.doesNotMatch(published, /upload/);
   const conflict = publish(t, 'different-bytes', 1);
-  assert.match(conflict, /get-object .*existing/);
-  assert.doesNotMatch(conflict, /put-object .*--key dev\/latest\.json/);
+  assert.match(conflict, /public-read/);
+  assert.doesNotMatch(conflict, / push /);
 });

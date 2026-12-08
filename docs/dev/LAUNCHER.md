@@ -126,15 +126,19 @@ when the release list or the workflow run number moves backwards.
 - Restrict the `dev-updater-build` and `dev-updater-publish` Actions environments to the `dev`
   branch. Put `DEV_TAURI_SIGNING_PRIVATE_KEY` and `DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
   the build environment. No publishing credentials are needed at build time.
-- For `dev-updater-publish`, provide `MOCHIPREP_DEV_UPDATER_BUCKET` and
-  `MOCHIPREP_DEV_UPDATER_S3_ENDPOINT` as variables and the dedicated
-  `DEV_UPDATER_ACCESS_KEY_ID` and `DEV_UPDATER_SECRET_ACCESS_KEY` as secrets. The storage
-  must support S3 conditional writes and anonymous HTTPS reads. The manifest is
-  `/dev/latest.json` and signed artifacts live under
-  `/dev/builds/<sha>/<version>/<attempt>/<asset>`. The credential needs `s3:ListBucket`
-  scoped to the manifest prefix and `s3:GetObject` and `s3:PutObject` under `dev/`.
-  The workflow defaults to the R2-style region `auto`. Set `MOCHIPREP_DEV_UPDATER_S3_REGION`
-  in the publish environment when the provider requires a different region.
+- Use a public `mirukuneko/MochiPrep-updates` Forgejo repo with an initialized `main` branch.
+  Set `MOCHIPREP_DEV_UPDATER_BASE` to
+  `https://code.mirukuneko.cc/mirukuneko/MochiPrep-updates/raw/branch/main`.
+  The launcher appends `/dev/latest.json`.
+- Set the publishing account in the `dev-updater-publish` variable
+  `MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME`. Add the `DEV_UPDATER_FORGEJO_PACKAGE_TOKEN`
+  secret as a public-only token with `write:package` under the `mirukuneko` owner, and the
+  `DEV_UPDATER_FORGEJO_FEED_TOKEN` secret with `write:repository` limited to
+  `MochiPrep-updates`. Package downloads must work anonymously.
+- The workflow verifies the signature of each bundle and publishes it to the Forgejo
+  `mochiprep-dev` Generic Package version `<version>-<sha>-r<attempt>`. After verifying
+  the public download bytes, it advances the manifest with a normal Git push. The feed repo
+  is separate from the MochiPrep source mirror.
 - Before opening the public feed, test both Windows installer formats and both macOS and AppImage
   architectures with test keys and test data. Verify that Stable can open databases migrated by
   published Dev builds before offering that release to users switching back.
