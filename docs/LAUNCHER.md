@@ -40,4 +40,6 @@ Changing the port starts those saved preferences fresh, because they belong to t
 
 Switching from an installed Dev build to Stable keeps the current app running and clears any pending Dev download. The launcher waits for a later Stable release that can upgrade the installed version. When the new package is ready, install it from the same update controls.
 
+If you installed a Dev build from before the Forgejo move, install a current Forgejo-enabled build manually to resume Dev updates. You can also switch the old build to Stable and wait for a newer Stable release from GitHub that includes the Forgejo feed.
+
 Updates are signed, and an update without the right signature is refused.

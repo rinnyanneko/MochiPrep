@@ -28,6 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
         run: |
+          # The build embeds this base. Fail before starting the signed build matrix.
           : "${BASE:?}"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > stable-releases.json
           status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/update-feed/dev/latest.json")
@@ -62,7 +63,6 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
       BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
       CHANNEL: dev
@@ -70,6 +70,8 @@ jobs:
       PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -79,6 +81,7 @@ jobs:
           path: bundles
       - name: Publish signed Dev bundles
         env:
+          GH_TOKEN: ${{ github.token }}
           FORGEJO_USERNAME: ${{ vars.MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME }}
           FORGEJO_PACKAGE_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_PACKAGE_TOKEN }}
         run: |

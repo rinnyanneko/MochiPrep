@@ -374,21 +374,13 @@ async fn find_and_download(
     }
     if let Some(since) = since {
         let eligible = if stable_from_forgejo {
-            let release: PublishedRelease = serde_json::from_value(found.raw_json.clone())
-                .map_err(|error| format!("Invalid Stable publication metadata: {error}"))?;
-            release_matches(&release, &found.version, since)
+            manifest_published_since(&found.raw_json, &found.version, since)?
         } else {
             published_since(&found.version, since).await?
         };
         if !eligible {
             return Ok(None);
         }
-    }
-    if channel == UpdateChannel::Dev || stable_from_forgejo {
-        found = updater
-            .restore_update(found.raw_json)
-            .map_err(|error| error.to_string())?
-            .ok_or("Update is no longer eligible")?;
     }
     let id = format!(
         "{}:{}",
@@ -459,6 +451,16 @@ fn release_matches(release: &PublishedRelease, version: &str, since: i64) -> boo
             &time::format_description::well_known::Rfc3339,
         )
         .is_ok_and(|published| published.unix_timestamp() > since)
+}
+
+fn manifest_published_since(
+    manifest: &serde_json::Value,
+    version: &str,
+    since: i64,
+) -> Result<bool, String> {
+    let release = PublishedRelease::deserialize(manifest)
+        .map_err(|error| format!("Invalid Stable publication metadata: {error}"))?;
+    Ok(release_matches(&release, version, since))
 }
 
 async fn published_since(version: &str, since: i64) -> Result<bool, String> {
@@ -707,6 +709,33 @@ mod tests {
             Err("installer failed".into())
         );
         assert_eq!(*actions.borrow(), ["stop", "install", "restart"]);
+    }
+
+    #[test]
+    fn configured_updater_requires_a_signed_version_on_every_feed() {
+        let app: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let config = tauri_plugin_updater::Config::deserialize(&app["plugins"]["updater"]).unwrap();
+        assert!(config.require_signed_version);
+    }
+
+    #[test]
+    fn forgejo_stable_manifest_uses_the_original_release_date() {
+        let since = 1_796_256_000;
+        let mut manifest = serde_json::json!({
+            "version": "1.0.0",
+            "tag_name": "v1.0.0",
+            "published_at": "2026-12-03T00:00:01.000Z",
+            "pub_date": "2026-12-04T00:00:00Z"
+        });
+        assert!(manifest_published_since(&manifest, "1.0.0", since).unwrap());
+        assert!(!manifest_published_since(&manifest, "1.0.1", since).unwrap());
+        assert!(!manifest_published_since(&manifest, "1.0.0", since + 1).unwrap());
+
+        manifest["published_at"] = serde_json::json!("invalid");
+        assert!(!manifest_published_since(&manifest, "1.0.0", since).unwrap());
+        manifest.as_object_mut().unwrap().remove("published_at");
+        assert!(manifest_published_since(&manifest, "1.0.0", since).is_err());
     }
 
     #[test]

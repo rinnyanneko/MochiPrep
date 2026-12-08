@@ -63,7 +63,7 @@ for item in publication/*; do
 done
 
 # A normal Git push serializes channel updates without discarding the other channel's manifest.
-authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
 echo "::add-mask::$authorization"
 for retry in 1 2 3; do
   checkout=feed-$retry

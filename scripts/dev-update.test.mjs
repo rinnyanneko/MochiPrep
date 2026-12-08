@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { nextDevVersion, prepare } from './dev-update.mjs';
 import { generateKey, publicKeyText } from './minisign.mjs';
 
@@ -78,7 +79,13 @@ function publish(t, scenario, expectedStatus = 0) {
   copyFileSync(new URL('./publish-forgejo-update.sh', import.meta.url), join(cwd, 'publish.sh'));
   mkdirSync(join(cwd, 'publication'));
   writeFileSync(join(cwd, 'publication', 'artifact'), 'bundle');
-  writeFileSync(join(cwd, 'publication', 'latest.json'), '{}');
+  writeFileSync(join(cwd, 'publication', 'latest.json'), JSON.stringify({
+    version: scenario === 'stable' ? '1.0.0' : version, commit,
+  }));
+  writeFileSync(join(cwd, 'previous.json'), JSON.stringify({
+    version: scenario === 'stable' ? '0.10.0' : scenario === 'already-published' ? version : '0.1.2-dev.41',
+    commit: scenario === 'already-published' ? commit : 'b'.repeat(40),
+  }));
   writeFileSync(join(cwd, 'mocks.sh'), `
 gh() {
   echo tip >> trace
@@ -91,15 +98,17 @@ gh() {
   fi
 }
 node() {
-  if [[ "$SCENARIO" = already-published ]]; then
-    return 3
-  fi
+  [[ "$1" = scripts/dev-update.mjs ]] || return 2
+  shift
+  command node "$DEV_UPDATE_SCRIPT" "$@"
 }
 git() {
   echo "git $*" >> trace
   if [[ "$1" = init ]]; then
     mkdir -p "$3/$CHANNEL"
-    if [[ "$SCENARIO" = already-published || -f live ]]; then printf '{}' > "$3/$CHANNEL/latest.json"; fi
+    if [[ "$SCENARIO" = already-published || "$SCENARIO" = stable || -f live ]]; then
+      cp previous.json "$3/$CHANNEL/latest.json"
+    fi
   elif [[ "$3" = push && "$SCENARIO" = retry && ! -f live ]]; then
     touch live
     return 1
@@ -120,6 +129,7 @@ curl() {
   const result = spawnSync(bash, ['./publish.sh'], {
     cwd, encoding: 'utf8',
     env: { ...process.env, BASH_ENV: './mocks.sh', SCENARIO: scenario, VERSION: version,
+      DEV_UPDATE_SCRIPT: fileURLToPath(new URL('./dev-update.mjs', import.meta.url)),
       BASE: 'https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/update-feed',
       PACKAGE_BASE: 'https://code.example.com/packages',
       CHANNEL: scenario === 'stable' ? 'stable' : 'dev', STABLE_TAG: 'v1.0.0', GH_TOKEN: 'test',

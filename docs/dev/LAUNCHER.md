@@ -100,7 +100,7 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 32 | Linux `.deb` install with a newer release out | The item reads `v<version> available`; clicking it opens the release page and changes nothing. |
 | 33 | Cut the network during a background update | Desktop Settings reports the failure. The backend keeps running throughout and the interface still works. |
 | 34 | Choose Install and restart while a paper agent is running | `Stop MochiPrep's backend?` asks; Cancel leaves the ready update available and the agent running. During download, Quit and Restart still work. |
-| 35 | Untick `Check for updates automatically`, Save, restart the launcher | No request goes to GitHub (watch with a proxy or firewall log) and no update item appears. |
+| 35 | Untick `Check for updates automatically`, Save, restart the launcher | No updater request goes to the configured feed (Forgejo for current builds, GitHub for legacy Stable builds) and no update item appears. |
 | 35a | With the import window still open, click the update item and confirm the stop; then click Skip in the import window | The old backend does not start during the install; if the install fails, the backend starts again. |
 
 ## Owner's pre-release checks
@@ -110,43 +110,81 @@ These need the owner's machines and cannot run in CI. They are not done yet.
 | # | Check | Expected |
 |---|---|---|
 | 37 | Install and launch each unsigned artifact (Windows `.msi` and NSIS `.exe`, macOS `.dmg` for each architecture, Linux `.deb` and `.AppImage`) | The OS warning in README "Unsigned builds" appears and the documented steps get past it; the launcher starts and the terms window opens. |
-| 38 | Publish a test Stable release, then update an older install from the tray | A signed download finishes before the update item appears. Choosing it installs and relaunches on the new version. |
-| 39 | Test Stable → Dev A → Dev B → Stable on the six targets | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers and the next eligible Stable installs over Dev, including equal Windows MSI ProductVersions. |
+| 38 | Test an older Stable install against the GitHub bridge, then update a Forgejo-enabled install from the mirrored Stable feed | Both clients finish downloading before showing the install action. Choosing it installs and relaunches on the new version. |
+| 39 | Test Stable → Dev A → Dev B → Stable on the six targets using the Forgejo feeds | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers. A Stable already published at the switch is ignored, and the next eligible Stable installs over Dev, including equal Windows MSI ProductVersions. |
 
 ## Forgejo update hosting
 
 The `Dev update` workflow runs on pushes to `dev` when the repository variable
-`MOCHIPREP_DEV_UPDATER_ENABLED` is `true`. It has read-only GitHub contents access. Configure
-separate test hosting before allowing production downloads.
+`MOCHIPREP_DEV_UPDATER_ENABLED` is `true`. GitHub Actions builds and signs the installers.
+The publishing jobs have GitHub contents write access to update the feed. Build and verification
+jobs use read access. Use separate test hosting and keys when testing the rollout.
 Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
 when the release list or the workflow run number moves backwards.
 
 - Set the repository variable `MOCHIPREP_UPDATE_FEED_BASE` to
   `https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/update-feed`. Launchers append
-  `/stable/latest.json` or `/dev/latest.json`. Keep the Dev Tauri public key in
-  `MOCHIPREP_DEV_UPDATER_PUBKEY`.
+  `/stable/latest.json` or `/dev/latest.json`. Generate a separate Tauri updater signing key pair
+  for Dev and set its public key in the repository variable `MOCHIPREP_DEV_UPDATER_PUBKEY`.
 - Restrict the `dev-updater-build` and `dev-updater-publish` Actions environments to the `dev`
   branch. Put `DEV_TAURI_SIGNING_PRIVATE_KEY` and `DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
   the build environment. No publishing credentials are needed at build time.
-- Set the publishing account in the `dev-updater-publish` and `stable-updater-publish` variable
-  `MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME`. Add the `DEV_UPDATER_FORGEJO_PACKAGE_TOKEN`
-  secret to each environment as a public-only token with `write:package` under `mirukuneko`.
-  Restrict Stable's environment to the default branch for manual dispatch and `v*` version tags.
-  Package downloads must work anonymously.
+- In `dev-updater-publish`, set `MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME` and
+  `DEV_UPDATER_FORGEJO_PACKAGE_TOKEN`. In `stable-updater-publish`, set
+  `MOCHIPREP_STABLE_UPDATER_FORGEJO_USERNAME` and `STABLE_UPDATER_FORGEJO_PACKAGE_TOKEN`.
+  Issue a distinct Forgejo token per environment for `mirukuneko` with the public-resources
+  restriction and `write:package` scope. Forgejo grants that scope for the package owner, so
+  either token can write both packages. Distinct credentials support independent revocation.
+  Restrict the Stable environment to the default branch and `v*` tags. Downloads are anonymous.
 - Dev uploads commit-addressed packages to `mochiprep-dev`. The Stable workflow copies the
   current published GitHub Release into `mochiprep-stable`. Both workflows verify bundle
   signatures and download the public bytes before advancing their manifest. Stable records the
   original release publication date for clients returning from Dev.
-- Each publisher uses its GitHub workflow token to advance its file on the dedicated
-  `update-feed` branch. The existing Forgejo MochiPrep pull mirror must include that branch.
-  Publication becomes visible to launchers after the mirror syncs it.
-- For the transition, enable `MOCHIPREP_STABLE_UPDATER_ENABLED` and manually dispatch the Stable
-  publisher from the default branch to seed the feed. Verify both Forgejo downloads and the
-  mirrored Stable manifest. Then publish a Stable build with the Forgejo base configured through
-  the existing GitHub Release workflow so older installations receive the bridge update.
-- Before opening the public feed, test both Windows installer formats and both macOS and AppImage
-  architectures with test keys and test data. Verify that Stable can open databases migrated by
-  published Dev builds before offering that release to users switching back.
+- Each publisher advances its manifest on the dedicated `update-feed` branch via a fast-forward
+  push. The Forgejo MochiPrep pull mirror must include that branch. The Git commits and JSON
+  are unsigned. Clients trust the feed writers and Forgejo to report the release timestamp
+  accurately for Dev → Stable. A package signature is checked against its announced version
+  and the channel's key.
 - The Dev feed distributes launcher and backend installers. Exchange plugins still come from the
   official Stable catalog, so verify that the Dev backend can use the plugin versions currently
   available there.
+
+### Production transition
+
+1. Land the workflows on the default branch (`main`). GitHub requires the workflow there for
+   manual dispatch. Set the Forgejo base and `MOCHIPREP_STABLE_UPDATER_ENABLED=true` as
+   **repository variables**. Leave `MOCHIPREP_DEV_UPDATER_ENABLED` disabled while seeding Stable.
+2. In Forgejo, set the MochiPrep mirror interval to 5 minutes or the shortest interval the server
+   allows. For the seed and bridge, use **Synchronize Now** in the repository's mirror settings
+   after each successful publish and verify that the public manifest matches the GitHub feed.
+   If the shortest interval exceeds 15 minutes, use **Synchronize Now** after each successful
+   Dev publish to meet the Dev cadence. A launcher can take up to one additional check interval
+   to see the synchronized manifest.
+3. Manually dispatch **Publish Stable update to Forgejo** from `main` to seed the current Stable
+   release. Check that the mirrored Stable manifest contains the original publication timestamp,
+   and verify its signed updater files through anonymous Forgejo downloads. Dispatch this workflow
+   again if a promoted prerelease or a skipped release event leaves the feed behind.
+4. Test both Windows installer formats and both macOS and AppImage architectures with test keys
+   and test data. Check that Stable can open databases migrated by the tested Dev builds.
+5. Publish the next signed Stable release from GitHub with the Forgejo base embedded. Keep its
+   GitHub `latest.json` and signed assets available for old Stable clients. Verify both a GitHub
+   bridge upgrade and a Forgejo upgrade before enabling the Dev publisher.
+6. Legacy Dev builds have the old feed URL embedded. To migrate them, manually install a current
+   Forgejo-enabled build or switch the old build to Stable and wait for a newer eligible GitHub
+   Stable release. Include these instructions in the bridge release notes.
+
+### Dev package retention
+
+Keep the five most recent versions of `mochiprep-dev`, plus every version referenced by the
+GitHub or Forgejo Dev manifest. Packages younger than seven days are also kept. Review registry
+usage before enabling Dev and during rollout.
+
+For a cleanup, pause Dev publication, let in-flight runs finish, then synchronize the mirror.
+Read both Dev manifests and record the package version from each platform URL. If a live manifest
+cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
+Generic type and full `package/version` matching. Set **Keep the most recent** to 5,
+**Remove versions older than** to 7 days, and **Remove versions matching** to `mochiprep-dev/.+`.
+Set **Keep versions matching** to the full package/version strings read from both manifests,
+escaping dots and joining distinct entries with `|`. Preview the candidates before deleting
+them. Only allow the rule to run while publishing is paused and the keep list is current.
+Disable it before resuming Dev. This also makes incomplete uploads eligible after the grace period.

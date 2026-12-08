@@ -16,12 +16,13 @@ jobs:
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
       CHANNEL: stable
       PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-stable
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -29,6 +30,7 @@ jobs:
         id: release
         env:
           EVENT_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > stable-release.json
           tag=$(jq -er .tag_name stable-release.json)
@@ -46,6 +48,7 @@ jobs:
         if: ${{ steps.release.outputs.tag != '' }}
         env:
           STABLE_TAG: ${{ steps.release.outputs.tag }}
-          FORGEJO_USERNAME: ${{ vars.MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME }}
-          FORGEJO_PACKAGE_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_PACKAGE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          FORGEJO_USERNAME: ${{ vars.MOCHIPREP_STABLE_UPDATER_FORGEJO_USERNAME }}
+          FORGEJO_PACKAGE_TOKEN: ${{ secrets.STABLE_UPDATER_FORGEJO_PACKAGE_TOKEN }}
         run: bash scripts/publish-forgejo-update.sh
