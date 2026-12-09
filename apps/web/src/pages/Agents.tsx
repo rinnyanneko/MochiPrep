@@ -12,6 +12,7 @@ import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Sele
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
 import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
+import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
 import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
@@ -208,9 +209,8 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
   const needsArm = agent.executionMode === 'AUTO' && isLiveVenue(account?.venue) && exchange?.connected === true && !exchange.armed;
   const armFirst = (reason: string, run: () => void) => (needsArm ? setPendingArm({ reason, run }) : run());
   const status = STATUS[agent.status];
-  const initial = Number(account?.initialBalance ?? 0);
   const equity = Number(account?.balance.equity ?? 0);
-  const change = initial ? ((equity - initial) / initial) * 100 : 0;
+  const change = account ? returnPct([account]) : Number.NaN;
 
   const act = (path: string) => attempt(() => api.post(`/agents/${agent.id}/${path}`));
   const cycle = async (path: 'analyze' | 'run') => {
