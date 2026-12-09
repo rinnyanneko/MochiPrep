@@ -1,6 +1,7 @@
-import { ClipboardCopy, Copy, Download, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_RISK_SETTINGS, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskSettings, type Timeframe } from '@mochiprep/shared';
+import { ExportDialog } from '@/components/ExportDialog';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
 import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, templateBody, type AgentSettings } from '@/lib/templates';
@@ -181,35 +182,6 @@ function TemplateEditor({ id, initial, onClose }: Readonly<{ id?: string; initia
   );
 }
 
-/** Shows an export document to download or copy: file downloads do not work in every desktop webview. */
-function ExportDialog({ text, count, onClose }: Readonly<{ text: string; count: number; onClose(): void }>) {
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'mochiprep-agent-templates.json';
-    link.click();
-    // WebKit webviews can cancel a download whose URL is revoked in the same task as the click.
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  };
-  const copy = () =>
-    attempt(async () => {
-      await navigator.clipboard.writeText(text);
-      useApp.getState().toast('info', 'Copied the template export');
-    });
-  const plural = count === 1 ? '' : 's';
-  return (
-    <Dialog open onOpenChange={onClose} title="Export templates" description={`${count} template${plural}. Import this on another MochiPrep. It holds no keys or account details.`} wide>
-      <Textarea readOnly aria-label="Template export" value={text} className="h-64 font-mono text-[11px]" />
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button onClick={onClose}>Back</Button>
-        <Button onClick={copy}><ClipboardCopy /> Copy</Button>
-        <Button variant="primary" onClick={download}><Download /> Download .json</Button>
-      </div>
-    </Dialog>
-  );
-}
-
 /**
  * Reads an export from a file or pasted text and creates each template through the normal
  * template route, so the backend validates every field. An imported template is still only a
@@ -312,7 +284,21 @@ export function TemplatesDialog({ onClose }: Readonly<{ onClose(): void }>) {
   const mine = templates.filter((t) => !t.builtIn);
 
   if (editing) return <TemplateEditor id={editing.id} initial={editing.initial} onClose={() => setEditing(null)} />;
-  if (panel?.kind === 'export') return <ExportDialog text={panel.text} count={panel.count} onClose={() => setPanel(null)} />;
+  if (panel?.kind === 'export') {
+    const plural = panel.count === 1 ? '' : 's';
+    return (
+      <ExportDialog
+        title="Export templates"
+        description={`${panel.count} template${plural}. Import this on another MochiPrep. It holds no keys or account details.`}
+        label="Template export"
+        text={panel.text}
+        filename="mochiprep-agent-templates.json"
+        mime="application/json"
+        copied="Copied the template export"
+        onClose={() => setPanel(null)}
+      />
+    );
+  }
   if (panel?.kind === 'import') return <ImportDialog existing={templates} onClose={() => setPanel(null)} />;
 
   return (
