@@ -1145,6 +1145,35 @@ impl BinanceClient {
         self.get(Host::Futures, path, params).await
     }
 
+    /// `POST` or `PUT /fapi/v1/listenKey`, sent with the API key header only and unsigned, as
+    /// Binance documents it. The key it returns lets a reader see the account's updates on the
+    /// user-data stream and nothing more.
+    async fn listen_key_call(&self, method: &'static str) -> Result<Value, BinanceError> {
+        self.exchange(HttpRequest {
+            method,
+            url: format!("{}/fapi/v1/listenKey", self.futures_base),
+            headers: vec![(API_KEY_HEADER, self.credentials.api_key().to_string())],
+            body: None,
+        })
+        .await
+    }
+
+    /// A listen key for the account's user-data stream (Binance returns the same one while it
+    /// lives).
+    pub async fn listen_key(&self) -> Result<String, BinanceError> {
+        listen_key_in(&self.listen_key_call("POST").await?)
+    }
+
+    /// Keeps the account's listen key alive for another 60 minutes, and returns the key Binance
+    /// extended: once the old one has lapsed, that can be a different key.
+    pub async fn keep_listen_key(&self) -> Result<String, BinanceError> {
+        listen_key_in(&self.listen_key_call("PUT").await?)
+    }
+
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
     // ---- clock and key ----------------------------------------------------------------------
 
     /// `GET /fapi/v1/time`, Binance's clock in ms. Public: sent unsigned.
@@ -1528,6 +1557,15 @@ fn check_client_id(id: &str, name: &str) -> Result<(), BinanceError> {
 /// (429, 418) or `-1008` (overload), since Binance may or may not have applied it. Every other
 /// negative `code` is a refusal; `-2013` (and `-2011` on a cancel) is a not-found, `-2021` and
 /// `-4142` a trigger that would fire now.
+fn listen_key_in(answer: &Value) -> Result<String, BinanceError> {
+    answer
+        .get("listenKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| BinanceError::Invalid("Binance sent no listen key".into()))
+}
+
 fn read_answer(reply: HttpReply, method: &str) -> Result<Value, BinanceError> {
     let status = reply.status;
     let write = method != "GET";

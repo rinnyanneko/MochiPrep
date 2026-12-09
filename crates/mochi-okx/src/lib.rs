@@ -8,6 +8,7 @@ pub mod client;
 pub mod fake;
 pub mod ids;
 pub mod instrument_parse;
+pub mod private;
 pub mod public;
 
 pub use adapter::OkxAdapter;

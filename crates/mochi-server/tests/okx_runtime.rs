@@ -1754,6 +1754,31 @@ async fn the_live_tick_syncs_every_five_seconds() {
     w.rt.shutdown().await;
 }
 
+/// A private stream's update brings the next sync forward to the next tick, at least 1 s after
+/// the last one, instead of 5 s.
+#[tokio::test(start_paused = true)]
+async fn an_account_update_syncs_on_the_next_tick() {
+    let w = World::new().await;
+    w.set_grace(0).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    w.okx.state().down = true;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], false);
+    w.okx.state().down = false;
+    w.rt.request_sync_for_test().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    // Once served, the request is gone: the cadence is back to 5 s.
+    w.okx.state().down = true;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    w.rt.shutdown().await;
+}
+
 /// Starts an agent on `account_id` whose schedule is never due, so only the test runs cycles.
 async fn idle_agent(w: &World, account_id: &str) -> String {
     let agent = w.agent_on(account_id, "AUTO").await;

@@ -89,7 +89,7 @@ Go through these steps in order, and stop at the first surprise.
 | Arm | Real orders stay off until you type `TRADE REAL MONEY`. Demo accounts do not need arming. |
 | Account limits | Order size, leverage, number of positions and daily loss, checked on every order from you or an agent. The default maximum is 100 USDT per order. |
 | Stop loss | Required on every new position. It is sent to OKX as an attached order, so it keeps working if MochiPrep stops. |
-| Sync | Balance, positions and orders refresh every 5 seconds. New positions are refused while a sync is failing, or once the last good sync is more than 30 seconds old. Agents pause when syncs have kept failing for the grace period set in Settings under Exchange sync (60 seconds unless you change it; 0 pauses them at the first failed sync), and stay paused until you resume them. While syncs are failing, running agents start no cycles, scheduled or for a position change; a cycle that falls due meanwhile runs once a sync succeeds. The operation log records when a run of failed syncs starts and its cause, each change of cause within the run, the pause, and the recovery; repeated failures with the same cause are not logged again. |
+| Sync | Balance, positions and orders refresh every 5 seconds. The plugin also listens to the exchange's private WebSocket for the account; when it reports an order, position or balance change, the next sync runs within about a second instead of at the 5-second mark. The stream only brings the sync forward: what the account holds is still read over REST, and while the stream is down nothing else changes. New positions are refused while a sync is failing, or once the last good sync is more than 30 seconds old. Agents pause when syncs have kept failing for the grace period set in Settings under Exchange sync (60 seconds unless you change it; 0 pauses them at the first failed sync), and stay paused until you resume them. While syncs are failing, running agents start no cycles, scheduled or for a position change; a cycle that falls due meanwhile runs once a sync succeeds. The operation log records when a run of failed syncs starts and its cause, each change of cause within the run, the pause, and the recovery; repeated failures with the same cause are not logged again. |
 | Stale prices | New positions are refused when the price is older than 10 seconds. |
 | Duplicates | Each order is saved before it is sent, so a repeated request does not send a second order. |
 | Unknown outcome | If OKX does not answer, MochiPrep looks the order up by its client ID. It is **never sent again**. |
@@ -183,6 +183,7 @@ These were added when OKX became a plugin. They have the same status as the OKX 
 1. **The OKX plugin on a real account.** The owner tried the OKX plugin on a real account on 2026-12-06 and found no problems. Which points of this appendix that trial exercised was not recorded, so each one stays unconfirmed until it is checked on its own.
 2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.
 3. **Release signing and upload.** The release workflow's plugin signing and upload have not run in CI.
+4. **The private stream.** The plugin logs in to `wss://ws.okx.com:8443/ws/v5/private` (Demo: `wss://wspap.okx.com:8443/ws/v5/private`) with a signature over the timestamp, `GET` and `/users/self/verify`, and subscribes to `orders` and `positions` for swaps and to `account`. Neither host nor the login has been tried. If either is wrong, the account only stays on its 5-second sync.
 
 ---
 
@@ -274,6 +275,7 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 26. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
 27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
 28. **Main account uid.** MochiPrep reads a sub-account's main account from Bybit's `parentUid`, and assumes `parentUid` is `"0"` on a main account. This has been tested only against the fake Bybit.
+29. **The private stream.** The plugin authenticates on `wss://stream.bybit.com/v5/private` (Demo: `wss://stream-demo.bybit.com/v5/private`) with a signature over `GET/realtime` and an expiry 10 seconds ahead, and subscribes to `order`, `execution`, `position` and `wallet`. None of this has been tried. If it is wrong, the account only stays on its 5-second sync.
 
 ---
 
@@ -376,3 +378,4 @@ MochiPrep never resends a stop after an unknown outcome here either: the stop is
 
 20. **The Binance plugin on Demo or a real account.** It has only been run against its in-process fake, which we wrote from Binance's documentation and Binance's own connector types. Every ruling marked UNCONFIRMED in the phase 3 plan is on this list. This is the main thing the list above cannot cover.
 21. **The plugin catalog and release signing.** The Binance plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Binance plugin from a real release.
+22. **The user-data stream.** The plugin asks `POST /fapi/v1/listenKey` for a listen key (sent with the API key header only), opens `wss://fstream.binance.com/ws/<key>` (Demo: `wss://fstream.binancefuture.com/ws/<key>`), extends the key every 30 minutes with `PUT /fapi/v1/listenKey`, and counts `ACCOUNT_UPDATE`, `ORDER_TRADE_UPDATE` and `TRADE_LITE` as changes. The Demo stream host and whether the Demo REST host issues keys for it are guesses. If either is wrong, the account only stays on its 5-second sync.

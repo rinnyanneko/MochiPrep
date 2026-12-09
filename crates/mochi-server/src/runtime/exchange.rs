@@ -489,17 +489,16 @@ impl RuntimeHandle {
         let secrets: Secrets = input.fields.values().cloned().collect();
         let saved = saved_key(&input, &manifest)?;
         // Starts the plugin if it is not running, and hands it the key.
-        let adapter: Arc<dyn VenueAdapter> = match PluginVenue::open(
-            supervisor,
-            manifest,
-            environment,
-            input.fields.clone(),
-        )
-        .await
+        let streams = manifest.capabilities.account_stream;
+        let venue = match PluginVenue::open(supervisor, manifest, environment, input.fields.clone())
+            .await
         {
             Ok(venue) => Arc::new(venue),
             Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
         };
+        let account_watch =
+            super::execution::AccountWatch::start(&venue, streams, self.downgrade());
+        let adapter: Arc<dyn VenueAdapter> = venue;
 
         // Another exchange's contract specs come from its own plugin, read fresh now: the
         // registry its engine sizes orders from and the contract check compares against.
@@ -621,6 +620,7 @@ impl RuntimeHandle {
         let session = ExchangeSession {
             was_healthy: true,
             failing: None,
+            _account_watch: account_watch,
             positions_seen: None,
             engine: engine.clone(),
             exchange,

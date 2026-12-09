@@ -868,6 +868,11 @@ impl BybitClient {
         self
     }
 
+    /// The key, for the session's private stream (`private`).
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
     pub fn env(&self) -> BybitEnv {
         self.env
     }

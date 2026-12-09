@@ -136,6 +136,9 @@ pub(super) struct ExchangeSession {
     /// When the current run of failed syncs began, and what the last one failed on. Agents pause
     /// only once the run outlasts the owner's grace period.
     pub failing: Option<SyncFailing>,
+    /// Asks for an early sync when the exchange's private stream reports a change. Only held:
+    /// dropping the session stops it.
+    pub _account_watch: Option<AccountWatch>,
     /// The open positions the last successful sync saw, to notify what changed. None until the
     /// first sync, which only records them.
     pub positions_seen: Option<super::notify::PositionsSeen>,
@@ -385,6 +388,38 @@ impl RuntimeHandle {
 pub(super) struct WeakRuntimeHandle {
     pub(super) commands: mpsc::WeakSender<Command>,
     pub(super) events: broadcast::Sender<mochi_domain::ServerEvent>,
+}
+
+/// Listens for a session's `account_update` events and asks for an early sync on each. It holds
+/// the venue, not the runtime, and stops when the session drops it.
+pub(super) struct AccountWatch(tokio::task::JoinHandle<()>);
+
+impl Drop for AccountWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl AccountWatch {
+    /// `None` when the plugin declares no private stream.
+    pub(super) fn start(
+        venue: &Arc<mochi_plugin_host::PluginVenue>,
+        streams: bool,
+        runtime: WeakRuntimeHandle,
+    ) -> Option<AccountWatch> {
+        if !streams {
+            return None;
+        }
+        let venue = venue.clone();
+        Some(AccountWatch(tokio::spawn(async move {
+            loop {
+                venue.account_update().await;
+                if runtime.call(|r| r.request_sync()).await.is_err() {
+                    break;
+                }
+            }
+        })))
+    }
 }
 
 impl WeakRuntimeHandle {
@@ -821,6 +856,11 @@ impl ExecutionEngine for ExchangeExecution {
 impl RuntimeHandle {
     /// Keeps automatic exchange syncs from consuming the reads a test has staged.
     #[doc(hidden)]
+    /// What a session's `account_update` does: the next live tick syncs early.
+    pub async fn request_sync_for_test(&self) -> Result<(), ApiError> {
+        self.call(|r| r.request_sync()).await
+    }
+
     pub async fn suspend_periodic_okx_sync_for_test(&self) -> Result<(), ApiError> {
         self.call(|r| {
             r.last_exchange_sync_at =
@@ -861,9 +901,12 @@ impl RuntimeHandle {
             .await??;
         let (supervisor, manifest) = plugin;
         let secrets = credentials.values().cloned().collect();
+        let streams = manifest.capabilities.account_stream;
         let venue = PluginVenue::open(supervisor, manifest, environment, credentials)
             .await
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        let venue = Arc::new(venue);
+        let account_watch = AccountWatch::start(&venue, streams, self.downgrade());
         let flag = Arc::new(AtomicBool::new(armed));
         let link = SessionLink::new(account_id, epoch);
         let engine = exchange_engine(
@@ -871,7 +914,7 @@ impl RuntimeHandle {
             account_id,
             exchange.clone(),
             environment,
-            Arc::new(venue),
+            venue,
             now,
             live,
             flag.clone(),
@@ -891,6 +934,7 @@ impl RuntimeHandle {
                 secrets,
                 was_healthy: true,
                 failing: None,
+                _account_watch: account_watch,
                 positions_seen: None,
                 link: link.clone(),
                 can_transfer: false,

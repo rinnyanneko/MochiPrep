@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::feed::{FeedProtocol, PublicFeed};
+use crate::private::{AccountChanged, BoxFuture};
 
 /// One exchange's plugin: its texts, its manifest and how it opens a trading session.
 pub trait Exchange: Send + 'static {
@@ -58,6 +59,17 @@ pub trait Exchange: Send + 'static {
     fn prepare(_session: &Self::Session) -> impl Future<Output = ()> + Send {
         async {}
     }
+
+    /// The session's private stream (see [`crate::private`]), run for as long as the session
+    /// lives, calling `changed` when the account changes. None for no stream: the plugin then
+    /// sends no `account_update` events, and its manifest must not declare `account_stream`.
+    fn account_stream(
+        &mut self,
+        _session: &Self::Session,
+        _changed: AccountChanged,
+    ) -> Option<BoxFuture<'static, ()>> {
+        None
+    }
 }
 
 /// Removes one credential field, wiped when dropped, or says it is missing.
@@ -74,6 +86,9 @@ pub fn take_credential(
 }
 
 /// Fixed texts, so nothing from a request (which may hold credentials) is ever echoed.
+/// The least time between two `account_update` events for one session.
+const ACCOUNT_UPDATE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+
 const UNREADABLE: &str = "The plugin could not read this request";
 const UNWRITABLE: &str = "The plugin could not write its answer";
 /// The read buffer's size: requests are a few hundred bytes.
@@ -333,10 +348,36 @@ impl<E: Exchange> Server<E> {
         let adapter = self.exchange.open_session(environment, credentials)?;
         let session = self.next_session;
         self.next_session += 1;
+        let changed = AccountChanged::new();
+        let stream = self.exchange.account_stream(&adapter, changed.clone());
         let (work, queue) = mpsc::unbounded_channel();
         self.sessions.insert(session, work);
-        self.workers
-            .spawn(run_session::<E>(adapter, queue, self.out.clone()));
+        let out = self.out.clone();
+        let worker = run_session::<E>(adapter, queue, out.clone());
+        self.workers.spawn(async move {
+            let Some(stream) = stream else {
+                return worker.await;
+            };
+            // The stream and its forwarder live exactly as long as the session's worker.
+            let stream = async move {
+                stream.await;
+                std::future::pending::<()>().await
+            };
+            let forward = async move {
+                loop {
+                    changed.changed().await;
+                    out.event(Event::AccountUpdate { session }).await;
+                    // Updates come in bursts (an order, its fill, the position, the balance):
+                    // one event per burst is enough, since the core syncs everything anyway.
+                    tokio::time::sleep(ACCOUNT_UPDATE_GAP).await;
+                }
+            };
+            tokio::select! {
+                () = worker => {}
+                () = stream => {}
+                () = forward => {}
+            }
+        });
         Ok(session)
     }
 }

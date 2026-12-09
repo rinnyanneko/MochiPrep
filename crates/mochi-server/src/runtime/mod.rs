@@ -550,6 +550,9 @@ pub struct Runtime {
         futures_util::stream::FuturesUnordered<futures_util::future::BoxFuture<'static, Command>>,
     /// When the live tick last synced the exchange accounts; `None` syncs on the first tick.
     last_exchange_sync_at: Option<Instant>,
+    /// A private stream reported a change: the next live tick syncs without waiting the full
+    /// interval (see `exchange_sync::EARLY_SYNC_GAP`).
+    sync_requested: bool,
     /// A live tick waiting on its exchange sync: later ticks are skipped until it is done.
     live_ticking: bool,
     /// Other exchanges' plugin feeds may run: off offline, where they have no market data.
@@ -743,6 +746,7 @@ impl Runtime {
             handle: None,
             tasks: Default::default(),
             last_exchange_sync_at: None,
+            sync_requested: false,
             live_ticking: false,
             exchange_feeds_online: exchanges.feeds_online,
             idle_shutdown: plugins::IDLE_SHUTDOWN,

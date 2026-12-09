@@ -35,7 +35,7 @@ The `venue` calls follow the exchange-neutral `VenueAdapter` in `crates/mochi-ex
 
 MochiPrep masks the session's credentials and anything shaped like a key in every error text a plugin sends before it saves or shows it. Do not rely on that: never put credentials in an error.
 
-**Events (plugin to core).** Lines with an `event` key and no request to answer: `quote`, `feed_status`, and `history_progress` while a `history_bars` request is running.
+**Events (plugin to core).** Lines with an `event` key and no request to answer: `quote`, `feed_status`, `history_progress` while a `history_bars` request is running, and `account_update` (`{"event":"account_update","session":N}`) when the exchange's private stream says session N's orders, positions or balance changed. The core answers an `account_update` only by syncing that account sooner, over the venue calls; it reads nothing else from it. The SDK's `mochi_plugin_sdk::private` keeps such a stream open for a plugin that implements `Exchange::account_stream`.
 
 Money, prices and sizes in `venue` calls and answers are decimal strings, never JSON floats. Candles (`candles`, `history_bars`) are the exception: their prices and volume are JSON numbers, as the charts and the replay use them.
 
@@ -49,6 +49,7 @@ More optional fields, each left out when at its default, so a plugin that does n
 
 - `capabilities.attached_protection` (default `true`): the exchange attaches stop-loss and take-profit legs to the entry order itself. `false` means it has no such bracket, so the core places the protective orders after the entry fills.
 - `capabilities.replaces_lost_stops` (default `false`): the owner's one exception to never resending (see `AGENTS.md`) applies, with `attached_protection` `false`: a fill's stop that two lookups by its client id, at least `FILL_STOP_REPLACE_AFTER_MS` (65 s) apart, find does not exist is placed once more under a new id. Without it, such a stop is never placed again and its fill stays reported as unprotected. Declare `true` only for an exchange that refuses a signed request older than its receive window of at most 5 s, and whose lookup by client id answers "no such order" only when it has none. Only the Binance plugin declares it.
+- `capabilities.account_stream` (default `false`): the plugin sends `account_update` events. Without it the core does not listen for them, and the account syncs every 5 seconds as before.
 - `capabilities.native_protection.trailing_spread` (default `true`): the exchange's trailing stop can take its callback as a price distance (a spread), not only as a ratio. `false` means it cannot (Binance's callbackRate is a percentage only).
 - `feed.instruments_partial` (default `false`): the feed's instrument specs may lack fields (maximum leverage, maintenance margin rate) that only a signed per-account read supplies. The core then holds such a pair as pending, not tradable, until a bracket read completes it.
 - `max_leverage` (a whole number) and `maintenance_margin_rate` (a decimal string ratio) in the `contract` answer, both absent when the exchange does not report them.

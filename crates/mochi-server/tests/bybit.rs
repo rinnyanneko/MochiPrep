@@ -169,6 +169,7 @@ fn plugin(trading: &Arc<Trading>, public: &Arc<PublicBybit>) -> PluginSource {
             trade_base: Some(REST.into()),
             trade_transport: Some(trading.clone() as Arc<dyn Transport>),
             feed_transport: Some(public.clone()),
+            private_streams: false,
         };
         Box::pin(serve(BufReader::new(input), output, options))
     }))

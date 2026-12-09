@@ -94,6 +94,7 @@ fn start() -> Plugin {
         feed_transport: Some(Arc::new(PublicOkx {
             sockets: sockets_tx,
         })),
+        private_streams: false,
     };
     let pipe = PluginPipe::start(|input, output| serve(input, output, options));
     FakePlugin::new(pipe, okx, sockets, CREDENTIALS)
@@ -141,8 +142,14 @@ fn manifest_declares_okx() {
     assert_eq!(manifest.capabilities.client_order_lookup_window_secs, None);
     assert_eq!(
         manifest.domains,
-        ["www.okx.com", "openapi.okx.com", "ws.okx.com"]
+        [
+            "www.okx.com",
+            "openapi.okx.com",
+            "ws.okx.com",
+            "wspap.okx.com"
+        ]
     );
+    assert!(manifest.capabilities.account_stream);
     let feed = manifest.feed.as_ref().unwrap();
     assert_eq!(
         (feed.provider.as_str(), feed.history_page),

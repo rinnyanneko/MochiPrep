@@ -753,6 +753,8 @@ impl VenueAdapter for BybitAdapter {
             attached_algo_ids: false,
             attached_protection: true,
             replaces_lost_stops: false,
+            // The plugin watches Bybit's private stream for each session.
+            account_stream: true,
         }
     }
 

@@ -15,14 +15,16 @@
     "client_order_lookup_window_secs": null,
     "attached_algo_ids": true,
     "attached_protection": false,
-    "replaces_lost_stops": true
+    "replaces_lost_stops": true,
+    "account_stream": true
   },
   "domains": [
     "fapi.binance.com",
     "demo-fapi.binance.com",
     "api.binance.com",
     "demo-api.binance.com",
-    "fstream.binance.com"
+    "fstream.binance.com",
+    "fstream.binancefuture.com"
   ],
   "instrument_ids": {
     "quote_suffix": "USDT",

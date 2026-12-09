@@ -14,10 +14,10 @@ use mochi_exchange::venue::{
     VenueFill, VenueOrder, VenuePlaceAlgo, VenuePlaceOrder, VenuePosition,
 };
 use mochi_plugin_protocol::manifest::Manifest;
-use mochi_plugin_protocol::messages::{Request, VenueCall, WireError};
+use mochi_plugin_protocol::messages::{Event, Request, VenueCall, WireError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use zeroize::Zeroizing;
 
 use crate::link::{CallError, PluginLink};
@@ -26,6 +26,8 @@ use crate::supervisor::Supervisor;
 /// Every venue call's limit: longer than the plugin's own HTTP timeout, so its answer, an error
 /// included, arrives first.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often [`PluginVenue::account_update`] checks it still listens to the current session.
+const SESSION_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct Session {
@@ -111,6 +113,42 @@ impl PluginVenue {
         let session = Session { link, id };
         *current = Some(session.clone());
         Ok(session)
+    }
+
+    /// Waits until the plugin says this account changed: an `account_update` event for the
+    /// current session. A plugin without a private stream never says so, and this stays pending,
+    /// which is harmless: the core still syncs on its own schedule. Events missed because the
+    /// listener fell behind count as one. It opens no session itself: a sync does.
+    pub async fn account_update(&self) {
+        loop {
+            let current = self.session.lock().await.clone();
+            let Some(session) = current.filter(|s| !s.link.is_stopped()) else {
+                tokio::time::sleep(SESSION_RECHECK).await;
+                continue;
+            };
+            let mut events = session.link.events();
+            // A fixed deadline, so a busy stream of other events cannot put the check off.
+            let mut recheck = tokio::time::Instant::now() + SESSION_RECHECK;
+            loop {
+                match tokio::time::timeout_at(recheck, events.recv()).await {
+                    Ok(Ok(Event::AccountUpdate { session: id })) if id == session.id => return,
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => return,
+                    Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                    // Due: check the session is still this one (a restarted plugin or a
+                    // reopened session has a new id).
+                    Err(_) => recheck = tokio::time::Instant::now() + SESSION_RECHECK,
+                }
+                let still = self.session.lock().await.as_ref().is_some_and(|s| {
+                    s.id == session.id
+                        && Arc::ptr_eq(&s.link, &session.link)
+                        && !s.link.is_stopped()
+                });
+                if !still {
+                    break;
+                }
+            }
+        }
     }
 
     async fn call<T: DeserializeOwned>(&self, call: VenueCall) -> Result<T, VenueError> {

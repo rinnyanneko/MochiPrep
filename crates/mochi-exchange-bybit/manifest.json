@@ -13,9 +13,10 @@
     "key_permissions": true,
     "demo": true,
     "client_order_lookup_window_secs": null,
-    "attached_algo_ids": false
+    "attached_algo_ids": false,
+    "account_stream": true
   },
-  "domains": ["api.bybit.com", "api-demo.bybit.com", "stream.bybit.com"],
+  "domains": ["api.bybit.com", "api-demo.bybit.com", "stream.bybit.com", "stream-demo.bybit.com"],
   "instrument_ids": {
     "quote_suffix": "USDT",
     "template": "{base}USDT",
