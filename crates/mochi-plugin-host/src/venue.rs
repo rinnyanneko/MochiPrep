@@ -127,18 +127,23 @@ impl PluginVenue {
                 continue;
             };
             let mut events = session.link.events();
-            // A fixed deadline, so a busy stream of other events cannot put the check off.
+            // A fixed deadline, checked after every event too: while events keep arriving the
+            // timeout never fires, and a busy stream must not put the check off.
             let mut recheck = tokio::time::Instant::now() + SESSION_RECHECK;
             loop {
                 match tokio::time::timeout_at(recheck, events.recv()).await {
                     Ok(Ok(Event::AccountUpdate { session: id })) if id == session.id => return,
-                    Ok(Ok(_)) => continue,
+                    Ok(Ok(_)) => {}
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => return,
                     Ok(Err(broadcast::error::RecvError::Closed)) => break,
-                    // Due: check the session is still this one (a restarted plugin or a
-                    // reopened session has a new id).
-                    Err(_) => recheck = tokio::time::Instant::now() + SESSION_RECHECK,
+                    Err(_) => {}
                 }
+                if tokio::time::Instant::now() < recheck {
+                    continue;
+                }
+                recheck = tokio::time::Instant::now() + SESSION_RECHECK;
+                // Due: check the session is still this one (a restarted plugin or a reopened
+                // session has a new id).
                 let still = self.session.lock().await.as_ref().is_some_and(|s| {
                     s.id == session.id
                         && Arc::ptr_eq(&s.link, &session.link)

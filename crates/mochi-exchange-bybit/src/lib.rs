@@ -132,11 +132,10 @@ impl Exchange for Bybit {
             return None;
         }
         let client = session.client();
-        let stream = mochi_bybit::private::BybitPrivate::new(
-            client.credentials().clone(),
-            client.env(),
-            client.time_offset_ms(),
-        );
+        // Its own client: the session's stays the worker's alone, and the stream measures
+        // Bybit's clock itself, since the session's `prepare` has not run yet.
+        let own = BybitClient::new(client.env(), client.credentials().clone(), None);
+        let stream = mochi_bybit::private::BybitPrivate::new(Arc::new(own));
         Some(Box::pin(mochi_plugin_sdk::private::run(
             stream,
             changed,

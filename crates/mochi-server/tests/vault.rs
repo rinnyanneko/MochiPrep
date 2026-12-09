@@ -688,6 +688,38 @@ async fn notification_channels_are_sealed_like_ai_keys() {
     h.rt.shutdown().await;
 }
 
+/// A sealed channel that cannot be opened refuses turning the password off, which would delete
+/// it unseen; deleting the channel first lets it through.
+#[tokio::test]
+async fn an_unopenable_sealed_channel_refuses_turning_the_password_off() {
+    let h = Harness::new().await;
+    save_discord(&h).await.unwrap();
+    h.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    h.rt.call(|r| {
+        r.connection()
+            .execute(
+                "UPDATE sealed_notification_channels SET sealed='damaged'",
+                [],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let refused = h.rt.disable_vault(PASSWORD.into()).await;
+    let (status, text) = message(refused);
+    assert_eq!(status, 400);
+    assert!(
+        text.contains("discord notification channel could not be opened"),
+        "{text}"
+    );
+    h.rt.call(|r| r.delete_notification_channel("discord"))
+        .await
+        .unwrap()
+        .unwrap();
+    h.rt.disable_vault(PASSWORD.into()).await.unwrap();
+    h.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn resetting_the_password_deletes_sealed_notification_channels() {
     let mut h = Harness::new().await;

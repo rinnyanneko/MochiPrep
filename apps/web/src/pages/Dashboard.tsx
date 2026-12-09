@@ -131,7 +131,7 @@ export function DashboardPage() {
 
           <div className="grid gap-4 xl:grid-cols-3">
             <Card className="xl:col-span-2">
-              <CardHeader title="Performance" description="Equity in USDT. The dashed line is starting capital." />
+              <CardHeader title="Performance" description={initial === undefined ? 'Equity in USDT.' : 'Equity in USDT. The dashed line is starting capital.'} />
               <div className="h-72 pb-3">
                 <EquityChart series={series} baseline={initial} />
               </div>

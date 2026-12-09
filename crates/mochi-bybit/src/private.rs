@@ -6,6 +6,7 @@
 //! UNCONFIRMED against Bybit: the demo host (`stream-demo.bybit.com`). A wrong guess only leaves
 //! the account on its regular sync.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -13,7 +14,7 @@ use mochi_plugin_sdk::private::{BoxFuture, Login, PrivateStream};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use crate::{BybitEnv, Credentials};
+use crate::{BybitClient, BybitEnv};
 
 pub const PRIVATE_LIVE: &str = "wss://stream.bybit.com/v5/private";
 pub const PRIVATE_DEMO: &str = "wss://stream-demo.bybit.com/v5/private";
@@ -22,10 +23,11 @@ pub const PRIVATE_DEMO: &str = "wss://stream-demo.bybit.com/v5/private";
 const EXPIRES_IN_MS: i64 = 10_000;
 
 pub struct BybitPrivate {
-    credentials: Credentials,
+    /// The stream's own client of the session's key: its key and its measure of Bybit's clock.
+    client: Arc<BybitClient>,
     url: &'static str,
-    /// Unix ms, corrected by Bybit's clock where the session measured it.
-    clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// Local unix ms; tests fix it.
+    clock: fn() -> i64,
 }
 
 fn unix_ms() -> i64 {
@@ -35,16 +37,17 @@ fn unix_ms() -> i64 {
 }
 
 impl BybitPrivate {
-    /// `offset_ms` is Bybit's time minus ours, as the session's client measured it.
-    pub fn new(credentials: Credentials, env: BybitEnv, offset_ms: i64) -> Self {
-        let url = match env {
+    /// `client` reads Bybit's clock before every dial, so the auth expiry is in Bybit's time
+    /// even on a machine whose clock is off.
+    pub fn new(client: Arc<BybitClient>) -> Self {
+        let url = match client.env() {
             BybitEnv::Live => PRIVATE_LIVE,
             BybitEnv::Demo => PRIVATE_DEMO,
         };
         BybitPrivate {
-            credentials,
+            client,
             url,
-            clock: Box::new(move || unix_ms() + offset_ms),
+            clock: unix_ms,
         }
     }
 }
@@ -63,15 +66,19 @@ fn auth_signature(secret_key: &str, expires: i64) -> String {
 
 impl PrivateStream for BybitPrivate {
     fn url(&self) -> BoxFuture<'_, Result<String, &'static str>> {
-        let url = self.url.to_string();
-        Box::pin(async move { Ok(url) })
+        Box::pin(async move {
+            // A failed read keeps the last offset; a wrong one shows as a refused auth.
+            let _ = self.client.sync_time().await;
+            Ok(self.url.to_string())
+        })
     }
 
     fn login(&self) -> Option<String> {
-        let expires = (self.clock)() + EXPIRES_IN_MS;
-        let signature = auth_signature(self.credentials.secret_key(), expires);
+        let expires = (self.clock)() + self.client.time_offset_ms() + EXPIRES_IN_MS;
+        let credentials = self.client.credentials();
+        let signature = auth_signature(credentials.secret_key(), expires);
         Some(
-            json!({ "op": "auth", "args": [self.credentials.api_key(), expires, signature] })
+            json!({ "op": "auth", "args": [credentials.api_key(), expires, signature] })
                 .to_string(),
         )
     }
@@ -110,12 +117,21 @@ impl PrivateStream for BybitPrivate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Credentials;
+
+    fn client(env: BybitEnv) -> Arc<BybitClient> {
+        Arc::new(BybitClient::new(
+            env,
+            Credentials::new("key-1", "secret-1"),
+            None,
+        ))
+    }
 
     fn stream() -> BybitPrivate {
         BybitPrivate {
-            credentials: Credentials::new("key-1", "secret-1"),
+            client: client(BybitEnv::Live),
             url: PRIVATE_LIVE,
-            clock: Box::new(|| 1_700_000_000_000),
+            clock: || 1_700_000_000_000,
         }
     }
 
@@ -132,6 +148,15 @@ mod tests {
         assert_eq!(auth_signature("secret-1", 1).len(), 64);
     }
 
+    /// The expiry is in Bybit's time: the offset the client measured, read at each login.
+    #[test]
+    fn the_expiry_follows_the_measured_offset() {
+        let s = stream();
+        s.client.set_time_offset_ms(-30_000);
+        let login: Value = serde_json::from_str(&s.login().unwrap()).unwrap();
+        assert_eq!(login["args"][1], 1_699_999_980_000_i64);
+    }
+
     #[test]
     fn reads_auth_answers_and_pushes() {
         let s = stream();
@@ -146,9 +171,6 @@ mod tests {
         assert_eq!(s.login_reply(r#"{"op":"pong"}"#), Login::Other);
         assert!(s.is_update(r#"{"topic":"order","data":[{}]}"#));
         assert!(!s.is_update(r#"{"success":true,"op":"subscribe"}"#));
-        assert_eq!(
-            BybitPrivate::new(Credentials::new("a", "b"), BybitEnv::Demo, 0).url,
-            PRIVATE_DEMO
-        );
+        assert_eq!(BybitPrivate::new(client(BybitEnv::Demo)).url, PRIVATE_DEMO);
     }
 }

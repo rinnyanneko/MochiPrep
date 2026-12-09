@@ -1,5 +1,6 @@
-//! Rows of the three master-password tables (`vault_keys`, `sealed_provider_keys`,
-//! `sealed_exchange_credentials`). The SQL is `apps/server/src/db/store.ts`'s, since Node opens
+//! Rows of the master-password tables (`vault_keys`, `sealed_provider_keys`,
+//! `sealed_exchange_credentials`, `sealed_notification_channels`) and of the plaintext
+//! `notification_channels` they replace. The SQL is `apps/server/src/db/store.ts`'s, since Node opens
 //! the same file. Only sealed text and the password wrap are stored here: the wrap holds a
 //! wrapped (not plain) data key, and nothing in this module ever sees the master password.
 //!

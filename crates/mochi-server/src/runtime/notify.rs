@@ -5,8 +5,8 @@
 //! A channel's config holds a secret (the webhook URL, the bot token), so it is stored as an AI
 //! key is: plaintext while no master password is set, only sealed once one is, and in memory only
 //! after an unlock. Messages carry the toast texts, which are already redacted, and never a
-//! channel's own config. Sending runs on its own task and never holds up the runtime: a slow or
-//! failing channel only loses its own messages.
+//! channel's own config. Each channel sends from its own task and queue, so nothing holds up the
+//! runtime and a slow or failing channel only delays or loses its own messages.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -26,9 +26,12 @@ use crate::error::ApiError;
 pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
 pub const DISCORD: &str = "discord";
 pub const TELEGRAM: &str = "telegram";
-/// Messages waiting to be sent. Past this, new ones are dropped: a channel that cannot keep up
-/// must not grow memory without bound.
+/// Messages waiting to be sent, per channel. Past this, that channel's new ones are dropped: a
+/// channel that cannot keep up must not grow memory without bound.
 const QUEUE: usize = 64;
+/// Discord asks clients to identify themselves, and its edge may refuse a request without a
+/// User-Agent; reqwest sends none of its own.
+const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// Discord refuses longer content; Telegram allows 4096.
@@ -76,7 +79,7 @@ impl NotifyEvents {
 }
 
 /// One channel's config, as stored (JSON) and as sent to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ChannelConfig {
     Discord {
@@ -87,6 +90,14 @@ pub enum ChannelConfig {
         #[serde(rename = "chatId")]
         chat_id: String,
     },
+}
+
+/// Names the channel only: the webhook URL and bot token are secrets, and a `{:?}` in a log or an
+/// error must not print them.
+impl std::fmt::Debug for ChannelConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChannelConfig({})", self.channel())
+    }
 }
 
 impl ChannelConfig {
@@ -183,9 +194,9 @@ pub struct NotificationSettings {
     pub locked: bool,
 }
 
-/// A message on its way to each channel configured when it was queued.
+/// A message on its way to one channel, as configured when it was queued.
 struct Outgoing {
-    channels: Vec<ChannelConfig>,
+    channel: ChannelConfig,
     text: String,
 }
 
@@ -195,7 +206,8 @@ pub type TestSink = Arc<Mutex<Vec<(String, String)>>>;
 #[derive(Default)]
 pub(super) struct Notifier {
     channels: BTreeMap<&'static str, ChannelConfig>,
-    sender: Option<mpsc::Sender<Outgoing>>,
+    /// One sending task per channel, started on its first message.
+    senders: BTreeMap<&'static str, mpsc::Sender<Outgoing>>,
     test_sink: Option<TestSink>,
 }
 
@@ -212,9 +224,19 @@ impl Notifier {
             }
             return;
         }
-        let sender = self.sender.get_or_insert_with(spawn_sender);
-        if sender.try_send(Outgoing { channels, text }).is_err() {
-            tracing::warn!("notification queue full; a notification was dropped");
+        for channel in channels {
+            let name = channel.channel();
+            let sender = self.senders.entry(name).or_insert_with(spawn_sender);
+            let outgoing = Outgoing {
+                channel,
+                text: text.clone(),
+            };
+            if sender.try_send(outgoing).is_err() {
+                tracing::warn!(
+                    channel = name,
+                    "notification queue full; a notification was dropped"
+                );
+            }
         }
     }
 }
@@ -223,6 +245,7 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .use_preconfigured_tls((*mochi_market::news::tls_config()).clone())
         .no_proxy()
+        .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(SEND_TIMEOUT)
         // Both services answer directly; following a redirect could carry the message elsewhere.
@@ -236,10 +259,9 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
     tokio::spawn(async move {
         let client = client();
         while let Some(message) = receiver.recv().await {
-            for channel in &message.channels {
-                if let Err(reason) = deliver(&client, channel, &message.text).await {
-                    tracing::warn!(channel = channel.channel(), %reason, "could not send a notification");
-                }
+            let channel = &message.channel;
+            if let Err(reason) = deliver(&client, channel, &message.text).await {
+                tracing::warn!(channel = channel.channel(), %reason, "could not send a notification");
             }
         }
     });
@@ -253,7 +275,13 @@ pub async fn deliver(
     channel: &ChannelConfig,
     text: &str,
 ) -> Result<(), String> {
-    let (url, body) = match channel {
+    let (url, body) = request_for(channel, text);
+    post(client, url, &body).await
+}
+
+/// Where a message to `channel` goes, and what is posted.
+fn request_for(channel: &ChannelConfig, text: &str) -> (String, serde_json::Value) {
+    match channel {
         ChannelConfig::Discord { url } => (
             url.clone(),
             serde_json::json!({
@@ -270,7 +298,15 @@ pub async fn deliver(
                 "disable_web_page_preview": true,
             }),
         ),
-    };
+    }
+}
+
+/// The POST itself, apart from the channel's address so a test can aim it at a local server.
+async fn post(
+    client: &reqwest::Client,
+    url: String,
+    body: &serde_json::Value,
+) -> Result<(), String> {
     let request = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -370,9 +406,14 @@ fn notification_context(channel: &str) -> String {
     format!("notification-channel:{channel}")
 }
 
+/// A stored config, checked again as when it was saved: the database file is not trusted to
+/// hold only what this code wrote.
 fn parse_config(channel: &str, text: &str) -> Option<ChannelConfig> {
     let config: ChannelConfig = serde_json::from_str(text).ok()?;
-    (config.channel() == channel).then_some(config)
+    (config.channel() == channel)
+        .then_some(config)?
+        .validate()
+        .ok()
 }
 
 impl Runtime {
@@ -415,27 +456,53 @@ impl Runtime {
         Ok(())
     }
 
-    /// Every sealed channel, opened, for an unlock or for turning the password off. One that
-    /// fails to open is skipped and reported, so a damaged row never blocks the unlock.
+    /// Every sealed channel, opened, for an unlock. One that fails to open is skipped and
+    /// reported, so a damaged row never blocks the unlock.
     pub(super) fn open_sealed_channels(&self, data_key: &DataKey) -> Vec<ChannelConfig> {
+        let (opened, failed) = self.try_open_sealed_channels(data_key);
+        for channel in failed {
+            tracing::warn!(%channel, "could not open a sealed notification channel");
+        }
+        opened
+    }
+
+    /// Every sealed channel, opened, for turning the password off. Turning it off deletes the
+    /// sealed rows, so one that cannot be opened refuses it instead of being lost unseen, as a
+    /// sealed AI key does.
+    pub(super) fn open_all_sealed_channels(
+        &self,
+        data_key: &DataKey,
+    ) -> Result<Vec<ChannelConfig>, ApiError> {
+        let (opened, failed) = self.try_open_sealed_channels(data_key);
+        match failed.first() {
+            None => Ok(opened),
+            Some(channel) => Err(ApiError::bad_request(format!(
+                "The saved {channel} notification channel could not be opened. Delete it in \
+                 Settings > Notifications before turning the master password off."
+            ))),
+        }
+    }
+
+    /// The channels that opened, and the names of those that did not (a read error counts as
+    /// none opened, with the failure reported).
+    fn try_open_sealed_channels(&self, data_key: &DataKey) -> (Vec<ChannelConfig>, Vec<String>) {
         let sealed = match mochi_store::sealed_notification_channels(self.connection()) {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!(%error, "could not read sealed notification channels");
-                return Vec::new();
+                return (Vec::new(), vec!["notification".into()]);
             }
         };
-        sealed
-            .into_iter()
-            .filter_map(|(channel, value)| {
-                let text = open(data_key, &value, &notification_context(&channel)).ok();
-                let config = text.as_deref().and_then(|t| parse_config(&channel, t));
-                if config.is_none() {
-                    tracing::warn!(%channel, "could not open a sealed notification channel");
-                }
-                config
-            })
-            .collect()
+        let mut opened = Vec::new();
+        let mut failed = Vec::new();
+        for (channel, value) in sealed {
+            let text = open(data_key, &value, &notification_context(&channel)).ok();
+            match text.as_deref().and_then(|t| parse_config(&channel, t)) {
+                Some(config) => opened.push(config),
+                None => failed.push(channel),
+            }
+        }
+        (opened, failed)
     }
 
     /// Seals every plaintext channel, inside the caller's transaction (turning the password on).
@@ -566,6 +633,104 @@ impl Runtime {
 mod tests {
     use super::*;
 
+    /// Where an HTTP request's headers end.
+    const HEAD_END: &str = "\r\n\r\n";
+
+    /// One HTTP request read off a local socket, answered with `status`.
+    async fn serve_once(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).to_string();
+                if n == 0 {
+                    break;
+                }
+                if let Some(end) = text.find(HEAD_END) {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= end + HEAD_END.len() + length {
+                        break;
+                    }
+                }
+            }
+            let answer =
+                format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&seen).to_string()
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn a_post_identifies_itself_and_sends_json() {
+        let (url, server) = serve_once("204 No Content").await;
+        let channel = ChannelConfig::Discord {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+        };
+        let (_, body) = request_for(&channel, "MochiPrep: agent paused");
+        assert_eq!(post(&client(), url, &body).await, Ok(()));
+        let request = server.await.unwrap();
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase())));
+        assert!(lower.contains("content-type: application/json"));
+        let json = &request[request.find(HEAD_END).unwrap() + HEAD_END.len()..];
+        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(json["content"], "MochiPrep: agent paused");
+        assert_eq!(json["allowed_mentions"]["parse"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_refused_post_names_only_the_status() {
+        let (url, server) = serve_once("403 Forbidden").await;
+        let error = post(&client(), url.clone(), &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(error, "HTTP 403");
+        assert!(!error.contains(&url));
+    }
+
+    #[test]
+    fn telegram_posts_to_its_bot_and_debug_hides_secrets() {
+        let channel = ChannelConfig::Telegram {
+            token: "123:secret-token".into(),
+            chat_id: "-100".into(),
+        };
+        let (url, body) = request_for(&channel, "hi");
+        assert_eq!(
+            url,
+            "https://api.telegram.org/bot123:secret-token/sendMessage"
+        );
+        assert_eq!(body["chat_id"], "-100");
+        assert_eq!(format!("{channel:?}"), "ChannelConfig(telegram)");
+        let discord = ChannelConfig::Discord {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+        };
+        assert!(!format!("{discord:?}").contains("webhooks"));
+    }
+
+    /// A stored config is checked again on load: a row edited to point elsewhere is ignored.
+    #[test]
+    fn stored_configs_are_validated_again() {
+        let elsewhere = r#"{"url":"https://example.com/api/webhooks/1/abc"}"#;
+        assert_eq!(parse_config(DISCORD, elsewhere), None);
+        let good = r#"{"url":"https://discord.com/api/webhooks/1/abc"}"#;
+        assert!(parse_config(DISCORD, good).is_some());
+    }
+
     fn seen(entries: &[(&str, PositionSide, &str)]) -> PositionsSeen {
         entries
             .iter()
@@ -641,11 +806,14 @@ mod tests {
         assert_eq!(parse_config(DISCORD, &text), Some(discord));
         assert_eq!(parse_config(TELEGRAM, &text), None);
         let telegram = ChannelConfig::Telegram {
-            token: "1:x".into(),
+            token: "1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
             chat_id: "5".into(),
         };
         let text = serde_json::to_string(&telegram).unwrap();
-        assert_eq!(text, r#"{"token":"1:x","chatId":"5"}"#);
+        assert_eq!(
+            text,
+            r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#
+        );
         assert_eq!(parse_config(TELEGRAM, &text), Some(telegram));
     }
 

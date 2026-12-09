@@ -361,7 +361,7 @@ impl Runtime {
 
     fn apply_disable(&mut self, data_key: &DataKey) -> Result<VaultStatus, ApiError> {
         let keys = self.open_sealed_keys(data_key)?;
-        let channels = self.open_sealed_channels(data_key);
+        let channels = self.open_all_sealed_channels(data_key)?;
         self.forget_saved_okx()?;
         let now = unix_ms();
         let store = self.engine.store();

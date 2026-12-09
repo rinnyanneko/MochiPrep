@@ -85,6 +85,12 @@ pub trait PrivateStream: Send + Sync + 'static {
     /// Whether `raw` reports an account change (as opposed to an acknowledgement or a pong).
     fn is_update(&self, raw: &str) -> bool;
 
+    /// Whether `raw` says the socket will carry nothing more (Binance's expired listen key), so
+    /// it is redialled at once instead of after the silence limit.
+    fn is_closed(&self, _raw: &str) -> bool {
+        false
+    }
+
     /// The text frame to send every [`PING_EVERY`]. None when the exchange pings instead.
     fn ping(&self) -> Option<&'static str> {
         None
@@ -231,6 +237,9 @@ async fn serve<S: PrivateStream>(
             message = source.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     last_heard = Instant::now();
+                    if stream.is_closed(text.as_str()) {
+                        return Ended::Failed("the exchange ended the stream");
+                    }
                     if stream.is_update(text.as_str()) {
                         changed.notify();
                     }

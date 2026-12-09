@@ -3,8 +3,10 @@
 //! no login frame; the key is extended every 30 minutes. Whatever the stream pushes is never read
 //! as account state.
 //!
-//! UNCONFIRMED against Binance: the Demo stream host (`fstream.binancefuture.com`) and that the
-//! Demo REST host issues listen keys for it. A wrong guess only leaves the account on its regular
+//! Binance retired the old `/ws/<key>` paths on 2026-04-23; user data now has its own `/private`
+//! route. UNCONFIRMED against Binance: the Demo stream host and route
+//! (`fstream.binancefuture.com/private/ws/`), which Binance does not document, and that the Demo
+//! REST host issues listen keys for it. A wrong guess only leaves the account on its regular
 //! sync.
 
 use std::sync::{Arc, Mutex};
@@ -15,8 +17,8 @@ use serde_json::Value;
 
 use crate::{BinanceClient, BinanceEnv};
 
-pub const STREAM_LIVE: &str = "wss://fstream.binance.com/ws/";
-pub const STREAM_DEMO: &str = "wss://fstream.binancefuture.com/ws/";
+pub const STREAM_LIVE: &str = "wss://fstream.binance.com/private/ws/";
+pub const STREAM_DEMO: &str = "wss://fstream.binancefuture.com/private/ws/";
 /// A listen key lapses after 60 minutes without a keep-alive.
 const KEEP_EVERY: Duration = Duration::from_secs(30 * 60);
 /// The events that report the account changed.
@@ -62,6 +64,11 @@ impl PrivateStream for BinancePrivate {
         is_update(raw)
     }
 
+    /// After `listenKeyExpired` the socket carries nothing more; a redial asks for a fresh key.
+    fn is_closed(&self, raw: &str) -> bool {
+        event(raw).as_deref() == Some("listenKeyExpired")
+    }
+
     fn keep_alive_every(&self) -> Option<Duration> {
         Some(KEEP_EVERY)
     }
@@ -89,12 +96,13 @@ impl PrivateStream for BinancePrivate {
     }
 }
 
+fn event(raw: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    value.get("e").and_then(Value::as_str).map(str::to_string)
+}
+
 fn is_update(raw: &str) -> bool {
-    serde_json::from_str::<Value>(raw).is_ok_and(|v| {
-        v.get("e")
-            .and_then(Value::as_str)
-            .is_some_and(|event| UPDATES.contains(&event))
-    })
+    event(raw).is_some_and(|event| UPDATES.contains(&event.as_str()))
 }
 
 #[cfg(test)]
@@ -107,5 +115,10 @@ mod tests {
         assert!(is_update(r#"{"e":"ORDER_TRADE_UPDATE","E":1,"o":{}}"#));
         assert!(!is_update(r#"{"e":"listenKeyExpired","E":1}"#));
         assert!(!is_update(r#"{"e":"MARGIN_CALL"}"#) && !is_update("not json"));
+        assert_eq!(
+            event(r#"{"e":"listenKeyExpired","E":1}"#).as_deref(),
+            Some("listenKeyExpired")
+        );
+        assert_eq!(STREAM_LIVE, "wss://fstream.binance.com/private/ws/");
     }
 }

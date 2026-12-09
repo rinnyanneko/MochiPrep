@@ -1,5 +1,5 @@
 import { Send, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Card, CardHeader, Field, Input } from '@/components/ui';
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
@@ -45,6 +45,9 @@ export function NotificationsCard() {
   const [token, setToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [busy, setBusy] = useState(false);
+  // The toggles as last set here: a second click before the reload lands builds on the first.
+  const [events, setEvents] = useState<NotifyEvents | null>(null);
+  useEffect(() => setEvents(data?.events ?? null), [data]);
 
   const run = async <T,>(work: () => Promise<T>, done?: (value: T) => void) => {
     setBusy(true);
@@ -67,8 +70,19 @@ export function NotificationsCard() {
       useApp.getState().toast('info', 'Telegram bot saved');
     });
   const remove = (channel: 'discord' | 'telegram') => run(() => api.del<NotificationSettings>(`/settings/notifications/${channel}`));
-  const toggle = (key: keyof NotifyEvents, value: boolean) =>
-    data && run(() => api.put<NotificationSettings>('/settings/notifications/events', { ...data.events, [key]: value }));
+  const toggle = (key: keyof NotifyEvents, value: boolean) => {
+    if (!events) return;
+    const next = { ...events, [key]: value };
+    setEvents(next);
+    void (async () => {
+      setBusy(true);
+      const saved = await attempt(() => api.put<NotificationSettings>('/settings/notifications/events', next));
+      setBusy(false);
+      // A failed save puts back what the server last confirmed, and the reload settles any doubt.
+      if (saved === undefined) setEvents(data?.events ?? null);
+      reload();
+    })();
+  };
   const test = () =>
     run(
       () => api.post<TestResult[]>('/settings/notifications/test'),
@@ -122,7 +136,7 @@ export function NotificationsCard() {
             <legend className="mb-1 text-[13px] font-semibold">Send when</legend>
             {NOTIFY_EVENT_LABELS.map(({ key, label }) => (
               <label key={key} className="flex items-start gap-2 text-xs text-ink-2">
-                <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={data.events[key]} disabled={busy} onChange={(e) => toggle(key, e.target.checked)} />
+                <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={(events ?? data.events)[key]} disabled={busy} onChange={(e) => toggle(key, e.target.checked)} />
                 {label}
               </label>
             ))}

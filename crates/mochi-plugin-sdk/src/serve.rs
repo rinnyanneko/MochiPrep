@@ -363,15 +363,7 @@ impl<E: Exchange> Server<E> {
                 stream.await;
                 std::future::pending::<()>().await
             };
-            let forward = async move {
-                loop {
-                    changed.changed().await;
-                    out.event(Event::AccountUpdate { session }).await;
-                    // Updates come in bursts (an order, its fill, the position, the balance):
-                    // one event per burst is enough, since the core syncs everything anyway.
-                    tokio::time::sleep(ACCOUNT_UPDATE_GAP).await;
-                }
-            };
+            let forward = forward_updates(changed, out, session);
             tokio::select! {
                 () = worker => {}
                 () = stream => {}
@@ -379,6 +371,18 @@ impl<E: Exchange> Server<E> {
             }
         });
         Ok(session)
+    }
+}
+
+/// Tells the core each time `session`'s account changed, at most once per
+/// [`ACCOUNT_UPDATE_GAP`]. Runs until dropped.
+async fn forward_updates(changed: AccountChanged, out: Output, session: u64) {
+    loop {
+        changed.changed().await;
+        out.event(Event::AccountUpdate { session }).await;
+        // Updates come in bursts (an order, its fill, the position, the balance): one event per
+        // burst is enough, since the core syncs everything anyway.
+        tokio::time::sleep(ACCOUNT_UPDATE_GAP).await;
     }
 }
 
@@ -536,6 +540,36 @@ async fn history_bars<P: FeedProtocol>(
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    /// A burst of changes is one `account_update` for the session; a change after the gap is
+    /// another.
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_changes_is_one_account_update() {
+        let (writer, reader) = tokio::io::duplex(1 << 16);
+        let out = Output {
+            sink: Arc::new(Mutex::new(Box::new(writer))),
+            program: "mochi-exchange-test",
+        };
+        let changed = AccountChanged::new();
+        let forward = tokio::spawn(forward_updates(changed.clone(), out, 7));
+        for _ in 0..3 {
+            changed.notify();
+        }
+        tokio::time::sleep(ACCOUNT_UPDATE_GAP * 2).await;
+        changed.notify();
+        tokio::time::sleep(ACCOUNT_UPDATE_GAP * 2).await;
+        forward.abort();
+        let _ = forward.await;
+        let mut lines = BufReader::new(reader).lines();
+        let mut events = Vec::new();
+        while let Ok(Ok(Some(line))) =
+            tokio::time::timeout(std::time::Duration::from_millis(10), lines.next_line()).await
+        {
+            events.push(serde_json::from_str::<Line>(&line).unwrap());
+        }
+        let update = Line::Event(Event::AccountUpdate { session: 7 });
+        assert_eq!(events, [update.clone(), update]);
+    }
 
     /// A failed worker answers what was still queued: calls as unknown, a close as done.
     #[tokio::test]

@@ -854,13 +854,14 @@ impl ExecutionEngine for ExchangeExecution {
 /// no way to a session that skipped the connect checks.
 #[cfg(feature = "test-seams")]
 impl RuntimeHandle {
-    /// Keeps automatic exchange syncs from consuming the reads a test has staged.
-    #[doc(hidden)]
     /// What a session's `account_update` does: the next live tick syncs early.
+    #[doc(hidden)]
     pub async fn request_sync_for_test(&self) -> Result<(), ApiError> {
         self.call(|r| r.request_sync()).await
     }
 
+    /// Keeps automatic exchange syncs from consuming the reads a test has staged.
+    #[doc(hidden)]
     pub async fn suspend_periodic_okx_sync_for_test(&self) -> Result<(), ApiError> {
         self.call(|r| {
             r.last_exchange_sync_at =
