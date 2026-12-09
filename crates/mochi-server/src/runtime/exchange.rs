@@ -621,6 +621,7 @@ impl RuntimeHandle {
         let session = ExchangeSession {
             was_healthy: true,
             failing: None,
+            positions_seen: None,
             engine: engine.clone(),
             exchange,
             environment,

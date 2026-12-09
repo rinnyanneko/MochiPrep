@@ -2,6 +2,7 @@ import { KeyRound, Pencil, Plug, Plus, ShieldCheck, Trash2, X } from 'lucide-rea
 import { ExchangeCard } from '@/components/ExchangeCard';
 import { ExchangesCard } from '@/components/ExchangesCard';
 import { NewsSourcesCard } from '@/components/NewsPanel';
+import { NotificationsCard } from '@/components/NotificationsCard';
 import { DesktopSettings } from '@/components/LauncherControls';
 import { PairsCard } from '@/components/PairsCard';
 import { useMemo, useState } from 'react';
@@ -323,6 +324,8 @@ export function SettingsPage() {
         <ExchangesCard />
 
         <SyncGraceCard />
+
+        <NotificationsCard />
 
         <ExchangeCard />
       </div>

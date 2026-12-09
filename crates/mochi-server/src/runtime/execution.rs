@@ -136,6 +136,9 @@ pub(super) struct ExchangeSession {
     /// When the current run of failed syncs began, and what the last one failed on. Agents pause
     /// only once the run outlasts the owner's grace period.
     pub failing: Option<SyncFailing>,
+    /// The open positions the last successful sync saw, to notify what changed. None until the
+    /// first sync, which only records them.
+    pub positions_seen: Option<super::notify::PositionsSeen>,
     /// What its engine's store writes are checked against.
     pub link: Arc<SessionLink>,
     /// The key can move funds out of the account, as the connect found it.
@@ -888,6 +891,7 @@ impl RuntimeHandle {
                 secrets,
                 was_healthy: true,
                 failing: None,
+                positions_seen: None,
                 link: link.clone(),
                 can_transfer: false,
                 permissions_unverified: false,

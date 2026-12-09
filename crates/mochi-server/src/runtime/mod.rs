@@ -24,6 +24,7 @@ pub mod catalog;
 pub mod events;
 pub mod live_feed;
 pub mod news;
+pub mod notify;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
@@ -515,6 +516,8 @@ pub struct Runtime {
     /// session, so a reconnect does not drop it: retried on every sync until it succeeds, and
     /// until then the account's agents are not scheduled.
     pause_owed: std::collections::HashSet<String>,
+    /// Where outside notifications go (see [`notify`]).
+    notifier: notify::Notifier,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
@@ -751,6 +754,7 @@ impl Runtime {
             partial_listings: Default::default(),
             exchange_pending: Default::default(),
             exchange_quotes: exchanges.quotes,
+            notifier: Default::default(),
         };
 
         // Demo mode and the mock AI were removed: a database that used them loses the demo
@@ -766,6 +770,7 @@ impl Runtime {
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
+            runtime.load_plain_notification_channels()?;
         }
         // All durable state is in SQLite; only the tape cursor needs seeking.
         if let Some(cursor) = get_setting::<i64>(runtime.connection(), "replay.cursor")? {
@@ -818,6 +823,7 @@ impl Runtime {
         for session in self.exchanges.values() {
             secrets.extend(session.secrets.iter().map(|s| s.to_string()));
         }
+        secrets.extend(self.notification_secrets());
         secrets
     }
 

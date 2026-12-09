@@ -314,6 +314,7 @@ impl Runtime {
                     mochi_store::save_sealed_provider_key(conn, &id, &sealed, now)
                         .map_err(store_failure)?;
                 }
+                Runtime::seal_plain_channels(conn, &data_key, now).map_err(store_failure)?;
                 Ok(())
             })
             .map_err(|e| self.api_error(e))?;
@@ -350,14 +351,17 @@ impl Runtime {
 
     fn apply_unlock(&mut self, data_key: DataKey) -> Result<(), ApiError> {
         let keys = self.open_sealed_keys(&data_key)?;
+        let channels = self.open_sealed_channels(&data_key);
         self.vault.data_key = Some(data_key);
         self.agents.keys.extend(keys);
+        self.use_notification_channels(channels);
         self.invalidate(&[Topic::Vault, Topic::Providers, Topic::Exchange]);
         Ok(())
     }
 
     fn apply_disable(&mut self, data_key: &DataKey) -> Result<VaultStatus, ApiError> {
         let keys = self.open_sealed_keys(data_key)?;
+        let channels = self.open_sealed_channels(data_key);
         self.forget_saved_okx()?;
         let now = unix_ms();
         let store = self.engine.store();
@@ -367,11 +371,13 @@ impl Runtime {
                 for (id, key) in &keys {
                     rows::save_provider_key(conn, id, key, now).map_err(store_failure)?;
                 }
+                Runtime::unseal_channels(conn, &channels, now).map_err(store_failure)?;
                 // Also deletes saved OKX credentials, which have no plaintext form.
                 mochi_store::delete_vault(conn).map_err(store_failure)
             })
             .map_err(|e| self.api_error(e))?;
         self.agents.keys.extend(keys);
+        self.use_notification_channels(channels);
         self.vault.data_key = None;
         self.vault.generation += 1;
         self.invalidate(&[Topic::Vault, Topic::Providers, Topic::Exchange]);
@@ -415,6 +421,8 @@ impl Runtime {
         for (id, _) in sealed {
             self.agents.keys.remove(&id);
         }
+        // Every channel was sealed while the password was on, so none is left.
+        self.use_notification_channels(Vec::new());
         self.vault.data_key = None;
         self.vault.generation += 1;
         self.invalidate(&[Topic::Vault, Topic::Providers, Topic::Exchange]);

@@ -268,6 +268,7 @@ impl RuntimeHandle {
                             "{name}: could not reconnect to {exchange}. {}",
                             r.redact(&text)
                         );
+                        r.notify(super::notify::NotifyKind::ReconnectFailed, &message);
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -396,11 +397,38 @@ impl Runtime {
         self.log_notes(&notes);
         if synced {
             self.settle_synced(account_id, pass);
+            self.notify_position_changes(account_id, engine);
         }
         if lost.is_some() || retry_pause {
             self.pause_for_lost_sync(account_id, lost);
         }
         self.invalidate(SYNCED);
+    }
+
+    /// Tells the owner's channels what changed in the account's positions since the last good
+    /// sync. The first sync of a session only records them: they were not opened just now.
+    fn notify_position_changes(&mut self, account_id: &str, engine: &Arc<ExchangeEngine>) {
+        let current = super::notify::positions_seen(&engine.positions());
+        let Some(session) = self.exchanges.get_mut(account_id) else {
+            return;
+        };
+        let Some(before) = session.positions_seen.replace(current.clone()) else {
+            return;
+        };
+        if before == current {
+            return;
+        }
+        let exchange = self.exchange_name_of(account_id);
+        let account = self
+            .engine()
+            .store()
+            .get_account(account_id)
+            .ok()
+            .flatten()
+            .map_or_else(|| "Account".to_string(), |a| a.name);
+        for line in super::notify::position_changes(&before, &current, &account, &exchange) {
+            self.notify(super::notify::NotifyKind::PositionChanged, &line);
+        }
     }
 
     fn grace_period(&self) -> Duration {
@@ -474,6 +502,7 @@ impl Runtime {
                 "{name}: lost sync with {exchange}. Agents paused. {}",
                 self.redact(&text)
             );
+            self.notify(super::notify::NotifyKind::SyncLost, &message);
             self.emit(ServerEvent::Toast {
                 level: ToastLevel::Error,
                 message,
