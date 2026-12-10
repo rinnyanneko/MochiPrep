@@ -659,14 +659,14 @@ mod tests {
 
     #[test]
     fn forgejo_channels_use_separate_manifests() {
-        let base = "https://code.example.org/user/MochiPrep/raw/branch/update-feed/";
+        let base = "https://code.example.org/api/v1/repos/user/MochiPrep/raw/update-feed/";
         assert_eq!(
             feed_endpoint(base, "stable").unwrap().as_str(),
-            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/stable/latest.json"
+            "https://code.example.org/api/v1/repos/user/MochiPrep/raw/update-feed/stable/latest.json"
         );
         assert_eq!(
             feed_endpoint(base, "dev").unwrap().as_str(),
-            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/dev/latest.json"
+            "https://code.example.org/api/v1/repos/user/MochiPrep/raw/update-feed/dev/latest.json"
         );
         assert!(feed_endpoint("http://code.example.org", "dev").is_none());
     }
