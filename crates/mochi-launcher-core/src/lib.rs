@@ -8,3 +8,4 @@ pub mod model;
 pub mod settings;
 pub mod supervisor;
 pub mod update;
+pub mod update_parts;

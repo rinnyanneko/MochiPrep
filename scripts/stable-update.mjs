@@ -2,9 +2,10 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { verify } from './minisign.mjs';
+import { splitLarge } from './update-parts.mjs';
 import { manifest, updaterBundles, versionOfTag } from './updater-manifest.mjs';
 
-export function prepareStable(release, packageBase, directory, out, publicKey) {
+export function prepareStable(release, packageBase, directory, out, publicKey, splitOptions) {
   const { tag_name: tag, published_at: publishedAt, draft, prerelease } = release;
   if (draft !== false || prerelease !== false || !publishedAt) {
     throw new Error('The Stable feed requires a published formal release');
@@ -22,6 +23,7 @@ export function prepareStable(release, packageBase, directory, out, publicKey) {
   if (previousManifest.version !== version) throw new Error('GitHub manifest does not match the release tag');
   const assets = [];
   const signatures = {};
+  const parts = {};
   mkdirSync(out, { recursive: true });
   for (const { asset } of updaterBundles(version)) {
     const sigName = `${asset}.sig`;
@@ -31,12 +33,14 @@ export function prepareStable(release, packageBase, directory, out, publicKey) {
     }
     copyFileSync(join(directory, asset), join(out, asset));
     copyFileSync(join(directory, sigName), join(out, sigName));
+    const split = splitLarge(out, asset, splitOptions);
+    if (split) parts[asset] = split;
     assets.push(asset, sigName);
     signatures[sigName] = signature;
   }
   const result = manifest({
     version, commit: previousManifest.commit, baseUrl, assets, signatures, pubDate,
-    requireVersion: true, label: `Stable ${tag}`, notes: previousManifest.notes,
+    requireVersion: true, label: `Stable ${tag}`, notes: previousManifest.notes, parts,
   });
   writeFileSync(join(out, 'latest.json'), JSON.stringify({
     ...result, tag_name: tag, published_at: pubDate.toISOString(),

@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { verify } from './minisign.mjs';
+import { splitLarge } from './update-parts.mjs';
 import { manifest, updaterBundles, versionOfTag } from './updater-manifest.mjs';
 
 const DEV_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
@@ -67,11 +68,12 @@ const TARGETS = {
   linux: { x86_64: 'x86_64-unknown-linux-gnu', aarch64: 'aarch64-unknown-linux-gnu' },
 };
 
-export function prepare(version, commit, attempt, baseUrl, directory, out, publicKey) {
+export function prepare(version, commit, attempt, baseUrl, directory, out, publicKey, splitOptions) {
   const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
   mkdirSync(out, { recursive: true });
   const assets = [];
   const signatures = {};
+  const parts = {};
   for (const { os, arch, asset } of updaterBundles(version)) {
     const source = packageFiles(join(directory, `bundle-${TARGETS[os][arch]}`), asset);
     const signature = readFileSync(`${source}.sig`, 'utf8');
@@ -80,10 +82,12 @@ export function prepare(version, commit, attempt, baseUrl, directory, out, publi
     }
     copyFileSync(source, join(out, asset));
     copyFileSync(`${source}.sig`, join(out, `${asset}.sig`));
+    const split = splitLarge(out, asset, splitOptions);
+    if (split) parts[asset] = split;
     signatures[`${asset}.sig`] = signature;
     assets.push(asset, `${asset}.sig`);
   }
-  const result = buildDevManifest({ version, commit, attempt, baseUrl, assets, signatures });
+  const result = buildDevManifest({ version, commit, attempt, baseUrl, assets, signatures, parts });
   writeFileSync(join(out, 'latest.json'), JSON.stringify(result, null, 2) + '\n');
 }
 

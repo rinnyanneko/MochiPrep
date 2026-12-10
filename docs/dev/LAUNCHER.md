@@ -145,6 +145,14 @@ when the release list or the workflow run number moves backwards.
   are unsigned. Clients trust the feed writers and Forgejo to report the release timestamp
   accurately for Dev → Stable. A package signature is checked against its announced version
   and the channel's key.
+- `code.mirukuneko.cc` is reached through a Cloudflare Tunnel, which refuses request bodies over
+  100 MB. The Linux AppImages are larger, so both publishers split any bundle over 90 MiB into
+  64 MiB parts (`scripts/update-parts.mjs`) and upload only the parts. The manifest entry lists
+  them under `parts`, and its `url` is the first part. The launcher fetches the parts, checks each
+  one's size, joins them, and checks the whole bundle's signature and signed version itself
+  before installing (`crates/mochi-launcher-core/src/update_parts.rs`). A launcher older than
+  0.2.1 cannot read `parts`; it never reads the Forgejo feed, so this does not affect it. The
+  GitHub release keeps each bundle whole.
 - The Dev feed distributes launcher and backend installers. Exchange plugins still come from the
   official Stable catalog, so verify that the Dev backend can use the plugin versions currently
   available there.
