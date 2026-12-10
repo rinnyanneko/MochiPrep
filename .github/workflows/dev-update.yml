@@ -55,6 +55,11 @@ jobs:
       sign-updater: true
       upload-release: false
       dev-version: ${{ needs.prepare.outputs.version }}
+    # The called job's `dev-updater-build` environment holds the Dev signing key, but a reusable
+    # workflow saw it empty unless the caller inherits secrets (the PR #42 merge run failed
+    # signing). This also hands the Stable key to the build; build.yml picks the Dev key whenever
+    # a Dev version is set.
+    secrets: inherit
 
   publish:
     needs: [prepare, build]
