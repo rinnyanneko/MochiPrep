@@ -151,8 +151,10 @@ when the release list or the workflow run number moves backwards.
   them under `parts`, and its `url` is the first part. The launcher fetches the parts, checks each
   one's size, joins them, and checks the whole bundle's signature and signed version itself
   before installing (`crates/mochi-launcher-core/src/update_parts.rs`). A launcher older than
-  0.2.1 cannot read `parts`; it never reads the Forgejo feed, so this does not affect it. The
-  GitHub release keeps each bundle whole.
+  0.2.1 cannot read `parts`. Releases before 0.2.1 never read the Forgejo feed, but CI bundles
+  built between 2026-12-09 (when `MOCHIPREP_UPDATE_FEED_BASE` was set) and 0.2.1 do: a Linux
+  install of one fails to update and must install 0.2.1 or later by hand. The GitHub release
+  keeps each bundle whole.
 - The Dev feed distributes launcher and backend installers. Exchange plugins still come from the
   official Stable catalog, so verify that the Dev backend can use the plugin versions currently
   available there.

@@ -461,19 +461,27 @@ fn configured_public_key(app: &AppHandle) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Fetches a bundle published in parts and joins them. Each part must be exactly its listed size,
-/// so the total is known up front and a short or padded part fails before the signature check.
+/// Fetches a bundle published in parts and joins them, within the one deadline a whole bundle's
+/// download gets. Each part must be exactly its listed size, so a short or padded part fails
+/// before the signature check.
 async fn download_parts(
     app: &AppHandle,
     generation: u64,
     parts: &[Part],
 ) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(DOWNLOAD_TIMEOUT, fetch_parts(app, generation, parts))
+        .await
+        .map_err(|_| "The update download timed out".to_string())?
+}
+
+async fn fetch_parts(app: &AppHandle, generation: u64, parts: &[Part]) -> Result<Vec<u8>, String> {
     let total: u64 = parts.iter().map(|part| part.size).sum();
     let client = reqwest::Client::builder()
-        .timeout(DOWNLOAD_TIMEOUT)
         .build()
         .map_err(|error| error.to_string())?;
-    let mut bytes = Vec::with_capacity(usize::try_from(total).map_err(|_| "Update too large")?);
+    // Grown as bytes arrive: the sizes come from the unsigned manifest, so nothing is reserved
+    // for them up front.
+    let mut bytes = Vec::new();
     for part in parts {
         let mut response = client
             .get(part.url.clone())

@@ -43,6 +43,13 @@ pub fn parts_for(manifest: &Value, download_url: &Url) -> Result<Option<Vec<Part
         let Some(parts) = entry.get("parts") else {
             continue;
         };
+        // Counted before decoding, so an oversized list is refused without building it.
+        let count = parts.as_array().map_or(0, Vec::len);
+        if count == 0 || count > MAX_PARTS {
+            return Err(format!(
+                "An update must have 1 to {MAX_PARTS} parts, not {count}"
+            ));
+        }
         let parts = Vec::<RawPart>::deserialize(parts)
             .map_err(|error| format!("Invalid update parts: {error}"))?;
         // Several platform keys share one entry; differing lists for one URL mean a broken feed.
