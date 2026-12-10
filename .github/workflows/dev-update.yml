@@ -26,11 +26,12 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+          BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
         run: |
+          # The build embeds this base. Fail before starting the signed build matrix.
           : "${BASE:?}"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > stable-releases.json
-          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "${BASE%/}/dev/latest.json")
+          status=$(curl --proto '=https' --silent --show-error --retry 2 --header 'Cache-Control: no-cache' --output published-dev.json --write-out '%{http_code}' "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/update-feed/dev/latest.json")
           floor=()
           case "$status" in
             200) floor=(published-dev.json) ;;
@@ -54,23 +55,28 @@ jobs:
       sign-updater: true
       upload-release: false
       dev-version: ${{ needs.prepare.outputs.version }}
+    # The called job's `dev-updater-build` environment holds the Dev signing key, but a reusable
+    # workflow saw it empty unless the caller inherits secrets (the PR #42 merge run failed
+    # signing). This also hands the Stable key to the build; build.yml picks the Dev key whenever
+    # a Dev version is set.
+    secrets: inherit
 
   publish:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     environment: dev-updater-publish
+    permissions:
+      contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
-      BASE: ${{ vars.MOCHIPREP_DEV_UPDATER_BASE }}
+      BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
+      CHANNEL: dev
       MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
-      BUCKET: ${{ vars.MOCHIPREP_DEV_UPDATER_BUCKET }}
-      AWS_ENDPOINT_URL: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_ENDPOINT }}
-      AWS_REGION: ${{ vars.MOCHIPREP_DEV_UPDATER_S3_REGION || 'auto' }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.DEV_UPDATER_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.DEV_UPDATER_SECRET_ACCESS_KEY }}
+      PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -79,4 +85,10 @@ jobs:
           pattern: bundle-*
           path: bundles
       - name: Publish signed Dev bundles
-        run: bash scripts/publish-dev-update.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORGEJO_USERNAME: ${{ vars.MOCHIPREP_DEV_UPDATER_FORGEJO_USERNAME }}
+          FORGEJO_PACKAGE_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_PACKAGE_TOKEN }}
+        run: |
+          node scripts/dev-update.mjs prepare "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$PACKAGE_BASE" bundles publication
+          bash scripts/publish-forgejo-update.sh

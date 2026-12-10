@@ -21,8 +21,10 @@ pub use settings::{
     set_setting,
 };
 pub use vault::{
-    delete_sealed_exchange_credentials, delete_vault, list_sealed_exchange_credentials,
-    save_sealed_exchange_credentials, save_sealed_provider_key, save_vault_key,
+    delete_notification_channel, delete_sealed_exchange_credentials, delete_vault,
+    list_sealed_exchange_credentials, notification_channels, save_notification_channel,
+    save_sealed_exchange_credentials, save_sealed_notification_channel, save_sealed_provider_key,
+    save_vault_key, saved_notification_channel_names, sealed_notification_channels,
     sealed_provider_keys, vault_key,
 };
 
@@ -115,6 +117,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "020_account_groups.sql",
         include_str!("../migrations/020_account_groups.sql"),
+    ),
+    (
+        "021_notification_channels.sql",
+        include_str!("../migrations/021_notification_channels.sql"),
     ),
 ];
 

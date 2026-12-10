@@ -99,6 +99,7 @@ fn start_with(bybit: Arc<FakeBybit>, transport: Arc<dyn Transport>) -> Plugin {
         feed_transport: Some(Arc::new(PublicBybit {
             sockets: sockets_tx,
         })),
+        private_streams: false,
     };
     let pipe = PluginPipe::start(|input, output| serve(input, output, options));
     FakePlugin::new(pipe, bybit, sockets, CREDENTIALS)
@@ -144,8 +145,14 @@ fn manifest_declares_bybit() {
     assert!(!manifest.capabilities.attached_algo_ids);
     assert_eq!(
         manifest.domains,
-        ["api.bybit.com", "api-demo.bybit.com", "stream.bybit.com"]
+        [
+            "api.bybit.com",
+            "api-demo.bybit.com",
+            "stream.bybit.com",
+            "stream-demo.bybit.com"
+        ]
     );
+    assert!(manifest.capabilities.account_stream);
     assert_eq!(manifest.instrument_ids.template, "{base}USDT");
     assert_eq!(manifest.instrument_ids.keep_if_contains, "");
     let feed = manifest.feed.as_ref().unwrap();

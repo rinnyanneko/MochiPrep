@@ -11,6 +11,7 @@ import { Button, Card, CardHeader, EmptyState, Stat, StatStrip } from '@/compone
 import { api } from '@/lib/api';
 import { exchangeNames } from '@/lib/venue';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
+import { returnPct } from '@/lib/returns';
 import { useApp, useQuery, useSourceAccounts } from '@/store';
 
 function Welcome() {
@@ -95,7 +96,9 @@ export function DashboardPage() {
   if (allAccounts.length === 0) return <Welcome />;
 
   const sum = (pick: (a: (typeof scope)[number]) => string) => scope.reduce((total, a) => total + Number(pick(a)), 0);
-  const initial = sum((a) => a.initialBalance);
+  const change = returnPct(scope);
+  // Without starting capital there is no dashed line to draw.
+  const initial = Number.isNaN(change) ? undefined : sum((a) => a.initialBalance);
   const equity = sum((a) => a.balance.equity);
   const realized = sum((a) => a.balance.realizedPnl);
   const unrealized = sum((a) => a.balance.unrealizedPnl);
@@ -118,7 +121,7 @@ export function DashboardPage() {
         <div className="space-y-4">
           <SignalsCard />
           <StatStrip>
-            <Stat label="Total equity" value={<span data-testid="total-equity">{money(equity)}</span>} sub={<span className={pnlClass(equity - initial)}>{pct(initial ? ((equity - initial) / initial) * 100 : 0)}</span>} />
+            <Stat label="Total equity" value={<span data-testid="total-equity">{money(equity)}</span>} sub={<span className={pnlClass(change)}>{pct(change)}</span>} />
             <Stat label="Wallet balance" value={money(sum((a) => a.balance.walletBalance))} sub="USDT" />
             <Stat label="Available" value={money(sum((a) => a.balance.availableBalance))} sub={`${money(sum((a) => a.balance.usedMargin))} in margin`} />
             <Stat label="Realized PnL" value={<span className={pnlClass(realized)}>{signedMoney(realized)}</span>} sub={`Fees ${money(sum((a) => a.balance.feesPaid))}`} />
@@ -128,7 +131,7 @@ export function DashboardPage() {
 
           <div className="grid gap-4 xl:grid-cols-3">
             <Card className="xl:col-span-2">
-              <CardHeader title="Performance" description="Equity in USDT. The dashed line is starting capital." />
+              <CardHeader title="Performance" description={initial === undefined ? 'Equity in USDT.' : 'Equity in USDT. The dashed line is starting capital.'} />
               <div className="h-72 pb-3">
                 <EquityChart series={series} baseline={initial} />
               </div>

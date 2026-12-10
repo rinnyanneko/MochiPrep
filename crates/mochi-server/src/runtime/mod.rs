@@ -24,6 +24,7 @@ pub mod catalog;
 pub mod events;
 pub mod live_feed;
 pub mod news;
+pub mod notify;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
@@ -515,6 +516,8 @@ pub struct Runtime {
     /// session, so a reconnect does not drop it: retried on every sync until it succeeds, and
     /// until then the account's agents are not scheduled.
     pause_owed: std::collections::HashSet<String>,
+    /// Where outside notifications go (see [`notify`]).
+    notifier: notify::Notifier,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
@@ -547,6 +550,9 @@ pub struct Runtime {
         futures_util::stream::FuturesUnordered<futures_util::future::BoxFuture<'static, Command>>,
     /// When the live tick last synced the exchange accounts; `None` syncs on the first tick.
     last_exchange_sync_at: Option<Instant>,
+    /// A private stream reported a change: the next live tick syncs without waiting the full
+    /// interval (see `exchange_sync::EARLY_SYNC_GAP`).
+    sync_requested: bool,
     /// A live tick waiting on its exchange sync: later ticks are skipped until it is done.
     live_ticking: bool,
     /// Other exchanges' plugin feeds may run: off offline, where they have no market data.
@@ -740,6 +746,7 @@ impl Runtime {
             handle: None,
             tasks: Default::default(),
             last_exchange_sync_at: None,
+            sync_requested: false,
             live_ticking: false,
             exchange_feeds_online: exchanges.feeds_online,
             idle_shutdown: plugins::IDLE_SHUTDOWN,
@@ -751,6 +758,7 @@ impl Runtime {
             partial_listings: Default::default(),
             exchange_pending: Default::default(),
             exchange_quotes: exchanges.quotes,
+            notifier: Default::default(),
         };
 
         // Demo mode and the mock AI were removed: a database that used them loses the demo
@@ -766,6 +774,7 @@ impl Runtime {
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
+            runtime.load_plain_notification_channels()?;
         }
         // All durable state is in SQLite; only the tape cursor needs seeking.
         if let Some(cursor) = get_setting::<i64>(runtime.connection(), "replay.cursor")? {
@@ -818,6 +827,7 @@ impl Runtime {
         for session in self.exchanges.values() {
             secrets.extend(session.secrets.iter().map(|s| s.to_string()));
         }
+        secrets.extend(self.notification_secrets());
         secrets
     }
 

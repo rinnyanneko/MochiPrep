@@ -8,6 +8,7 @@ pub mod instruments;
 pub mod later;
 pub mod market;
 pub mod news;
+mod notifications;
 mod operation_logs;
 pub mod orders;
 pub mod plugins;
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .merge(market::router())
         .merge(news::router())
         .merge(operation_logs::router())
+        .merge(notifications::router())
         .merge(sync_grace::router())
         .merge(instruments::router())
         .merge(accounts::router())

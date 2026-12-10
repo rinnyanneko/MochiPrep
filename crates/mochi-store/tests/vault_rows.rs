@@ -178,16 +178,25 @@ fn a_failed_sealed_write_leaves_the_plaintext_row() {
 }
 
 #[test]
-fn delete_vault_empties_all_three_tables() {
+fn delete_vault_empties_every_sealed_table() {
     let conn = open_in_memory().unwrap();
     seed_parents(&conn);
     save_vault_key(&conn, "password", "PASSWORD", &wrap("x"), 1).unwrap();
     save_sealed_provider_key(&conn, "p", "s", 1).unwrap();
     save_sealed_exchange_credentials(&conn, "a", "s", 1).unwrap();
+    mochi_store::save_sealed_notification_channel(&conn, "discord", "s", 1).unwrap();
     delete_vault(&conn).unwrap();
     for table in &TABLES[..3] {
         assert!(raw_rows(&conn, table).is_empty(), "{table}");
     }
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sealed_notification_channels",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

@@ -12,6 +12,7 @@ use mochi_okx::public::{OkxFeed, OkxPublicFeed, REST_BASE, WS_URL};
 use mochi_okx::{Credentials, NetTransport, OkxAdapter, OkxClient, Transport, Venue};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::WireError;
+use mochi_plugin_sdk::private::{AccountChanged, BoxFuture};
 use mochi_plugin_sdk::serve::{take_credential, Exchange};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
@@ -29,6 +30,10 @@ pub struct OkxPluginOptions {
     pub trade_base: Option<String>,
     pub trade_transport: Option<Arc<dyn Transport>>,
     pub feed_transport: Option<Arc<dyn mochi_okx::public::Transport>>,
+    /// Watches each session's private stream on the exchange's real hosts and tells the core
+    /// when the account changes. Off by default, so a test pointed at a fake never dials the real
+    /// exchange; the plugin program turns it on.
+    pub private_streams: bool,
 }
 
 impl Default for OkxPluginOptions {
@@ -39,6 +44,7 @@ impl Default for OkxPluginOptions {
             trade_base: None,
             trade_transport: None,
             feed_transport: None,
+            private_streams: false,
         }
     }
 }
@@ -65,12 +71,14 @@ where
     let okx = Okx {
         trade_base: options.trade_base,
         trade_transport: options.trade_transport,
+        private_streams: options.private_streams,
     };
     mochi_plugin_sdk::serve::serve(input, output, okx, feed).await;
 }
 
 struct Okx {
     trade_base: Option<String>,
+    private_streams: bool,
     /// Built on the first session, so a plugin that only serves the feed never makes it.
     trade_transport: Option<Arc<dyn Transport>>,
 }
@@ -110,6 +118,25 @@ impl Exchange for Okx {
             client = client.with_base_url(base.clone());
         }
         Ok(OkxAdapter::new(client))
+    }
+
+    fn account_stream(
+        &mut self,
+        session: &OkxAdapter,
+        changed: AccountChanged,
+    ) -> Option<BoxFuture<'static, ()>> {
+        if !self.private_streams {
+            return None;
+        }
+        let stream = mochi_okx::private::OkxPrivate::new(
+            session.client().credentials().clone(),
+            session.client().venue(),
+        );
+        Some(Box::pin(mochi_plugin_sdk::private::run(
+            stream,
+            changed,
+            "mochi-exchange-okx",
+        )))
     }
 }
 

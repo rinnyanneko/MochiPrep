@@ -25,6 +25,9 @@ use crate::error::ApiError;
 
 /// Node's `EXCHANGE_SYNC_MS`.
 pub(super) const EXCHANGE_SYNC: Duration = Duration::from_secs(5);
+/// The least time between two sync passes when a private stream asks for one: its updates come
+/// in bursts, and each pass reads the whole account over REST.
+pub(super) const EARLY_SYNC_GAP: Duration = Duration::from_secs(1);
 
 /// The owner's setting: how many seconds syncs may keep failing before an account's agents
 /// pause. A dropped connection that comes back within it costs no pause, and no Resume.
@@ -268,6 +271,7 @@ impl RuntimeHandle {
                             "{name}: could not reconnect to {exchange}. {}",
                             r.redact(&text)
                         );
+                        r.notify(super::notify::NotifyKind::ReconnectFailed, &message);
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -396,11 +400,38 @@ impl Runtime {
         self.log_notes(&notes);
         if synced {
             self.settle_synced(account_id, pass);
+            self.notify_position_changes(account_id, engine);
         }
         if lost.is_some() || retry_pause {
             self.pause_for_lost_sync(account_id, lost);
         }
         self.invalidate(SYNCED);
+    }
+
+    /// Tells the owner's channels what changed in the account's positions since the last good
+    /// sync. The first sync of a session only records them: they were not opened just now.
+    fn notify_position_changes(&mut self, account_id: &str, engine: &Arc<ExchangeEngine>) {
+        let current = super::notify::positions_seen(&engine.positions());
+        let Some(session) = self.exchanges.get_mut(account_id) else {
+            return;
+        };
+        let Some(before) = session.positions_seen.replace(current.clone()) else {
+            return;
+        };
+        if before == current {
+            return;
+        }
+        let exchange = self.exchange_name_of(account_id);
+        let account = self
+            .engine()
+            .store()
+            .get_account(account_id)
+            .ok()
+            .flatten()
+            .map_or_else(|| "Account".to_string(), |a| a.name);
+        for line in super::notify::position_changes(&before, &current, &account, &exchange) {
+            self.notify(super::notify::NotifyKind::PositionChanged, &line);
+        }
     }
 
     fn grace_period(&self) -> Duration {
@@ -474,6 +505,7 @@ impl Runtime {
                 "{name}: lost sync with {exchange}. Agents paused. {}",
                 self.redact(&text)
             );
+            self.notify(super::notify::NotifyKind::SyncLost, &message);
             self.emit(ServerEvent::Toast {
                 level: ToastLevel::Error,
                 message,
@@ -504,6 +536,12 @@ impl Runtime {
             .map_err(|error| self.api_error(error))
     }
 
+    /// Syncs sooner: an exchange's private stream said an account changed. A pass already out
+    /// is followed by another once it ends, since it may have read the account before the change.
+    pub(super) fn request_sync(&mut self) {
+        self.sync_requested = true;
+    }
+
     /// Node's `liveTick`: every 5 s it syncs every exchange account first, then runs the agents.
     /// While a sync pass is out, later ticks are skipped, as Node's `liveTicking` guard does.
     pub(super) fn live_tick(&mut self) {
@@ -515,11 +553,15 @@ impl Runtime {
             return;
         }
         let now = tokio::time::Instant::now();
-        let due = self
-            .last_exchange_sync_at
-            .is_none_or(|at| now - at >= EXCHANGE_SYNC);
+        let gap = if self.sync_requested {
+            EARLY_SYNC_GAP
+        } else {
+            EXCHANGE_SYNC
+        };
+        let due = self.last_exchange_sync_at.is_none_or(|at| now - at >= gap);
         if due {
             self.last_exchange_sync_at = Some(now);
+            self.sync_requested = false;
             let sessions = self.prepare_exchange_sync();
             if let (false, Some(runtime)) = (sessions.1.is_empty(), self.handle.clone()) {
                 self.live_ticking = true;

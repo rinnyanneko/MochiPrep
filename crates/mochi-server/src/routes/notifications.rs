@@ -1,0 +1,144 @@
+//! Outside notifications (see `runtime::notify`): which events are sent, the Discord and
+//! Telegram channels, and a test message. Nothing here ever returns a channel's secret.
+
+use axum::extract::{rejection::JsonRejection, State};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::notify::{
+    deliver, send_client, ChannelConfig, NotificationSettings, NotifyEvents, DISCORD, TELEGRAM,
+};
+use crate::{ApiError, AppState};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discord {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Telegram {
+    token: String,
+    chat_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestResult {
+    channel: &'static str,
+    ok: bool,
+    /// Why it failed: a status code or the kind of network failure, never the service's text.
+    error: Option<String>,
+}
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/settings/notifications", get(read))
+        .route("/api/settings/notifications/events", put(events))
+        .route(
+            "/api/settings/notifications/discord",
+            put(discord).delete(|state| remove(state, DISCORD)),
+        )
+        .route(
+            "/api/settings/notifications/telegram",
+            put(telegram).delete(|state| remove(state, TELEGRAM)),
+        )
+        .route("/api/settings/notifications/test", post(test))
+}
+
+async fn read(State(state): State<AppState>) -> Result<Json<NotificationSettings>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .call(|runtime| runtime.notification_settings())
+            .await??,
+    ))
+}
+
+async fn events(
+    State(state): State<AppState>,
+    input: Result<Json<NotifyEvents>, JsonRejection>,
+) -> Result<Json<NotificationSettings>, ApiError> {
+    let Json(events) = input.map_err(|_| ApiError::bad_request("Choose which events to send"))?;
+    Ok(Json(
+        state
+            .runtime
+            .call(move |runtime| {
+                runtime.set_notify_events(events)?;
+                runtime.notification_settings()
+            })
+            .await??,
+    ))
+}
+
+async fn save(
+    state: &AppState,
+    config: ChannelConfig,
+) -> Result<Json<NotificationSettings>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .call(move |runtime| {
+                runtime.save_notification_channel(config)?;
+                runtime.notification_settings()
+            })
+            .await??,
+    ))
+}
+
+async fn discord(
+    State(state): State<AppState>,
+    input: Result<Json<Discord>, JsonRejection>,
+) -> Result<Json<NotificationSettings>, ApiError> {
+    let Json(Discord { url }) =
+        input.map_err(|_| ApiError::bad_request("Enter a Discord webhook URL"))?;
+    save(&state, ChannelConfig::Discord { url }).await
+}
+
+async fn telegram(
+    State(state): State<AppState>,
+    input: Result<Json<Telegram>, JsonRejection>,
+) -> Result<Json<NotificationSettings>, ApiError> {
+    let Json(Telegram { token, chat_id }) =
+        input.map_err(|_| ApiError::bad_request("Enter a Telegram bot token and chat id"))?;
+    save(&state, ChannelConfig::Telegram { token, chat_id }).await
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    channel: &'static str,
+) -> Result<Json<NotificationSettings>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .call(move |runtime| {
+                runtime.delete_notification_channel(channel)?;
+                runtime.notification_settings()
+            })
+            .await??,
+    ))
+}
+
+/// Sends a test message to every configured channel now and says which arrived.
+async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, ApiError> {
+    let channels = state
+        .runtime
+        .call(|runtime| runtime.notification_channels())
+        .await?;
+    if channels.is_empty() {
+        return Err(ApiError::bad_request("Set up Discord or Telegram first"));
+    }
+    let client = send_client();
+    let mut results = Vec::new();
+    for channel in &channels {
+        let outcome = deliver(&client, channel, "MochiPrep: test notification").await;
+        results.push(TestResult {
+            channel: channel.channel(),
+            ok: outcome.is_ok(),
+            error: outcome.err(),
+        });
+    }
+    Ok(Json(results))
+}

@@ -1,10 +1,12 @@
-import { ArrowRight, Info } from 'lucide-react';
-import { useMemo } from 'react';
+import { ArrowRight, FileDown, Info } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { ArenaRow } from '@mochiprep/shared';
 import { EquityChart } from '@/components/charts';
+import { ExportDialog } from '@/components/ExportDialog';
 import { PageTitle } from '@/components/Shell';
 import { VenueBadge } from '@/components/trading';
 import { Badge, Button, Card, CardHeader, EmptyState, Segmented, Table } from '@/components/ui';
+import { arenaCsv } from '@/lib/arenaCsv';
 import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, isOpenOnlyView, type ArenaView } from '@/lib/arena';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { oneOf, useRemembered } from '@/lib/remembered';
@@ -56,6 +58,8 @@ export function ArenaPage() {
   const rows = arena.filter((r) => arenaView(r) === view);
   const okx = isExchangeView(view);
   const recorded = useRecordedReplay();
+  // The CSV and its row count, taken together when Export is pressed.
+  const [csv, setCsv] = useState<{ text: string; count: number } | null>(null);
 
   // Paper rows chart their account's equity; exchange rows their own P&L, since deposits move equity.
   const charted = rows.filter((r) => (okx ? r.pnlCurve.length > 0 : r.attribution === 'ACCOUNT'));
@@ -125,7 +129,7 @@ export function ArenaPage() {
             )}
           </Card>
           <Card>
-            <CardHeader title="Leaderboard" description={isOpenOnlyView(view) ? `Sorted by P&L on open positions. Closed ${VIEW_EXCHANGE[view]} positions are not counted.` : okx ? 'Sorted by P&L.' : 'Sorted by return.'} />
+            <CardHeader title="Leaderboard" description={isOpenOnlyView(view) ? `Sorted by P&L on open positions. Closed ${VIEW_EXCHANGE[view]} positions are not counted.` : okx ? 'Sorted by P&L.' : 'Sorted by return.'} action={<Button size="sm" onClick={() => setCsv({ text: arenaCsv(ranked), count: ranked.length })}><FileDown /> Export CSV</Button>} />
             <Table head={['#', 'Agent', 'Provider / Model', 'Equity', 'Return', 'P&L', 'Realized', 'Max DD', 'Win rate', 'Trades', 'AI cost']}>
               {ranked.map((r: ArenaRow, i) => (
                 <tr key={r.agentId} data-testid="arena-row">
@@ -162,6 +166,18 @@ export function ArenaPage() {
             </Table>
           </Card>
         </div>
+      )}
+      {csv !== null && (
+        <ExportDialog
+          title="Export leaderboard"
+          description={`${csv.count} agent${csv.count === 1 ? '' : 's'} on this market, in leaderboard order. It holds no keys or account details.`}
+          label="Leaderboard CSV"
+          text={csv.text}
+          filename={`mochiprep-arena-${view.toLowerCase()}.csv`}
+          mime="text/csv"
+          copied="Copied the leaderboard"
+          onClose={() => setCsv(null)}
+        />
       )}
     </>
   );

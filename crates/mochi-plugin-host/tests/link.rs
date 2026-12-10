@@ -46,6 +46,8 @@ fn fake_manifest(protocol: u32) -> Value {
 /// What a fake plugin does with one request.
 enum Act {
     Reply(Value, Value),
+    /// A line the plugin writes unasked: an event.
+    Line(Value),
     Exit,
 }
 
@@ -74,6 +76,18 @@ fn fake(protocol: u32, make: impl Fn() -> Script + Send + Sync + 'static) -> Plu
                             let line = json!({ "id": id, "outcome": outcome });
                             output
                                 .write_all(format!("{line}\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                        Act::Line(line) => {
+                            output
+                                .write_all(
+                                    format!(
+                                        "{line}
+"
+                                    )
+                                    .as_bytes(),
+                                )
                                 .await
                                 .unwrap();
                         }
@@ -1150,4 +1164,45 @@ async fn plugin_venue_forwards_capabilities_and_the_attached_hint() {
     // A plain lookup still carries no hint.
     let sent = echoed_call(&venue, false).await;
     assert!(sent.get("attached").is_none(), "{sent}");
+}
+
+/// `account_update` wakes the venue only for its own session.
+#[tokio::test]
+async fn account_updates_wake_only_their_own_session() {
+    let source = fake(1, || {
+        let mut calls = 0;
+        Box::new(move |request| match request["method"].as_str() {
+            Some("open_session") => vec![answer(request, json!({ "session": 7 }))],
+            Some("venue") => {
+                calls += 1;
+                // Another session's update first, this session's only on the second call.
+                let session = if calls == 1 { 99 } else { 7 };
+                vec![
+                    Act::Line(json!({ "event": "account_update", "session": session })),
+                    answer(request, Value::Null),
+                ]
+            }
+            _ => Vec::new(),
+        })
+    });
+    let (_supervisor, venue) = open_venue(source).await;
+    let venue = Arc::new(venue);
+    let waiting = tokio::spawn({
+        let venue = venue.clone();
+        async move { venue.account_update().await }
+    });
+    // Let it subscribe before the plugin speaks.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    assert_eq!(venue.balance().await, Ok(None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !waiting.is_finished(),
+        "another session's update must not wake it"
+    );
+    assert_eq!(venue.balance().await, Ok(None));
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("woken by its session's update")
+        .unwrap();
 }

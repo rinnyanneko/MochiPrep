@@ -1754,6 +1754,31 @@ async fn the_live_tick_syncs_every_five_seconds() {
     w.rt.shutdown().await;
 }
 
+/// A private stream's update brings the next sync forward to the next tick, at least 1 s after
+/// the last one, instead of 5 s.
+#[tokio::test(start_paused = true)]
+async fn an_account_update_syncs_on_the_next_tick() {
+    let w = World::new().await;
+    w.set_grace(0).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    w.okx.state().down = true;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], false);
+    w.okx.state().down = false;
+    w.rt.request_sync_for_test().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    // Once served, the request is gone: the cadence is back to 5 s.
+    w.okx.state().down = true;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    w.rt.call(|_| ()).await.unwrap();
+    assert_eq!(w.statuses().await[0]["healthy"], true);
+    w.rt.shutdown().await;
+}
+
 /// Starts an agent on `account_id` whose schedule is never due, so only the test runs cycles.
 async fn idle_agent(w: &World, account_id: &str) -> String {
     let agent = w.agent_on(account_id, "AUTO").await;
@@ -3787,5 +3812,154 @@ async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_armi
     assert!(toasts(&mut events)
         .iter()
         .all(|(_, message)| !message.contains("could not reconnect")));
+    w.rt.shutdown().await;
+}
+
+fn btc_position(pos: &str) -> serde_json::Map<String, Value> {
+    json!({
+        "instId": "BTC-USDT-SWAP", "pos": pos, "avgPx": "60000", "markPx": "60000",
+        "upl": "0", "lever": "3", "liqPx": "40000", "margin": "10", "mgnMode": "isolated",
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+const DISCORD_URL: &str = "https://discord.com/api/webhooks/1/secret-webhook-token";
+
+#[tokio::test]
+async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
+    let w = World::new().await;
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    w.set_grace(0).await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    idle_agent(&w, &account.id).await;
+    // The first sync only records what is open.
+    w.okx.state().position = Some(btc_position("1"));
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().position = Some(btc_position("3"));
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert!(sent.lock().unwrap().iter().all(|(c, _)| c == "discord"));
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(texts[0].starts_with("MochiPrep: "), "{texts:?}");
+    assert!(texts[0].contains("LONG BTCUSDT size"), "{texts:?}");
+    assert!(texts[1].ends_with("LONG BTCUSDT closed"), "{texts:?}");
+    assert!(
+        texts[2].contains("lost sync with OKX. Agents paused."),
+        "{texts:?}"
+    );
+    assert!(texts.iter().all(|t| !t.contains("secret-webhook-token")));
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn notification_events_can_be_turned_off() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/events",
+            Some(json!({
+                "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
+            })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["events"]["positionChanged"], false);
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().position = Some(btc_position("1"));
+    w.rt.sync_exchanges().await.unwrap();
+    assert!(sent.lock().unwrap().is_empty());
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
+    let w = World::new().await;
+    let (status, body) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["discord"], false);
+    assert_eq!(body["locked"], false);
+    for (path, input) in [
+        (
+            "discord",
+            json!({ "url": "https://evil.example/api/webhooks/1/x" }),
+        ),
+        ("telegram", json!({ "token": "nope", "chatId": "1" })),
+        ("discord", json!({ "url": DISCORD_URL, "extra": 1 })),
+    ] {
+        let (status, _) = w
+            .send(
+                "PUT",
+                &format!("/api/settings/notifications/{path}"),
+                Some(input),
+            )
+            .await;
+        assert_eq!(status, 400);
+    }
+    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
+    w.send(
+        "PUT",
+        "/api/settings/notifications/telegram",
+        Some(json!({ "token": token, "chatId": "-100123" })),
+    )
+    .await;
+    let (_, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(body["discord"], true);
+    assert_eq!(body["telegram"], true);
+    assert_eq!(body["telegramChatId"], "-100123");
+    let text = body.to_string();
+    assert!(
+        !text.contains("secret-webhook-token") && !text.contains(token),
+        "{text}"
+    );
+    // Secrets are redacted from any text the runtime sends out.
+    let redacted =
+        w.rt.call(move |r| r.redact(&format!("failed at {DISCORD_URL}")))
+            .await
+            .unwrap();
+    assert!(!redacted.contains("secret-webhook-token"), "{redacted}");
+    let (_, body) = w
+        .send("DELETE", "/api/settings/notifications/telegram", None)
+        .await;
+    assert_eq!(body["telegram"], false);
+    let (status, _) = w
+        .send("DELETE", "/api/settings/notifications/slack", None)
+        .await;
+    assert_eq!(status, 404);
     w.rt.shutdown().await;
 }

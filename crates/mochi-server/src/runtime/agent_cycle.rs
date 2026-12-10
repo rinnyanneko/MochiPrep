@@ -1039,9 +1039,11 @@ impl Runtime {
                 a.status = "PAUSED".into();
                 a.next_run_at = None;
                 a.status_detail = Some(format!("Auto-paused: {detail}"));
+                let message = format!("{} auto-paused: {detail}", a.name);
+                self.notify(super::notify::NotifyKind::AgentPaused, &message);
                 self.emit(ServerEvent::Toast {
                     level: ToastLevel::Error,
-                    message: format!("{} auto-paused: {detail}", a.name),
+                    message,
                 });
             } else if failed {
                 a.status = "ERROR".into();

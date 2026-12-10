@@ -214,6 +214,12 @@ pub enum Event {
         id: u64,
         minutes: usize,
     },
+    /// The exchange's private stream says session `session`'s orders, positions or balance
+    /// changed. It carries nothing else: the core answers it with a full sync over REST, sooner
+    /// than its regular one, so what the account holds is still read only one way.
+    AccountUpdate {
+        session: u64,
+    },
 }
 
 /// Everything a plugin writes. An object with an `event` key is an [`Event`], any other a

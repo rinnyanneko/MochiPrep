@@ -68,6 +68,10 @@ pub struct Capabilities {
     /// Binance declares it. Absent is false, and false is left out when written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replaces_lost_stops: bool,
+    /// The plugin watches each session's private stream and sends `account_update` events.
+    /// Absent is false, and false is left out when written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_stream: bool,
 }
 
 fn default_true() -> bool {

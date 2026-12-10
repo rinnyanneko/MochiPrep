@@ -88,6 +88,7 @@ fn start() -> (Plugin, Arc<Mutex<Vec<String>>>) {
             sockets: sockets_tx,
             dialled: dialled.clone(),
         })),
+        private_streams: false,
     };
     let pipe = PluginPipe::start(|input, output| serve(input, output, options));
     (
@@ -143,9 +144,11 @@ fn manifest_declares_binance() {
             "demo-fapi.binance.com",
             "api.binance.com",
             "demo-api.binance.com",
-            "fstream.binance.com"
+            "fstream.binance.com",
+            "fstream.binancefuture.com"
         ]
     );
+    assert!(manifest.capabilities.account_stream);
     assert_eq!(manifest.instrument_ids.quote_suffix, "USDT");
     assert_eq!(manifest.instrument_ids.template, "{base}USDT");
     assert_eq!(manifest.instrument_ids.keep_if_contains, "");

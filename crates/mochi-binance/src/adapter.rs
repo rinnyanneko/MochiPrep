@@ -1033,6 +1033,8 @@ impl VenueAdapter for BinanceAdapter {
             // recvWindow is 5 s and an unknown clientAlgoId reads as not found, so the owner's
             // exception for a lost fill's stop holds here (`FILL_STOP_REPLACE_AFTER_MS`).
             replaces_lost_stops: true,
+            // The plugin watches Binance's user-data stream for each session.
+            account_stream: true,
         }
     }
 

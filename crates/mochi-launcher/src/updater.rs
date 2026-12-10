@@ -217,17 +217,24 @@ fn return_since(app: &AppHandle, since: Option<i64>) -> Option<i64> {
     since.filter(|_| installed_channel(app) == UpdateChannel::Dev)
 }
 
-fn dev_source() -> Option<(Url, &'static str)> {
-    let base = option_env!("MOCHIPREP_DEV_UPDATER_BASE")?;
-    let key = option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY")?.trim();
-    let url = Url::parse(&format!("{}/dev/latest.json", base.trim_end_matches('/'))).ok()?;
+fn feed_endpoint(base: &str, channel: &str) -> Option<Url> {
+    let url = Url::parse(&format!(
+        "{}/{channel}/latest.json",
+        base.trim_end_matches('/')
+    ))
+    .ok()?;
     (url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
-        && url.fragment().is_none()
-        && !key.is_empty())
-    .then_some((url, key))
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+fn dev_source() -> Option<(Url, &'static str)> {
+    let base = option_env!("MOCHIPREP_UPDATE_FEED_BASE")?;
+    let key = option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY")?.trim();
+    (!key.is_empty()).then_some((feed_endpoint(base, "dev")?, key))
 }
 
 pub fn can_select_dev() -> bool {
@@ -334,6 +341,17 @@ async fn find_and_download(
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .version_comparator(|current, remote| newer_version(&current, &remote.version));
+    let stable_feed = (channel == UpdateChannel::Stable)
+        .then(|| {
+            option_env!("MOCHIPREP_UPDATE_FEED_BASE").and_then(|base| feed_endpoint(base, "stable"))
+        })
+        .flatten();
+    let stable_from_forgejo = stable_feed.is_some();
+    if let Some(endpoint) = stable_feed {
+        builder = builder
+            .endpoints(vec![endpoint])
+            .map_err(|error| error.to_string())?;
+    }
     if channel == UpdateChannel::Dev {
         let (endpoint, key) = dev_source().ok_or("Dev updates are unavailable in this build")?;
         builder = builder
@@ -351,17 +369,16 @@ async fn find_and_download(
         .and_then(|value| value.as_str())
         .and_then(checked_commit)
         .map(str::to_owned);
-    if channel == UpdateChannel::Dev {
-        if !new_dev_commit(commit.as_deref(), build_commit())? {
-            return Ok(None);
-        }
-        found = updater
-            .restore_update(found.raw_json)
-            .map_err(|error| error.to_string())?
-            .ok_or("Dev update is no longer eligible")?;
+    if channel == UpdateChannel::Dev && !new_dev_commit(commit.as_deref(), build_commit())? {
+        return Ok(None);
     }
     if let Some(since) = since {
-        if !published_since(&found.version, since).await? {
+        let eligible = if stable_from_forgejo {
+            manifest_published_since(&found.raw_json, &found.version, since)?
+        } else {
+            published_since(&found.version, since).await?
+        };
+        if !eligible {
             return Ok(None);
         }
     }
@@ -434,6 +451,16 @@ fn release_matches(release: &PublishedRelease, version: &str, since: i64) -> boo
             &time::format_description::well_known::Rfc3339,
         )
         .is_ok_and(|published| published.unix_timestamp() > since)
+}
+
+fn manifest_published_since(
+    manifest: &serde_json::Value,
+    version: &str,
+    since: i64,
+) -> Result<bool, String> {
+    let release = PublishedRelease::deserialize(manifest)
+        .map_err(|error| format!("Invalid Stable publication metadata: {error}"))?;
+    Ok(release_matches(&release, version, since))
 }
 
 async fn published_since(version: &str, since: i64) -> Result<bool, String> {
@@ -559,6 +586,20 @@ pub async fn apply_update(app: &AppHandle, requested: &str) -> Result<(), String
 mod tests {
     use super::*;
 
+    #[test]
+    fn forgejo_channels_use_separate_manifests() {
+        let base = "https://code.example.org/user/MochiPrep/raw/branch/update-feed/";
+        assert_eq!(
+            feed_endpoint(base, "stable").unwrap().as_str(),
+            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/stable/latest.json"
+        );
+        assert_eq!(
+            feed_endpoint(base, "dev").unwrap().as_str(),
+            "https://code.example.org/user/MochiPrep/raw/branch/update-feed/dev/latest.json"
+        );
+        assert!(feed_endpoint("http://code.example.org", "dev").is_none());
+    }
+
     fn candidate() -> Candidate {
         Candidate {
             id: "new".into(),
@@ -668,6 +709,33 @@ mod tests {
             Err("installer failed".into())
         );
         assert_eq!(*actions.borrow(), ["stop", "install", "restart"]);
+    }
+
+    #[test]
+    fn configured_updater_requires_a_signed_version_on_every_feed() {
+        let app: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let config = tauri_plugin_updater::Config::deserialize(&app["plugins"]["updater"]).unwrap();
+        assert!(config.require_signed_version);
+    }
+
+    #[test]
+    fn forgejo_stable_manifest_uses_the_original_release_date() {
+        let since = 1_796_256_000;
+        let mut manifest = serde_json::json!({
+            "version": "1.0.0",
+            "tag_name": "v1.0.0",
+            "published_at": "2026-12-03T00:00:01.000Z",
+            "pub_date": "2026-12-04T00:00:00Z"
+        });
+        assert!(manifest_published_since(&manifest, "1.0.0", since).unwrap());
+        assert!(!manifest_published_since(&manifest, "1.0.1", since).unwrap());
+        assert!(!manifest_published_since(&manifest, "1.0.0", since + 1).unwrap());
+
+        manifest["published_at"] = serde_json::json!("invalid");
+        assert!(!manifest_published_since(&manifest, "1.0.0", since).unwrap());
+        manifest.as_object_mut().unwrap().remove("published_at");
+        assert!(manifest_published_since(&manifest, "1.0.0", since).is_err());
     }
 
     #[test]

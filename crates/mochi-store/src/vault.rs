@@ -1,5 +1,6 @@
-//! Rows of the three master-password tables (`vault_keys`, `sealed_provider_keys`,
-//! `sealed_exchange_credentials`). The SQL is `apps/server/src/db/store.ts`'s, since Node opens
+//! Rows of the master-password tables (`vault_keys`, `sealed_provider_keys`,
+//! `sealed_exchange_credentials`, `sealed_notification_channels`) and of the plaintext
+//! `notification_channels` they replace. The SQL is `apps/server/src/db/store.ts`'s, since Node opens
 //! the same file. Only sealed text and the password wrap are stored here: the wrap holds a
 //! wrapped (not plain) data key, and nothing in this module ever sees the master password.
 //!
@@ -47,6 +48,7 @@ pub fn delete_vault(conn: &Connection) -> Result<(), StoreError> {
     grouped(conn, |conn| {
         conn.execute("DELETE FROM sealed_exchange_credentials", [])?;
         conn.execute("DELETE FROM sealed_provider_keys", [])?;
+        conn.execute("DELETE FROM sealed_notification_channels", [])?;
         conn.execute("DELETE FROM vault_keys", [])?;
         Ok(())
     })
@@ -74,6 +76,86 @@ pub fn save_sealed_provider_key(
         conn.execute(
             "DELETE FROM provider_keys WHERE provider_id=?",
             [provider_id],
+        )?;
+        Ok(())
+    })
+}
+
+/// `(channel, config)` pairs of the notification channels stored without a master password.
+pub fn notification_channels(conn: &Connection) -> Result<Vec<(String, String)>, StoreError> {
+    pairs(conn, "SELECT channel, config FROM notification_channels")
+}
+
+/// `(channel, sealed text)` pairs of the notification channels sealed by the master password.
+pub fn sealed_notification_channels(
+    conn: &Connection,
+) -> Result<Vec<(String, String)>, StoreError> {
+    pairs(
+        conn,
+        "SELECT channel, sealed FROM sealed_notification_channels",
+    )
+}
+
+/// The names of every saved notification channel, plaintext or sealed, without reading the
+/// stored values: a damaged value must not hide the channel it belongs to.
+pub fn saved_notification_channel_names(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT channel FROM notification_channels \
+         UNION SELECT channel FROM sealed_notification_channels",
+    )?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
+}
+
+/// Stores a channel's config in plaintext, for use while no master password is set.
+pub fn save_notification_channel(
+    conn: &Connection,
+    channel: &str,
+    config: &str,
+    now: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO notification_channels (channel,config,updated_at) VALUES (?,?,?)
+         ON CONFLICT(channel) DO UPDATE SET config=excluded.config, updated_at=excluded.updated_at",
+        params![channel, config, now],
+    )?;
+    Ok(())
+}
+
+/// Upserts the sealed config and deletes the plaintext row in the same savepoint, as
+/// [`save_sealed_provider_key`] does, so a config is never stored in both forms.
+pub fn save_sealed_notification_channel(
+    conn: &Connection,
+    channel: &str,
+    sealed: &str,
+    now: i64,
+) -> Result<(), StoreError> {
+    grouped(conn, |conn| {
+        conn.execute(
+            "INSERT INTO sealed_notification_channels (channel,sealed,updated_at) VALUES (?,?,?)
+             ON CONFLICT(channel) DO UPDATE SET sealed=excluded.sealed, updated_at=excluded.updated_at",
+            params![channel, sealed, now],
+        )?;
+        conn.execute(
+            "DELETE FROM notification_channels WHERE channel=?",
+            [channel],
+        )?;
+        Ok(())
+    })
+}
+
+/// Removes a channel in either form.
+pub fn delete_notification_channel(conn: &Connection, channel: &str) -> Result<(), StoreError> {
+    grouped(conn, |conn| {
+        conn.execute(
+            "DELETE FROM notification_channels WHERE channel=?",
+            [channel],
+        )?;
+        conn.execute(
+            "DELETE FROM sealed_notification_channels WHERE channel=?",
+            [channel],
         )?;
         Ok(())
     })

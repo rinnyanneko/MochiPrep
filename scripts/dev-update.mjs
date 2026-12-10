@@ -47,7 +47,7 @@ export function buildDevManifest({ version, commit, attempt, baseUrl, ...input }
   if (root.protocol !== 'https:' || root.username || root.password || root.search || root.hash) {
     throw new Error('Expected an HTTPS download base without credentials, query or fragment');
   }
-  root.pathname = `${root.pathname.replace(/\/$/, '')}/dev/builds/${commit}/${version}/${attempt}/`;
+  root.pathname = `${root.pathname.replace(/\/$/, '')}/${version}-${commit}-r${attempt}/`;
   return manifest({ ...input, version, commit, baseUrl: root, requireVersion: true,
     notes: `MochiPrep Dev ${commit}`, label: `Dev build ${version}` });
 }
@@ -88,8 +88,13 @@ export function prepare(version, commit, attempt, baseUrl, directory, out, publi
 }
 
 // Positive only when the next manifest is a newer Dev build of a different commit.
-export function shouldPublish(current, next) {
+export function shouldPublish(current, next, channel = 'dev') {
   if (!current) return true;
+  if (channel === 'stable') {
+    const stableParts = (version) => versionOfTag(`v${version}`).split('.').map(BigInt);
+    return compareParts(stableParts(next.version), stableParts(current.version)) > 0;
+  }
+  if (channel !== 'dev') throw new Error('Invalid update channel');
   return current.commit !== next.commit && compareParts(devParts(next.version), devParts(current.version)) > 0;
 }
 
@@ -104,9 +109,9 @@ if (isMain(import.meta.url)) {
     }
     case 'prepare': prepare(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
     case 'should-publish': {
-      const [current, next] = args.map((file) => JSON.parse(readFileSync(file, 'utf8')));
-      if (!shouldPublish(current, next)) {
-        console.warn(`::warning::Dev feed unchanged. Candidate ${next.version} (${next.commit}), current ${current.version} (${current.commit}).`);
+      const [current, next] = args.slice(0, 2).map((file) => JSON.parse(readFileSync(file, 'utf8')));
+      if (!shouldPublish(current, next, args[2])) {
+        console.warn(`::warning::Feed unchanged. Candidate ${next.version}, current ${current.version}.`);
         process.exitCode = 3;
       }
       break;
