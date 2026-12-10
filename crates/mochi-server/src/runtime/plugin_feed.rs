@@ -290,7 +290,8 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
                     Ok(Event::FeedStatus(status)) => {
                         inner.set_status(live_status(status, |text| link.mask(text)));
                     }
-                    Ok(Event::HistoryProgress { .. }) => {}
+                    // Account updates are for the sessions' watchers.
+                    Ok(Event::HistoryProgress { .. } | Event::AccountUpdate { .. }) => {}
                     // Behind by some quotes: the next ones are newer anyway.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,

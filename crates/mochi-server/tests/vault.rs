@@ -623,3 +623,128 @@ async fn unlocks_and_turns_off_over_http() {
     assert_eq!(off, (200, r#"{"status":"OFF"}"#.to_string()));
     h.rt.shutdown().await;
 }
+
+const WEBHOOK: &str = "https://discord.com/api/webhooks/1/distinctive-webhook-token";
+
+async fn save_discord(h: &Harness) -> Result<(), mochi_server::ApiError> {
+    h.rt.call(|r| {
+        r.save_notification_channel(mochi_server::runtime::notify::ChannelConfig::Discord {
+            url: WEBHOOK.into(),
+        })
+    })
+    .await
+    .unwrap()
+}
+
+async fn discord_loaded(h: &Harness) -> bool {
+    h.rt.call(|r| !r.notification_channels().is_empty())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn notification_channels_are_sealed_like_ai_keys() {
+    let mut h = Harness::new().await;
+    save_discord(&h).await.unwrap();
+    h.restart().await;
+    assert!(
+        discord_loaded(&h).await,
+        "a plaintext channel loads at start"
+    );
+    h.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    assert!(!h.file_holds(WEBHOOK));
+
+    h.restart().await;
+    assert!(
+        !discord_loaded(&h).await,
+        "nothing is readable while locked"
+    );
+    let settings =
+        h.rt.call(|r| r.notification_settings())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(settings.locked && settings.discord);
+    let refused = save_discord(&h).await;
+    assert_eq!(
+        message(refused),
+        (
+            400,
+            "Unlock the master password before saving a notification channel".into()
+        )
+    );
+    h.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert!(discord_loaded(&h).await);
+    // Saved while unlocked: sealed too.
+    save_discord(&h).await.unwrap();
+    assert!(!h.file_holds(WEBHOOK));
+
+    h.rt.disable_vault(PASSWORD.into()).await.unwrap();
+    h.restart().await;
+    assert!(
+        discord_loaded(&h).await,
+        "turning the password off keeps the channel"
+    );
+    h.rt.shutdown().await;
+}
+
+/// A sealed channel that cannot be opened refuses turning the password off, which would delete
+/// it unseen; deleting the channel first lets it through.
+#[tokio::test]
+async fn an_unopenable_sealed_channel_refuses_turning_the_password_off() {
+    let mut h = Harness::new().await;
+    save_discord(&h).await.unwrap();
+    h.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    h.rt.call(|r| {
+        r.connection()
+            .execute(
+                // Not even text: the value cannot be read, let alone opened.
+                "UPDATE sealed_notification_channels SET sealed=CAST(X'80' AS TEXT)",
+                [],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let refused = h.rt.disable_vault(PASSWORD.into()).await;
+    let (status, text) = message(refused);
+    assert_eq!(status, 400);
+    assert!(
+        text.contains("discord notification channel could not be opened"),
+        "{text}"
+    );
+    // After an unlock it stays visible and flagged, so Settings can remove it.
+    h.restart().await;
+    h.rt.unlock(PASSWORD.into()).await.unwrap();
+    let settings =
+        h.rt.call(|r| r.notification_settings())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(settings.discord && !settings.locked);
+    assert_eq!(settings.unreadable, ["discord"]);
+    h.rt.call(|r| r.delete_notification_channel("discord"))
+        .await
+        .unwrap()
+        .unwrap();
+    h.rt.disable_vault(PASSWORD.into()).await.unwrap();
+    h.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn resetting_the_password_deletes_sealed_notification_channels() {
+    let mut h = Harness::new().await;
+    save_discord(&h).await.unwrap();
+    h.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    h.restart().await;
+    h.rt.reset_vault(mochi_server::runtime::VAULT_RESET_PHRASE.into())
+        .await
+        .unwrap();
+    let settings =
+        h.rt.call(|r| r.notification_settings())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(!settings.discord && !settings.locked);
+    h.rt.shutdown().await;
+}

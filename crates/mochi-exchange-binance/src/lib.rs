@@ -12,6 +12,7 @@ use mochi_binance::{BinanceAdapter, BinanceClient, BinanceEnv, Credentials, Tran
 use mochi_domain::Environment;
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::WireError;
+use mochi_plugin_sdk::private::{AccountChanged, BoxFuture};
 use mochi_plugin_sdk::serve::{take_credential, Exchange};
 use tokio::io::{AsyncBufRead, AsyncWrite};
 
@@ -30,6 +31,10 @@ pub struct BinancePluginOptions {
     pub trade_base: Option<String>,
     pub trade_transport: Option<Arc<dyn Transport>>,
     pub feed_transport: Option<Arc<dyn mochi_binance::public::Transport>>,
+    /// Watches each session's private stream on the exchange's real hosts and tells the core
+    /// when the account changes. Off by default, so a test pointed at a fake never dials the real
+    /// exchange; the plugin program turns it on.
+    pub private_streams: bool,
 }
 
 impl Default for BinancePluginOptions {
@@ -40,6 +45,7 @@ impl Default for BinancePluginOptions {
             trade_base: None,
             trade_transport: None,
             feed_transport: None,
+            private_streams: false,
         }
     }
 }
@@ -66,12 +72,14 @@ where
     let binance = Binance {
         trade_base: options.trade_base,
         trade_transport: options.trade_transport,
+        private_streams: options.private_streams,
     };
     mochi_plugin_sdk::serve::serve(input, output, binance, feed).await;
 }
 
 struct Binance {
     trade_base: Option<String>,
+    private_streams: bool,
     /// `None` is the real network, which each session's client then builds for itself.
     trade_transport: Option<Arc<dyn Transport>>,
 }
@@ -114,6 +122,26 @@ impl Exchange for Binance {
     /// the first signed call then says what is wrong.
     async fn prepare(session: &BinanceAdapter) {
         let _ = session.client().sync_time().await;
+    }
+
+    fn account_stream(
+        &mut self,
+        session: &BinanceAdapter,
+        changed: AccountChanged,
+    ) -> Option<BoxFuture<'static, ()>> {
+        if !self.private_streams {
+            return None;
+        }
+        let client = session.client();
+        // Its own client, only for the listen key: the session's stays the worker's alone.
+        let listen =
+            mochi_binance::BinanceClient::new(client.env(), client.credentials().clone(), None);
+        let stream = mochi_binance::private::BinancePrivate::new(Arc::new(listen));
+        Some(Box::pin(mochi_plugin_sdk::private::run(
+            stream,
+            changed,
+            "mochi-exchange-binance",
+        )))
     }
 }
 

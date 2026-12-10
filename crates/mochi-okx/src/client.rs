@@ -309,6 +309,11 @@ impl OkxClient {
         self.venue
     }
 
+    /// The key, for the session's private stream (`private`).
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
     async fn request(
         &self,
         method: &'static str,

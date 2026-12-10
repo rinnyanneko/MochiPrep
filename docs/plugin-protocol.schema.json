@@ -1057,6 +1057,25 @@
               "id",
               "minutes"
             ]
+          },
+          {
+            "description": "The exchange's private stream says session `session`'s orders, positions or balance\nchanged. It carries nothing else: the core answers it with a full sync over REST, sooner\nthan its regular one, so what the account holds is still read only one way.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "account_update"
+              },
+              "session": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "event",
+              "session"
+            ]
           }
         ]
       }
@@ -1201,6 +1220,10 @@
           },
           "replaces_lost_stops": {
             "description": "The owner's one exception to never resending (AGENTS.md) applies: a fill's stop the core\nsent, which two lookups by its client id at least 65 s apart find does not exist, may be\nplaced once more under a new id. Declare it only where the exchange refuses a signed\nrequest older than a receive window of at most 5 s, and a lookup by client id answers\n\"no such order\" only when there is none: then the first request can no longer come into\nforce beside the second. The core honours it only with `attached_protection` false; only\nBinance declares it. Absent is false, and false is left out when written.",
+            "type": "boolean"
+          },
+          "account_stream": {
+            "description": "The plugin watches each session's private stream and sends `account_update` events.\nAbsent is false, and false is left out when written.",
             "type": "boolean"
           }
         },

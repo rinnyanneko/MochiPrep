@@ -13,9 +13,10 @@
     "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
     "key_permissions": true,
     "demo": true,
-    "client_order_lookup_window_secs": null
+    "client_order_lookup_window_secs": null,
+    "account_stream": true
   },
-  "domains": ["www.okx.com", "openapi.okx.com", "ws.okx.com"],
+  "domains": ["www.okx.com", "openapi.okx.com", "ws.okx.com", "wspap.okx.com"],
   "instrument_ids": {
     "quote_suffix": "USDT",
     "template": "{base}-USDT-SWAP",
