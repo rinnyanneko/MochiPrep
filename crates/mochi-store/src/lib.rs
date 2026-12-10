@@ -24,7 +24,8 @@ pub use vault::{
     delete_notification_channel, delete_sealed_exchange_credentials, delete_vault,
     list_sealed_exchange_credentials, notification_channels, save_notification_channel,
     save_sealed_exchange_credentials, save_sealed_notification_channel, save_sealed_provider_key,
-    save_vault_key, sealed_notification_channels, sealed_provider_keys, vault_key,
+    save_vault_key, saved_notification_channel_names, sealed_notification_channels,
+    sealed_provider_keys, vault_key,
 };
 
 use rusqlite::Connection;

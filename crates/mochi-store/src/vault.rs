@@ -96,6 +96,19 @@ pub fn sealed_notification_channels(
     )
 }
 
+/// The names of every saved notification channel, plaintext or sealed, without reading the
+/// stored values: a damaged value must not hide the channel it belongs to.
+pub fn saved_notification_channel_names(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT channel FROM notification_channels \
+         UNION SELECT channel FROM sealed_notification_channels",
+    )?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
+}
+
 /// Stores a channel's config in plaintext, for use while no master password is set.
 pub fn save_notification_channel(
     conn: &Connection,

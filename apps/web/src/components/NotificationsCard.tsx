@@ -1,5 +1,5 @@
 import { Send, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, CardHeader, Field, Input } from '@/components/ui';
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
@@ -18,6 +18,8 @@ export interface NotificationSettings {
   telegramChatId: string | null;
   events: NotifyEvents;
   locked: boolean;
+  /** Saved but unreadable even unlocked (a damaged row): nothing is sent to it, and it can only be removed. */
+  unreadable: ('discord' | 'telegram')[];
 }
 
 export const NOTIFY_EVENT_LABELS: { key: keyof NotifyEvents; label: string }[] = [
@@ -47,7 +49,13 @@ export function NotificationsCard() {
   const [busy, setBusy] = useState(false);
   // The toggles as last set here: a second click before the reload lands builds on the first.
   const [events, setEvents] = useState<NotifyEvents | null>(null);
-  useEffect(() => setEvents(data?.events ?? null), [data]);
+  // The server's latest answer, for a failed save to fall back on: the render that started the
+  // save may hold an older one.
+  const confirmed = useRef<NotifyEvents | null>(null);
+  useEffect(() => {
+    confirmed.current = data?.events ?? null;
+    setEvents(data?.events ?? null);
+  }, [data]);
 
   const run = async <T,>(work: () => Promise<T>, done?: (value: T) => void) => {
     setBusy(true);
@@ -79,7 +87,7 @@ export function NotificationsCard() {
       const saved = await attempt(() => api.put<NotificationSettings>('/settings/notifications/events', next));
       setBusy(false);
       // A failed save puts back what the server last confirmed, and the reload settles any doubt.
-      if (saved === undefined) setEvents(data?.events ?? null);
+      if (saved === undefined) setEvents(confirmed.current);
       reload();
     })();
   };
@@ -101,7 +109,8 @@ export function NotificationsCard() {
       {data && (
         <div className="space-y-4 px-5 pb-4">
           <div className="space-y-2">
-            <p className="flex items-center gap-2 text-[13px] font-semibold">Discord {data.discord && <Badge tone="up">Set up</Badge>}</p>
+            <p className="flex items-center gap-2 text-[13px] font-semibold">Discord {data.discord && (data.unreadable.includes('discord') ? <Badge tone="down">Unreadable</Badge> : <Badge tone="up">Set up</Badge>)}</p>
+            {data.unreadable.includes('discord') && <p className="text-xs text-down">This saved webhook could not be read, so nothing is sent to it. Remove it, then add it again.</p>}
             {data.discord ? (
               <Button size="sm" disabled={busy || data.locked} onClick={() => remove('discord')}><Trash2 /> Remove Discord</Button>
             ) : (
@@ -115,9 +124,10 @@ export function NotificationsCard() {
           </div>
           <div className="space-y-2">
             <p className="flex items-center gap-2 text-[13px] font-semibold">
-              Telegram {data.telegram && <Badge tone="up">Set up</Badge>}
+              Telegram {data.telegram && (data.unreadable.includes('telegram') ? <Badge tone="down">Unreadable</Badge> : <Badge tone="up">Set up</Badge>)}
               {data.telegramChatId && <span className="text-xs font-normal text-ink-3">chat {data.telegramChatId}</span>}
             </p>
+            {data.unreadable.includes('telegram') && <p className="text-xs text-down">This saved bot could not be read, so nothing is sent to it. Remove it, then add it again.</p>}
             {data.telegram ? (
               <Button size="sm" disabled={busy || data.locked} onClick={() => remove('telegram')}><Trash2 /> Remove Telegram</Button>
             ) : (

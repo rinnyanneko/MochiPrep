@@ -192,6 +192,9 @@ pub struct NotificationSettings {
     /// A master password is set and not unlocked: saved channels cannot be read, so nothing is
     /// sent and none can be saved until it is.
     pub locked: bool,
+    /// Channels saved but not readable even unlocked (a damaged row): nothing is sent to them,
+    /// and they must be removed before the master password can be turned off.
+    pub unreadable: Vec<&'static str>,
 }
 
 /// A message on its way to one channel, as configured when it was queued.
@@ -312,7 +315,18 @@ async fn post(
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body.to_string());
     match request.send().await {
-        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) if response.status().is_success() => {
+            // Telegram answers `{"ok":false,...}` for a message it did not send; Discord's 204
+            // has no body.
+            let body = response.text().await.unwrap_or_default();
+            let refused = serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|v| v.get("ok") == Some(&serde_json::Value::Bool(false)));
+            if refused {
+                Err("the service refused the message".into())
+            } else {
+                Ok(())
+            }
+        }
         Ok(response) => Err(format!("HTTP {}", response.status().as_u16())),
         Err(error) if error.is_timeout() => Err("timed out".into()),
         Err(error) if error.is_connect() => Err("could not connect".into()),
@@ -489,8 +503,15 @@ impl Runtime {
         let sealed = match mochi_store::sealed_notification_channels(self.connection()) {
             Ok(rows) => rows,
             Err(error) => {
+                // A value that cannot even be read: every saved channel counts as unopened.
                 tracing::warn!(%error, "could not read sealed notification channels");
-                return (Vec::new(), vec!["notification".into()]);
+                // If even the names cannot be read, one marker still refuses turning the
+                // password off: unreadable storage must never pass for no channels.
+                let names = mochi_store::saved_notification_channel_names(self.connection())
+                    .ok()
+                    .filter(|names| !names.is_empty())
+                    .unwrap_or_else(|| vec!["notification".into()]);
+                return (Vec::new(), names);
             }
         };
         let mut opened = Vec::new();
@@ -538,15 +559,21 @@ impl Runtime {
 
     pub fn notification_settings(&self) -> Result<NotificationSettings, ApiError> {
         let locked = self.vault_status()? == VaultStatus::Locked;
-        let mut discord = self.notifier.channels.contains_key(DISCORD);
-        let mut telegram = self.notifier.channels.contains_key(TELEGRAM);
-        if locked {
-            // Saved but unreadable until the unlock: still shown as set up.
-            let sealed = mochi_store::sealed_notification_channels(self.connection())
-                .map_err(|e| self.api_error(e))?;
-            discord |= sealed.iter().any(|(c, _)| c == DISCORD);
-            telegram |= sealed.iter().any(|(c, _)| c == TELEGRAM);
-        }
+        // Every saved row counts as set up, read or not, so one that cannot be read can still
+        // be seen and removed.
+        let saved = mochi_store::saved_notification_channel_names(self.connection())
+            .map_err(|e| self.api_error(e))?;
+        let set_up = |channel: &str| {
+            self.notifier.channels.contains_key(channel) || saved.iter().any(|c| c == channel)
+        };
+        let (discord, telegram) = (set_up(DISCORD), set_up(TELEGRAM));
+        let unreadable = [(DISCORD, discord), (TELEGRAM, telegram)]
+            .into_iter()
+            .filter(|(channel, set)| {
+                !locked && *set && !self.notifier.channels.contains_key(channel)
+            })
+            .map(|(channel, _)| channel)
+            .collect();
         let telegram_chat_id = match self.notifier.channels.get(TELEGRAM) {
             Some(ChannelConfig::Telegram { chat_id, .. }) => Some(chat_id.clone()),
             _ => None,
@@ -557,6 +584,7 @@ impl Runtime {
             telegram_chat_id,
             events: self.notify_events(),
             locked,
+            unreadable,
         })
     }
 
@@ -636,8 +664,16 @@ mod tests {
     /// Where an HTTP request's headers end.
     const HEAD_END: &str = "\r\n\r\n";
 
-    /// One HTTP request read off a local socket, answered with `status`.
+    /// One HTTP request read off a local socket, answered with `status` and no body.
     async fn serve_once(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        serve_once_with(status, "").await
+    }
+
+    /// One HTTP request read off a local socket, answered with `status` and `body`.
+    async fn serve_once_with(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
@@ -666,8 +702,10 @@ mod tests {
                     }
                 }
             }
-            let answer =
-                format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
             socket.write_all(answer.as_bytes()).await.unwrap();
             String::from_utf8_lossy(&seen).to_string()
         });
@@ -701,6 +739,19 @@ mod tests {
         server.await.unwrap();
         assert_eq!(error, "HTTP 403");
         assert!(!error.contains(&url));
+    }
+
+    #[tokio::test]
+    async fn an_ok_false_answer_is_a_failure() {
+        let (url, server) = serve_once_with("200 OK", r#"{"ok":false,"error_code":400}"#).await;
+        let error = post(&client(), url, &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(error, "the service refused the message");
+        let (url, server) = serve_once_with("200 OK", r#"{"ok":true,"result":{}}"#).await;
+        assert_eq!(post(&client(), url, &serde_json::json!({})).await, Ok(()));
+        server.await.unwrap();
     }
 
     #[test]
