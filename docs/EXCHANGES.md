@@ -59,7 +59,7 @@ Not yet confirmed against OKX:
 
 ## What has not been verified
 
-This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each is tested only against its own in-process fake exchange. The one exception is a trial of the OKX plugin on a real account (item 1 below). The plugin catalog and the automatic install have never fetched from a real release, because no release with `plugins.json` exists yet. The release workflow's plugin signing and upload have not run in CI. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
+This applies to every exchange plugin, and the OKX, Bybit and Binance plugins in particular: each is tested only against its own in-process fake exchange. The one exception is a trial of the OKX plugin on a real account (item 1 below). Release v0.2.0 was the first to publish `plugins.json` and plugins signed by the release workflow. Only its OKX plugin has been installed from a release, on one Windows x64 machine. The OKX-specific list is at the end of the [OKX appendix](#appendix-okx), the Bybit-specific list is in the [Bybit appendix](#appendix-bybit), and the Binance-specific list is in the [Binance appendix](#appendix-binance).
 
 ---
 
@@ -181,8 +181,8 @@ With a master password set, you can tick **Save encrypted with my master passwor
 These were added when OKX became a plugin. They have the same status as the OKX list above.
 
 1. **The OKX plugin on a real account.** The owner tried the OKX plugin on a real account on 2026-12-06 and found no problems. Which points of this appendix that trial exercised was not recorded, so each one stays unconfirmed until it is checked on its own.
-2. **The plugin catalog and automatic install.** MochiPrep has never fetched `plugins.json` from a real release, and no release with that file exists yet.
-3. **Release signing and upload.** The release workflow's plugin signing and upload have not run in CI.
+2. **The plugin catalog and automatic install.** Release v0.2.0 published `plugins.json`, and its OKX plugin was installed from it on one Windows x64 machine. The other five targets have not been checked.
+3. **Release signing and upload.** The release workflow signed and uploaded the plugins for all six targets in v0.2.0.
 4. **The private stream.** The plugin logs in to `wss://ws.okx.com:8443/ws/v5/private` (Demo: `wss://wspap.okx.com:8443/ws/v5/private`) with a signature over the timestamp, `GET` and `/users/self/verify`, and subscribes to `orders` and `positions` for swaps and to `account`. Neither host nor the login has been tried. If either is wrong, the account only stays on its 5-second sync.
 
 ---
@@ -273,7 +273,7 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 **The plugin**
 
 26. **The Bybit plugin on Demo or a real account.** Like OKX before it, it has only been run against its in-process fake, which we wrote from Bybit's documentation. This is the main thing the list above cannot cover.
-27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Bybit plugin from a real release.
+27. **The plugin catalog and release signing.** The Bybit plugin is built, signed and listed in `plugins.json` by the release process, which first ran for v0.2.0, but MochiPrep has never downloaded or installed the Bybit plugin from a release.
 28. **Main account uid.** MochiPrep reads a sub-account's main account from Bybit's `parentUid`, and assumes `parentUid` is `"0"` on a main account. This has been tested only against the fake Bybit.
 29. **The private stream.** The plugin authenticates on `wss://stream.bybit.com/v5/private` (Demo: `wss://stream-demo.bybit.com/v5/private`) with a signature over `GET/realtime` and an expiry 10 seconds ahead, and subscribes to `order`, `execution`, `position` and `wallet`. None of this has been tried. If it is wrong, the account only stays on its 5-second sync.
 
@@ -377,5 +377,5 @@ MochiPrep never resends a stop after an unknown outcome here either: the stop is
 **The plugin**
 
 20. **The Binance plugin on Demo or a real account.** It has only been run against its in-process fake, which we wrote from Binance's documentation and Binance's own connector types. Every ruling marked UNCONFIRMED in the phase 3 plan is on this list. This is the main thing the list above cannot cover.
-21. **The plugin catalog and release signing.** The Binance plugin is built, signed and listed in `plugins.json` by the release process, which has never run, so MochiPrep has never downloaded or installed the Binance plugin from a real release.
+21. **The plugin catalog and release signing.** The Binance plugin is built, signed and listed in `plugins.json` by the release process, which first ran for v0.2.0, but MochiPrep has never downloaded or installed the Binance plugin from a release.
 22. **The user-data stream.** The plugin asks `POST /fapi/v1/listenKey` for a listen key (sent with the API key header only), opens `wss://fstream.binance.com/private/ws/<key>`, the route Binance documents since it retired the old `/ws/<key>` paths on 2026-04-23, extends the key every 30 minutes with `PUT /fapi/v1/listenKey`, redials with a fresh key on `listenKeyExpired` or when the extended key is not the socket's, and counts `ACCOUNT_UPDATE`, `ORDER_TRADE_UPDATE` and `TRADE_LITE` as changes. Binance documents no Demo stream host: the plugin uses `wss://fstream.binancefuture.com/private/ws/<key>`, a guess, and also assumes the Demo REST host issues keys for it. Check both on Demo, and check that the live route delivers account events without an `events` filter. If any of this is wrong, the account only stays on its 5-second sync.
