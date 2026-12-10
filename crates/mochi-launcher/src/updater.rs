@@ -9,6 +9,7 @@ use mochi_launcher_core::settings::UpdateChannel;
 use mochi_launcher_core::update::{
     install_kind, InstallKind, UpdateOffer, CHECK_INTERVAL, RELEASES_PAGE,
 };
+use mochi_launcher_core::update_parts::{self, Part};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_opener::OpenerExt;
@@ -352,8 +353,11 @@ async fn find_and_download(
             .endpoints(vec![endpoint])
             .map_err(|error| error.to_string())?;
     }
+    // The key the plugin checks a whole bundle with, which a bundle in parts is checked with too.
+    let mut public_key = configured_public_key(app);
     if channel == UpdateChannel::Dev {
         let (endpoint, key) = dev_source().ok_or("Dev updates are unavailable in this build")?;
+        public_key = Some(key.to_owned());
         builder = builder
             .endpoints(vec![endpoint])
             .map_err(|error| error.to_string())?
@@ -420,22 +424,81 @@ async fn find_and_download(
     refresh_menu(app);
     found.timeout = Some(DOWNLOAD_TIMEOUT);
     let mut received = 0_u64;
-    let bytes = found
-        .download(
-            |chunk, total| {
-                received = received.saturating_add(chunk as u64);
-                if let Some(total) = total.filter(|total| *total > 0) {
-                    change(app, generation, |state| {
-                        state.progress =
-                            Some((received.saturating_mul(100) / total).min(100) as u8);
-                    });
-                }
-            },
-            || {},
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+    let bytes = if let Some(parts) = update_parts::parts_for(&found.raw_json, &found.download_url)?
+    {
+        let key = public_key.ok_or("This build has no updater key")?;
+        let bytes = download_parts(app, generation, &parts).await?;
+        update_parts::verify_bundle(&bytes, &found.signature, &key, &found.version)?;
+        bytes
+    } else {
+        found
+            .download(
+                |chunk, total| {
+                    received = received.saturating_add(chunk as u64);
+                    if let Some(total) = total.filter(|total| *total > 0) {
+                        change(app, generation, |state| {
+                            state.progress =
+                                Some((received.saturating_mul(100) / total).min(100) as u8);
+                        });
+                    }
+                },
+                || {},
+            )
+            .await
+            .map_err(|error| error.to_string())?
+    };
     Ok(Some((candidate, Some((found, bytes.into())))))
+}
+
+/// The updater key from the Tauri config, as base64 text.
+fn configured_public_key(app: &AppHandle) -> Option<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")?
+        .get("pubkey")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Fetches a bundle published in parts and joins them. Each part must be exactly its listed size,
+/// so the total is known up front and a short or padded part fails before the signature check.
+async fn download_parts(
+    app: &AppHandle,
+    generation: u64,
+    parts: &[Part],
+) -> Result<Vec<u8>, String> {
+    let total: u64 = parts.iter().map(|part| part.size).sum();
+    let client = reqwest::Client::builder()
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::with_capacity(usize::try_from(total).map_err(|_| "Update too large")?);
+    for part in parts {
+        let mut response = client
+            .get(part.url.clone())
+            .header("User-Agent", "MochiPrep")
+            .header("Accept", "application/octet-stream")
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| error.to_string())?;
+        let mut received = 0_u64;
+        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+            received = received.saturating_add(chunk.len() as u64);
+            if received > part.size {
+                return Err(format!("Update part {} is larger than listed", part.url));
+            }
+            bytes.extend_from_slice(&chunk);
+            change(app, generation, |state| {
+                state.progress = Some((bytes.len() as u64 * 100 / total).min(100) as u8);
+            });
+        }
+        if received != part.size {
+            return Err(format!("Update part {} is incomplete", part.url));
+        }
+    }
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]

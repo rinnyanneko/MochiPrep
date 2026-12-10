@@ -43,7 +43,12 @@ impl TestKey {
 
     /// A prehashed (`ED`) minisign signature text of `message`.
     pub fn sign(&self, message: &[u8]) -> String {
-        let trusted_comment = "timestamp:1764288000\tfile:manifest.json";
+        self.sign_with_comment(message, "timestamp:1764288000\tfile:manifest.json")
+    }
+
+    /// As [`TestKey::sign`], with the given trusted comment (an updater bundle's carries its
+    /// `version:`).
+    pub fn sign_with_comment(&self, message: &[u8], trusted_comment: &str) -> String {
         let signature = self.pair.sign(&Blake2b512::digest(message));
         let mut global = signature.as_ref().to_vec();
         global.extend_from_slice(trusted_comment.as_bytes());
