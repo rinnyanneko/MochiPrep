@@ -68,7 +68,12 @@ export function buildManifest({ tag, assets, signatures, pubDate, notes, commit 
     notes: notes ?? `MochiPrep ${tag}: see ${RELEASES_URL}/tag/${tag}`, label: `release ${tag}` });
 }
 
-export function manifest({ version, assets, signatures, pubDate = new Date(), notes, commit, baseUrl, label, requireVersion = false }) {
+/**
+ * `parts` maps an asset published in parts (scripts/update-parts.mjs) to its `{ name, size }`
+ * list. Its entry's `url` is the first part, so the updater plugin, which fetches one URL, gets a
+ * file that fails the signature check instead of a wrong install; the launcher fetches `parts`.
+ */
+export function manifest({ version, assets, signatures, pubDate = new Date(), notes, commit, baseUrl, label, requireVersion = false, parts = {} }) {
   if (commit !== undefined && !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Invalid commit SHA');
   const present = new Set(assets);
   const missing = [];
@@ -91,7 +96,13 @@ export function manifest({ version, assets, signatures, pubDate = new Date(), no
         .find((field) => field.startsWith('version:'))?.slice('version:'.length);
       if (signedVersion !== version) throw new Error(`${sigName} does not sign version ${version}`);
     }
-    entries.set(platform, { signature, url });
+    const split = parts[bundle.asset];
+    if (split?.length) {
+      const listed = split.map(({ name, size }) => ({ url: new URL(encodeURIComponent(name), baseUrl).href, size }));
+      entries.set(platform, { signature, url: listed[0].url, parts: listed });
+    } else {
+      entries.set(platform, { signature, url });
+    }
   }
   if (missing.length) throw new Error(`${label} is missing updater bundles:\n  ${missing.join('\n  ')}`);
 

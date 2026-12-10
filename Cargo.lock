@@ -2686,14 +2686,18 @@ dependencies = [
 name = "mochi-launcher-core"
 version = "0.2.1"
 dependencies = [
+ "base64 0.22.1",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "minisign-verify",
+ "mochi-plugin-host",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]
