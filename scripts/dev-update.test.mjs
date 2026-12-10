@@ -130,7 +130,7 @@ curl() {
     cwd, encoding: 'utf8',
     env: { ...process.env, BASH_ENV: './mocks.sh', SCENARIO: scenario, VERSION: version,
       DEV_UPDATE_SCRIPT: fileURLToPath(new URL('./dev-update.mjs', import.meta.url)),
-      BASE: 'https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/update-feed',
+      BASE: 'https://code.mirukuneko.cc/api/v1/repos/mirukuneko/MochiPrep/raw/update-feed',
       PACKAGE_BASE: 'https://code.example.com/packages',
       CHANNEL: scenario === 'stable' ? 'stable' : 'dev', STABLE_TAG: 'v1.0.0', GH_TOKEN: 'test',
       FORGEJO_USERNAME: 'test', FORGEJO_PACKAGE_TOKEN: 'test',

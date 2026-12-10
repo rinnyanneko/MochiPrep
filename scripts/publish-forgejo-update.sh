@@ -5,7 +5,9 @@ case "$CHANNEL" in stable|dev) ;; *) exit 1 ;; esac
 
 feed_branch=update-feed
 feed_repo="https://github.com/$GITHUB_REPOSITORY.git"
-forgejo_base="https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/$feed_branch"
+# The API raw path, not /raw/branch/: the web paths sit behind a bot check that answers
+# non-browser clients with an HTML challenge page, and the API paths do not.
+forgejo_base="https://code.mirukuneko.cc/api/v1/repos/mirukuneko/MochiPrep/raw/$feed_branch"
 if [[ "${BASE%/}" != "$forgejo_base" ]]; then
   echo "::error::The updater base must be the mirrored Forgejo update-feed branch."
   exit 1
