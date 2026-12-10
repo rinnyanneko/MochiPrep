@@ -123,8 +123,11 @@ Dev versions use the highest published Stable SemVer and stay above the existing
 when the release list or the workflow run number moves backwards.
 
 - Set the repository variable `MOCHIPREP_UPDATE_FEED_BASE` to
-  `https://code.mirukuneko.cc/mirukuneko/MochiPrep/raw/branch/update-feed`. Launchers append
-  `/stable/latest.json` or `/dev/latest.json`. Generate a separate Tauri updater signing key pair
+  `https://code.mirukuneko.cc/api/v1/repos/mirukuneko/MochiPrep/raw/update-feed`. Launchers append
+  `/stable/latest.json` or `/dev/latest.json`. This is Forgejo's API raw path: the web path
+  (`/mirukuneko/MochiPrep/raw/branch/update-feed/...`) sits behind an Anubis bot check that
+  answers launchers with an HTML challenge page, and the `/api/` paths, packages included, do
+  not. Generate a separate Tauri updater signing key pair
   for Dev and set its public key in the repository variable `MOCHIPREP_DEV_UPDATER_PUBKEY`.
 - Restrict the `dev-updater-build` and `dev-updater-publish` Actions environments to the `dev`
   branch. Put `DEV_TAURI_SIGNING_PRIVATE_KEY` and `DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in
