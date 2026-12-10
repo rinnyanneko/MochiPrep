@@ -1,7 +1,7 @@
 {
   "id": "okx",
   "name": "OKX",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "protocol_version": 1,
   "environments": ["demo", "live"],
   "credential_fields": [
