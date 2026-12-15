@@ -507,8 +507,13 @@ async fn selected_okx_market_and_limit_orders_can_reduce_an_exact_quantity() {
     assert_eq!(result["order"]["exchangeOrderId"], Value::Null);
     assert_eq!(w.okx.state().placed.last().unwrap()["px"], "76000");
     let lookup = format!("/api/orders/{}", result["order"]["id"].as_str().unwrap());
-    let (status, observed) = send(&w.state, "GET", &lookup, None).await;
+    let (status, mut observed) = send(&w.state, "GET", &lookup, None).await;
     assert_eq!(status, 200);
+    // A looked-up order also says what it does to the position.
+    assert_eq!(
+        observed.as_object_mut().unwrap().remove("effect"),
+        Some(json!("CLOSE"))
+    );
     assert_eq!(observed, result["order"]);
     w.okx.state().lookup_error_code = None;
     w.state.runtime.sync_okx_for_test(ACCOUNT).await.unwrap();

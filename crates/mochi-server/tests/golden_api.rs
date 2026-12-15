@@ -190,7 +190,7 @@ fn request(state: &AppState, normaliser: &Normaliser, step: &Value) -> Request<B
 
 /// The response without the keys Rust added after the switch-over, which the recorded Node
 /// session cannot hold: an agent's `symbols`, and the arena's `attribution`, `pnl` and
-/// `pnlCurve`, so OKX rows can leave deposits out.
+/// `pnlCurve`, so OKX rows can leave deposits out, and the `effect` of an order or fill.
 /// Every other byte must still match.
 fn without_post_node_fields(path: &str, text: String) -> String {
     // Every agent's list of pairs, which follows its first pair.
@@ -202,6 +202,10 @@ fn without_post_node_fields(path: &str, text: String) -> String {
     if path == "/api/exchange/status" {
         let plugin = regex::Regex::new(r#","plugin":\{[^{}]*\}"#).unwrap();
         return plugin.replace_all(&text, "").into_owned();
+    }
+    if path.contains("/orders") || path.contains("/fills") {
+        let effect = regex::Regex::new(r#","effect":"[A-Z_]+""#).unwrap();
+        return effect.replace_all(&text, "").into_owned();
     }
     if path != "/api/arena" {
         return text;
