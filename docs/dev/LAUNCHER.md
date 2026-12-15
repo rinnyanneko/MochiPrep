@@ -37,7 +37,7 @@ Consent and launcher settings never go into the backend's SQLite. A missing or c
 
 - The backend does not start until the current terms version is accepted. Declining, or closing the terms window, quits.
 - Before the first start, if the data folder has no `mochiprep.db`, the launcher offers once to import a `.mochiprep` folder (for example the former Node backend's). The database is copied as a consistent snapshot; the original is not changed. Import into existing data is refused. A copy that cannot finish within 60 s (a source another program keeps writing to) gives up with an error, and the offer stays open.
-- The port defaults to 8787 and is set in Settings (1024 to 65535). The launcher never picks another port: a busy port shows `Error: port <p> is in use`.
+- The port defaults to 8787 and is set in Settings (1024 to 65535). The launcher never picks another port: a busy port shows `Error: port <p> is in use` (backend exit code 3), and a port the system refuses, such as one inside a range Hyper-V, WSL or Docker reserved on Windows, shows `Error: port <p> is reserved or blocked by the system; choose another in Settings` (exit code 4).
 - Closing the interface window stops only the window; the backend and its agents keep running.
 - Disarm all is enabled while the backend runs and a real account is armed, or while its state cannot be read: disarming is always safe.
 - Quit, Restart and a port change that restarts ask `Stop MochiPrep's backend?` first if an agent is running, a real (`OKX_LIVE`) account is armed, or the backend's state cannot be read.

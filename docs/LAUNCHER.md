@@ -21,7 +21,7 @@ Changing the port starts those saved preferences fresh, because they belong to t
 
 - The backend does not start until you accept the current risk warning. If you decline, or close the warning, MochiPrep quits.
 - On first start with an empty data folder, MochiPrep offers once to import an existing data folder, such as one from an earlier version. The original folder is not changed.
-- The backend uses port 8787 by default. You can change it in **Settings** (1024 to 65535). If the port is busy, the tray shows `Error: port <p> is in use`. MochiPrep does not pick another port by itself.
+- The backend uses port 8787 by default. You can change it in **Settings** (1024 to 65535). If the port is busy, the tray shows `Error: port <p> is in use`. If Windows has reserved it, the tray shows `Error: port <p> is reserved or blocked by the system; choose another in Settings`. Hyper-V, WSL and Docker reserve port ranges, and the ranges can change when you restart, so a port that worked before can stop working. `netsh interface ipv4 show excludedportrange protocol=tcp` lists them. MochiPrep does not pick another port by itself.
 - Closing the interface window does not stop the backend. Agents keep running in the tray.
 - Left-click the tray icon to open the interface, or to bring it to the front. Right-click it for the menu. On Linux, any click opens the menu, which has **Open interface**.
 - **Quit** and **Restart** ask `Stop MochiPrep's backend?` first if an agent is running, a real account is armed, or the backend's state cannot be read.

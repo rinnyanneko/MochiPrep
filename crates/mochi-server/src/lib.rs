@@ -18,6 +18,22 @@ pub const READY_PREFIX: &str = "MochiPrep backend on http://127.0.0.1:";
 /// without parsing stderr.
 pub const EXIT_PORT_IN_USE: u8 = 3;
 
+/// Exit code when the system refuses the port outright. On Windows that is a port inside a range
+/// Hyper-V, WSL or Docker reserved (`netsh interface ipv4 show excludedportrange`), which can
+/// change at every boot: the same port that worked yesterday is refused today.
+pub const EXIT_PORT_FORBIDDEN: u8 = 4;
+
+/// The exit code for a failed bind of the listening port, when the launcher has its own message
+/// for it.
+pub fn bind_exit_code(kind: std::io::ErrorKind) -> Option<u8> {
+    match kind {
+        std::io::ErrorKind::AddrInUse => Some(EXIT_PORT_IN_USE),
+        // WSAEACCES (10013) on Windows, EACCES elsewhere.
+        std::io::ErrorKind::PermissionDenied => Some(EXIT_PORT_FORBIDDEN),
+        _ => None,
+    }
+}
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -80,4 +96,23 @@ fn new_token() -> String {
 /// The whole app: every route behind the guard.
 pub fn app(state: AppState) -> Router {
     auth::protect(routes::router(), state)
+}
+
+#[cfg(test)]
+mod bind_exit_code_tests {
+    use std::io::ErrorKind;
+
+    use super::{bind_exit_code, EXIT_PORT_FORBIDDEN, EXIT_PORT_IN_USE};
+
+    /// A taken port and a port the system refuses each have their own exit code; any other bind
+    /// failure has none, and exits as a plain failure.
+    #[test]
+    fn bind_failures_map_to_their_exit_codes() {
+        assert_eq!(bind_exit_code(ErrorKind::AddrInUse), Some(EXIT_PORT_IN_USE));
+        assert_eq!(
+            bind_exit_code(ErrorKind::PermissionDenied),
+            Some(EXIT_PORT_FORBIDDEN)
+        );
+        assert_eq!(bind_exit_code(ErrorKind::AddrNotAvailable), None);
+    }
 }

@@ -29,6 +29,10 @@ fn command(port: u16, data: &Path) -> BackendCommand {
 fn constants_match_the_server() {
     assert_eq!(supervisor::READY_PREFIX, mochi_server::READY_PREFIX);
     assert_eq!(supervisor::EXIT_PORT_IN_USE, mochi_server::EXIT_PORT_IN_USE);
+    assert_eq!(
+        supervisor::EXIT_PORT_FORBIDDEN,
+        mochi_server::EXIT_PORT_FORBIDDEN
+    );
 }
 
 #[tokio::test]
@@ -106,6 +110,20 @@ async fn busy_port_is_port_in_use() {
     let error = result.expect_err("refused");
     assert_eq!(error, StartError::PortInUse(port));
     assert_eq!(error.to_string(), format!("port {port} is in use"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn forbidden_port_is_port_forbidden() {
+    // Only a refusal for permission is the case under test: root may bind the port, and
+    // another program may hold it.
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, 1)) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
+    }
+    let data = tempfile::tempdir().unwrap();
+    let result = supervisor::start(&command(1, data.path())).await;
+    assert_eq!(result.expect_err("refused"), StartError::PortForbidden(1));
 }
 
 #[tokio::test]

@@ -16,10 +16,11 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 
 use crate::client::BackendClient;
 
-/// Copies of `mochi_server::READY_PREFIX` and `EXIT_PORT_IN_USE`, so the launcher does not link
+/// Copies of `mochi_server::READY_PREFIX`, `EXIT_PORT_IN_USE` and `EXIT_PORT_FORBIDDEN`, so the launcher does not link
 /// the whole server; `mochi-server/tests/launcher_contract.rs` checks they still match.
 pub const READY_PREFIX: &str = "MochiPrep backend on http://127.0.0.1:";
 pub const EXIT_PORT_IN_USE: u8 = 3;
+pub const EXIT_PORT_FORBIDDEN: u8 = 4;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// The backend gives open requests 5 s after stdin closes; this leaves room for that.
@@ -43,6 +44,8 @@ pub struct BackendCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
     PortInUse(u16),
+    /// The system refused the port: on Windows, a range Hyper-V, WSL or Docker reserved.
+    PortForbidden(u16),
     Exited {
         code: Option<i32>,
         stderr_tail: String,
@@ -55,6 +58,10 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StartError::PortInUse(port) => write!(f, "port {port} is in use"),
+            StartError::PortForbidden(port) => write!(
+                f,
+                "port {port} is reserved or blocked by the system; choose another in Settings"
+            ),
             StartError::Exited { code, stderr_tail } => match code {
                 Some(code) => write!(f, "backend exited (code {code}): {stderr_tail}"),
                 // Killed by a signal: there is no code to show.
@@ -257,6 +264,9 @@ async fn exited(
     if status.code() == Some(i32::from(EXIT_PORT_IN_USE)) {
         return StartError::PortInUse(port);
     }
+    if status.code() == Some(i32::from(EXIT_PORT_FORBIDDEN)) {
+        return StartError::PortForbidden(port);
+    }
     if let Some(task) = stderr_task {
         let _ = timeout(STDERR_SETTLE, task).await;
     }
@@ -346,6 +356,10 @@ mod tests {
         assert_eq!(
             StartError::PortInUse(8787).to_string(),
             "port 8787 is in use"
+        );
+        assert_eq!(
+            StartError::PortForbidden(8787).to_string(),
+            "port 8787 is reserved or blocked by the system; choose another in Settings"
         );
         let exited = StartError::Exited {
             code: Some(1),
