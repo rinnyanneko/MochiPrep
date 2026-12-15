@@ -57,12 +57,20 @@ test('a phone shows five pages, at most two top rows and no sideways scroll, and
 test('at 320px every control of the top bar is in view', async ({ page, request }) => {
   await seed(request);
   await page.setViewportSize({ width: 320, height: 700 });
+  // Recorded history has the longer name; offline the server only plays the synthetic tape.
+  await page.route('**/api/state', async (route) => {
+    const response = await route.fetch();
+    const state = await response.json();
+    for (const feed of state.feeds) if (feed.state === 'OFFLINE_REPLAY') feed.provider = 'OKX history replay';
+    await route.fulfill({ response, json: state });
+  });
   for (const locale of ['en', 'zh-Hant', 'zh-Hans', 'ja']) {
     await page.goto('/');
     await page.evaluate((value) => localStorage.setItem('mochi.locale', value), locale);
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     await expect(page.getByTestId('replay-controls')).toBeVisible();
+    if (locale === 'en') await expect(page.getByTestId('feed-status')).toHaveText('OKX history replay');
     for (const button of await page.locator('header').getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
   }
 });
