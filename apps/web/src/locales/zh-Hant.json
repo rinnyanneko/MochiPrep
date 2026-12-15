@@ -892,5 +892,7 @@
   "These words change what you see, never an order, stored data or what the AI reads.": "這些用語只改變顯示，絕不影響訂單、儲存的資料或 AI 讀到的內容。",
   "balance|Available": "可用",
   "time|Closed": "平倉時間",
-  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "套用於價格、{pnl}、{long} 與 {short}，以及圖表：{up} {down}。警告與錯誤維持紅色。"
+  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "套用於價格、{pnl}、{long} 與 {short}，以及圖表：{up} {down}。警告與錯誤維持紅色。",
+  "Review {action}": "檢視 {action}",
+  "Confirm {action} {symbol}": "確認 {action} {symbol}"
 }

@@ -186,6 +186,9 @@ fn unfilled_effect(
     account: &PaperAccount,
     order: &Order,
 ) -> Result<Option<OrderEffect>, StoreFailure> {
+    if matches!(order.status, OrderStatus::Canceled | OrderStatus::Rejected) {
+        return Ok(None);
+    }
     if account.venue != AccountVenue::Paper {
         return Ok(Some(OrderEffect::Open));
     }

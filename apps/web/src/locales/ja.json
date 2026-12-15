@@ -892,5 +892,7 @@
   "These words change what you see, never an order, stored data or what the AI reads.": "変わるのは表示だけです。注文、保存データ、AI が読む内容は変わりません。",
   "balance|Available": "利用可能",
   "time|Closed": "決済時刻",
-  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "価格、{pnl}、{long} と {short}、チャートに適用されます：{up} {down}。警告とエラーは赤のままです。"
+  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "価格、{pnl}、{long} と {short}、チャートに適用されます：{up} {down}。警告とエラーは赤のままです。",
+  "Review {action}": "{action} を確認",
+  "Confirm {action} {symbol}": "{action} の確認 {symbol}"
 }

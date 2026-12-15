@@ -240,5 +240,40 @@ async fn exchange_rows_follow_the_order_and_never_guess() {
         effects(&state, &id, "o_waiting").await,
         (json!("OPEN"), Value::Null)
     );
+    // One that ended unfilled did nothing to name.
+    for status in ["CANCELED", "REJECTED"] {
+        sql(
+            &state,
+            &format!("UPDATE orders SET status='{status}' WHERE id='o_waiting';"),
+        )
+        .await;
+        assert_eq!(effects(&state, &id, "o_waiting").await.0, Value::Null);
+    }
+    state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_order_is_named_by_all_of_its_fills() {
+    let state = state();
+    let id = account(&state).await;
+    sql(&state, &rows(&id, "many", 0, "0", "TAKER")).await;
+    let second = "CREATE TEMP TABLE one AS SELECT * FROM fills WHERE id='f_many';
+         UPDATE one SET id='f_more'; INSERT INTO fills SELECT * FROM one; DROP TABLE one;";
+    sql(&state, second).await;
+    let post = |row: &str, kind: &str, fill: &str| {
+        format!(
+            "INSERT INTO ledger_events (id,account_id,type,amount,margin_delta,wallet_after,
+               fill_id,memo,ts) VALUES ('{row}','{id}','{kind}','0','1','0','{fill}','',5);"
+        )
+    };
+    let read = "/api/orders/o_many";
+    sql(&state, &post("m1", "MARGIN_RELEASE", "f_many")).await;
+    // The second fill has no ledger row, so the order as a whole is not known.
+    assert_eq!(send(&state, "GET", read, None).await["effect"], Value::Null);
+    sql(&state, &post("m2", "MARGIN_LOCK", "f_more")).await;
+    assert_eq!(
+        send(&state, "GET", read, None).await["effect"],
+        "CLOSE_AND_OPEN"
+    );
     state.runtime.shutdown().await;
 }

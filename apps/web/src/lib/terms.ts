@@ -83,7 +83,8 @@ export function directionTerm(side: PositionSide): string {
   return DIRECTION_PRESETS[direction.preset][side];
 }
 
-const LOCAL_PROFIT: Record<Locale, string> = { en: '損益', 'zh-Hant': '損益', 'zh-Hans': '盈亏', ja: '損益' };
+/** English has no word of its own beside PnL and P&L, so there the local choice is PnL. */
+const LOCAL_PROFIT: Record<Locale, string> = { en: 'PnL', 'zh-Hant': '損益', 'zh-Hans': '盈亏', ja: '損益' };
 export const localProfitTerm = (locale: Locale): string => LOCAL_PROFIT[locale];
 
 export function profitTerm(locale: Locale): string {

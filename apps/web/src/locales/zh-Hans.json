@@ -892,5 +892,7 @@
   "These words change what you see, never an order, stored data or what the AI reads.": "这些用语只改变显示，绝不影响订单、保存的数据或 AI 读到的内容。",
   "balance|Available": "可用",
   "time|Closed": "平仓时间",
-  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "应用于价格、{pnl}、{long} 与 {short}，以及图表：{up} {down}。警告与错误保持红色。"
+  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "应用于价格、{pnl}、{long} 与 {short}，以及图表：{up} {down}。警告与错误保持红色。",
+  "Review {action}": "查看 {action}",
+  "Confirm {action} {symbol}": "确认 {action} {symbol}"
 }

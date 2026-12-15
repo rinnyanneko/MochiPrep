@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { OrderEffect, OrderSide } from '@mochiprep/shared';
-import { actionLabel, sideLabel } from '../src/lib/effect';
+import { actionLabel, closingEffect, sideLabel } from '../src/lib/effect';
 import { activate, type Catalog, type Locale } from '../src/lib/i18n';
 import ja from '../src/locales/ja.json';
 import zhHant from '../src/locales/zh-Hant.json';
-import { activateTerms, customDirection, DEFAULT_TERMS, parseTerms, type DirectionTerms } from '../src/lib/terms';
+import { activateTerms, customDirection, DEFAULT_TERMS, parseTerms, profitTerm, type DirectionTerms } from '../src/lib/terms';
 
 afterEach(() => {
   activate('en', {});
@@ -47,6 +47,24 @@ describe('sideLabel', () => {
     activateTerms({ ...DEFAULT_TERMS, direction });
     expect(cases.map(([side, effect]) => sideLabel(side, effect))).toEqual(expected);
   });
+});
+
+describe('closingEffect', () => {
+  const long = { side: 'LONG', quantity: '0.1' } as const;
+  it.each([
+    ['nothing held', { side: 'SELL', quantity: 0.1 }, undefined, null],
+    ['adding', { side: 'BUY', quantity: 0.1 }, long, null],
+    ['a part', { side: 'SELL', quantity: 0.04 }, long, 'CLOSE'],
+    ['all of it', { side: 'SELL', quantity: '0.1' }, long, 'CLOSE'],
+    ['more than is held', { side: 'SELL', quantity: 0.2 }, long, 'CLOSE_AND_OPEN'],
+    ['more, but reduce-only', { side: 'SELL', quantity: 0.2, reduceOnly: true }, long, 'CLOSE'],
+    ['a buy against a short', { side: 'BUY', quantity: 0.1 }, { side: 'SHORT', quantity: '0.1' }, 'CLOSE'],
+  ] as const)('%s', (_name, order, held, expected) => expect(closingEffect(order, held)).toBe(expected));
+});
+
+it('has no local word for PnL in English', () => {
+  activateTerms({ ...DEFAULT_TERMS, profit: { preset: 'local' } });
+  expect([profitTerm('en'), profitTerm('zh-Hans')]).toEqual(['PnL', '盈亏']);
 });
 
 it("names an AI's action in the user's terms", () => {

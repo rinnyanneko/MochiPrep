@@ -10,6 +10,7 @@ import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Selec
 import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
+import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
 import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
@@ -334,14 +335,20 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
     valid && confirmation.request.symbol === symbol && (!boundReduction || confirmation.request.positionId === selected?.id)
   ));
 
+  // An exchange account takes no entry against a position it holds, so only a paper order can close one unasked.
+  const held = exchange ? undefined : positions.find((position) => position.accountId === account.id && position.symbol === symbol);
   const reviewLabel = () => {
     if (confirmation?.retry) return t('Review pending reduction');
     if (boundReduction) return t('Review reduction');
+    const closes = valid && closingEffect({ side, quantity, reduceOnly }, held);
+    if (closes) return t('Review {action}', { action: sideLabel(side, closes) });
     return side === 'BUY' ? t('Review {long}') : t('Review {short}');
   };
   const dialogTitle = () => {
     const pair = { symbol: confirmation?.request.symbol ?? symbol };
     if (confirmation?.request.positionId) return confirmation.retry ? t('Pending reduction {symbol}', pair) : t('Confirm reduction {symbol}', pair);
+    const closes = confirmation && closingEffect(confirmation.request, held);
+    if (closes) return t('Confirm {action} {symbol}', { ...pair, action: sideLabel(confirmation.request.side, closes) });
     return confirmation?.request.side === 'BUY' ? t('Confirm {long} {symbol}', pair) : t('Confirm {short} {symbol}', pair);
   };
   const submitLabel = () => {

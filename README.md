@@ -129,7 +129,7 @@ Changing or deleting a template does not change agents already created from it.
 
 Switch the top bar to **Live OKX** to paper trade against OKX public market data. No exchange key is needed. Paper orders are simulated locally. See [How paper trading works](docs/PAPER_ENGINE.md) for the rules.
 
-On **Markets** and **Trading**, charts show the selected account's trades: `B` and `S` markers, the entry line with live PnL, and the stop, take-profit, trailing stop, liquidation and limit levels. Hover a marker to see the fill's size, price and fee.
+On **Markets** and **Trading**, charts show the selected account's trades: markers that say what each fill did (such as `OPEN LONG` or `CLOSE LONG`), the entry line with live PnL, and the stop, take-profit, trailing stop, liquidation and limit levels. Hover a marker to see the fill's size, price and fee.
 
 ## Trading pairs
 
