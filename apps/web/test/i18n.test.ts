@@ -44,6 +44,12 @@ describe('t', () => {
     activateTerms(DEFAULT_TERMS);
     expect(t('Net {pnl}')).toBe('净 PnL');
   });
+  it('joins a rare Han character, which is two units of the string, like any other', () => {
+    activateTerms({ direction: { preset: 'long-short' }, profit: { preset: 'custom', text: '𠮷' } });
+    activate('zh-Hant', { 'Net {pnl}': '淨 {pnl}', '{pnl} today': '{pnl} 今日' });
+    expect([t('Net {pnl}'), t('{pnl} today')]).toEqual(['淨𠮷', '𠮷今日']);
+    activateTerms(DEFAULT_TERMS);
+  });
   it('keeps two meanings of one English word apart', () => {
     activate('zh-Hant', { Close: '關閉', 'position|Close': '平倉' });
     expect([t('Close'), tc('position', 'Close')]).toEqual(['關閉', '平倉']);

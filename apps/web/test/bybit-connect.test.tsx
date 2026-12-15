@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_LIVE_LIMITS, DEFAULT_RISK_SETTINGS, type ExchangePluginList, type ExchangeStatus } from '@mochiprep/shared';
 import { ConnectForm, StatusRow, TRANSFER_WARNING, connectTargets, type ConnectTarget } from '../src/components/ExchangeCard';
 import { AgentSettingsFields } from '../src/components/AgentTemplates';
+import { activate } from '../src/lib/i18n';
 import { VenueBadge } from '../src/components/trading';
 import { demoLabel, exchangeIdOf, isLiveVenue, supportsTrailingStop, venueSuffix } from '../src/lib/venue';
 
@@ -69,6 +70,16 @@ describe('Connect dialog', () => {
     expect(html).not.toContain('Passphrase');
     expect(html).toContain('Use a Unified Trading Account with Isolated Margin and one-way mode. Demo Trading needs a key created in Bybit Demo Trading.');
     expect(html).not.toContain('OKX');
+  });
+
+  it('translates the labels of official plugins only', () => {
+    activate('ja', { 'API key': 'API キー' });
+    const [official] = connectTargets({ ...plugins, installed: [plugins.installed[0]!] });
+    const [other] = connectTargets({ ...plugins, installed: [{ ...plugins.installed[0]!, official: false }] });
+    expect(form(official!)).toContain('API キー');
+    expect(form(other!)).toContain('API key');
+    expect(form(other!)).not.toContain('API キー');
+    activate('en', {});
   });
 
   it('keeps OKX\'s texts and its three inputs, whatever its manifest says', () => {

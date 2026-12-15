@@ -64,8 +64,10 @@ const fill = (text: string, values: Values | undefined) => {
     if (!(name in all)) return whole;
     const value = String(all[name] ?? '–');
     if (!(name in terms)) return before + value + after;
+    // Whole characters: a rare Han character is two units of the string.
+    const letters = [...value];
     // Catalogs space the terms for "淨 PnL"; a Chinese or Japanese word joins on: 淨損益.
-    return (bothCjk(text[at - 1], value[0]) ? '' : before) + value + (bothCjk(value.at(-1), text[at + whole.length]) ? '' : after);
+    return (bothCjk(text[at - 1], letters[0]) ? '' : before) + value + (bothCjk(letters.at(-1), text[at + whole.length]) ? '' : after);
   });
 };
 

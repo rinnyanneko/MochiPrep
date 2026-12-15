@@ -110,7 +110,8 @@ type PendingReduction = {
 
 type OrderConfirmation = PendingReduction & {
   retry: boolean;
-  summary?: [string, string][];
+  /** The figures as they were at review, worded when shown: the language may change while the dialog is open. */
+  summary?: () => [string, string][];
   /** This request's key was saved to localStorage before it was first sent. */
   durable?: boolean;
 };
@@ -388,7 +389,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
           takeProfit: !reduceOnly && target.trim() ? target.trim() : null,
         },
         retry: false,
-        summary: [
+        summary: () => [
           [t('Symbol'), symbol],
           [t('Type'), typeText(type, reduceOnly)],
           [t('Quantity'), `${displayedQuantity} ${instrument.baseCurrency}`],
@@ -583,7 +584,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
           </Field>
         )}
         <dl className="num space-y-1 text-[13px]">
-          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
+          {confirmation && (confirmation.summary?.() ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4"><dt className="text-ink-3">{k}</dt><dd>{v}</dd></div>
           ))}
         </dl>
