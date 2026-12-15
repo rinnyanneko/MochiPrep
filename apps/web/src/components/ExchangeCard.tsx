@@ -43,6 +43,8 @@ export const unprotectedFillWarning = (fill: UnprotectedFill): string =>
 export interface ConnectTarget {
   id: string;
   name: string;
+  /** Signed with the official key, so its labels are ours to translate. */
+  official?: boolean;
   connect?: ExchangePluginConnect;
 }
 
@@ -69,7 +71,7 @@ export function connectTargets(plugins: ExchangePluginList | null): ConnectTarge
   return plugins.installed
     // Another exchange without its connect info cannot be offered: its fields come from there.
     .filter((p) => p.state !== 'invalid' && (p.id === 'okx' || p.connect))
-    .map((p) => ({ id: p.id, name: p.name, connect: p.connect }))
+    .map((p) => ({ id: p.id, name: p.name, official: p.official, connect: p.connect }))
     .sort((a, b) => Number(b.id === 'okx') - Number(a.id === 'okx'));
 }
 
@@ -153,7 +155,7 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
         </Field>
         <Field label={t('Account name')}><Input value={name} disabled={!!preset} onChange={(e) => setName(e.target.value)} placeholder={t('My {name}', { name: target.name })} /></Field>
         {fields.map((field, i) => (
-          <Field key={field.name} label={t(field.label)} className={i === fields.length - 1 && fields.length % 2 === 1 ? 'sm:col-span-2' : undefined}>
+          <Field key={field.name} label={okx || target.official ? t(field.label) : field.label} className={i === fields.length - 1 && fields.length % 2 === 1 ? 'sm:col-span-2' : undefined}>
             <Input
               type={field.secret ? 'password' : 'text'}
               autoComplete="off"

@@ -59,7 +59,7 @@ stored values fall back to the defaults. A preview shows an opening and a closin
 
 | Record | Rule |
 |---|---|
-| Paper fill | From its own ledger rows: realized PnL means it closed, a margin lock means it opened, both means both. Exact, and works for old fills. |
+| Paper fill | From its own ledger rows: realized PnL or a margin release means it closed (a break-even close realizes nothing), a margin lock means it opened, both means both. Exact, and works for old fills. |
 | Exchange fill | Reduce-only or protection order: `CLOSE`. Otherwise `OPEN`, since the engine refuses an entry while a position is held, unless it realized PnL: then absent. |
 | Filled order | The combination of its fills. |
 | Order not filled | Reduce-only or protection: `CLOSE`. An exchange entry: `OPEN`. A resting paper order: `OPEN` while no opposite position is held, else absent. |

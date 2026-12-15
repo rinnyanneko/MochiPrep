@@ -50,3 +50,22 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await expect(fills.nth(1)).toContainText('開多');
   await expect(page.getByTestId('fill-row').filter({ hasText: '開空' })).toHaveCount(0);
 });
+
+test('a language that loads while an order is under review reaches the whole dialog', async ({ page }) => {
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route('**/locales/ja.json*', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/#settings');
+  await page.getByTestId('language').selectOption('ja');
+  await page.getByRole('button', { name: /^(Paper Trading|Trading)$/ }).click();
+  await page.getByRole('button', { name: 'Review LONG' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Estimated fee')).toBeVisible();
+  finish();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+  await expect(dialog.getByText('Estimated fee')).toHaveCount(0);
+  await expect(dialog.getByText('USDT').first()).toBeVisible();
+});
