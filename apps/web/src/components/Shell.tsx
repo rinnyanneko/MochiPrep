@@ -313,6 +313,17 @@ function Toasts() {
   );
 }
 
+/** The version sits in the bar, not floating over the page, so it can never cover a control. */
+export function Footer() {
+  const version = useApp((s) => s.version);
+  return (
+    <footer className="flex items-end gap-3 border-t border-line bg-surface px-4 py-1.5 text-[11px] text-ink-3">
+      <p className="min-w-0 flex-1 text-center" data-testid="dyor-notice">{DYOR_NOTICE}</p>
+      {version && <span className="num shrink-0" title="MochiPrep version" data-testid="app-version">v{version}</span>}
+    </footer>
+  );
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const [closed, setClosed] = useState(false);
   if (closed) return (
@@ -331,9 +342,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <main className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-[1400px]">{children}</div>
         </main>
-        <p className="border-t border-line bg-surface px-4 py-1.5 text-center text-[11px] text-ink-3" data-testid="dyor-notice">
-          {DYOR_NOTICE}
-        </p>
+        <Footer />
       </div>
       <Toasts />
     </div>
