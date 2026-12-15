@@ -607,7 +607,17 @@ function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet
     panel.current?.focus();
     // The confirmation dialog above handles its own Escape first and marks it handled.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) onClose();
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') onClose();
+      const at = document.activeElement;
+      // Tab goes round inside the sheet: the page behind it is covered.
+      if (event.key !== 'Tab' || !panel.current?.contains(at)) return;
+      const stops = panel.current.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled');
+      const last = stops[stops.length - 1];
+      const target = event.shiftKey ? (at === stops[0] || at === panel.current) && last : at === last && stops[0];
+      if (!target) return;
+      event.preventDefault();
+      target.focus();
     };
     window.addEventListener('keydown', onKey);
     return () => {

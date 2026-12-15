@@ -53,6 +53,12 @@ test('what is typed into the ticket survives the window turning narrow and back'
   await expect(stop).toBeHidden();
   await page.getByTestId('open-ticket').click();
   await expect(stop).toHaveValue('12345');
+  // Tab stays in the sheet, both ways round.
+  const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('button', { name: 'Review LONG' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(stop).toBeHidden();
   await page.setViewportSize(desktop);
