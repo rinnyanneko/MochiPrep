@@ -45,12 +45,14 @@ pub fn sync_grace_seconds(db: &rusqlite::Connection) -> u32 {
     }
 }
 
-/// A failed sync: the text the owner is shown, and a fixed name for its cause. Only the name
-/// goes to the operation log, which never holds upstream error messages.
+/// A failed sync: the text the owner is shown, a fixed name for its cause, and the exchange's
+/// refusal code. Only the name and the code go to the operation log, which never holds upstream
+/// error messages: the code alone is what tells a key bound to another IP from a deleted one.
 #[derive(Clone, Debug)]
 pub(super) struct SyncFailure {
     pub text: String,
     pub kind: &'static str,
+    pub code: Option<String>,
 }
 
 impl SyncFailure {
@@ -58,8 +60,41 @@ impl SyncFailure {
         SyncFailure {
             text: error.to_string(),
             kind: failure_kind(error),
+            code: refusal_code(error),
         }
     }
+
+    /// The operation-log line for this failure on `exchange`.
+    fn note(&self, exchange: &str) -> String {
+        match &self.code {
+            Some(code) => format!(
+                "exchange sync failed ({exchange}): {}, code {code}",
+                self.kind
+            ),
+            None => format!("exchange sync failed ({exchange}): {}", self.kind),
+        }
+    }
+}
+
+/// The longest refusal code written to the operation log. Exchange codes are a few digits; a
+/// longer one is not a code.
+const MAX_CODE_LEN: usize = 16;
+
+/// A refusal's code, when it looks like one: letters, digits, `-` and `_`, at most
+/// [`MAX_CODE_LEN`] of them. The code comes from the plugin, so anything else is dropped rather
+/// than written to the log.
+fn refusal_code(error: &EngineError) -> Option<String> {
+    let (EngineError::Venue(VenueError::Rejection { code, .. })
+    | EngineError::LeverageSetup(VenueError::Rejection { code, .. })) = error
+    else {
+        return None;
+    };
+    let looks_like_a_code = !code.is_empty()
+        && code.len() <= MAX_CODE_LEN
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    looks_like_a_code.then(|| code.clone())
 }
 
 fn failure_kind(error: &EngineError) -> &'static str {
@@ -255,10 +290,9 @@ impl RuntimeHandle {
                 let name = account.name.clone();
                 let text = error.message().to_string();
                 let id = account_id.clone();
-                let exchange = exchange_of(&account.venue).map_or_else(
-                    || display_name(&ExchangeId::okx()),
-                    |(e, _)| display_name(&e),
-                );
+                let exchange_id =
+                    exchange_of(&account.venue).map_or_else(ExchangeId::okx, |(e, _)| e);
+                let exchange = display_name(&exchange_id);
                 // Disconnected, connected by hand or forgotten by the owner meanwhile: that is not
                 // a failure to report.
                 let reported = self
@@ -267,6 +301,12 @@ impl RuntimeHandle {
                         {
                             return false;
                         }
+                        // The operation log gets the fact, never the upstream text; the toast and
+                        // the owner's channels get the text.
+                        r.log_notes(&[format!(
+                            "exchange reconnect failed ({})",
+                            exchange_id.as_str()
+                        )]);
                         let message = format!(
                             "{name}: could not reconnect to {exchange}. {}",
                             r.redact(&text)
@@ -344,16 +384,13 @@ fn record_sync(
         }
         Err(failure) => failure,
     };
-    // A new run, or a new cause within one, is logged; the same cause again is not.
+    // A new run, or a new cause or code within one, is logged; the same again is not.
     if session
         .failing
         .as_ref()
-        .is_none_or(|failing| failing.kind != failure.kind)
+        .is_none_or(|failing| failing.kind != failure.kind || failing.code != failure.code)
     {
-        notes.push(format!(
-            "exchange sync failed ({exchange}): {}",
-            failure.kind
-        ));
+        notes.push(failure.note(&exchange));
     }
     let since = session
         .failing
@@ -362,6 +399,7 @@ fn record_sync(
     session.failing = Some(SyncFailing {
         since,
         kind: failure.kind,
+        code: failure.code,
         text: failure.text,
     });
     overdue(session, now, grace, notes)
@@ -582,7 +620,58 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::Saved;
+    use mochi_exchange::engine::EngineError;
+    use mochi_exchange::venue::VenueError;
+
+    use super::{Saved, SyncFailure};
+
+    fn refused(code: &str) -> EngineError {
+        EngineError::Venue(VenueError::Rejection {
+            code: code.into(),
+            message: "IP whitelist does not include 203.0.113.7".into(),
+            display: format!("OKX {code}: IP whitelist does not include 203.0.113.7"),
+            kind: None,
+        })
+    }
+
+    /// A refused sync's log line names the exchange's code, and never its message.
+    #[test]
+    fn a_refused_sync_logs_its_code_and_not_its_message() {
+        let failure = SyncFailure::new(&refused("50110"));
+        assert_eq!(failure.kind, "refused by the exchange");
+        assert_eq!(failure.code.as_deref(), Some("50110"));
+        let note = failure.note("okx");
+        assert_eq!(
+            note,
+            "exchange sync failed (okx): refused by the exchange, code 50110"
+        );
+        assert!(!note.contains("203.0.113.7"));
+    }
+
+    /// A code that does not look like one stays out of the log; failures that are not refusals
+    /// carry none.
+    #[test]
+    fn only_code_shaped_codes_are_logged() {
+        for code in [
+            "",
+            "50110 IP 203.0.113.7",
+            "x".repeat(17).as_str(),
+            "50110\nfake",
+        ] {
+            let failure = SyncFailure::new(&refused(code));
+            assert_eq!(failure.code, None, "{code:?}");
+            assert_eq!(
+                failure.note("okx"),
+                "exchange sync failed (okx): refused by the exchange"
+            );
+        }
+        assert_eq!(
+            SyncFailure::new(&refused("-1021")).code.as_deref(),
+            Some("-1021")
+        );
+        let timeout = SyncFailure::new(&EngineError::Venue(VenueError::Unknown("x".into())));
+        assert_eq!(timeout.code, None);
+    }
 
     /// A saved key that lacks a field the plugin asks for is refused, naming the field only.
     #[test]
