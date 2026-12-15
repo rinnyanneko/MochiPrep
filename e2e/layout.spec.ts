@@ -1,11 +1,13 @@
-import { expect, test, type Page } from '@playwright/test';
-import { seed, TERMINAL, TRADING_NAV } from './seed';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { freshAccount, seed, TRADING_NAV } from './seed';
 
-/** A quote to fill against, and an account with nothing open. */
-async function openTrading(page: Page) {
+/** A quote to fill against, and an account of the test's own with nothing open. */
+async function openTrading(page: Page, request: APIRequestContext, account: string) {
+  await seed(request);
+  await freshAccount(request, account);
   await page.goto('/#trading');
   await page.getByRole('button', { name: 'Step 15 minutes' }).click();
-  await page.getByLabel('Paper account').selectOption({ label: TERMINAL });
+  await page.getByLabel('Paper account').selectOption({ label: account });
   await expect(page.getByTestId('position-row')).toHaveCount(0);
 }
 const closeAll = async (page: Page) => {
@@ -14,8 +16,7 @@ const closeAll = async (page: Page) => {
 };
 
 test('an open position and its close button are in view without scrolling at 1440x900', async ({ page, request }) => {
-  await seed(request);
-  await openTrading(page);
+  await openTrading(page, request, 'Layout desktop');
   await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
@@ -25,9 +26,8 @@ test('an open position and its close button are in view without scrolling at 144
 });
 
 test('a phone shows five pages, at most two top rows and no sideways scroll, and can place an order', async ({ page, request }) => {
-  await seed(request);
   await page.setViewportSize({ width: 390, height: 844 });
-  await openTrading(page);
+  await openTrading(page, request, 'Layout phone');
   const entries = page.getByRole('navigation', { name: 'Main' }).getByRole('button');
   await expect(entries).toHaveCount(5);
   for (const entry of await entries.all()) await expect(entry).toBeInViewport({ ratio: 1 });
@@ -44,8 +44,7 @@ test('a phone shows five pages, at most two top rows and no sideways scroll, and
 });
 
 test('what is typed into the ticket survives the window turning narrow and back', async ({ page, request }) => {
-  await seed(request);
-  await openTrading(page);
+  await openTrading(page, request, 'Layout resize');
   const stop = page.getByLabel('Stop loss', { exact: true });
   await stop.fill('12345');
   const desktop = page.viewportSize()!;

@@ -50,6 +50,12 @@ export async function freshAgent(request: APIRequestContext, name: string, model
   });
 }
 
+/** A replay account no other test trades on: what one leaves open on a shared account closes when the tape says so. */
+export async function freshAccount(request: APIRequestContext, name: string) {
+  const call = await api(request);
+  await call('POST', '/accounts', { name, source: 'REPLAY', initialBalance: '10000' });
+}
+
 /** The sidebar's Trading button, whose name gains a count while suggestions wait. */
 export const TRADING_NAV = /^Trading( \d+)?$/;
 
