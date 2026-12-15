@@ -139,6 +139,12 @@ Ten pairs are built in: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, 
 
 The arena ranks agents side by side, in five views: **Historical replay**, **Live paper** (live prices, paper accounts), **OKX**, **Bybit** and **Binance** (Demo Trading and real accounts). Paper agents chart their account's equity. Exchange agents chart their own P&L since they were made instead, since deposits and transfers move an exchange account's equity. An exchange agent that shares a pair with another agent on the same account has no P&L of its own. The Bybit view counts open positions only: closed Bybit positions cannot be rebuilt from Bybit's closed-PnL records, so they are not in its results. The Binance view counts open positions only too, since Binance keeps no record that rebuilds a closed position. **Export CSV** on the leaderboard gives the view's rows as a CSV file you can download or copy, in leaderboard order.
 
+## Language and trading terms
+
+The web interface comes in English, 繁體中文, 简体中文 and 日本語. It follows your browser until you pick one under **Settings → Display**. Messages from the backend, alerts and the desktop launcher's own windows are in English only.
+
+The same card sets your words for direction (LONG / SHORT, BUY / SELL, 多 / 空, or your own) and for profit and loss (PnL, P&L, the local word, or your own). Orders and fills say whether they open or close a position, so the SELL that ends a long reads **CLOSE LONG**. When MochiPrep cannot tell, it shows the plain BUY or SELL. These choices stay in your browser and only change what is shown.
+
 ## Notifications
 
 In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. Choose which of these are sent, and use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.

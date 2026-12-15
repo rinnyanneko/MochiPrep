@@ -11,6 +11,7 @@ import { isBoolean, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { pct, pnlClass, price } from '@/lib/format';
 import { useApp, useDateTime, useQuery, useRecordedReplay, useSymbols } from '@/store';
 import { useEffect } from 'react';
+import { t } from '@/lib/i18n';
 
 /** `exchange` is another exchange than OKX, whose own candles are read. */
 export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400, exchange?: string) {
@@ -29,9 +30,9 @@ export function useCandles(symbol: SymbolId, timeframe: Timeframe, limit = 400, 
 
 /** What the prices on this page are. */
 function marketsNote(source: DataSource, recorded: boolean): string {
-  if (source === 'LIVE') return 'USDT perpetuals from the OKX public feed. No API key needed.';
-  if (recorded) return 'Recorded OKX one-minute bars, played back. These prices are past, not live.';
-  return 'Synthetic replay tape. These prices are not real.';
+  if (source === 'LIVE') return t('USDT perpetuals from the OKX public feed. No API key needed.');
+  if (recorded) return t('Recorded OKX one-minute bars, played back. These prices are past, not live.');
+  return t('Synthetic replay tape. These prices are not real.');
 }
 
 export function MarketsPage() {
@@ -55,36 +56,35 @@ export function MarketsPage() {
   return (
     <>
       <PageTitle
-        title="Markets"
+        title={t('Markets')}
         description={marketsNote(source, recorded)}
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Select aria-label="Symbol" className="h-8 w-36 text-xs" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
+            <Select aria-label={t('Symbol')} className="h-8 w-36 text-xs" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
               {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
             </Select>
-            <Segmented label="Timeframe" value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} />
+            <Segmented label={t('Timeframe')} value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((value) => ({ value, label: value }))} />
           </div>
         }
       />
       <StatStrip className="mb-3">
-        <Stat label={`${symbol} last`} value={<span data-testid="ticker-last">{price(quote?.last, symbol)}</span>} sub={change === null ? undefined : <span className={pnlClass(change)}>{pct(change)} 24h</span>} />
-        <Stat label="Bid / Ask" value={<span className="text-sm whitespace-normal">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>} />
-        <Stat label="Mark price" value={price(quote?.mark, symbol)} sub={quote?.markEstimated ? 'Estimated from mid' : undefined} />
-        <Stat label="Funding rate" value={quote?.fundingRate ? pct(Number(quote.fundingRate) * 100, 4) : '–'} sub={quote?.nextFundingTime ? `Next ${dateTime(quote.nextFundingTime)}` : undefined} />
-        <Stat label="Connection" value={<FeedBadge />} sub={quote ? `Quote ${dateTime(quote.ts)}` : 'Waiting for a quote'} />
+        <Stat label={t('{symbol} last', { symbol })} value={<span data-testid="ticker-last">{price(quote?.last, symbol)}</span>} sub={change === null ? undefined : <span className={pnlClass(change)}>{pct(change)} 24h</span>} />
+        <Stat label={t('Bid / Ask')} value={<span className="text-sm whitespace-normal">{price(quote?.bid, symbol)} / {price(quote?.ask, symbol)}</span>} />
+        <Stat label={t('Mark price')} value={price(quote?.mark, symbol)} sub={quote?.markEstimated ? t('Estimated from mid') : undefined} />
+        <Stat label={t('Funding rate')} value={quote?.fundingRate ? pct(Number(quote.fundingRate) * 100, 4) : '–'} sub={quote?.nextFundingTime ? t('Next {time}', { time: dateTime(quote.nextFundingTime) }) : undefined} />
+        <Stat label={t('Connection')} value={<FeedBadge />} sub={quote ? t('Quote {time}', { time: dateTime(quote.ts) }) : t('Waiting for a quote')} />
       </StatStrip>
       <Card className="p-3">
         <div className="mb-2 flex flex-wrap gap-2 px-2 text-xs text-ink-2">
           <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-3.5 rounded-full" style={{ background: 'var(--series-2)' }} />EMA 20</span>
           <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-3.5 rounded-full" style={{ background: 'var(--series-3)' }} />EMA 50</span>
-          <span className="text-ink-3">Volume in the main pane, then RSI 14, then MACD 12/26/9 with signal.</span>
-          {source === 'REPLAY' && <Badge tone="info">Synthetic</Badge>}
+          <span className="text-ink-3">{t('Volume in the main pane, then RSI 14, then MACD 12/26/9 with signal.')}</span>
+          {source === 'REPLAY' && <Badge tone="info">{t('Synthetic')}</Badge>}
         </div>
         {account && (
           <div className="mb-2 flex flex-wrap items-center gap-3 px-2">
             <label className="flex items-center gap-2 text-xs text-ink-2">
-              <input type="checkbox" checked={showTrades} onChange={(e) => setShowTrades(e.target.checked)} className="accent-[var(--accent)]" />{' '}
-              Show trades
+              <input type="checkbox" checked={showTrades} onChange={(e) => setShowTrades(e.target.checked)} className="accent-[var(--accent)]" /> {t('Show trades')}
             </label>
             {showTrades && <AccountPicker className="h-8 w-52 text-xs" />}
             {showTrades && <ChartTradeSummary summary={overlay.summary} />}
@@ -92,7 +92,7 @@ export function MarketsPage() {
         )}
         <div className="h-[640px]">
           {error ? (
-            <p className="px-5 py-20 text-center text-[13px] text-ink-3">Could not load candles: {error}</p>
+            <p className="px-5 py-20 text-center text-[13px] text-ink-3">{t('Could not load candles: {error}', { error })}</p>
           ) : (
             <MarketChart candles={candles ?? []} symbol={symbol} timeframe={timeframe} quote={quote} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} />
           )}

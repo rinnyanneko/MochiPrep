@@ -5,6 +5,7 @@ import { commitUrl, launcherInvoke, type Build, type LauncherSettings, type Laun
 import { exchangeNames } from '@/lib/venue';
 import { useApp } from '@/store';
 import { Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
+import { t } from '@/lib/i18n';
 
 const RELEASES_PAGE = 'https://github.com/rinnyanneko/MochiPrep/releases/latest';
 const DISMISSED_UPDATE = 'mochi.dismissedUpdate';
@@ -51,7 +52,7 @@ function InstallUpdate({ status }: Readonly<{ status: LauncherStatus }>) {
   const [busy, setBusy] = useState(false);
   if (status.phase !== 'ready' || !status.candidate) return null;
   if (status.packageManaged) {
-    return <a className="font-semibold underline" href={RELEASES_PAGE} target="_blank" rel="noreferrer">View release</a>;
+    return <a className="font-semibold underline" href={RELEASES_PAGE} target="_blank" rel="noreferrer">{t('View release')}</a>;
   }
   const id = status.candidate.id;
   const install = async () => {
@@ -64,7 +65,7 @@ function InstallUpdate({ status }: Readonly<{ status: LauncherStatus }>) {
       setBusy(false);
     }
   };
-  return <Button size="sm" disabled={busy} onClick={() => void install()}>Install and restart</Button>;
+  return <Button size="sm" disabled={busy} onClick={() => void install()}>{t('Install and restart')}</Button>;
 }
 
 export function UpdateBanner() {
@@ -79,21 +80,21 @@ export function UpdateBanner() {
   return (
     <div className="flex items-center gap-2 bg-info-soft px-4 py-2 text-xs text-info">
       <Download className="size-4 shrink-0" aria-hidden="true" />
-      <span role="status">{status.phase === 'downloading' ? 'Downloading' : 'Available'} <BuildLabel build={candidate} /></span>
+      <span role="status">{status.phase === 'downloading' ? t('Downloading') : t('Available')} <BuildLabel build={candidate} /></span>
       <InstallUpdate status={status} />
-      <Button className="ml-auto" size="icon" variant="ghost" aria-label="Dismiss update" onClick={dismiss}><X /></Button>
+      <Button className="ml-auto" size="icon" variant="ghost" aria-label={t('Dismiss update')} onClick={dismiss}><X /></Button>
     </div>
   );
 }
 
 function updateText(status: LauncherStatus) {
   switch (status.phase) {
-    case 'checking': return 'Checking for updates…';
-    case 'downloading': return status.progress === null ? 'Downloading update…' : `Downloading update… ${status.progress}%`;
-    case 'ready': return status.packageManaged ? 'Update available through your package manager' : 'Ready to install';
-    case 'installing': return 'Installing update…';
-    case 'waitingForStable': return 'Waiting for the next Stable release';
-    case 'error': return status.error ?? 'Update failed';
+    case 'checking': return t('Checking for updates…');
+    case 'downloading': return status.progress === null ? t('Downloading update…') : t('Downloading update… {progress}%', { progress: status.progress });
+    case 'ready': return status.packageManaged ? t('Update available through your package manager') : t('Ready to install');
+    case 'installing': return t('Installing update…');
+    case 'waitingForStable': return t('Waiting for the next Stable release');
+    case 'error': return status.error ?? t('Update failed');
     case 'idle': return null;
   }
 }
@@ -143,12 +144,12 @@ export function DesktopSettings() {
   };
   return (
     <Card>
-      <CardHeader title="Desktop" />
+      <CardHeader title={t('Desktop')} />
       <div className="space-y-4 px-5 pb-5">
         {loadError && <p role="alert" className="text-sm text-ink-2">{loadError}</p>}
         {status && <div className="space-y-1 text-sm">
-          <p>Installed {status.installedChannel === 'dev' ? 'Dev' : 'Stable'} <span className="font-mono"><BuildLabel build={status} /></span></p>
-          {status.candidate && <p>Update <span className="font-mono"><BuildLabel build={status.candidate} /></span></p>}
+          <p>{status.installedChannel === 'dev' ? t('Installed Dev') : t('Installed Stable')} <span className="font-mono"><BuildLabel build={status} /></span></p>
+          {status.candidate && <p>{t('Update')} <span className="font-mono"><BuildLabel build={status.candidate} /></span></p>}
           {message && <p role="status" className="text-ink-2">{message}</p>}
           <InstallUpdate status={status} />
         </div>}
@@ -166,36 +167,36 @@ export function DesktopSettings() {
             setSaved(result);
             setSettings(result);
             setPort(String(result.port));
-            useApp.getState().toast('info', 'Desktop settings saved');
+            useApp.getState().toast('info', t('Desktop settings saved'));
           });
         }}>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Update channel">
+            <Field label={t('Update channel')}>
               <Select value={settings.updateChannel} disabled={disabled} onChange={(event) => {
                 const updateChannel = event.target.value === 'dev' ? 'dev' : 'stable';
                 setSettings({ ...settings, updateChannel });
               }}>
-                <option value="stable">Stable</option>
-                <option value="dev" disabled={!settings.devAvailable}>Dev</option>
+                <option value="stable">{t('Stable')}</option>
+                <option value="dev" disabled={!settings.devAvailable}>{t('Dev')}</option>
               </Select>
             </Field>
-            <Field label="Backend port"><Input value={port} inputMode="numeric" required disabled={disabled} onChange={(event) => setPort(event.target.value)} /></Field>
+            <Field label={t('Backend port')}><Input value={port} inputMode="numeric" required disabled={disabled} onChange={(event) => setPort(event.target.value)} /></Field>
           </div>
-          {!settings.devAvailable && <p className="text-xs text-ink-2">Dev updates are unavailable for this installation.</p>}
+          {!settings.devAvailable && <p className="text-xs text-ink-2">{t('Dev updates are unavailable for this installation.')}</p>}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={settings.autostart} disabled={disabled} onChange={(event) => setSettings({ ...settings, autostart: event.target.checked })} />
-            Start MochiPrep when I log in
+            {t('Start MochiPrep when I log in')}
           </label>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={settings.checkUpdates} disabled={disabled} onChange={(event) => setSettings({ ...settings, checkUpdates: event.target.checked })} />
-            Check and download updates automatically
+            {t('Check and download updates automatically')}
           </label>
-          <Button type="submit" size="sm" variant="primary" disabled={disabled}>Save desktop settings</Button>
+          <Button type="submit" size="sm" variant="primary" disabled={disabled}>{t('Save desktop settings')}</Button>
         </form>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={disabled || status?.phase === 'checking' || status?.phase === 'downloading'} onClick={() => void run(() => invoke('interface_check_update'))}>Check for updates</Button>
-          <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_restart'))}>Restart backend</Button>
-          <Button size="sm" disabled={disarming} onClick={() => void disarm()}>Disarm all real accounts</Button>
+          <Button size="sm" disabled={disabled || status?.phase === 'checking' || status?.phase === 'downloading'} onClick={() => void run(() => invoke('interface_check_update'))}>{t('Check for updates')}</Button>
+          <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_restart'))}>{t('Restart backend')}</Button>
+          <Button size="sm" disabled={disarming} onClick={() => void disarm()}>{t('Disarm all real accounts')}</Button>
         </div>
       </div>
     </Card>
@@ -208,7 +209,7 @@ export function ShutdownButton({ onStopped }: Readonly<{ onStopped: () => void }
   const [confirm, setConfirm] = useState(false);
   const [stopping, setStopping] = useState(false);
   const invoke = launcherInvoke();
-  const label = invoke ? 'Quit MochiPrep' : 'Stop backend';
+  const label = invoke ? t('Quit MochiPrep') : t('Stop backend');
 
   const stop = async () => {
     setStopping(true);
@@ -235,12 +236,12 @@ export function ShutdownButton({ onStopped }: Readonly<{ onStopped: () => void }
       }}>
         <Power /> {label}
       </Button>
-      <Dialog title="Stop the backend?" open={confirm} onOpenChange={setConfirm}>
+      <Dialog title={t('Stop the backend?')} open={confirm} onOpenChange={setConfirm}>
         <p className="text-sm text-ink-2">
-          This stops local agents and disconnects all MochiPrep tabs. Positions and orders on {names} remain active.
+          {t('This stops local agents and disconnects all MochiPrep tabs. Positions and orders on {names} remain active.', { names })}
         </p>
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" disabled={stopping} onClick={() => setConfirm(false)}>Cancel</Button>
+          <Button variant="ghost" disabled={stopping} onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
           <Button variant="danger" disabled={stopping} onClick={() => void stop()}>{label}</Button>
         </div>
       </Dialog>

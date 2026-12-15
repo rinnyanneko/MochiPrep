@@ -1,4 +1,5 @@
 import type { AccountVenue, ExchangePluginList } from '@mochiprep/shared';
+import { joinList, t } from './i18n';
 
 /** The lowercase exchange id an account's venue belongs to: the route segment and the plugin id. Null for paper. */
 export function exchangeIdOf(venue: AccountVenue): string | null {
@@ -21,8 +22,7 @@ export function exchangeNames(venues: readonly AccountVenue[], withOkx = false):
   const ids = new Set(venues.map(exchangeIdOf).filter((id): id is string => id !== null));
   if (withOkx || ids.size === 0) ids.add('okx');
   const sorted = [...ids].sort((a, b) => Number(b === 'okx') - Number(a === 'okx') || a.localeCompare(b));
-  const names = sorted.map(exchangeName);
-  return names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and ');
+  return joinList(sorted.map(exchangeName));
 }
 
 /** The short badge text of a demo venue: `OKX demo`, `Bybit Demo`. OKX keeps its own spelling. */
@@ -63,8 +63,8 @@ export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginLi
   const id = exchangeIdOf(venue);
   if (id === null || plugins?.installed.find((p) => p.id === id)?.connect?.attachedProtection !== false) return null;
   const name = exchangeName(id);
-  return `${name} cannot hold a stop on an order before it fills, so each position this agent opens is briefly unprotected until MochiPrep places its stop.`;
+  return t('{name} cannot hold a stop on an order before it fills, so each position this agent opens is briefly unprotected until MochiPrep places its stop.', { name });
 }
 
 /** What follows an account's name in a picker. */
-export const venueSuffix = (venue: AccountVenue): string => (venue === 'PAPER' ? '' : isLiveVenue(venue) ? ' (REAL MONEY)' : ` (${demoLabel(venue)})`);
+export const venueSuffix = (venue: AccountVenue): string => (venue === 'PAPER' ? '' : isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`);

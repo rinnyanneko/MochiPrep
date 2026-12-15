@@ -1,6 +1,7 @@
 import { ClipboardCopy, Download } from 'lucide-react';
 import { Button, Dialog, Textarea } from '@/components/ui';
 import { attempt, useApp } from '@/store';
+import { t } from '@/lib/i18n';
 
 /** Shows an export to download or copy: file downloads do not work in every desktop webview. */
 export function ExportDialog({
@@ -32,9 +33,9 @@ export function ExportDialog({
     <Dialog open onOpenChange={onClose} title={title} description={description} wide>
       <Textarea readOnly aria-label={label} value={text} className="h-64 font-mono text-[11px]" />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button onClick={onClose}>Back</Button>
-        <Button onClick={copy}><ClipboardCopy /> Copy</Button>
-        <Button variant="primary" onClick={download}><Download /> Download {extension}</Button>
+        <Button onClick={onClose}>{t('Back')}</Button>
+        <Button onClick={copy}><ClipboardCopy /> {t('Copy')}</Button>
+        <Button variant="primary" onClick={download}><Download /> {t('Download {extension}', { extension })}</Button>
       </div>
     </Dialog>
   );

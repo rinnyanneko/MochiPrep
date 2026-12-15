@@ -25,6 +25,8 @@ import type {
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
 import { UNKNOWN_TICK } from './lib/format';
+import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
+import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
 import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
@@ -66,6 +68,9 @@ interface State {
   theme: 'dark' | 'light';
   timeZone: TimeZonePref;
   directionColors: DirectionColors;
+  /** The language in use. `App` reads it and `terms`, so a change re-renders every text. */
+  locale: Locale;
+  terms: Terms;
   toasts: Toast[];
   lastFillAt: number;
   lastAlertAt: number;
@@ -76,6 +81,8 @@ interface State {
   toggleTheme(): void;
   setTimeZone(zone: TimeZonePref): void;
   setDirectionColors(colors: DirectionColors): void;
+  setLocale(locale: Locale): Promise<void>;
+  setTerms(terms: Terms): void;
   toast(level: Toast['level'], message: string): void;
   dismissToast(id: number): void;
   refreshState(): Promise<void>;
@@ -133,6 +140,8 @@ export const useApp = create<State>((set, get) => ({
   theme: remembered('mochi.theme', 'dark') as 'dark' | 'light',
   timeZone: parseTimeZone(recall('mochi.timeZone')),
   directionColors: parseDirectionColors(recall('mochi.directionColors'), recall('mochi.flipColors')),
+  locale: 'en',
+  terms: DEFAULT_TERMS,
   toasts: [],
   lastFillAt: 0,
   lastAlertAt: 0,
@@ -167,6 +176,16 @@ export const useApp = create<State>((set, get) => ({
     remember('mochi.directionColors', JSON.stringify(directionColors));
     applyDirectionColors(directionColors, get().theme);
     set({ directionColors });
+  },
+  async setLocale(locale) {
+    if (await showLocale(locale)) remember('mochi.locale', locale);
+  },
+  setTerms(terms) {
+    // Through the parser, so what is shown now is exactly what a reload would show.
+    const checked = parseTerms(JSON.stringify(terms));
+    remember('mochi.terms', JSON.stringify(checked));
+    activateTerms(checked);
+    set({ terms: checked });
   },
   toast(level, message) {
     const id = ++toastId;
@@ -230,6 +249,31 @@ export const useApp = create<State>((set, get) => ({
     void boot();
   },
 }));
+
+let localeRequest = 0;
+
+/** Loads and shows a language. False when a later choice overtook this one; throws when it cannot load. */
+async function showLocale(locale: Locale): Promise<boolean> {
+  const mine = ++localeRequest;
+  const catalog = await loadCatalog(locale);
+  if (mine !== localeRequest) return false;
+  activate(locale, catalog);
+  document.documentElement.lang = locale;
+  useApp.setState({ locale });
+  return true;
+}
+
+/**
+ * The remembered language and terms, before the first render so no text flashes in another language.
+ * A first visit follows the browser and stores nothing, so it keeps following until a choice is made.
+ */
+export async function restoreLanguage() {
+  const terms = parseTerms(recall('mochi.terms'));
+  activateTerms(terms);
+  useApp.setState({ terms });
+  // English needs no download, so a catalog that cannot load leaves a working interface.
+  await showLocale(detectLocale(recall('mochi.locale'), navigator.languages)).catch(() => undefined);
+}
 
 function applyQuote(quote: Quote) {
   useApp.setState((s) => ({

@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { Dialog as RadixDialog, Tabs as RadixTabs } from 'radix-ui';
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
 
 const buttonVariants = cva(
   'inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors duration-100 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4 [&_svg]:shrink-0',
@@ -127,7 +128,7 @@ export function Dialog({
               {description && <RadixDialog.Description className="mt-0.5 text-xs text-ink-3">{description}</RadixDialog.Description>}
             </div>
             <RadixDialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="Close">
+              <Button variant="ghost" size="icon" aria-label={t('Close')}>
                 <X />
               </Button>
             </RadixDialog.Close>
