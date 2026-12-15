@@ -904,5 +904,6 @@
   "The order outcome is unclear. Retry with the same order ID, or check History > Order history before discarding the retry.": "订单结果不明。请用相同的订单编号重试，或在放弃重试前查看“记录 > 订单记录”。",
   "AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.": "AI 密钥以未加密形式保存在本机数据库（.mochiprep，只有你的用户可读取），重启后仍会保留。任何能读取该文件的人都能读到密钥。请在“安全”设置主密码以加密。",
   "Review {action}": "查看 {action}",
-  "Confirm {action} {symbol}": "确认 {action} {symbol}"
+  "Confirm {action} {symbol}": "确认 {action} {symbol}",
+  "Loading…": "加载中…"
 }

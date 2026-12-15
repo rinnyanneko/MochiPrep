@@ -339,9 +339,10 @@ export function SettingsPage() {
 
         <NewsSourcesCard />
         </>}
+        {tab === 'exchanges' && <ExchangeCard />}
+        {/* Never taken away: an upload that ends while another category is open still asks for its approval. */}
+        <div hidden={tab !== 'exchanges'}><ExchangesCard /></div>
         {tab === 'exchanges' && <>
-          <ExchangeCard />
-          <ExchangesCard />
           <PairsCard />
           <SyncGraceCard />
         </>}

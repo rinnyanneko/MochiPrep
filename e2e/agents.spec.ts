@@ -351,6 +351,18 @@ test('OKX market and limit reductions send the selected isolated position', asyn
       const desktop = page.viewportSize()!;
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.getByTestId('open-ticket')).toHaveText('Review pending reduction');
+      // Another window settles it, then saves it again.
+      const fromOtherWindow = (entries: [string, string][] | null) => page.evaluate((saved) => {
+        const kept = Object.entries(localStorage).filter(([key]) => key.startsWith('mochiprep.pending-reduction.'));
+        if (saved) for (const [key, value] of saved) localStorage.setItem(key, value);
+        else for (const [key] of kept) localStorage.removeItem(key);
+        window.dispatchEvent(new StorageEvent('storage'));
+        return kept;
+      }, entries);
+      const kept = await fromOtherWindow(null);
+      await expect(page.getByTestId('open-ticket')).toHaveText('Place an order', { timeout: 1000 });
+      await fromOtherWindow(kept);
+      await expect(page.getByTestId('open-ticket')).toHaveText('Review pending reduction', { timeout: 1000 });
       await page.setViewportSize(desktop);
       await page.getByRole('button', { name: 'Review pending reduction' }).click();
       const reopenedDialog = page.getByRole('dialog');

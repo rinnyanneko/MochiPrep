@@ -260,7 +260,7 @@ function ReplayControls() {
       <Button size="icon" variant="ghost" aria-label={t('Step 15 minutes')} title={t('Step 15 minutes')} disabled={replay.atEnd || replay.playing} onClick={() => send({ steps: 15 })}>
         <SkipForward />
       </Button>
-      <Select aria-label={t('Replay speed')} className="h-8 w-32 text-xs" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
+      <Select aria-label={t('Replay speed')} className="h-8 w-32 text-xs max-sm:w-28" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
         {[1, 5, 20, 60, 240].map((s) => (
           <option key={s} value={s}>{t('{n} min/s', { n: s })}</option>
         ))}
@@ -299,7 +299,7 @@ function TopBar({ onStopped }: Readonly<{ onStopped: () => void }>) {
         ]}
       />
       {/* On a phone the buttons share the first row with the source, and the feed goes below. */}
-      <div className="flex min-w-0 items-center gap-x-3 gap-y-2 max-sm:order-last max-sm:w-full max-sm:gap-x-1.5">
+      <div className="flex min-w-0 items-center gap-x-3 gap-y-2 max-sm:order-last max-sm:w-full max-sm:flex-wrap max-sm:gap-x-1.5">
         <FeedBadge />
         {source === 'REPLAY' && <ReplayControls />}
       </div>

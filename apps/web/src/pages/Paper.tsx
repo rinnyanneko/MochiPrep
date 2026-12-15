@@ -1,5 +1,5 @@
 import { Plus, RotateCcw, TriangleAlert, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { INSTRUMENTS, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
 import { NewsPanel } from '@/components/NewsPanel';
 import { TradingChart } from '@/components/TradingChart';
@@ -600,6 +600,17 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
   );
 }
 
+/** Everything on the page around `element`, except the messages, which stay readable over a sheet. */
+function pageBehind(element: HTMLElement): HTMLElement[] {
+  const around: HTMLElement[] = [];
+  for (let at = element; at.parentElement && at !== document.body; at = at.parentElement) {
+    for (const other of at.parentElement.children) {
+      if (other !== at && other instanceof HTMLElement && !other.inert && other.getAttribute('role') !== 'status') around.push(other);
+    }
+  }
+  return around;
+}
+
 /**
  * The ticket beside the chart, or (`sheet`) one that comes up from the bottom of a narrow window.
  * It is one element that only changes its looks, never a second ticket: a ticket taken away while
@@ -611,6 +622,8 @@ function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet
   useEffect(() => {
     if (!shown) return;
     const opener = document.activeElement;
+    const covered = panel.current ? pageBehind(panel.current.parentElement!) : [];
+    for (const element of covered) element.inert = true;
     panel.current?.focus();
     // The confirmation dialog above handles its own Escape first and marks it handled.
     const onKey = (event: KeyboardEvent) => {
@@ -629,6 +642,7 @@ function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
+      for (const element of covered) element.inert = false;
       if (opener instanceof HTMLElement) opener.focus();
     };
   }, [shown, onClose]);
@@ -662,6 +676,12 @@ export function PaperPage() {
   const wide = useMedia('(min-width: 1024px)');
   const [ticketOpen, setTicketOpen] = useState(false);
   const closeTicket = useCallback(() => setTicketOpen(false), []);
+  // Another window may save or settle a pending reduction, which the button on a phone names.
+  const [, storageChanged] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    window.addEventListener('storage', storageChanged);
+    return () => window.removeEventListener('storage', storageChanged);
+  }, []);
   // A sheet left open while the window widened must not come back by itself when it narrows.
   if (wide && ticketOpen) setTicketOpen(false);
   const marketExchange = marketExchangeOf(account?.venue);

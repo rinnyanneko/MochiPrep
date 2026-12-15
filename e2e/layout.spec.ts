@@ -54,6 +54,55 @@ test('a phone shows five pages, at most two top rows and no sideways scroll, and
   await closeAll(page);
 });
 
+test('at 320px every control of the top bar is in view', async ({ page, request }) => {
+  await seed(request);
+  await page.setViewportSize({ width: 320, height: 700 });
+  for (const locale of ['en', 'zh-Hant', 'zh-Hans', 'ja']) {
+    await page.goto('/');
+    await page.evaluate((value) => localStorage.setItem('mochi.locale', value), locale);
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('lang', locale);
+    await expect(page.getByTestId('replay-controls')).toBeVisible();
+    for (const button of await page.locator('header').getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test("History never shows one account's orders under another", async ({ page, request }) => {
+  await seed(request);
+  await freshAccount(request, 'History A');
+  await freshAccount(request, 'History B');
+  const accounts = new Map<string, string>();
+  await page.route(/\/api\/accounts\/[^/]+\/orders/, async (route) => {
+    const id = /accounts\/([^/]+)/.exec(route.request().url())![1]!;
+    if (id !== accounts.get('History A')) return route.fulfill({ status: 500, json: { error: 'No orders today' } });
+    return route.fulfill({ json: [{ id: 'a1', accountId: id, symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', status: 'CANCELED', quantity: '1', price: null, avgFillPrice: null, filledQuantity: '0', leverage: 1, reduceOnly: false, closePosition: false, createdAt: 1, updatedAt: 1 }] });
+  });
+  await page.goto('/#history/orders');
+  const picker = page.getByLabel('Paper account');
+  for (const name of ['History A', 'History B']) accounts.set(name, (await picker.locator('option', { hasText: name }).getAttribute('value'))!);
+  await picker.selectOption({ label: 'History A' });
+  await expect(page.getByRole('cell', { name: 'BTCUSDT' })).toBeVisible();
+  await picker.selectOption({ label: 'History B' });
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'BTCUSDT' })).toHaveCount(0);
+});
+
+test('a plugin upload that ends under another category still asks for approval', async ({ page }) => {
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route('**/api/exchange-plugins/upload', async (route) => {
+    await held;
+    await route.fulfill({ json: { pending: { token: 't', id: 'other', name: 'Other exchange', version: '1.0.0', keyId: 'K', publisherKey: 'P', domains: ['example.com'] } } });
+  });
+  await page.goto('/#settings/exchanges');
+  const uploading = page.waitForRequest('**/api/exchange-plugins/upload');
+  await page.getByLabel('Plugin package').setInputFiles({ name: 'other.mochiplugin', mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
+  await uploading;
+  await page.getByRole('tab', { name: 'General' }).click();
+  finish();
+  await expect(page.getByRole('dialog', { name: 'Trust Other exchange?' })).toBeVisible();
+});
+
 test('what is typed into the ticket survives the window turning narrow and back', async ({ page, request }) => {
   await openTrading(page, request, 'Layout resize');
   const stop = page.getByLabel('Stop loss', { exact: true });
@@ -63,6 +112,10 @@ test('what is typed into the ticket survives the window turning narrow and back'
   await expect(stop).toBeHidden();
   await page.getByTestId('open-ticket').click();
   await expect(stop).toHaveValue('12345');
+  // The page behind is out of reach for a screen reader too, until the sheet closes.
+  const behind = page.locator('[inert]').filter({ has: page.getByRole('navigation', { name: 'Main' }) });
+  await expect(behind).toHaveCount(1);
+  await expect(page.locator('[inert]').filter({ has: page.getByTestId('order-ticket') })).toHaveCount(0);
   // Tab stays in the sheet, both ways round.
   const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
   await page.keyboard.press('Shift+Tab');
@@ -71,6 +124,7 @@ test('what is typed into the ticket survives the window turning narrow and back'
   await expect(close).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(stop).toBeHidden();
+  await expect(page.locator('[inert]')).toHaveCount(0);
   await page.setViewportSize(desktop);
   await expect(stop).toHaveValue('12345');
 });
