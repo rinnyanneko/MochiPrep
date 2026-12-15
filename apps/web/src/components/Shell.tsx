@@ -326,7 +326,8 @@ function Toasts() {
   const icons = { info: Info, warn: TriangleAlert, error: CircleAlert };
   const tones = { info: 'text-info', warn: 'text-warn', error: 'text-down' };
   return (
-    <div className="fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-32px)] flex-col gap-2" role="status">
+    // Under the top bar: at the bottom they would cover the close button of a position just opened.
+    <div className="fixed top-14 right-4 max-sm:top-24 z-50 flex w-80 max-w-[calc(100vw-32px)] flex-col gap-2" role="status">
       {toasts.map((toast) => {
         const Icon = icons[toast.level];
         return (

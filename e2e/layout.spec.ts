@@ -15,13 +15,24 @@ const closeAll = async (page: Page) => {
   await expect(page.getByTestId('position-row')).toHaveCount(0);
 };
 
-test('an open position and its close button are in view without scrolling at 1440x900', async ({ page, request }) => {
+test('an open position and its close button are in view without scrolling at 1440x900, in every language', async ({ page, request }) => {
   await openTrading(page, request, 'Layout desktop');
   await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByTestId('position-row').getByRole('button', { name: 'Close', exact: true })).toBeInViewport({ ratio: 1 });
+  // The message about the fill is still up, and does not cover the row's buttons.
+  await expect(page.getByRole('status').getByText(/^Filled/)).toBeVisible();
+  await page.getByRole('button', { name: /^Edit stop and target for/ }).click({ timeout: 2000 });
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+  for (const locale of ['zh-Hant', 'zh-Hans', 'ja', 'en']) {
+    await page.evaluate((value) => localStorage.setItem('mochi.locale', value), locale);
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('lang', locale);
+    await page.locator('select').filter({ hasText: 'Layout desktop' }).selectOption({ label: 'Layout desktop' });
+    await expect(page.getByTestId('position-row').getByRole('button').last()).toBeInViewport({ ratio: 1 });
+  }
   await closeAll(page);
 });
 
@@ -80,6 +91,19 @@ test('old addresses open the new place, and back returns to the last tab', async
   await expect(page.getByRole('tab', { name: 'Security' })).toHaveAttribute('aria-selected', 'true');
   await page.reload();
   await expect(page.getByRole('tab', { name: 'Security' })).toHaveAttribute('aria-selected', 'true');
+
+  // A page that remembers its tab still puts it in the address, and the address wins.
+  await page.goto('/#history/fills');
+  await expect(page.getByRole('tab', { name: 'Fills' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: 'Ledger' }).click();
+  await expect(page).toHaveURL(/#history\/ledger$/);
+  await page.getByRole('button', { name: /^Dashboard/ }).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByRole('tab', { name: 'Ledger' })).toHaveAttribute('aria-selected', 'true');
+  await page.goBack();
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByRole('tab', { name: 'Fills' })).toHaveAttribute('aria-selected', 'true');
 });
 
 test('the sidebar collapses to icons, stays so after a reload, and keeps its names', async ({ page }) => {

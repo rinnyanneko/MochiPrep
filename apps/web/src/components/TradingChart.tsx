@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { TIMEFRAME_MS, TIMEFRAMES, type AccountVenue, type Candle, type Quote, type SymbolId, type Timeframe } from '@mochiprep/shared';
 import { ChartTradeSummary, MarketChart } from '@/components/charts';
 import { VenueBadge } from '@/components/trading';
@@ -30,6 +31,34 @@ function SourceBadge({ venue }: { venue: AccountVenue | undefined }) {
   return <Badge tone="accent" title={t('USDT perpetuals from the OKX public feed. No API key needed.')}>{venue ? t('Live prices, paper fills') : t('Live prices')}</Badge>;
 }
 
+/** What stands under the chart down to the end of the first position: the tabs, the heading, the row and the gaps. */
+const BELOW = 160;
+
+/**
+ * A chart height that leaves the first position in view. It is measured, since what stands above
+ * the chart grows with a banner, with waiting suggestions and with a longer language.
+ */
+function useRoomAboveTable(): [RefObject<HTMLDivElement | null>, number] {
+  const box = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(260);
+  useLayoutEffect(() => {
+    const main = box.current?.closest('main');
+    if (!main) return;
+    const measure = () => {
+      if (!box.current) return;
+      const top = box.current.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+      setHeight(Math.round(Math.min(720, Math.max(260, main.clientHeight - top - BELOW))));
+    };
+    measure();
+    // The chart's own height is below its top edge, so setting it never moves what is measured.
+    const observer = new ResizeObserver(measure);
+    observer.observe(main);
+    for (const child of main.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, []);
+  return [box, height];
+}
+
 const Fact = ({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) => (
   <span className="whitespace-nowrap" title={title}>{label} <span className="num text-ink-2">{children}</span></span>
 );
@@ -44,12 +73,11 @@ export interface TradingChartProps {
   venue: AccountVenue | undefined;
   /** The exchange whose own candles are read, when that is not OKX. */
   marketExchange: string | undefined;
-  /** What else stands above the positions, in pixels, so the chart gives way and they stay in view. */
-  above: number;
 }
 
-export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId, venue, marketExchange, above }: TradingChartProps) {
+export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId, venue, marketExchange }: TradingChartProps) {
   const dateTime = useDateTime();
+  const [box, height] = useRoomAboveTable();
   const [timeframe, setTimeframe] = useRemembered<Timeframe>('trading.timeframe', '5m', oneOf(TIMEFRAMES));
   const [indicators, setIndicators] = useRemembered('trading.indicators', false, isBoolean);
   const [showTrades, setShowTrades] = useRemembered('trading.showTrades', true, isBoolean);
@@ -88,7 +116,7 @@ export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId
         </div>
       )}
       {/* Three panes need a height of their own; the price alone leaves room for the positions below. */}
-      <div style={{ height: indicators ? '560px' : `clamp(260px, calc(100dvh - ${above}px), 720px)` }} data-testid="trading-chart">
+      <div ref={box} style={{ height: indicators ? 560 : height }} data-testid="trading-chart">
         {error
           ? <p className="px-5 py-20 text-center text-[13px] text-ink-3">{t('Could not load candles: {error}', { error })}</p>
           : <MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={indicators} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} />}

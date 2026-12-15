@@ -27,7 +27,8 @@ import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display'
 import { UNKNOWN_TICK } from './lib/format';
 import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
-import { parseRoute, type Page } from './lib/route';
+import { oneOf, useRemembered } from './lib/remembered';
+import { PAGE_TABS, parseRoute, type Page } from './lib/route';
 import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
@@ -271,6 +272,22 @@ async function showLocale(locale: Locale): Promise<boolean> {
  * The remembered language and terms, before the first render so no text flashes in another language.
  * A first visit follows the browser and stores nothing, so it keeps following until a choice is made.
  */
+/**
+ * The open tab of a page: the one in the address, else the one last open there. Picking one puts it
+ * in the address, so back, reload and a link find it.
+ */
+export function usePageTab(page: 'trading' | 'history', usual: string): [string, (tab: string) => void] {
+  const inAddress = useApp((s) => (s.page === page ? s.tab : null));
+  const [last, setLast] = useRemembered<string>(`${page}.tab`, usual, oneOf<string>(PAGE_TABS[page]));
+  return [
+    inAddress ?? last,
+    (tab) => {
+      setLast(tab);
+      useApp.getState().setPage(page, tab);
+    },
+  ];
+}
+
 export async function restoreLanguage() {
   const terms = parseTerms(recall('mochi.terms'));
   activateTerms(terms);

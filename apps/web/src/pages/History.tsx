@@ -4,19 +4,16 @@ import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTab
 import { Badge, Card, Tabs } from '@/components/ui';
 import { api } from '@/lib/api';
 import { t } from '@/lib/i18n';
-import { oneOf, useRemembered } from '@/lib/remembered';
-import { useApp, useQuery } from '@/store';
-
-const HISTORY_TABS = ['closed', 'orders', 'fills', 'ledger'] as const;
+import { useApp, usePageTab, useQuery } from '@/store';
 
 export function HistoryPage() {
   const source = useApp((s) => s.source);
   const account = useCurrentAccount();
   const id = account?.id;
   const exchange = !!account && account.venue !== 'PAPER';
-  const [rememberedTab, setTab] = useRemembered<string>('history.tab', 'closed', oneOf<string>(HISTORY_TABS));
+  const [tabInView, setTab] = usePageTab('history', 'closed');
   // An exchange account has no local ledger.
-  const tab = exchange && rememberedTab === 'ledger' ? 'closed' : rememberedTab;
+  const tab = exchange && tabInView === 'ledger' ? 'closed' : tabInView;
   const { data: closed } = useQuery(() => (id ? api.get<Position[]>(`/accounts/${id}/closed-positions?limit=500`) : Promise.resolve([])), [id], ['positions']);
   const { data: orders } = useQuery(() => (id ? api.get<Order[]>(`/accounts/${id}/orders?limit=500`) : Promise.resolve([])), [id], ['orders']);
   const { data: fills } = useQuery(() => (id ? api.get<Fill[]>(`/accounts/${id}/fills?limit=500`) : Promise.resolve([])), [id], ['orders']);

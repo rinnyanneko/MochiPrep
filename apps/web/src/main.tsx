@@ -5,7 +5,8 @@ import { App } from './App';
 import { restoreLanguage, useApp } from './store';
 
 useApp.getState().connect();
-void restoreLanguage().then(() =>
+// Whatever goes wrong with a language, the interface still opens, in English.
+void restoreLanguage().catch(() => undefined).then(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />

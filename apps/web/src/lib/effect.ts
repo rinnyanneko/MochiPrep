@@ -29,6 +29,15 @@ export function sideLabel(side: OrderSide, effect: OrderEffect | undefined): str
   return effect === 'CLOSE' ? closes(closed) : `${closes(closed)} → ${opens(opened)}`;
 }
 
+/**
+ * What a paper order would do to the position held now, if it filled whole: the engine nets an order
+ * against the other side first. Null when it only opens or adds, which its own side already says.
+ */
+export function closingEffect(order: { side: OrderSide; quantity: string | number; reduceOnly?: boolean }, held: { side: PositionSide; quantity: string } | undefined): OrderEffect | null {
+  if (!held || held.side === (order.side === 'BUY' ? 'LONG' : 'SHORT')) return null;
+  return order.reduceOnly || Number(order.quantity) <= Number(held.quantity) ? 'CLOSE' : 'CLOSE_AND_OPEN';
+}
+
 const ACTIONS: Record<Exclude<AiAction, PositionSide>, string> = { CLOSE: msg('CLOSE'), HOLD: msg('HOLD'), PROTECT: msg('PROTECT') };
 
 /** An AI's action as shown. The model itself always reads and writes the English word. */

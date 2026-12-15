@@ -25,6 +25,16 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByTestId('trailing-trigger')).toHaveCount(0);
 
+  // An order against the position says it closes it, before it is placed.
+  const ticket = page.getByTestId('order-ticket');
+  await ticket.getByRole('button', { name: 'SHORT', exact: true }).click();
+  await ticket.getByLabel('Order size').fill('100');
+  await ticket.getByRole('button', { name: 'Review CLOSE LONG', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Confirm CLOSE LONG BTCUSDT' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await ticket.getByLabel('Order size').fill('5000');
+  await expect(ticket.getByRole('button', { name: 'Review CLOSE LONG → OPEN SHORT', exact: true })).toBeVisible();
+
   await page.getByRole('button', { name: /^Edit stop and target for/ }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Percent' }).click();

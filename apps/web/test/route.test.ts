@@ -5,11 +5,13 @@ describe('parseRoute', () => {
   it.each([
     ['', 'dashboard', null],
     ['#trading', 'trading', null],
-    ['#ai', 'ai', 'agents'],
+    ['#trading/orders', 'trading', 'orders'],
+    ['#history/fills', 'history', 'fills'],
+    ['#ai', 'ai', null],
     ['#ai/arena', 'ai', 'arena'],
     // The store passes a place it goes to, without the sign.
     ['ai/arena', 'ai', 'arena'],
-    ['#ai/nothing', 'ai', 'agents'],
+    ['#ai/nothing', 'ai', null],
     ['#settings/security', 'settings', 'security'],
     ['#paper', 'trading', null],
     ['#markets', 'trading', null],

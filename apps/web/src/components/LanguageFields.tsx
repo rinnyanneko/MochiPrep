@@ -61,8 +61,8 @@ export function LanguageFields() {
       </div>
       <div className="space-y-2">
         <Field label={t('Word for profit and loss')}>
-          <Select value={profit.preset} onChange={(e) => pickProfit(e.target.value as ProfitPreset | 'custom')} data-testid="profit-term">
-            {PROFIT_PRESETS.map((preset) => <option key={preset} value={preset}>{preset === 'local' ? localProfitTerm(locale) : preset}</option>)}
+          <Select value={profit.preset === 'local' && locale === 'en' ? 'PnL' : profit.preset} onChange={(e) => pickProfit(e.target.value as ProfitPreset | 'custom')} data-testid="profit-term">
+            {PROFIT_PRESETS.filter((preset) => preset !== 'local' || locale !== 'en').map((preset) => <option key={preset} value={preset}>{preset === 'local' ? localProfitTerm(locale) : preset}</option>)}
             <option value="custom">{t('Custom')}</option>
           </Select>
         </Field>

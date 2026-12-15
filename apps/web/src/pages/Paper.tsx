@@ -12,9 +12,10 @@ import { cn } from '@/lib/utils';
 import { useMedia } from '@/lib/media';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
+import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSourceSignals, useSymbols, type AccountView } from '@/store';
+import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
@@ -337,14 +338,20 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
     valid && confirmation.request.symbol === symbol && (!boundReduction || confirmation.request.positionId === selected?.id)
   ));
 
+  // An exchange account takes no entry against a position it holds, so only a paper order can close one unasked.
+  const held = exchange ? undefined : positions.find((position) => position.accountId === account.id && position.symbol === symbol);
   const reviewLabel = () => {
     if (confirmation?.retry) return t('Review pending reduction');
     if (boundReduction) return t('Review reduction');
+    const closes = valid && closingEffect({ side, quantity, reduceOnly }, held);
+    if (closes) return t('Review {action}', { action: sideLabel(side, closes) });
     return side === 'BUY' ? t('Review {long}') : t('Review {short}');
   };
   const dialogTitle = () => {
     const pair = { symbol: confirmation?.request.symbol ?? symbol };
     if (confirmation?.request.positionId) return confirmation.retry ? t('Pending reduction {symbol}', pair) : t('Confirm reduction {symbol}', pair);
+    const closes = confirmation && closingEffect(confirmation.request, held);
+    if (closes) return t('Confirm {action} {symbol}', { ...pair, action: sideLabel(confirmation.request.side, closes) });
     return confirmation?.request.side === 'BUY' ? t('Confirm {long} {symbol}', pair) : t('Confirm {short} {symbol}', pair);
   };
   const submitLabel = () => {
@@ -632,8 +639,9 @@ function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet
         ref={panel}
         tabIndex={-1}
         role={shown ? 'dialog' : undefined}
+        aria-modal={shown || undefined}
         aria-label={shown ? title : undefined}
-        className={cn('outline-none', sheet && 'fixed inset-x-0 bottom-0 z-30 max-h-[88dvh] overflow-y-auto rounded-t-[var(--radius-card)] border-t border-line bg-surface p-4')}
+        className={cn('outline-none', sheet && 'fixed inset-x-0 bottom-0 z-30 max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-[var(--radius-card)] border-t border-line bg-surface p-4')}
       >
         {sheet && (
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -647,8 +655,6 @@ function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet
   );
 }
 
-const TRADING_TABS = ['positions', 'orders', 'news'] as const;
-
 export function PaperPage() {
   const account = useCurrentAccount();
   const source = useApp((s) => s.source);
@@ -656,7 +662,8 @@ export function PaperPage() {
   const wide = useMedia('(min-width: 1024px)');
   const [ticketOpen, setTicketOpen] = useState(false);
   const closeTicket = useCallback(() => setTicketOpen(false), []);
-  const signals = useSourceSignals().length;
+  // A sheet left open while the window widened must not come back by itself when it narrows.
+  if (wide && ticketOpen) setTicketOpen(false);
   const marketExchange = marketExchangeOf(account?.venue);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
   const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
@@ -668,7 +675,7 @@ export function PaperPage() {
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
-  const [rememberedTab, setTab] = useRemembered('trading.tab', 'positions', oneOf(TRADING_TABS));
+  const [tabInView, setTab] = usePageTab('trading', 'positions');
   const quote = useQuote(source, symbol, marketExchange);
   const id = account?.id;
 
@@ -685,9 +692,7 @@ export function PaperPage() {
   );
   const tick = specs?.[symbol]?.priceTick ?? pending[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
   const real = !!account && isLiveVenue(account.venue);
-  // The bars, the title, the figures, the chart's own head, and the tabs down to the first row.
-  const above = 515 + (real ? 52 : 0) + (signals > 0 ? 160 : 0);
-  const chart = <TradingChart symbol={symbol} symbols={symbols} onSymbol={setSymbol} quote={quote} tick={tick} accountId={id} venue={account?.venue} marketExchange={marketExchange} above={above} />;
+  const chart = <TradingChart symbol={symbol} symbols={symbols} onSymbol={setSymbol} quote={quote} tick={tick} accountId={id} venue={account?.venue} marketExchange={marketExchange} />;
 
   if (!account) {
     return (
@@ -709,7 +714,7 @@ export function PaperPage() {
   const exchange = account.venue !== 'PAPER';
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
   // The replay has no news: today's headlines do not belong to its dates.
-  const tab = source !== 'LIVE' && rememberedTab === 'news' ? 'positions' : rememberedTab;
+  const tab = source !== 'LIVE' && tabInView === 'news' ? 'positions' : tabInView;
   // A closed ticket would hide an exit whose outcome is unknown, so the button says so instead.
   const unresolved = !wide && exchange && readPendingReductions(pendingReductionKey(account.id), account.id).length > 0;
   const ticket = (

@@ -902,5 +902,7 @@
   "Security": "セキュリティ",
   "{venueName} has yet to confirm this order. Check its status or review History > Order history before discarding it.": "{venueName} はまだこの注文を確認していません。破棄する前に状態を確認するか、「履歴 > 注文履歴」をご覧ください。",
   "The order outcome is unclear. Retry with the same order ID, or check History > Order history before discarding the retry.": "注文の結果が分かりません。同じ注文 ID で再試行するか、再試行を破棄する前に「履歴 > 注文履歴」をご覧ください。",
-  "AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.": "AI キーはローカルのデータベース（.mochiprep、自分のユーザーのみ読み取り可）に暗号化なしで保存され、再起動後も残ります。そのファイルを読める人はキーも読めます。「セキュリティ」でマスターパスワードを設定すると暗号化されます。"
+  "AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.": "AI キーはローカルのデータベース（.mochiprep、自分のユーザーのみ読み取り可）に暗号化なしで保存され、再起動後も残ります。そのファイルを読める人はキーも読めます。「セキュリティ」でマスターパスワードを設定すると暗号化されます。",
+  "Review {action}": "{action} を確認",
+  "Confirm {action} {symbol}": "{action} の確認 {symbol}"
 }
