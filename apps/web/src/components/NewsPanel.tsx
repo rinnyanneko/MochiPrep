@@ -11,8 +11,8 @@ export function NewsPanel({ symbol }: { symbol: SymbolId }) {
   const dateTime = useDateTime();
   const { data, error } = useQuery(() => api.get<{ items: NewsItem[]; error: string | null }>(`/news?symbol=${symbol}`), [symbol], ['news']);
   return (
-    <Card className="mt-3" data-testid="news-panel">
-      <CardHeader title={t('News')} description={t('Latest headlines, this coin first. Third-party text, unverified. DYOR.')} />
+    <div data-testid="news-panel">
+      <p className="px-5 py-3 text-xs text-ink-3">{t('Latest headlines, this coin first. Third-party text, unverified. DYOR.')}</p>
       {(error || data?.error) && <p className="px-5 pb-2 text-xs text-warn">{error ?? data?.error}</p>}
       {data && data.items.length === 0 && !error && <p className="px-5 pb-4 text-[13px] text-ink-3">{t('No recent headlines.')}</p>}
       <ul className="divide-y divide-line">
@@ -27,7 +27,7 @@ export function NewsPanel({ symbol }: { symbol: SymbolId }) {
           </li>
         ))}
       </ul>
-    </Card>
+    </div>
   );
 }
 

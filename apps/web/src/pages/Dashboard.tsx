@@ -18,9 +18,9 @@ import { t, tc, tn } from '@/lib/i18n';
 function Welcome() {
   const setPage = useApp((s) => s.setPage);
   const steps = [
-    { title: t('Add an AI provider key'), detail: t('Settings → AI providers. Keys stay on this computer.'), page: 'settings', action: t('Open settings'), testid: 'add-ai-key' },
-    { title: t('Create an agent'), detail: t('Pick a model, pairs, risk limits and the account it trades: paper, or a connected OKX account.'), page: 'agents', action: t('Create an agent') },
-    { title: t('Watch it trade'), detail: t('Positions, {pnl} and every decision show up here and in Trade History.'), page: 'paper', action: t('Open trading') },
+    { title: t('Add an AI provider key'), detail: t('Settings → AI providers. Keys stay on this computer.'), page: 'settings', tab: 'ai', action: t('Open settings'), testid: 'add-ai-key' },
+    { title: t('Create an agent'), detail: t('Pick a model, pairs, risk limits and the account it trades: paper, or a connected OKX account.'), page: 'ai', tab: 'agents', action: t('Create an agent') },
+    { title: t('Watch it trade'), detail: t('Positions, {pnl} and every decision show up here.'), page: 'trading', tab: undefined, action: t('Open trading') },
   ] as const;
   return (
     <Card className="mx-auto mt-6 max-w-2xl">
@@ -39,7 +39,7 @@ function Welcome() {
               <div className="text-[13px] font-medium">{step.title}</div>
               <div className="text-xs text-ink-3">{step.detail}</div>
             </div>
-            <Button size="sm" variant={i === 0 ? 'primary' : 'secondary'} onClick={() => setPage(step.page)} data-testid={'testid' in step ? step.testid : undefined}>
+            <Button size="sm" variant={i === 0 ? 'primary' : 'secondary'} onClick={() => setPage(step.page, step.tab)} data-testid={'testid' in step ? step.testid : undefined}>
               {step.action} <ArrowRight />
             </Button>
           </li>
@@ -117,7 +117,7 @@ export function DashboardPage() {
       {scope.length === 0 ? (
         <EmptyState
           title={source === 'LIVE' ? t('No live-data accounts yet') : t('No replay accounts yet')}
-          action={<Button onClick={() => setPage('paper')}>{t('Create one in Trading')} <ArrowRight /></Button>}
+          action={<Button onClick={() => setPage('trading')}>{t('Create one in Trading')} <ArrowRight /></Button>}
         />
       ) : (
         <div className="space-y-4">
@@ -139,13 +139,13 @@ export function DashboardPage() {
               </div>
             </Card>
             <Card className="flex max-h-[376px] flex-col">
-              <CardHeader title={t('Latest AI decisions')} action={<Button size="sm" variant="ghost" onClick={() => { writeRemembered('history.outcome', ''); setPage('history'); }}>{t('All')}</Button>} />
+              <CardHeader title={t('Latest AI decisions')} action={<Button size="sm" variant="ghost" onClick={() => { writeRemembered('history.outcome', ''); setPage('ai', 'decisions'); }}>{t('All')}</Button>} />
               <div className="min-h-0 flex-1 overflow-y-auto">
                 <DecisionList
                   decisions={decisions.filter((d) => scopeIds.has(d.accountId)).slice(0, 12)}
                   onSelect={(decision) => {
                     writeRemembered('history.outcome', '');
-                    setPage('history', decision.id);
+                    setPage('ai', 'decisions', decision.id);
                   }}
                   emptyText={t('No decisions yet. Start an agent, then press play.')}
                 />

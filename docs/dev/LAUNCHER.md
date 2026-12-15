@@ -89,7 +89,7 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 20 | Import from an empty folder, then Skip | The error shows inline and the offer stays open; Skip starts the backend on empty data. |
 | 21 | Linux: GNOME without AppIndicator | The panel replaces the tray icon, shows live status, and closing it asks to quit (when an agent runs). |
 | 22 | Kill the launcher process (Task Manager, `kill -9`) | `mochi-server` exits within 10 s and the port is free. |
-| 23 | Open Settings → Desktop in the desktop interface and in a browser tab | The desktop window can use its scoped settings commands. The browser has no desktop controls. The raw native `get_settings` command is denied from the interface window. |
+| 23 | Open Settings → General → Desktop in the desktop interface and in a browser tab | The desktop window can use its scoped settings commands. The browser has no desktop controls. The raw native `get_settings` command is denied from the interface window. |
 | 24 | A launcher window fails to build | An error dialog names the window; at first launch a failed terms window quits without starting the backend. |
 | 26 | macOS: after launch, with a paper agent running | No Dock icon; Cmd+Q in the interface does not quit; copy and paste work in the interface; the tray's Quit asks first. |
 | 27 | Quit right after launch, while the tray shows `Backend: Starting` | `Stop MochiPrep's backend?` shows at once; Continue quits once the start finishes. |

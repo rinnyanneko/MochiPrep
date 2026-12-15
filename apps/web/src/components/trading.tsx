@@ -22,6 +22,7 @@ import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/fo
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
 import { directionTerm } from '@/lib/terms';
 import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { formatDateTime, formatShortTime } from '@/lib/display';
 import { cn } from '@/lib/utils';
 import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Table, type Tone } from './ui';
@@ -63,6 +64,12 @@ export function useCurrentAccount() {
   const accounts = useSourceAccounts();
   const accountId = useApp((s) => s.accountId);
   return accounts.find((a) => a.id === accountId) ?? accounts[0];
+}
+
+/** A time short enough for a table; the full one, with its offset, is on hover. */
+export function When({ ts }: { ts: number | null | undefined }) {
+  const zone = useApp((s) => s.timeZone);
+  return <time title={formatDateTime(ts, zone)} dateTime={ts ? new Date(ts).toISOString() : undefined}>{formatShortTime(ts, zone)}</time>;
 }
 
 export const sideBadge = (side: Position['side']) => <Badge tone={side === 'LONG' ? 'rise' : 'fall'}>{directionTerm(side)}</Badge>;
@@ -214,7 +221,7 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
   return (
     <>
       <Table
-        head={[...(accountNames ? [t('Account')] : []), t('Symbol'), t('Side'), t('Size'), t('Entry'), t('Mark'), t('Liq. price'), t('Margin'), t('Lev.'), t('Stop / Target'), t('Unrealized'), ...(actions ? [''] : [])]}
+        head={[...(accountNames ? [t('Account')] : []), t('Symbol'), t('Side'), { figure: t('Size') }, { figure: t('Entry') }, { figure: t('Mark') }, { figure: t('Liq. price') }, { figure: t('Margin') }, { figure: t('Lev.') }, { figure: t('Stop / Target') }, { figure: t('Unrealized') }, ...(actions ? [''] : [])]}
         empty={positions.length === 0 && t('No open positions.')}
       >
         {positions.map((p) => (
@@ -223,17 +230,17 @@ export function PositionsTable({ positions, actions = true, editable = true, acc
             {accountNames && <td className="text-ink-2">{accountNames.get(p.accountId)}</td>}
             <td className="font-semibold">{p.symbol}</td>
             <td>{sideBadge(p.side)}{p.marginMode && <span className="ml-1 text-xs text-ink-3">{t(MARGIN_MODE[p.marginMode] ?? p.marginMode)}</span>}</td>
-            <td className="num">{qty(p.quantity)}</td>
-            <td className="num">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className="num">{price(p.markPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className="num text-warn">{price(p.liquidationPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className="num">{money(p.margin)}</td>
-            <td className="num">{p.leverage}x</td>
-            <td className="num text-ink-2">
+            <td className="num text-right">{qty(p.quantity)}</td>
+            <td className="num text-right">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-right">{price(p.markPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-right text-warn">{price(p.liquidationPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-right">{money(p.margin)}</td>
+            <td className="num text-right">{p.leverage}x</td>
+            <td className="num text-right text-ink-2">
               {p.stopLoss ? price(p.stopLoss, p.symbol, tickOf(p.accountId, p.symbol)) : '–'} / {p.takeProfit ? price(p.takeProfit, p.symbol, tickOf(p.accountId, p.symbol)) : '–'}
               <ProtectionExtras p={p} tick={tickOf(p.accountId, p.symbol)} />
             </td>
-            <td className={cn('num font-semibold', pnlClass(p.unrealizedPnl))}>{signedMoney(p.unrealizedPnl)}</td>
+            <td className={cn('num text-right font-semibold', pnlClass(p.unrealizedPnl))}>{signedMoney(p.unrealizedPnl)}</td>
             {actions && (
               <td>
                 {p.closeSupported === false ? (
@@ -280,18 +287,17 @@ export const waitsForStop = (order: Order): boolean =>
   order.status === 'OPEN' && (order.type === 'TAKE_PROFIT_MARKET' || order.type === 'TRAILING_STOP_MARKET') && order.waitsForStop === true;
 
 export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readonly<{ orders: Order[]; cancellable?: boolean; exchange: boolean; emptyText: string }>) {
-  const dateTime = useDateTime();
   const tickOf = usePriceTicks();
   return (
-    <Table head={[t('Time'), t('Symbol'), t('Side'), t('Type'), t('Size'), t('Price'), t('Status'), t('Order'), ...(cancellable ? [''] : [])]} empty={orders.length === 0 && emptyText}>
+    <Table head={[t('Time'), t('Symbol'), t('Side'), t('Type'), { figure: t('Size') }, { figure: t('Price') }, t('Status'), t('Order'), ...(cancellable ? [''] : [])]} empty={orders.length === 0 && emptyText}>
       {orders.map((o) => (
         <tr key={o.id}>
-          <td className="num text-ink-2">{dateTime(o.createdAt)}</td>
+          <td className="num text-ink-2"><When ts={o.createdAt} /></td>
           <td className="font-semibold">{o.symbol}</td>
           <td className="font-semibold">{orderSide(o)}</td>
           <td>{t(ORDER_LABEL[o.type])}{o.reduceOnly ? <span className="text-ink-3"> {t('· reduce')}</span> : ''}</td>
-          <td className="num">{orderSize(o, exchange)}</td>
-          <td className="num">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol, tickOf(o.accountId, o.symbol))}</td>
+          <td className="num text-right">{orderSize(o, exchange)}</td>
+          <td className="num text-right">{price(o.avgFillPrice ?? o.price ?? o.triggerPrice, o.symbol, tickOf(o.accountId, o.symbol))}</td>
           <td title={o.rejectReason ?? undefined}>
             <Badge tone={ORDER_TONE[o.status]}>{t(ORDER_STATUS[o.status])}</Badge>
             {waitsForStop(o) && (
@@ -299,7 +305,7 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
                 <Badge tone="warn" data-testid="waiting-for-stop">{t(WAITING_FOR_STOP)}</Badge>
               </span>
             )}
-            {o.rejectReason && <span className="ml-2 text-xs text-ink-3">{o.rejectReason}</span>}
+            {o.rejectReason && <span className="ml-2 inline-block max-w-72 truncate align-bottom text-xs text-ink-3">{o.rejectReason}</span>}
           </td>
           <td className="num text-ink-3">{shortId(o.id)}</td>
           {cancellable && (
@@ -314,19 +320,18 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
 }
 
 export function FillsTable({ fills, emptyText = t('No fills yet.') }: { fills: Fill[]; emptyText?: string }) {
-  const dateTime = useDateTime();
   const tickOf = usePriceTicks();
   return (
-    <Table head={[t('Time'), t('Symbol'), t('Side'), t('Size'), t('Price'), t('Fee'), t('Realized {pnl}'), t('Liquidity'), t('Fill')]} empty={fills.length === 0 && emptyText}>
+    <Table head={[t('Time'), t('Symbol'), t('Side'), { figure: t('Size') }, { figure: t('Price') }, { figure: t('Fee') }, { figure: t('Realized {pnl}') }, t('Liquidity'), t('Fill')]} empty={fills.length === 0 && emptyText}>
       {fills.map((f) => (
         <tr key={f.id} data-testid="fill-row">
-          <td className="num text-ink-2">{dateTime(f.ts)}</td>
+          <td className="num text-ink-2"><When ts={f.ts} /></td>
           <td className="font-semibold">{f.symbol}</td>
           <td className="font-semibold">{orderSide(f)}</td>
-          <td className="num">{qty(f.quantity)}</td>
-          <td className="num">{price(f.price, f.symbol, tickOf(f.accountId, f.symbol))}</td>
-          <td className="num">{money(f.fee, 4)}</td>
-          <td className={cn('num', pnlClass(f.realizedPnl))}>{signedMoney(f.realizedPnl)}</td>
+          <td className="num text-right">{qty(f.quantity)}</td>
+          <td className="num text-right">{price(f.price, f.symbol, tickOf(f.accountId, f.symbol))}</td>
+          <td className="num text-right">{money(f.fee, 4)}</td>
+          <td className={cn('num text-right', pnlClass(f.realizedPnl))}>{signedMoney(f.realizedPnl)}</td>
           <td>{f.liquidity === 'LIQUIDATION' ? <Badge tone="down">{t('Liquidation')}</Badge> : <span className="text-ink-2">{f.liquidity === 'MAKER' ? t('Maker') : t('Taker')}</span>}</td>
           <td className="num text-ink-3">{shortId(f.id)}</td>
         </tr>
@@ -336,24 +341,23 @@ export function FillsTable({ fills, emptyText = t('No fills yet.') }: { fills: F
 }
 
 export function ClosedPositionsTable({ positions }: { positions: Position[] }) {
-  const dateTime = useDateTime();
   const tickOf = usePriceTicks();
   return (
-    <Table head={[tc('time', 'Closed'), t('Symbol'), t('Side'), t('Max size'), t('Entry'), t('Exit'), t('Gross {pnl}'), t('Fees'), t('Funding'), t('Net {pnl}'), t('Result')]} empty={positions.length === 0 && t('No closed positions yet.')}>
+    <Table head={[tc('time', 'Closed'), t('Symbol'), t('Side'), { figure: t('Max size') }, { figure: t('Entry') }, { figure: t('Exit') }, { figure: t('Gross {pnl}') }, { figure: t('Fees') }, { figure: t('Funding') }, { figure: t('Net {pnl}') }, t('Result')]} empty={positions.length === 0 && t('No closed positions yet.')}>
       {positions.map((p) => {
         const net = Number(p.realizedPnl) - Number(p.feesPaid) - Number(p.fundingPaid);
         return (
           <tr key={p.id}>
-            <td className="num text-ink-2">{dateTime(p.closedAt)}</td>
+            <td className="num text-ink-2"><When ts={p.closedAt} /></td>
             <td className="font-semibold">{p.symbol}</td>
             <td>{sideBadge(p.side)}</td>
-            <td className="num">{qty(p.maxQuantity)}</td>
-            <td className="num">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className="num">{price(p.exitPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className={cn('num', pnlClass(p.realizedPnl))}>{signedMoney(p.realizedPnl)}</td>
-            <td className="num">{money(p.feesPaid)}</td>
-            <td className="num">{signedMoney(Number(p.fundingPaid) * -1, 4)}</td>
-            <td className={cn('num font-semibold', pnlClass(net))}>{signedMoney(net)}</td>
+            <td className="num text-right">{qty(p.maxQuantity)}</td>
+            <td className="num text-right">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-right">{price(p.exitPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className={cn('num text-right', pnlClass(p.realizedPnl))}>{signedMoney(p.realizedPnl)}</td>
+            <td className="num text-right">{money(p.feesPaid)}</td>
+            <td className="num text-right">{signedMoney(Number(p.fundingPaid) * -1, 4)}</td>
+            <td className={cn('num text-right font-semibold', pnlClass(net))}>{signedMoney(net)}</td>
             <td>{p.status === 'LIQUIDATED' ? <Badge tone="down">{t('Liquidated')}</Badge> : <Badge>{t('Closed')}</Badge>}</td>
           </tr>
         );
@@ -373,17 +377,16 @@ const LEDGER_EVENT: Record<LedgerEvent['type'], string> = {
 };
 
 export function LedgerTable({ events }: { events: LedgerEvent[] }) {
-  const dateTime = useDateTime();
   return (
-    <Table head={['#', t('Time'), t('Event'), t('Wallet change'), t('Margin change'), t('Wallet after'), t('Memo')]} empty={events.length === 0 && t('The ledger is empty.')}>
+    <Table head={['#', t('Time'), t('Event'), { figure: t('Wallet change') }, { figure: t('Margin change') }, { figure: t('Wallet after') }, t('Memo')]} empty={events.length === 0 && t('The ledger is empty.')}>
       {events.map((e) => (
         <tr key={e.id}>
           <td className="num text-ink-3">{e.seq}</td>
-          <td className="num text-ink-2">{dateTime(e.ts)}</td>
+          <td className="num text-ink-2"><When ts={e.ts} /></td>
           <td className="text-xs font-semibold">{LEDGER_EVENT[e.type] ? t(LEDGER_EVENT[e.type]) : e.type}</td>
-          <td className={cn('num', pnlClass(e.amount))}>{Number(e.amount) === 0 ? '–' : signedMoney(e.amount, 4)}</td>
-          <td className="num text-ink-2">{Number(e.marginDelta) === 0 ? '–' : signedMoney(e.marginDelta, 4)}</td>
-          <td className="num">{money(e.walletAfter, 4)}</td>
+          <td className={cn('num text-right', pnlClass(e.amount))}>{Number(e.amount) === 0 ? '–' : signedMoney(e.amount, 4)}</td>
+          <td className="num text-right text-ink-2">{Number(e.marginDelta) === 0 ? '–' : signedMoney(e.marginDelta, 4)}</td>
+          <td className="num text-right">{money(e.walletAfter, 4)}</td>
           <td className="text-ink-3">{e.memo}</td>
         </tr>
       ))}
@@ -420,7 +423,6 @@ export const OUTCOME_OPTIONS = Object.entries(OUTCOME).map(([value, o]) => ({ va
 export const actionTone = (action?: string): Tone => (action === 'LONG' ? 'rise' : action === 'SHORT' ? 'fall' : action === 'CLOSE' ? 'accent' : 'neutral');
 
 export function DecisionList({ decisions, selected, onSelect, emptyText }: { decisions: DecisionRecord[]; selected?: string; onSelect(d: DecisionRecord): void; emptyText: string }) {
-  const dateTime = useDateTime();
   if (decisions.length === 0) return <p className="px-5 py-8 text-center text-[13px] text-ink-3">{emptyText}</p>;
   return (
     <ul className="divide-y divide-line">
@@ -437,7 +439,7 @@ export function DecisionList({ decisions, selected, onSelect, emptyText }: { dec
               <span className="num text-xs text-ink-2">{d.symbol}</span>
               {d.decision && <Badge tone={actionTone(d.decision.action)}>{actionLabel(d.decision.action)}</Badge>}
               <OutcomeBadge outcome={d.outcome} />
-              <span className="num ml-auto text-[11px] text-ink-3">{dateTime(d.ts)}</span>
+              <span className="num ml-auto text-[11px] text-ink-3"><When ts={d.ts} /></span>
             </span>
             <span className="line-clamp-1 text-xs text-ink-3">{d.decision?.reason.replace(/^\[DEMO[^\]]*\]\s*/, '') ?? d.outcomeDetail ?? t('No decision')}</span>
           </button>

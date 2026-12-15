@@ -230,11 +230,11 @@ export function ShutdownButton({ onStopped }: Readonly<{ onStopped: () => void }
 
   return (
     <>
-      <Button size="sm" variant="ghost" disabled={stopping || (!invoke && !connected)} onClick={() => {
+      <Button size="sm" variant="ghost" aria-label={label} title={label} disabled={stopping || (!invoke && !connected)} onClick={() => {
         if (invoke) void stop();
         else setConfirm(true);
       }}>
-        <Power /> {label}
+        <Power /> <span className="max-sm:hidden">{label}</span>
       </Button>
       <Dialog title={t('Stop the backend?')} open={confirm} onOpenChange={setConfirm}>
         <p className="text-sm text-ink-2">

@@ -10,7 +10,7 @@ import { useMemo, useState } from 'react';
 import type { ProviderKind, ProviderView } from '@mochiprep/shared';
 import { PageTitle } from '@/components/Shell';
 import { VaultCard } from '@/components/VaultCard';
-import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select, Textarea } from '@/components/ui';
+import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select, Tabs, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
 import { formatDateTime, listTimeZones, resolveTimeZone } from '@/lib/display';
 import { COLOR_PRESETS, directionPalette, type ColorPreset } from '@/lib/direction-colors';
@@ -295,13 +295,32 @@ function SyncGraceCard() {
 export function SettingsPage() {
   const providers = useApp((s) => s.providers);
   const vault = useApp((s) => s.vault);
+  const tab = useApp((s) => s.tab);
+  const setPage = useApp((s) => s.setPage);
   const [editing, setEditing] = useState<ProviderView | 'new' | null>(null);
 
   return (
     <>
       <PageTitle title={t('Settings')} />
+      <Tabs
+        page
+        value={tab ?? 'general'}
+        onChange={(next) => setPage('settings', next)}
+        tabs={[
+          { id: 'general', label: t('General') },
+          { id: 'ai', label: 'AI' },
+          { id: 'exchanges', label: t('Exchanges') },
+          { id: 'notifications', label: t('Notifications') },
+          { id: 'security', label: t('Security') },
+        ]}
+      >
       <div className="space-y-4">
-        <DesktopSettings />
+        {(tab ?? 'general') === 'general' && <>
+          <DesktopSettings />
+          <DisplayCard />
+          <OperationLogsCard />
+        </>}
+        {tab === 'ai' && <>
         <Card>
           <CardHeader
             title={t('AI providers')}
@@ -312,30 +331,25 @@ export function SettingsPage() {
           <p className="flex items-center gap-2 border-t border-line px-5 py-3 text-xs text-ink-3">
             <ShieldCheck className={`size-4 shrink-0 ${vault === 'OFF' ? 'text-warn' : 'text-up'}`} />
             {vault === 'OFF'
-              ? t('AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password below to encrypt them.')
+              ? t('AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.')
               : t('AI keys are saved encrypted with your master password and load when you unlock.')}{' '}
             {t('They are never sent to the browser.')}
           </p>
         </Card>
 
-        <DisplayCard />
-
-        <OperationLogsCard />
-
-        <VaultCard />
-
-        <PairsCard />
-
         <NewsSourcesCard />
-
-        <ExchangesCard />
-
-        <SyncGraceCard />
-
-        <NotificationsCard />
-
-        <ExchangeCard />
+        </>}
+        {tab === 'exchanges' && <ExchangeCard />}
+        {/* Never taken away: an upload that ends while another category is open still asks for its approval. */}
+        <div hidden={tab !== 'exchanges'}><ExchangesCard /></div>
+        {tab === 'exchanges' && <>
+          <PairsCard />
+          <SyncGraceCard />
+        </>}
+        {tab === 'notifications' && <NotificationsCard />}
+        {tab === 'security' && <VaultCard />}
       </div>
+      </Tabs>
       {editing && <ProviderDialog provider={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </>
   );

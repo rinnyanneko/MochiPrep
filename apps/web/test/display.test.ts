@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chartTickLabel, formatDateTime, parseColorFlip, parseTimeZone, resolveTimeZone } from '../src/lib/display';
+import { chartTickLabel, formatDateTime, formatShortTime, parseColorFlip, parseTimeZone, resolveTimeZone } from '../src/lib/display';
 
 // 2026-03-08 06:30 UTC, an hour before New York's spring-forward instant (07:00 UTC).
 const TS = Date.UTC(2026, 2, 8, 6, 30);
@@ -58,6 +58,18 @@ describe('chartTickLabel', () => {
     expect(chartTickLabel(Date.UTC(2026, 2, 1), 'month', 'UTC')).toBe('2026-03');
     expect(chartTickLabel(Date.UTC(2026, 0, 1), 'year', 'UTC')).toBe('2026');
   });
+});
+
+describe('formatShortTime', () => {
+  const now = Date.UTC(2026, 11, 31, 20);
+  it('leaves out this year, as the chosen zone counts it', () => {
+    expect(formatShortTime(Date.UTC(2026, 0, 2, 3, 4), 'UTC', now)).toBe('01-02 03:04');
+    expect(formatShortTime(Date.UTC(2025, 11, 31, 23), 'UTC', now)).toBe('2025-12-31 23:00');
+    // In Taipei it is already 2027.
+    expect(formatShortTime(Date.UTC(2026, 11, 31, 10), 'Asia/Taipei', now)).toBe('2026-12-31 18:00');
+    expect(formatShortTime(Date.UTC(2026, 11, 31, 17), 'Asia/Taipei', now)).toBe('01-01 01:00');
+  });
+  it('shows a dash for no time', () => expect(formatShortTime(null, 'UTC', now)).toBe('–'));
 });
 
 describe('preferences', () => {

@@ -75,7 +75,7 @@ Go through these steps in order, and stop at the first surprise.
 
 1. In OKX, set the account to **Futures mode** and **one-way** position mode.
 2. Create a **Demo Trading** API key with **Trade** permission only, as described in [How to get API keys](API_KEYS.md). Bind it to your IP address if you can.
-3. In **Settings > OKX trading**, connect with the **Demo Trading** environment.
+3. In **Settings > Exchanges**, connect with the **Demo Trading** environment.
 4. Place a market order with a stop loss from **OKX Trading**. On OKX, confirm that the order, its stop loss and the isolated margin are what you expect.
 5. Close the position. Then try a limit order, a cancel, and one agent run.
 6. Stop the network or MochiPrep while a position is open, and confirm the stop loss is still on OKX.

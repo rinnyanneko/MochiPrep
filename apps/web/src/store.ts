@@ -27,11 +27,12 @@ import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display'
 import { UNKNOWN_TICK } from './lib/format';
 import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
+import { oneOf, useRemembered } from './lib/remembered';
+import { PAGE_TABS, parseRoute, type Page } from './lib/route';
 import { exchangeIdOf } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
 
-export type Page = 'dashboard' | 'markets' | 'agents' | 'paper' | 'arena' | 'history' | 'settings';
 export type AccountView = PaperAccount & { balance: AccountBalance };
 export interface Toast {
   id: number;
@@ -54,7 +55,7 @@ interface State {
   agents: Agent[];
   providers: ProviderView[];
   decisions: DecisionRecord[];
-  historyDecisionId: string | null;
+  decisionId: string | null;
   arena: ArenaRow[];
   exchange: ExchangeStatus[];
   /** Suggestions waiting for the user. */
@@ -63,6 +64,8 @@ interface State {
   symbols: SymbolId[];
   versions: Record<Topic, number>;
   page: Page;
+  /** The open tab of a page that keeps its tab in the address. */
+  tab: string | null;
   source: DataSource;
   accountId: string | null;
   theme: 'dark' | 'light';
@@ -75,7 +78,7 @@ interface State {
   lastFillAt: number;
   lastAlertAt: number;
 
-  setPage(page: Page, historyDecisionId?: string): void;
+  setPage(page: Page, tab?: string, decisionId?: string): void;
   setSource(source: DataSource): void;
   setAccountId(id: string | null): void;
   toggleTheme(): void;
@@ -128,13 +131,13 @@ export const useApp = create<State>((set, get) => ({
   agents: [],
   providers: [],
   decisions: [],
-  historyDecisionId: null,
+  decisionId: null,
   arena: [],
   exchange: [],
   signals: [],
   symbols: [...DEFAULT_SYMBOLS],
   versions: { accounts: 0, orders: 0, positions: 0, agents: 0, decisions: 0, providers: 0, arena: 0, exchange: 0, instruments: 0, news: 0, vault: 0, templates: 0 },
-  page: (location.hash.slice(1) as Page) || 'dashboard',
+  ...parseRoute(location.hash),
   source: remembered('mochi.source', 'REPLAY') as DataSource,
   accountId: null,
   theme: remembered('mochi.theme', 'dark') as 'dark' | 'light',
@@ -146,9 +149,11 @@ export const useApp = create<State>((set, get) => ({
   lastFillAt: 0,
   lastAlertAt: 0,
 
-  setPage(page, historyDecisionId) {
-    location.hash = page;
-    set({ page, historyDecisionId: page === 'history' ? historyDecisionId ?? null : null });
+  setPage(page, tab, decisionId) {
+    const hash = tab ? `${page}/${tab}` : page;
+    // The decision first: the address change below shows the page at once in some browsers.
+    set({ ...parseRoute(hash), decisionId: decisionId ?? null });
+    location.hash = hash;
   },
   setSource(source) {
     remember('mochi.source', source);
@@ -267,6 +272,22 @@ async function showLocale(locale: Locale): Promise<boolean> {
  * The remembered language and terms, before the first render so no text flashes in another language.
  * A first visit follows the browser and stores nothing, so it keeps following until a choice is made.
  */
+/**
+ * The open tab of a page: the one in the address, else the one last open there. Picking one puts it
+ * in the address, so back, reload and a link find it.
+ */
+export function usePageTab(page: 'trading' | 'history', usual: string): [string, (tab: string) => void] {
+  const inAddress = useApp((s) => (s.page === page ? s.tab : null));
+  const [last, setLast] = useRemembered<string>(`${page}.tab`, usual, oneOf<string>(PAGE_TABS[page]));
+  return [
+    inAddress ?? last,
+    (tab) => {
+      setLast(tab);
+      useApp.getState().setPage(page, tab);
+    },
+  ];
+}
+
 export async function restoreLanguage() {
   const terms = parseTerms(recall('mochi.terms'));
   activateTerms(terms);

@@ -57,7 +57,7 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Trade History' }).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
   await expect(page.getByTestId('ledger-audit')).toHaveText('Ledger balances match');
 
   // Account changes must remount the ticket and load only that account's preferences.

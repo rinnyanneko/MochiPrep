@@ -91,6 +91,14 @@ export function formatDateTime(ts: number | null | undefined, pref: TimeZonePref
   return `${w.year}-${w.month}-${w.day}T${w.hour}:${w.minute}${offsetText(w.offsetMinutes, pref)}`;
 }
 
+/** Month, day and time for a table row; the year too when it is not this one. The zone is on hover. */
+export function formatShortTime(ts: number | null | undefined, pref: TimeZonePref, now = Date.now()): string {
+  if (!ts) return '–';
+  const w = wallClock(ts, pref);
+  const day = `${w.month}-${w.day} ${w.hour}:${w.minute}`;
+  return w.year === wallClock(now, pref).year ? day : `${w.year}-${day}`;
+}
+
 /**
  * The chart picks tick positions on UTC boundaries. Off UTC, a "day" tick is not local midnight,
  * so it carries its time rather than a bare date that would read as the start of the local day.

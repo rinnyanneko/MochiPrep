@@ -1,20 +1,21 @@
-import { Plus, RotateCcw, TriangleAlert } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { INSTRUMENTS, TIMEFRAMES, type Fill, type InstrumentSpecification, type LedgerEvent, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type Position, type PositionView, type SymbolId, type Timeframe } from '@mochiprep/shared';
-import { ChartTradeSummary, MarketChart } from '@/components/charts';
-import { useTradeOverlay } from '@/components/useTradeOverlay';
+import { Plus, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
+import { INSTRUMENTS, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
+import { NewsPanel } from '@/components/NewsPanel';
+import { TradingChart } from '@/components/TradingChart';
 import { PageTitle } from '@/components/Shell';
 import { SignalsCard } from '@/components/SignalsCard';
-import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTable, PositionsTable, useCurrentAccount, VenueBadge } from '@/components/trading';
-import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Select, Stat, StatStrip, Tabs } from '@/components/ui';
+import { AccountPicker, OrdersTable, PositionsTable, useCurrentAccount } from '@/components/trading';
+import { Button, Card, Dialog, EmptyState, Field, Input, Segmented, Select, Stat, StatStrip, Tabs } from '@/components/ui';
 import { api, isNotDispatched } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { useMedia } from '@/lib/media';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
-import { useCandles } from './Markets';
+import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
@@ -134,6 +135,8 @@ function parsePendingReduction(raw: string | null, accountId: string): PendingRe
   }
   return null;
 }
+
+const pendingReductionKey = (accountId: string) => `mochiprep.pending-reduction.${accountId}`;
 
 function readPendingReductions(key: string, accountId: string): PendingReduction[] {
   const pending = new Map<string, PendingReduction>();
@@ -277,7 +280,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
   const [positionId, setPositionId] = useState('');
   const [reduceQuantity, setReduceQuantity] = useState('');
   const exchange = account.venue !== 'PAPER';
-  const pendingKey = `mochiprep.pending-reduction.${account.id}`;
+  const pendingKey = pendingReductionKey(account.id);
   const [pendingReductions, setPendingReductions] = useState(() =>
     exchange ? readPendingReductions(pendingKey, account.id) : []);
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(() => {
@@ -558,8 +561,8 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
         )}
         {confirmation?.retry && (
           <p role="status" className="mb-3 text-sm text-warn">{confirmation.lookupId
-            ? t('{venueName} has yet to confirm this order. Check its status or review Order history before discarding it.', { venueName })
-            : t('The order outcome is unclear. Retry with the same order ID, or check Order history before discarding the retry.')}</p>
+            ? t('{venueName} has yet to confirm this order. Check its status or review History > Order history before discarding it.', { venueName })
+            : t('The order outcome is unclear. Retry with the same order ID, or check History > Order history before discarding the retry.')}</p>
         )}
         {confirmation?.retry && pendingReductions.length > 1 && (
           <Field label={t('Pending reduction')}>
@@ -598,11 +601,90 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
   );
 }
 
-const TRADING_TABS = ['positions', 'orders', 'fills', 'closed', 'all', 'ledger'] as const;
+/** Everything on the page around `element`, except the messages, which stay readable over a sheet. */
+function pageBehind(element: HTMLElement): HTMLElement[] {
+  const around: HTMLElement[] = [];
+  for (let at = element; at.parentElement && at !== document.body; at = at.parentElement) {
+    for (const other of at.parentElement.children) {
+      if (other !== at && other instanceof HTMLElement && !other.inert && other.getAttribute('role') !== 'status') around.push(other);
+    }
+  }
+  return around;
+}
+
+/**
+ * The ticket beside the chart, or (`sheet`) one that comes up from the bottom of a narrow window.
+ * It is one element that only changes its looks, never a second ticket: a ticket taken away while
+ * the window turns or the sheet closes would lose what was typed, and its hold on an order being sent.
+ */
+function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet: boolean; open: boolean; onClose(): void; title: string; children: ReactNode }>) {
+  const panel = useRef<HTMLDivElement>(null);
+  const shown = sheet && open;
+  useEffect(() => {
+    if (!shown) return;
+    const opener = document.activeElement;
+    const covered = panel.current ? pageBehind(panel.current.parentElement!) : [];
+    for (const element of covered) element.inert = true;
+    panel.current?.focus();
+    // The confirmation dialog above handles its own Escape first and marks it handled.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') onClose();
+      const at = document.activeElement;
+      // Tab goes round inside the sheet: the page behind it is covered.
+      if (event.key !== 'Tab' || !panel.current?.contains(at)) return;
+      const stops = panel.current.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled');
+      const last = stops[stops.length - 1];
+      const target = event.shiftKey ? (at === stops[0] || at === panel.current) && last : at === last && stops[0];
+      if (!target) return;
+      event.preventDefault();
+      target.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      for (const element of covered) element.inert = false;
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, [shown, onClose]);
+  return (
+    <div className={cn(sheet && !open && 'hidden')}>
+      {shown && <div className="fixed inset-0 z-30 bg-black/60" onClick={onClose} aria-hidden />}
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role={shown ? 'dialog' : undefined}
+        aria-modal={shown || undefined}
+        aria-label={shown ? title : undefined}
+        className={cn('outline-none', sheet && 'fixed inset-x-0 bottom-0 z-30 max-h-[88dvh] overflow-y-auto overscroll-contain rounded-t-[var(--radius-card)] border-t border-line bg-surface p-4')}
+      >
+        {sheet && (
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold">{title}</h2>
+            <Button variant="ghost" size="icon" aria-label={t('Close')} onClick={onClose}><X /></Button>
+          </div>
+        )}
+        <div>{children}</div>
+      </div>
+    </div>
+  );
+}
 
 export function PaperPage() {
   const account = useCurrentAccount();
   const source = useApp((s) => s.source);
+  // Beside the chart there is no room for the ticket below this width; a button opens it instead.
+  const wide = useMedia('(min-width: 1024px)');
+  const [ticketOpen, setTicketOpen] = useState(false);
+  const closeTicket = useCallback(() => setTicketOpen(false), []);
+  // Another window may save or settle a pending reduction, which the button on a phone names.
+  const [, storageChanged] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    window.addEventListener('storage', storageChanged);
+    return () => window.removeEventListener('storage', storageChanged);
+  }, []);
+  // A sheet left open while the window widened must not come back by itself when it narrows.
+  if (wide && ticketOpen) setTicketOpen(false);
   const marketExchange = marketExchangeOf(account?.venue);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
   const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
@@ -614,18 +696,12 @@ export function PaperPage() {
   // A remembered pair that was removed since falls back to BTC.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
-  const [timeframe, setTimeframe] = useRemembered<Timeframe>('trading.timeframe', '5m', oneOf(TIMEFRAMES));
-  const [rememberedTab, setTab] = useRemembered('trading.tab', 'positions', oneOf(TRADING_TABS));
+  const [tabInView, setTab] = usePageTab('trading', 'positions');
   const quote = useQuote(source, symbol, marketExchange);
-  const { data: candles } = useCandles(symbol, timeframe, 300, marketExchange);
   const id = account?.id;
-  const overlay = useTradeOverlay(id, symbol, timeframe, quote);
 
   const { data: positions } = useQuery(() => (id ? api.get<PositionView[]>(`/accounts/${id}/positions`) : Promise.resolve([])), [id], ['positions']);
   const { data: orders } = useQuery(() => (id ? api.get<Order[]>(`/accounts/${id}/orders?limit=200`) : Promise.resolve([])), [id], ['orders']);
-  const { data: fills } = useQuery(() => (id ? api.get<Fill[]>(`/accounts/${id}/fills?limit=200`) : Promise.resolve([])), [id], ['orders']);
-  const { data: closed } = useQuery(() => (id ? api.get<Position[]>(`/accounts/${id}/closed-positions?limit=200`) : Promise.resolve([])), [id], ['positions']);
-  const { data: ledger } = useQuery(() => (id ? api.get<LedgerEvent[]>(`/accounts/${id}/ledger?limit=300`) : Promise.resolve([])), [id], ['orders', 'positions']);
 
   const open = (orders ?? []).filter((o) => o.status === 'OPEN');
   const actions = (
@@ -635,15 +711,22 @@ export function PaperPage() {
       {account?.venue === 'PAPER' && <ResetAccount account={account} />}
     </div>
   );
+  const tick = specs?.[symbol]?.priceTick ?? pending[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
+  const real = !!account && isLiveVenue(account.venue);
+  const chart = <TradingChart symbol={symbol} symbols={symbols} onSymbol={setSymbol} quote={quote} tick={tick} accountId={id} venue={account?.venue} marketExchange={marketExchange} />;
 
   if (!account) {
     return (
       <>
         <PageTitle title={t('Trading')} action={actions} />
-        <EmptyState
-          title={source === 'LIVE' ? t('No live-data account yet') : t('No replay account yet')}
-          detail={t('Use New account above. A paper account starts with simulated USDT; nothing reaches an exchange.')}
-        />
+        <div className="space-y-3">
+          <EmptyState
+            title={source === 'LIVE' ? t('No live-data account yet') : t('No replay account yet')}
+            detail={t('Use New account above. A paper account starts with simulated USDT; nothing reaches an exchange.')}
+          />
+          {chart}
+          {source === 'LIVE' && <Card><NewsPanel symbol={symbol} /></Card>}
+        </div>
       </>
     );
   }
@@ -651,9 +734,21 @@ export function PaperPage() {
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
   const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
-  const tick = specs?.[symbol]?.priceTick ?? pending[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
-  // An exchange account has no ledger tab.
-  const tab = exchange && rememberedTab === 'ledger' ? 'positions' : rememberedTab;
+  // The replay has no news: today's headlines do not belong to its dates.
+  const tab = source !== 'LIVE' && tabInView === 'news' ? 'positions' : tabInView;
+  // A closed ticket would hide an exit whose outcome is unknown, so the button says so instead.
+  const unresolved = !wide && exchange && readPendingReductions(pendingReductionKey(account.id), account.id).length > 0;
+  const ticket = (
+    <div className="flex flex-col gap-3">
+      {marketExchange && pendingError && (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down" data-testid="pending-instruments-error">
+          {t('Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}', { pendingError })}
+          <Button size="sm" onClick={reloadPending}>{t('Retry')}</Button>
+        </p>
+      )}
+      <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
+    </div>
+  );
   return (
     <>
       <PageTitle
@@ -661,7 +756,7 @@ export function PaperPage() {
         description={exchange ? t('Orders on this account go to {venueName}. Balances and positions come from the exchange.', { venueName }) : t('Everything here is simulated locally. No order on this account reaches an exchange.')}
         action={actions}
       />
-      {isLiveVenue(account.venue) && (
+      {real && (
         <div className="mb-3 flex items-center gap-2 rounded-md bg-down-soft px-4 py-2.5 text-[13px] font-semibold text-down" data-testid="real-money-banner">
           <TriangleAlert className="size-4 shrink-0" />
           {t('Real money. Orders here, and from any agent on this account, are placed on your {venueName} account.', { venueName })}
@@ -676,29 +771,9 @@ export function PaperPage() {
         <Stat label={t('Realized · Unrealized')} value={<span className="text-sm whitespace-normal"><span className={pnlClass(b.realizedPnl)}>{signedMoney(b.realizedPnl)}</span> · <span className={pnlClass(b.unrealizedPnl)}>{signedMoney(b.unrealizedPnl)}</span></span>} />
         <Stat label={t('Fees · Funding')} value={<span className="text-sm whitespace-normal">{money(b.feesPaid)} · {signedMoney(Number(b.fundingPaid) * -1)}</span>} sub={t('Funding: + received, − paid')} />
       </StatStrip>
-      <div className="grid gap-3 xl:grid-cols-[1fr_320px]">
-        <Card className="p-3">
-          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 px-2">
-            <Select aria-label={t('Trading symbol')} className="w-36" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
-              {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
-            </Select>
-            <span className="num text-lg font-semibold">{price(quote?.last, symbol, tick)}</span>
-            <span className="num text-xs text-ink-3">{price(quote?.bid, symbol, tick)} / {price(quote?.ask, symbol, tick)}</span>
-            {source === 'REPLAY' ? <Badge tone="info">{t('Synthetic')}</Badge> : exchange ? <VenueBadge venue={account.venue} /> : <Badge tone="accent">{t('Live prices, paper fills')}</Badge>}
-            <span className="ml-auto"><Segmented label={t('Timeframe')} value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((value) => ({ value, label: value }))} /></span>
-          </div>
-          <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
-          <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
-        </Card>
-        <div className="flex flex-col gap-3">
-          {marketExchange && pendingError && (
-            <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down" data-testid="pending-instruments-error">
-              {t('Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}', { pendingError })}
-              <Button size="sm" onClick={reloadPending}>{t('Retry')}</Button>
-            </p>
-          )}
-          <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
-        </div>
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
+        {chart}
+        <TicketPanel sheet={!wide} open={ticketOpen} onClose={closeTicket} title={t('Order on {symbol}', { symbol })}>{ticket}</TicketPanel>
       </div>
       <Card className="mt-3">
         <Tabs
@@ -707,20 +782,19 @@ export function PaperPage() {
           tabs={[
             { id: 'positions', label: t('Positions ({count})', { count: positions?.length ?? 0 }) },
             { id: 'orders', label: t('Pending orders ({count})', { count: open.length }) },
-            { id: 'fills', label: t('Fills') },
-            { id: 'closed', label: t('Closed positions') },
-            { id: 'all', label: t('Order history') },
-            ...(exchange ? [] : [{ id: 'ledger', label: t('Ledger') }]),
+            ...(source === 'LIVE' ? [{ id: 'news', label: t('News') }] : []),
           ]}
         >
           {tab === 'positions' && <PositionsTable positions={positions ?? []} editable={!exchange} />}
           {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText={t('No pending orders.')} />}
-          {tab === 'fills' && <FillsTable fills={fills ?? []} />}
-          {tab === 'closed' && <ClosedPositionsTable positions={closed ?? []} />}
-          {tab === 'all' && <OrdersTable orders={orders ?? []} exchange={exchange} emptyText={t('No orders yet.')} />}
-          {tab === 'ledger' && !exchange && <LedgerTable events={ledger ?? []} />}
+          {tab === 'news' && <NewsPanel symbol={symbol} />}
         </Tabs>
       </Card>
+      {!wide && (
+        <div className="sticky bottom-0 z-10 mt-3 pb-1">
+          <Button variant="primary" className="w-full" onClick={() => setTicketOpen(true)} data-testid="open-ticket">{unresolved ? t('Review pending reduction') : t('Place an order')}</Button>
+        </div>
+      )}
     </>
   );
 }

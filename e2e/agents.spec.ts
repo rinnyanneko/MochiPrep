@@ -13,11 +13,11 @@ test('market data to agent decision to risk to paper order to position to PnL in
   await expect(page.getByTestId('dyor-notice')).toContainText('DYOR');
   await expect(page.getByTestId('total-equity')).toHaveText('40,000.00');
 
-  await page.getByRole('button', { name: 'Markets' }).click();
+  await page.getByRole('button', { name: TRADING_NAV }).click();
   await expect(page.getByTestId('market-chart').locator('canvas').first()).toBeVisible();
   await expect.poll(async () => usdt(await page.getByTestId('ticker-last').textContent())).toBeGreaterThan(0);
 
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
   await expect(page.getByTestId('agent-card')).toHaveCount(3);
   for (const start of await page.getByRole('button', { name: 'Start', exact: true }).all().then((b) => b.reverse())) {
     await start.click();
@@ -27,7 +27,7 @@ test('market data to agent decision to risk to paper order to position to PnL in
   await page.getByLabel('Replay speed').selectOption('240');
   await page.getByRole('button', { name: 'Play replay' }).click();
 
-  await page.getByRole('button', { name: 'Trading Arena' }).click();
+  await page.getByRole('tab', { name: 'Arena' }).click();
   await expect
     .poll(async () => (await page.getByTestId('arena-row').allInnerTexts()).join().includes('−'), { timeout: 45_000 })
     .toBe(true);
@@ -39,7 +39,7 @@ test('market data to agent decision to risk to paper order to position to PnL in
   await page.getByRole('dialog').getByRole('button', { name: 'Stop all' }).click();
   await expect(page.getByRole('button', { name: 'Play replay' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Trade History' }).click();
+  await page.getByRole('tab', { name: 'Decisions' }).click();
   await page.getByLabel('Filter by outcome').selectOption('EXECUTED');
   await page.getByTestId('decision-row').first().click();
   await expect(page.getByTestId('risk-checks')).toContainText('Risk engine: approved');
@@ -47,6 +47,7 @@ test('market data to agent decision to risk to paper order to position to PnL in
   await page.getByLabel('Filter by outcome').selectOption('RISK_REJECTED');
   await page.getByTestId('decision-row').first().click();
   await expect(page.getByTestId('risk-checks')).toContainText('Risk engine: rejected');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
   await expect(page.getByTestId('ledger-audit')).toHaveText('Ledger balances match');
 
   await page.getByRole('button', { name: TRADING_NAV }).click();
@@ -91,7 +92,7 @@ test('an agent in suggestion mode waits for the user, then the suggestion become
   await page.goto('/');
   await expect(page.getByTestId('total-equity')).toBeVisible();
 
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
   const card = page.getByTestId('agent-card').filter({ hasText: 'Patient Mochi' });
   await card.getByRole('button', { name: 'Edit Patient Mochi' }).click();
   await page.getByRole('button', { name: 'Suggest to me' }).click();
@@ -346,6 +347,23 @@ test('OKX market and limit reductions send the selected isolated position', asyn
       page = await context.newPage();
       await page.goto(url);
       await page.getByLabel('Paper account').selectOption({ label: `${TERMINAL} (OKX demo)` });
+      // On a phone the ticket is closed, and the button that opens it still says an exit is unresolved.
+      const desktop = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByTestId('open-ticket')).toHaveText('Review pending reduction');
+      // Another window settles it, then saves it again.
+      const fromOtherWindow = (entries: [string, string][] | null) => page.evaluate((saved) => {
+        const kept = Object.entries(localStorage).filter(([key]) => key.startsWith('mochiprep.pending-reduction.'));
+        if (saved) for (const [key, value] of saved) localStorage.setItem(key, value);
+        else for (const [key] of kept) localStorage.removeItem(key);
+        window.dispatchEvent(new StorageEvent('storage'));
+        return kept;
+      }, entries);
+      const kept = await fromOtherWindow(null);
+      await expect(page.getByTestId('open-ticket')).toHaveText('Place an order', { timeout: 1000 });
+      await fromOtherWindow(kept);
+      await expect(page.getByTestId('open-ticket')).toHaveText('Review pending reduction', { timeout: 1000 });
+      await page.setViewportSize(desktop);
       await page.getByRole('button', { name: 'Review pending reduction' }).click();
       const reopenedDialog = page.getByRole('dialog');
       await reopenedDialog.getByLabel('Pending reduction').selectOption(body.clientOrderId);
@@ -371,7 +389,7 @@ test('a message to an agent runs one cycle now and shows on the decision it led 
   await seed(request);
   await freshAgent(request, 'Listening Mochi', 'momentum');
   await page.goto('/');
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
 
   const card = page.getByTestId('agent-card').filter({ hasText: 'Listening Mochi' });
   await card.getByLabel('Message to Listening Mochi').fill('Funding flipped, stay flat for now');

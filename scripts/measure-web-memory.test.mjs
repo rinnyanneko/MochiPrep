@@ -91,9 +91,9 @@ test('formatTable prints a header and one row per sample, dashes for missing val
 });
 
 test('parseArgs --cycle-pages takes a subset of the pages and refuses unknown ones', () => {
-  assert.deepEqual(parseArgs(['--cycle-pages', 'markets, agents']).cyclePages, ['markets', 'agents']);
+  assert.deepEqual(parseArgs(['--cycle-pages', 'trading, ai/agents']).cyclePages, ['trading', 'ai/agents']);
   assert.equal(parseArgs([]).cyclePages.length, 7);
-  assert.throws(() => parseArgs(['--cycle-pages', 'markets,nope']), /comma list/);
+  assert.throws(() => parseArgs(['--cycle-pages', 'trading,nope']), /comma list/);
   assert.throws(() => parseArgs(['--cycle-pages', ',']), /comma list/);
 });
 
