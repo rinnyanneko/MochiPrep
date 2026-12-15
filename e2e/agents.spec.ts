@@ -55,7 +55,7 @@ test('market data to agent decision to risk to paper order to position to PnL in
   await expect(page.getByTestId('chart-trade-summary')).toContainText(/[1-9]\d* fills?/);
   await page.getByLabel('Paper account').selectOption({ label: TERMINAL });
   await expect(page.getByTestId('account-equity')).toHaveText('10,000.00');
-  await page.getByRole('button', { name: 'Review long' }).click();
+  await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByTestId('position-row')).toContainText('LONG');
@@ -122,7 +122,7 @@ test('a 1% trailing stop set in the protection dialog shows its trigger price in
   await expect(page.getByTestId('total-equity')).toBeVisible();
   await page.getByRole('button', { name: TRADING_NAV }).click();
   await page.getByLabel('Paper account').selectOption({ label: TERMINAL });
-  await page.getByRole('button', { name: 'Review long' }).click();
+  await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByTestId('trailing-trigger')).toHaveCount(0);

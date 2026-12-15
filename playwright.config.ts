@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig } from '@playwright/test';
 
-const WEB_PORT = 5199;
-// MOCHIPREP_E2E_API_PORT moves the backend off 8877 when that port is taken.
+// Each port can be moved when it is taken, or reserved by Windows.
+const WEB_PORT = Number(process.env.MOCHIPREP_E2E_WEB_PORT || 5199);
 const API_PORT = Number(process.env.MOCHIPREP_E2E_API_PORT || 8877);
 // The fake OpenAI-compatible model the agents call (e2e/fake-ai.mjs).
 const AI_PORT = Number(process.env.MOCHIPREP_E2E_AI_PORT || 8879);

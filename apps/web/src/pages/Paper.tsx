@@ -10,9 +10,12 @@ import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Segmented, Selec
 import { api, isNotDispatched } from '@/lib/api';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
+import { closingEffect, sideLabel } from '@/lib/effect';
+import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
 import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
+import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
   const source = useApp((s) => s.source);
@@ -30,15 +33,15 @@ function CreateAccount() {
   };
   return (
     <>
-      <Button onClick={() => setOpen(true)}><Plus /> New account</Button>
-      <Dialog open={open} onOpenChange={setOpen} title="New paper account" description={source === 'REPLAY' ? 'Trades against the synthetic replay tape.' : 'Trades against live OKX prices, simulated locally.'}>
+      <Button onClick={() => setOpen(true)}><Plus /> {t('New account')}</Button>
+      <Dialog open={open} onOpenChange={setOpen} title={t('New paper account')} description={source === 'REPLAY' ? t('Trades against the synthetic replay tape.') : t('Trades against live OKX prices, simulated locally.')}>
         <div className="space-y-3">
-          <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My paper account" /></Field>
-          <Field label="Starting balance (USDT)"><Input inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} /></Field>
+          <Field label={t('Name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('My paper account')} /></Field>
+          <Field label={t('Starting balance (USDT)')}><Input inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} /></Field>
         </div>
         <div className="mt-4 flex justify-end gap-2">
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="primary" disabled={!name.trim()} onClick={create}>Create</Button>
+          <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
+          <Button variant="primary" disabled={!name.trim()} onClick={create}>{t('Create')}</Button>
         </div>
       </Dialog>
     </>
@@ -53,11 +56,11 @@ function ResetAccount({ account }: { account: AccountView }) {
   };
   return (
     <>
-      <Button variant="ghost" onClick={() => setOpen(true)}><RotateCcw /> Reset</Button>
-      <Dialog open={open} onOpenChange={setOpen} title={`Reset ${account.name}?`} description={`Deletes this account's orders, fills, positions, ledger, equity history and AI decisions, then restores ${money(account.initialBalance)} USDT. This cannot be undone.`}>
+      <Button variant="ghost" onClick={() => setOpen(true)}><RotateCcw /> {t('Reset')}</Button>
+      <Dialog open={open} onOpenChange={setOpen} title={t('Reset {name}?', { name: account.name })} description={t("Deletes this account's orders, fills, positions, ledger, equity history and AI decisions, then restores {initialBalance} USDT. This cannot be undone.", { initialBalance: money(account.initialBalance) })}>
         <div className="flex justify-end gap-2">
-          <Button onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="danger" onClick={reset}>Reset account</Button>
+          <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
+          <Button variant="danger" onClick={reset}>{t('Reset account')}</Button>
         </div>
       </Dialog>
     </>
@@ -106,7 +109,8 @@ type PendingReduction = {
 
 type OrderConfirmation = PendingReduction & {
   retry: boolean;
-  summary?: [string, string][];
+  /** The figures as they were at review, worded when shown: the language may change while the dialog is open. */
+  summary?: () => [string, string][];
   /** This request's key was saved to localStorage before it was first sent. */
   durable?: boolean;
 };
@@ -196,18 +200,22 @@ export function roundDownToStep(raw: number, quantityStep: string): number {
   return Number((Math.floor(raw / step + 1e-9) * step).toFixed(8));
 }
 
+const ORDER_TYPE: Record<OrderRequest['type'], string> = { MARKET: msg('Market'), LIMIT: msg('Limit') };
+const typeText = (type: OrderRequest['type'], reduceOnly: boolean) => `${t(ORDER_TYPE[type])}${reduceOnly ? ` · ${t('reduce only')}` : ''}`;
+const positionText = (side: PositionView['side']) => `${directionTerm(side)} · ${t('Isolated')}`;
+
 type Specifications = Readonly<Record<SymbolId, InstrumentSpecification>>;
 
 function reductionSummary(request: Readonly<OrderRequest>, specs: Specifications): [string, string][] {
   const currency = specs[request.symbol]?.baseCurrency;
   // A pending reduction is offered on any pair's ticket, so name its pair.
   const summary: [string, string][] = [
-    ['Symbol', request.symbol],
-    ['Type', `${request.type} · reduce only`],
-    ['Quantity', currency ? `${request.quantity} ${currency}` : request.quantity],
-    ['Position', `${request.side === 'SELL' ? 'LONG' : 'SHORT'} · Isolated`],
+    [t('Symbol'), request.symbol],
+    [t('Type'), typeText(request.type, true)],
+    [t('Quantity'), currency ? `${request.quantity} ${currency}` : request.quantity],
+    [t('Position'), positionText(request.side === 'SELL' ? 'LONG' : 'SHORT')],
   ];
-  if (request.price != null) summary.push(['Limit price', request.price]);
+  if (request.price != null) summary.push([t('Limit price'), request.price]);
   return summary;
 }
 
@@ -233,8 +241,8 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
     return (
       <Card className="p-4" data-testid="order-ticket-unlisted">
         <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down">
-          {venueName}'s contract specifications could not be loaded: {specsError}
-          {onRetrySpecs && <Button size="sm" onClick={onRetrySpecs}>Retry</Button>}
+          {t("{venueName}'s contract specifications could not be loaded: {specsError}", { venueName, specsError })}
+          {onRetrySpecs && <Button size="sm" onClick={onRetrySpecs}>{t('Retry')}</Button>}
         </p>
       </Card>
     );
@@ -243,8 +251,8 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
     <Card className="p-4" data-testid="order-ticket-unlisted">
       <p role="status" className="text-sm text-ink-2">
         {known
-          ? `${symbol} is not listed on ${venueName}. Pick another pair to trade.`
-          : `${venueName}'s contract specifications are not known yet: still loading, or empty until the account has connected. There is no ticket until they are.`}
+          ? t('{symbol} is not listed on {venueName}. Pick another pair to trade.', { symbol, venueName })
+          : t("{venueName}'s contract specifications are not known yet: still loading, or empty until the account has connected. There is no ticket until they are.", { venueName })}
       </p>
     </Card>
   );
@@ -328,20 +336,27 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
     valid && confirmation.request.symbol === symbol && (!boundReduction || confirmation.request.positionId === selected?.id)
   ));
 
+  // An exchange account takes no entry against a position it holds, so only a paper order can close one unasked.
+  const held = exchange ? undefined : positions.find((position) => position.accountId === account.id && position.symbol === symbol);
   const reviewLabel = () => {
-    if (confirmation?.retry) return 'Review pending reduction';
-    if (boundReduction) return 'Review reduction';
-    return side === 'BUY' ? 'Review long' : 'Review short';
+    if (confirmation?.retry) return t('Review pending reduction');
+    if (boundReduction) return t('Review reduction');
+    const closes = valid && closingEffect({ side, quantity, reduceOnly }, held);
+    if (closes) return t('Review {action}', { action: sideLabel(side, closes) });
+    return side === 'BUY' ? t('Review {long}') : t('Review {short}');
   };
-  const confirmationKind = () => {
-    if (confirmation?.request.positionId) return 'reduction';
-    return confirmation?.request.side === 'BUY' ? 'long' : 'short';
+  const dialogTitle = () => {
+    const pair = { symbol: confirmation?.request.symbol ?? symbol };
+    if (confirmation?.request.positionId) return confirmation.retry ? t('Pending reduction {symbol}', pair) : t('Confirm reduction {symbol}', pair);
+    const closes = confirmation && closingEffect(confirmation.request, held);
+    if (closes) return t('Confirm {action} {symbol}', { ...pair, action: sideLabel(confirmation.request.side, closes) });
+    return confirmation?.request.side === 'BUY' ? t('Confirm {long} {symbol}', pair) : t('Confirm {short} {symbol}', pair);
   };
   const submitLabel = () => {
-    if (submitting) return 'Submitting…';
-    if (confirmation?.lookupId) return 'Check order status';
-    if (confirmation?.retry) return 'Retry reduction';
-    return isLiveVenue(account.venue) ? 'Place real order' : 'Place order';
+    if (submitting) return t('Submitting…');
+    if (confirmation?.lookupId) return t('Check order status');
+    if (confirmation?.retry) return t('Retry reduction');
+    return isLiveVenue(account.venue) ? t('Place real order') : t('Place order');
   };
 
   const refreshPendingReductions = () => {
@@ -371,17 +386,17 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
           takeProfit: !reduceOnly && target.trim() ? target.trim() : null,
         },
         retry: false,
-        summary: [
-          ['Symbol', symbol],
-          ['Type', `${type}${reduceOnly ? ' · reduce only' : ''}`],
-          ['Quantity', `${displayedQuantity} ${instrument.baseCurrency}`],
-          ...(boundReduction && selected ? [['Position', `${selected.side} · Isolated`] as [string, string]] : []),
-          [reductionLimit ? 'Limit price' : 'Reference price', reductionLimit ? limitPrice : price(reference, symbol, instrument.priceTick)],
-          ['Notional', `${money(notional)} USDT`],
-          ['Margin', reduceOnly ? '–' : `${money(margin)} USDT at ${leverage}x`],
-          ['Estimated fee', `${money(fee, 4)} USDT`],
-          ['Estimated liquidation', reduceOnly ? '–' : price(liq, symbol, instrument.priceTick)],
-          ['Stop / Target', reduceOnly ? '–' : `${stop || '–'} / ${target || '–'}`],
+        summary: () => [
+          [t('Symbol'), symbol],
+          [t('Type'), typeText(type, reduceOnly)],
+          [t('Quantity'), `${displayedQuantity} ${instrument.baseCurrency}`],
+          ...(boundReduction && selected ? [[t('Position'), positionText(selected.side)] as [string, string]] : []),
+          [reductionLimit ? t('Limit price') : t('Reference price'), reductionLimit ? limitPrice : price(reference, symbol, instrument.priceTick)],
+          [t('Notional'), `${money(notional)} USDT`],
+          [t('Margin'), reduceOnly ? '–' : t('{amount} USDT at {leverage}x', { amount: money(margin), leverage })],
+          [t('Estimated fee'), `${money(fee, 4)} USDT`],
+          [t('Estimated liquidation'), reduceOnly ? '–' : price(liq, symbol, instrument.priceTick)],
+          [t('Stop / Target'), reduceOnly ? '–' : `${stop || '–'} / ${target || '–'}`],
         ],
       });
     }
@@ -428,7 +443,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
       if (!durable) {
         // Only the entry this attempt just wrote is removed: nothing was sent under it.
         persistPendingReduction(pendingKey, { request }, true);
-        useApp.getState().toast('error', 'Browser storage is required to confirm this reduction.');
+        useApp.getState().toast('error', t('Browser storage is required to confirm this reduction.'));
         return;
       }
     }
@@ -440,7 +455,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
           ? await api.get<Order>(`/orders/${encodeURIComponent(lookupId)}`)
           : (await api.post<OrderResult>('/orders', request))?.order;
         if (!order?.status || (selectedReduction && order.clientOrderId !== request.clientOrderId)) {
-          throw new Error('The order response was incomplete.');
+          throw new Error(t('The order response was incomplete.'));
         }
         return order;
       } catch (error) {
@@ -470,62 +485,62 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
     if (result) {
       const order = result;
       const toast = useApp.getState().toast;
-      if (order.status === 'REJECTED') toast('error', `Order rejected: ${order.rejectReason}`);
-      else if (order.status === 'CANCELED') toast('info', 'Order canceled');
-      else toast('info', order.status === 'FILLED' ? `Filled ${order.quantity} @ ${order.avgFillPrice}` : 'Limit order is resting');
+      if (order.status === 'REJECTED') toast('error', t('Order rejected: {rejectReason}', { rejectReason: order.rejectReason }));
+      else if (order.status === 'CANCELED') toast('info', t('Order canceled'));
+      else toast('info', order.status === 'FILLED' ? t('Filled {quantity} @ {avgFillPrice}', { quantity: order.quantity, avgFillPrice: order.avgFillPrice }) : t('Limit order is resting'));
       if (order.status === 'FILLED') useApp.setState({ lastFillAt: Date.now() });
     }
   };
 
   return (
     <Card className="space-y-3 p-4" data-testid="order-ticket">
-      {exitOnly && <p role="status" className="text-xs text-warn" data-testid="ticket-not-tradable">{notTradable} Only reduce-only exits are offered. No price data until {venueName} reports the leverage brackets.</p>}
+      {exitOnly && <p role="status" className="text-xs text-warn" data-testid="ticket-not-tradable">{notTradable} {t('Only reduce-only exits are offered. No price data until {venueName} reports the leverage brackets.', { venueName })}</p>}
       {!boundReduction && <div className="grid grid-cols-2 gap-1 rounded-md bg-surface-2 p-1">
-        <Button size="sm" variant={side === 'BUY' ? 'long' : 'ghost'} aria-pressed={side === 'BUY'} onClick={() => setSide('BUY')}>Long</Button>
-        <Button size="sm" variant={side === 'SELL' ? 'short' : 'ghost'} aria-pressed={side === 'SELL'} onClick={() => setSide('SELL')}>Short</Button>
+        <Button size="sm" variant={side === 'BUY' ? 'long' : 'ghost'} aria-pressed={side === 'BUY'} onClick={() => setSide('BUY')}>{directionTerm('LONG')}</Button>
+        <Button size="sm" variant={side === 'SELL' ? 'short' : 'ghost'} aria-pressed={side === 'SELL'} onClick={() => setSide('SELL')}>{directionTerm('SHORT')}</Button>
       </div>}
       <div className="flex items-center justify-between gap-2">
-        <Segmented label="Order type" value={type} onChange={setType} options={[{ value: 'MARKET', label: 'Market' }, { value: 'LIMIT', label: 'Limit' }]} />
-        {!boundReduction && <Segmented label="Size unit" value={mode} onChange={setMode} options={[{ value: 'MARGIN', label: 'Margin' }, { value: 'QTY', label: 'Quantity' }]} />}
+        <Segmented label={t('Order type')} value={type} onChange={setType} options={[{ value: 'MARKET', label: t('Market') }, { value: 'LIMIT', label: t('Limit') }]} />
+        {!boundReduction && <Segmented label={t('Size unit')} value={mode} onChange={setMode} options={[{ value: 'MARGIN', label: t('Margin') }, { value: 'QTY', label: t('Quantity') }]} />}
       </div>
       {type === 'LIMIT' && (
-        <Field label="Limit price">
-          <Input inputMode="decimal" aria-label="Limit price" aria-invalid={invalidLimitTick || undefined} value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={quote?.last} />
-          {invalidLimitTick && <span className="mt-1 block text-xs text-warn">Limit price must be a multiple of {instrument.priceTick} {instrument.quoteCurrency}.</span>}
+        <Field label={t('Limit price')}>
+          <Input inputMode="decimal" aria-label={t('Limit price')} aria-invalid={invalidLimitTick || undefined} value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={quote?.last} />
+          {invalidLimitTick && <span className="mt-1 block text-xs text-warn">{t('Limit price must be a multiple of {priceTick} {quoteCurrency}.', { priceTick: instrument.priceTick, quoteCurrency: instrument.quoteCurrency })}</span>}
         </Field>
       )}
       {boundReduction && (
-        <Field label="Position to reduce">
-          <Select aria-label="Position to reduce" value={selected ? positionId : ''} onChange={(e) => setPositionId(e.target.value)}>
-            <option value="">{reducible.length ? 'Select a position' : 'No isolated position for this symbol'}</option>
+        <Field label={t('Position to reduce')}>
+          <Select aria-label={t('Position to reduce')} value={selected ? positionId : ''} onChange={(e) => setPositionId(e.target.value)}>
+            <option value="">{reducible.length ? t('Select a position') : t('No isolated position for this symbol')}</option>
             {reducible.map((position) => (
-              <option key={position.id} value={position.id}>{position.side} · {position.quantity} {instrument.baseCurrency} · Isolated</option>
+              <option key={position.id} value={position.id}>{`${directionTerm(position.side)} · ${position.quantity} ${instrument.baseCurrency} · ${t('Isolated')}`}</option>
             ))}
           </Select>
         </Field>
       )}
-      <Field label={!boundReduction && mode === 'MARGIN' ? 'Margin (USDT)' : `Quantity (${instrument.baseCurrency})`}>
-        <Input inputMode="decimal" aria-label="Order size" value={boundReduction ? reduceQuantity : amount} onChange={(e) => (boundReduction ? setReduceQuantity : setAmount)(e.target.value)} />
+      <Field label={!boundReduction && mode === 'MARGIN' ? t('Margin (USDT)') : t('Quantity ({baseCurrency})', { baseCurrency: instrument.baseCurrency })}>
+        <Input inputMode="decimal" aria-label={t('Order size')} value={boundReduction ? reduceQuantity : amount} onChange={(e) => (boundReduction ? setReduceQuantity : setAmount)(e.target.value)} />
       </Field>
       {boundReduction && reductionSize && !validStep && (
-        <p className="text-xs text-warn">Enter a multiple of {instrument.quantityStep} {instrument.baseCurrency}.</p>
+        <p className="text-xs text-warn">{t('Enter a multiple of {quantityStep} {baseCurrency}.', { quantityStep: instrument.quantityStep, baseCurrency: instrument.baseCurrency })}</p>
       )}
-      {!boundReduction && <Field label={`Leverage: ${leverage}x`}>
-        <input aria-label="Leverage" type="range" min={1} max={20} value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
+      {!boundReduction && <Field label={t('Leverage: {leverage}x', { leverage })}>
+        <input aria-label={t('Leverage')} type="range" min={1} max={20} value={leverage} onChange={(e) => setLeverage(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
       </Field>}
       {!reduceOnly && (
         <div className="grid grid-cols-2 gap-2">
-          <Field label="Stop loss"><Input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} placeholder="Optional" /></Field>
-          <Field label="Take profit"><Input inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Optional" /></Field>
+          <Field label={t('Stop loss')}><Input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} placeholder={t('Optional')} /></Field>
+          <Field label={t('Take profit')}><Input inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={t('Optional')} /></Field>
         </div>
       )}
       <label className="flex items-center gap-2 text-xs text-ink-2">
-        <input type="checkbox" checked={reduceOnly} disabled={exitOnly} onChange={(e) => changeReduceOnly(e.target.checked)} className="accent-[var(--accent)]" /> Reduce only
+        <input type="checkbox" checked={reduceOnly} disabled={exitOnly} onChange={(e) => changeReduceOnly(e.target.checked)} className="accent-[var(--accent)]" /> {t('Reduce only')}
       </label>
       <div className="space-y-0.5 rounded-md bg-surface-2 p-2.5 text-xs">
-        <div className="flex justify-between"><span className="text-ink-3">Quantity</span><span className="num">{valid ? `${displayedQuantity} ${instrument.baseCurrency}` : '–'}</span></div>
-        <div className="flex justify-between"><span className="text-ink-3">Notional</span><span className="num">{valid ? money(notional) : '–'}</span></div>
-        <div className="flex justify-between"><span className="text-ink-3">Available</span><span className="num">{money(account.balance.availableBalance)}</span></div>
+        <div className="flex justify-between"><span className="text-ink-3">{t('Quantity')}</span><span className="num">{valid ? `${displayedQuantity} ${instrument.baseCurrency}` : '–'}</span></div>
+        <div className="flex justify-between"><span className="text-ink-3">{t('Notional')}</span><span className="num">{valid ? money(notional) : '–'}</span></div>
+        <div className="flex justify-between"><span className="text-ink-3">{tc('balance', 'Available')}</span><span className="num">{money(account.balance.availableBalance)}</span></div>
       </div>
       <Button className="w-full" size="lg" variant={(confirmation?.request.side ?? orderSide) === 'BUY' ? 'long' : 'short'} disabled={!confirmation?.retry && !valid} onClick={review}>
         {reviewLabel()}
@@ -533,23 +548,23 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
       <Dialog
         open={dialogOpen}
         onOpenChange={(open) => !open && closeDialog()}
-        title={`${confirmation?.retry ? 'Pending' : 'Confirm'} ${confirmationKind()} ${confirmation?.request.symbol ?? symbol}`}
-        description={account.venue === 'PAPER' ? 'Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.' : `Sent to ${venueName}. Estimates only: the exchange decides the fill.`}
+        title={dialogTitle()}
+        description={account.venue === 'PAPER' ? t('Simulated order. Estimates only: the engine fills against the live quote, with spread and slippage.') : t('Sent to {venueName}. Estimates only: the exchange decides the fill.', { venueName })}
       >
         {isLiveVenue(account.venue) && (
           <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="real-order-warning">
-            This is a real order with real money. It cannot be undone.
+            {t('This is a real order with real money. It cannot be undone.')}
           </p>
         )}
         {confirmation?.retry && (
           <p role="status" className="mb-3 text-sm text-warn">{confirmation.lookupId
-            ? `${venueName} has yet to confirm this order. Check its status or review Order history before discarding it.`
-            : 'The order outcome is unclear. Retry with the same order ID, or check Order history before discarding the retry.'}</p>
+            ? t('{venueName} has yet to confirm this order. Check its status or review Order history before discarding it.', { venueName })
+            : t('The order outcome is unclear. Retry with the same order ID, or check Order history before discarding the retry.')}</p>
         )}
         {confirmation?.retry && pendingReductions.length > 1 && (
-          <Field label="Pending reduction">
+          <Field label={t('Pending reduction')}>
             <Select
-              aria-label="Pending reduction"
+              aria-label={t('Pending reduction')}
               disabled={submitting}
               value={confirmation.request.clientOrderId}
               onChange={(event) => {
@@ -559,21 +574,21 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
             >
               {pendingReductions.map(({ request }) => (
                 <option key={request.clientOrderId} value={request.clientOrderId}>
-                  {request.symbol} · {request.type} · {request.quantity}{request.price ? ` @ ${request.price}` : ''}
+                  {request.symbol} · {t(ORDER_TYPE[request.type])} · {request.quantity}{request.price ? ` @ ${request.price}` : ''}
                 </option>
               ))}
             </Select>
           </Field>
         )}
         <dl className="num space-y-1 text-[13px]">
-          {confirmation && (confirmation.summary ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
+          {confirmation && (confirmation.summary?.() ?? reductionSummary(confirmation.request, specs)).map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4"><dt className="text-ink-3">{k}</dt><dd>{v}</dd></div>
           ))}
         </dl>
         <div className="mt-4 flex justify-end gap-2">
           {confirmation?.retry
-            ? <Button disabled={submitting} onClick={discardRetry}>Discard retry</Button>
-            : <Button disabled={submitting} onClick={closeDialog}>Cancel</Button>}
+            ? <Button disabled={submitting} onClick={discardRetry}>{t('Discard retry')}</Button>
+            : <Button disabled={submitting} onClick={closeDialog}>{t('Cancel')}</Button>}
           <Button variant={confirmation?.request.side === 'BUY' ? 'long' : 'short'} disabled={!canConfirm} onClick={submit}>
             {submitLabel()}
           </Button>
@@ -624,10 +639,10 @@ export function PaperPage() {
   if (!account) {
     return (
       <>
-        <PageTitle title="Trading" action={actions} />
+        <PageTitle title={t('Trading')} action={actions} />
         <EmptyState
-          title={`No ${source === 'LIVE' ? 'live-data' : 'replay'} account yet`}
-          detail="Use New account above. A paper account starts with simulated USDT; nothing reaches an exchange."
+          title={source === 'LIVE' ? t('No live-data account yet') : t('No replay account yet')}
+          detail={t('Use New account above. A paper account starts with simulated USDT; nothing reaches an exchange.')}
         />
       </>
     );
@@ -642,35 +657,35 @@ export function PaperPage() {
   return (
     <>
       <PageTitle
-        title={exchange ? `${venueName} Trading` : 'Paper Trading'}
-        description={exchange ? `Orders on this account go to ${venueName}. Balances and positions come from the exchange.` : 'Everything here is simulated locally. No order on this account reaches an exchange.'}
+        title={exchange ? t('{venueName} Trading', { venueName }) : t('Paper Trading')}
+        description={exchange ? t('Orders on this account go to {venueName}. Balances and positions come from the exchange.', { venueName }) : t('Everything here is simulated locally. No order on this account reaches an exchange.')}
         action={actions}
       />
       {isLiveVenue(account.venue) && (
         <div className="mb-3 flex items-center gap-2 rounded-md bg-down-soft px-4 py-2.5 text-[13px] font-semibold text-down" data-testid="real-money-banner">
           <TriangleAlert className="size-4 shrink-0" />
-          Real money. Orders here, and from any agent on this account, are placed on your {venueName} account.
+          {t('Real money. Orders here, and from any agent on this account, are placed on your {venueName} account.', { venueName })}
         </div>
       )}
       <div className="mb-3 empty:hidden"><SignalsCard /></div>
       <StatStrip className="mb-3">
-        <Stat label="Equity" value={<span data-testid="account-equity">{money(b.equity)}</span>} />
-        <Stat label="Wallet" value={money(b.walletBalance)} />
-        <Stat label="Available" value={money(b.availableBalance)} sub={Number(b.orderMargin) > 0 ? `${money(b.orderMargin)} held by orders` : undefined} />
-        <Stat label="Used margin" value={money(b.usedMargin)} />
-        <Stat label="Realized · Unrealized" value={<span className="text-sm whitespace-normal"><span className={pnlClass(b.realizedPnl)}>{signedMoney(b.realizedPnl)}</span> · <span className={pnlClass(b.unrealizedPnl)}>{signedMoney(b.unrealizedPnl)}</span></span>} />
-        <Stat label="Fees · Funding" value={<span className="text-sm whitespace-normal">{money(b.feesPaid)} · {signedMoney(Number(b.fundingPaid) * -1)}</span>} sub="Funding: + received, − paid" />
+        <Stat label={t('Equity')} value={<span data-testid="account-equity">{money(b.equity)}</span>} />
+        <Stat label={t('Wallet')} value={money(b.walletBalance)} />
+        <Stat label={tc('balance', 'Available')} value={money(b.availableBalance)} sub={Number(b.orderMargin) > 0 ? t('{amount} held by orders', { amount: money(b.orderMargin) }) : undefined} />
+        <Stat label={t('Used margin')} value={money(b.usedMargin)} />
+        <Stat label={t('Realized · Unrealized')} value={<span className="text-sm whitespace-normal"><span className={pnlClass(b.realizedPnl)}>{signedMoney(b.realizedPnl)}</span> · <span className={pnlClass(b.unrealizedPnl)}>{signedMoney(b.unrealizedPnl)}</span></span>} />
+        <Stat label={t('Fees · Funding')} value={<span className="text-sm whitespace-normal">{money(b.feesPaid)} · {signedMoney(Number(b.fundingPaid) * -1)}</span>} sub={t('Funding: + received, − paid')} />
       </StatStrip>
       <div className="grid gap-3 xl:grid-cols-[1fr_320px]">
         <Card className="p-3">
           <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 px-2">
-            <Select aria-label="Trading symbol" className="w-36" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
+            <Select aria-label={t('Trading symbol')} className="w-36" value={symbol} onChange={(e) => setSymbol(e.target.value)}>
               {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
             </Select>
             <span className="num text-lg font-semibold">{price(quote?.last, symbol, tick)}</span>
             <span className="num text-xs text-ink-3">{price(quote?.bid, symbol, tick)} / {price(quote?.ask, symbol, tick)}</span>
-            {source === 'REPLAY' ? <Badge tone="info">Synthetic</Badge> : exchange ? <VenueBadge venue={account.venue} /> : <Badge tone="accent">Live prices, paper fills</Badge>}
-            <span className="ml-auto"><Segmented label="Timeframe" value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((t) => ({ value: t, label: t }))} /></span>
+            {source === 'REPLAY' ? <Badge tone="info">{t('Synthetic')}</Badge> : exchange ? <VenueBadge venue={account.venue} /> : <Badge tone="accent">{t('Live prices, paper fills')}</Badge>}
+            <span className="ml-auto"><Segmented label={t('Timeframe')} value={timeframe} onChange={setTimeframe} options={TIMEFRAMES.map((value) => ({ value, label: value }))} /></span>
           </div>
           <div className="mb-1 px-2"><ChartTradeSummary summary={overlay.summary} /></div>
           <div className="h-[470px]"><MarketChart candles={candles ?? []} symbol={symbol} tick={tick} timeframe={timeframe} quote={quote} showIndicators={false} priceLines={overlay.lines} markers={overlay.markers} notes={overlay.notes} /></div>
@@ -678,8 +693,8 @@ export function PaperPage() {
         <div className="flex flex-col gap-3">
           {marketExchange && pendingError && (
             <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-down" data-testid="pending-instruments-error">
-              Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}
-              <Button size="sm" onClick={reloadPending}>Retry</Button>
+              {t('Pairs waiting for their leverage brackets could not be loaded, so an exit on one may be missing: {pendingError}', { pendingError })}
+              <Button size="sm" onClick={reloadPending}>{t('Retry')}</Button>
             </p>
           )}
           <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
@@ -690,19 +705,19 @@ export function PaperPage() {
           value={tab}
           onChange={setTab}
           tabs={[
-            { id: 'positions', label: `Positions (${positions?.length ?? 0})` },
-            { id: 'orders', label: `Pending orders (${open.length})` },
-            { id: 'fills', label: 'Fills' },
-            { id: 'closed', label: 'Closed positions' },
-            { id: 'all', label: 'Order history' },
-            ...(exchange ? [] : [{ id: 'ledger', label: 'Ledger' }]),
+            { id: 'positions', label: t('Positions ({count})', { count: positions?.length ?? 0 }) },
+            { id: 'orders', label: t('Pending orders ({count})', { count: open.length }) },
+            { id: 'fills', label: t('Fills') },
+            { id: 'closed', label: t('Closed positions') },
+            { id: 'all', label: t('Order history') },
+            ...(exchange ? [] : [{ id: 'ledger', label: t('Ledger') }]),
           ]}
         >
           {tab === 'positions' && <PositionsTable positions={positions ?? []} editable={!exchange} />}
-          {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText="No pending orders." />}
+          {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText={t('No pending orders.')} />}
           {tab === 'fills' && <FillsTable fills={fills ?? []} />}
           {tab === 'closed' && <ClosedPositionsTable positions={closed ?? []} />}
-          {tab === 'all' && <OrdersTable orders={orders ?? []} exchange={exchange} emptyText="No orders yet." />}
+          {tab === 'all' && <OrdersTable orders={orders ?? []} exchange={exchange} emptyText={t('No orders yet.')} />}
           {tab === 'ledger' && !exchange && <LedgerTable events={ledger ?? []} />}
         </Tabs>
       </Card>

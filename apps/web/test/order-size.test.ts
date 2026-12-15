@@ -10,10 +10,10 @@ async function load() {
 }
 
 describe('orderSize', () => {
-  it('shows a per-fill stop its own quantity, not "Position"', async () => {
+  it('shows a per-fill stop its own quantity, not "Whole position"', async () => {
     expect((await load())(order('abc:fill:1'), false)).toBe('0.4');
   });
-  it('keeps "Position" for a paper close-position order', async () => {
-    expect((await load())(order('abc'), false)).toBe('Position');
+  it('says "Whole position" for a paper close-position order', async () => {
+    expect((await load())(order('abc'), false)).toBe('Whole position');
   });
 });

@@ -14,6 +14,7 @@ use mochi_domain::{AccountVenue, DataSource, Topic};
 use mochi_exchange::engine::{holds_back_targets, stop_row_awaited};
 use serde_json::{json, Value};
 
+use super::effect;
 use crate::error::ApiError;
 use crate::runtime::Runtime;
 use crate::validate::{self, CreateAccountInput, GroupLabelInput, LimitQuery, Schema};
@@ -322,7 +323,9 @@ async fn orders(
             .list_orders(id, limit)
             .map_err(|e| runtime.api_error(e))?;
         let held = held_for_stop(store, &rows).map_err(|e| runtime.api_error(e))?;
+        let effects = effect::order_effects(runtime, &runtime.require_account(id)?, &rows)?;
         let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        effect::mark(&mut value, &effects);
         if let Some(list) = value.as_array_mut() {
             for index in held {
                 if let Some(row) = list.get_mut(index).and_then(Value::as_object_mut) {
@@ -368,7 +371,15 @@ async fn fills(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
-        store_json(runtime, runtime.engine().store().list_fills(id, limit))
+        let rows = runtime
+            .engine()
+            .store()
+            .list_fills(id, limit)
+            .map_err(|e| runtime.api_error(e))?;
+        let effects = effect::fill_effects(runtime, &runtime.require_account(id)?, &rows)?;
+        let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        effect::mark(&mut value, &effects);
+        Ok(value)
     })
     .await
 }

@@ -20,10 +20,20 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await page.getByRole('button', { name: 'Step 15 minutes' }).click();
   await expect(page.getByTestId('replay-time')).not.toHaveText(before ?? '');
 
-  await page.getByRole('button', { name: 'Review long' }).click();
+  await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByTestId('trailing-trigger')).toHaveCount(0);
+
+  // An order against the position says it closes it, before it is placed.
+  const ticket = page.getByTestId('order-ticket');
+  await ticket.getByRole('button', { name: 'SHORT', exact: true }).click();
+  await ticket.getByLabel('Order size').fill('100');
+  await ticket.getByRole('button', { name: 'Review CLOSE LONG', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Confirm CLOSE LONG BTCUSDT' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await ticket.getByLabel('Order size').fill('5000');
+  await expect(ticket.getByRole('button', { name: 'Review CLOSE LONG → OPEN SHORT', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: /^Edit stop and target for/ }).click();
   const dialog = page.getByRole('dialog');
@@ -52,14 +62,14 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
 
   // Account changes must remount the ticket and load only that account's preferences.
   await page.getByRole('button', { name: TRADING_NAV }).click();
-  await page.getByTestId('order-ticket').getByRole('button', { name: 'Short', exact: true }).click();
+  await page.getByTestId('order-ticket').getByRole('button', { name: 'SHORT', exact: true }).click();
   await page.getByLabel('Leverage', { exact: true }).fill('20');
   await page.getByRole('button', { name: 'New account' }).click();
   await page.getByRole('dialog').getByPlaceholder('My paper account').fill('Other paper');
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'Long', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'LONG', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Leverage', { exact: true })).toHaveValue('3');
   await page.getByLabel('Paper account').selectOption({ label: 'E2E paper' });
-  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'Short', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'SHORT', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Leverage', { exact: true })).toHaveValue('20');
 });

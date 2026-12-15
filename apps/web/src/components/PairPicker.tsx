@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react';
 import type { SymbolId } from '@mochiprep/shared';
 import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
 
 /** The backend refuses more: every pair adds its candles to the one prompt the agent sends. */
 export const MAX_AGENT_PAIRS = 10;
@@ -12,7 +13,7 @@ export function PairPicker({ options, value, onChange }: Readonly<{ options: Sym
   const full = value.length >= MAX_AGENT_PAIRS;
   return (
     <fieldset className="flex flex-wrap gap-1.5" data-testid="pair-picker">
-      <legend className="sr-only">Pairs</legend>
+      <legend className="sr-only">{t('Pairs')}</legend>
       {shown.map((symbol) => {
         const on = value.includes(symbol);
         return (

@@ -20,6 +20,7 @@ use mochi_core::paper::PaperStore;
 use mochi_domain::Topic;
 use serde_json::{json, Value};
 
+use super::effect;
 use crate::error::ApiError;
 use crate::runtime::ProtectionMeta;
 use crate::validate::{self, ClosePositionInput, PlaceOrderInput, ProtectionInput, Schema};
@@ -39,16 +40,21 @@ pub fn router() -> Router<AppState> {
 async fn read_order(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<mochi_domain::Order>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let order = state
         .runtime
         .call(move |runtime| {
-            runtime
+            let order = runtime
                 .engine()
                 .store()
                 .get_order(&id)
                 .map_err(|error| runtime.api_error(error))?
-                .ok_or_else(|| ApiError::not_found("Unknown order"))
+                .ok_or_else(|| ApiError::not_found("Unknown order"))?;
+            let account = runtime.require_account(&order.account_id)?;
+            let effects = effect::order_effects(runtime, &account, std::slice::from_ref(&order))?;
+            let mut value = to_json(order)?;
+            effect::mark_one(&mut value, effects.into_iter().next().flatten());
+            Ok::<_, ApiError>(value)
         })
         .await??;
     Ok(Json(order))

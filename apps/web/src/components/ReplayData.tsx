@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { cancellable } from '@/lib/cancellable';
 import { formatBytes, formatDuration } from '@/lib/estimates';
 import { attempt, useApp } from '@/store';
+import { rich, t } from '@/lib/i18n';
 
 const DAY = 86_400_000;
 
@@ -16,21 +17,25 @@ const dayMs = (text: string) => Date.parse(`${text}T00:00:00Z`);
 /** What loading the picked dates takes, or why it cannot be worked out. */
 function Estimate({ plan, error }: Readonly<{ plan: ReplayPlan | null; error: string | null }>) {
   if (error) return <span className="text-down">{error}</span>;
-  if (!plan) return <>Working out what this needs...</>;
+  if (!plan) return <>{t('Working out what this needs...')}</>;
   if (plan.missingMinutes === 0) {
-    return <>Everything is saved already ({formatBytes(plan.savedBytes)}): it loads with no download.</>;
+    return <>{t('Everything is saved already ({savedBytes}): it loads with no download.', { savedBytes: formatBytes(plan.savedBytes) })}</>;
   }
   return (
     <>
-      Downloads {Math.round((plan.missingMinutes / 1440 / plan.pairs) * 10) / 10} days for each of {plan.pairs} pairs, in{' '}
-      <strong>{formatDuration(plan.seconds)}</strong> at OKX's rate limit, and takes about <strong>{formatBytes(plan.downloadBytes)}</strong> on disk.
-      {plan.savedBytes > 0 && ` ${formatBytes(plan.savedBytes)} already saved for these dates is reused.`}
+      {rich("Downloads {days} days for each of {pairs} pairs, in {duration} at OKX's rate limit, and takes about {size} on disk.", {
+        days: Math.round((plan.missingMinutes / 1440 / plan.pairs) * 10) / 10,
+        pairs: plan.pairs,
+        duration: <strong>{formatDuration(plan.seconds)}</strong>,
+        size: <strong>{formatBytes(plan.downloadBytes)}</strong>,
+      })}
+      {plan.savedBytes > 0 && ` ${t('{size} already saved for these dates is reused.', { size: formatBytes(plan.savedBytes) })}`}
     </>
   );
 }
 
 /** Saved bars cover `[start, end)`, not always whole days; people read the last day included. */
-const spanText = (start: number, end: number) => `${dayText(start)} to ${dayText(end - 1)}`;
+const spanText = (start: number, end: number) => t('{from} to {to}', { from: dayText(start), to: dayText(end - 1) });
 
 /**
  * Picks the replay's dates, says what loading them takes before anything downloads, and lists
@@ -99,48 +104,48 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
   };
 
   return (
-    <Dialog open onOpenChange={onClose} title="Replay data" description="Recorded OKX one-minute bars of the built-in pairs. Pick the dates to replay; only the minutes not saved yet are downloaded." wide>
+    <Dialog open onOpenChange={onClose} title={t('Replay data')} description={t('Recorded OKX one-minute bars of the built-in pairs. Pick the dates to replay; only the minutes not saved yet are downloaded.')} wide>
       {view && !view.history ? (
-        <p className="text-[13px] text-ink-2">Offline, the replay plays the bundled synthetic tape, so there is no OKX history to download.</p>
+        <p className="text-[13px] text-ink-2">{t('Offline, the replay plays the bundled synthetic tape, so there is no OKX history to download.')}</p>
       ) : (
         <div className="space-y-4" data-testid="replay-data">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="From (UTC)">
-              <Input type="date" aria-label="Replay from" value={from} max={view ? dayText(view.latest - DAY) : undefined} onChange={(e) => pick(setFrom)(e.target.value)} />
+            <Field label={t('From (UTC)')}>
+              <Input type="date" aria-label={t('Replay from')} value={from} max={view ? dayText(view.latest - DAY) : undefined} onChange={(e) => pick(setFrom)(e.target.value)} />
             </Field>
-            <Field label="To, included (UTC)">
-              <Input type="date" aria-label="Replay to" value={to} max={view ? dayText(view.latest - DAY) : undefined} onChange={(e) => pick(setTo)(e.target.value)} />
+            <Field label={t('To, included (UTC)')}>
+              <Input type="date" aria-label={t('Replay to')} value={to} max={view ? dayText(view.latest - DAY) : undefined} onChange={(e) => pick(setTo)(e.target.value)} />
             </Field>
           </div>
           <div className="rounded-md bg-surface-2 px-3 py-2.5 text-[13px] text-ink-2" data-testid="replay-estimate">
             <Estimate plan={plan} error={planError} />
             {view && (
               <span className="mt-1 block text-[11px] text-ink-3">
-                Includes {view.warmupDays} days before the start, so indicators are ready on the first bar. At most {view.maxDays} days; the last day is the day before today (UTC).
+                {t('Includes {warmupDays} days before the start, so indicators are ready on the first bar. At most {maxDays} days; the last day is the day before today (UTC).', { warmupDays: view.warmupDays, maxDays: view.maxDays })}
               </span>
             )}
           </div>
           <div className="flex justify-end gap-2">
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={onClose}>{t('Cancel')}</Button>
             <Button variant="primary" disabled={!plan || !range} onClick={load}>
-              <Download /> {plan && plan.missingMinutes > 0 ? 'Download and load' : 'Load'}
+              <Download /> {plan && plan.missingMinutes > 0 ? t('Download and load') : t('Load')}
             </Button>
           </div>
 
           <section>
-            <h3 className="mb-1.5 text-xs font-semibold text-ink-2">Saved on this computer</h3>
+            <h3 className="mb-1.5 text-xs font-semibold text-ink-2">{t('Saved on this computer')}</h3>
             {view?.saved.length === 0 ? (
-              <p className="text-[13px] text-ink-3">Nothing yet.</p>
+              <p className="text-[13px] text-ink-3">{t('Nothing yet.')}</p>
             ) : (
               <ul className="divide-y divide-line rounded-md border border-line">
                 {view?.saved.map((s) => (
                   <li key={s.start} className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]" data-testid="saved-range">
                     <span className="num font-semibold">{spanText(s.start, s.end)}</span>
                     <span className="num text-ink-3">{formatBytes(s.bytes)}</span>
-                    {!s.complete && <Badge tone="warn">Some pairs only</Badge>}
-                    {s.inUse && <Badge tone="info">In use</Badge>}
-                    <Button size="sm" variant="ghost" className="ml-auto" disabled={s.inUse} title={s.inUse ? 'The loaded replay uses these bars. Load other dates first.' : undefined} onClick={() => setDeleting({ start: s.start, end: s.end })}>
-                      <Trash2 /> Delete
+                    {!s.complete && <Badge tone="warn">{t('Some pairs only')}</Badge>}
+                    {s.inUse && <Badge tone="info">{t('In use')}</Badge>}
+                    <Button size="sm" variant="ghost" className="ml-auto" disabled={s.inUse} title={s.inUse ? t('The loaded replay uses these bars. Load other dates first.') : undefined} onClick={() => setDeleting({ start: s.start, end: s.end })}>
+                      <Trash2 /> {t('Delete')}
                     </Button>
                   </li>
                 ))}
@@ -150,10 +155,10 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
         </div>
       )}
       {deleting && (
-        <Dialog open onOpenChange={() => setDeleting(null)} title="Delete these bars?" description={`${spanText(deleting.start, deleting.end)}, every pair. Loading these dates again downloads them again.`}>
+        <Dialog open onOpenChange={() => setDeleting(null)} title={t('Delete these bars?')} description={t('{dates}, every pair. Loading these dates again downloads them again.', { dates: spanText(deleting.start, deleting.end) })}>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setDeleting(null)}>Cancel</Button>
-            <Button variant="danger" onClick={remove} data-testid="confirm-delete-replay">Delete</Button>
+            <Button onClick={() => setDeleting(null)}>{t('Cancel')}</Button>
+            <Button variant="danger" onClick={remove} data-testid="confirm-delete-replay">{t('Delete')}</Button>
           </div>
         </Dialog>
       )}

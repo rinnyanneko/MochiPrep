@@ -191,6 +191,11 @@ export const CANCEL_PENDING_PREFIX = 'ours, cancel pending:';
 export const TRAILING_LIMITS = { minRatio: '0.001', maxRatio: '0.3', maxSpreadFraction: '0.3' } as const;
 export type OrderStatus = 'OPEN' | 'FILLED' | 'CANCELED' | 'REJECTED';
 export type PositionSide = 'LONG' | 'SHORT';
+/**
+ * What an order or fill does to the position, which `side` alone cannot say: a SELL closes a long or
+ * opens a short. CLOSE_AND_OPEN is one fill that closes a position and opens the other way.
+ */
+export type OrderEffect = 'OPEN' | 'CLOSE' | 'CLOSE_AND_OPEN';
 
 export interface OrderRequest {
   accountId: string;
@@ -250,6 +255,8 @@ export interface Order {
   decisionId: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Derived by the order and fill reads. Absent when the records do not settle it: then only `side` is known. */
+  effect?: OrderEffect;
   /**
    * Set only by the orders read, on a take profit or trailing stop an exchange that places
    * protection after the fill (Binance) does not hold yet: it is sent once its entry is done and
@@ -277,6 +284,8 @@ export interface Fill {
   realizedPnl: string;
   liquidity: 'MAKER' | 'TAKER' | 'LIQUIDATION';
   ts: number;
+  /** Derived by the order and fill reads. Absent when the records do not settle it: then only `side` is known. */
+  effect?: OrderEffect;
 }
 
 export interface Position {

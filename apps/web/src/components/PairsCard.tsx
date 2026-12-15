@@ -4,6 +4,7 @@ import { INSTRUMENTS, isDefaultSymbol, type InstrumentSpecification } from '@moc
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
 import { Badge, Button, Card, CardHeader, Input } from './ui';
+import { t } from '@/lib/i18n';
 
 /** Accepts ada, ADA, ADAUSDT or ADA-USDT-SWAP. */
 const normalize = (text: string) => {
@@ -23,24 +24,24 @@ export function PairsCard() {
     setBusy(false);
     if (spec) {
       setText('');
-      useApp.getState().toast('info', `${spec.symbol} added, up to ${spec.maxLeverage}x on OKX.`);
+      useApp.getState().toast('info', t('{symbol} added, up to {maxLeverage}x on OKX.', { symbol: spec.symbol, maxLeverage: spec.maxLeverage }));
     }
   };
 
   return (
     <Card>
       <CardHeader
-        title="Trading pairs"
-        description="Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape."
+        title={t('Trading pairs')}
+        description={t('Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape.')}
       />
       <div className="flex flex-wrap gap-1.5 px-5 pb-3" data-testid="pair-list">
         {symbols.map((symbol) =>
           isDefaultSymbol(symbol) ? (
             <Badge key={symbol}>{symbol}</Badge>
           ) : (
-            <Badge key={symbol} tone="accent" title={`Up to ${INSTRUMENTS[symbol]?.maxLeverage}x, min size ${INSTRUMENTS[symbol]?.minQuantity}`}>
+            <Badge key={symbol} tone="accent" title={t('Up to {maxLeverage}x, min size {minQuantity}', { maxLeverage: INSTRUMENTS[symbol]?.maxLeverage, minQuantity: INSTRUMENTS[symbol]?.minQuantity })}>
               {symbol}
-              <button type="button" aria-label={`Remove ${symbol}`} onClick={() => attempt(() => api.del(`/instruments/${symbol}`))}>
+              <button type="button" aria-label={t('Remove {symbol}', { symbol })} onClick={() => attempt(() => api.del(`/instruments/${symbol}`))}>
                 <X />
               </button>
             </Badge>
@@ -54,13 +55,13 @@ export function PairsCard() {
           void add();
         }}
       >
-        <Input aria-label="Pair to add" list="okx-pairs" value={text} onChange={(e) => setText(e.target.value)} placeholder="ADA" />
+        <Input aria-label={t('Pair to add')} list="okx-pairs" value={text} onChange={(e) => setText(e.target.value)} placeholder="ADA" />
         <datalist id="okx-pairs">
           {available?.map((spec) => <option key={spec.symbol} value={spec.symbol} />)}
         </datalist>
-        <Button type="submit" disabled={busy || !text.trim()}><Plus /> Add pair</Button>
+        <Button type="submit" disabled={busy || !text.trim()}><Plus /> {t('Add pair')}</Button>
       </form>
-      {error && <p className="px-5 pb-4 text-xs text-warn">Could not load the OKX pair list: {error}</p>}
+      {error && <p className="px-5 pb-4 text-xs text-warn">{t('Could not load the OKX pair list: {error}', { error })}</p>}
     </Card>
   );
 }

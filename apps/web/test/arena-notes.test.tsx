@@ -7,8 +7,8 @@ vi.hoisted(() => {
   vi.stubGlobal('location', { hash: '' });
 });
 
-const OKX_CHART = "Each agent's own P&L since it was made, USDT. A position adds its result when it closes.";
-const OKX_INTRO = "Agents trading on OKX accounts, demo or real money. P&L is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate P&L.";
+const OKX_CHART = "Each agent's own PnL since it was made, USDT. A position adds its result when it closes.";
+const OKX_INTRO = "Agents trading on OKX accounts, demo or real money. PnL is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate PnL.";
 
 const page = (view: string) => {
   vi.stubGlobal('localStorage', {
@@ -37,7 +37,7 @@ describe('Arena notes', () => {
 
   it('keeps OKX\'s texts unchanged', () => {
     expect(chartNote(2, 'OKX')).toBe(OKX_CHART);
-    expect(chartNote(9, 'OKX')).toBe('First 6 of 9 agents. USDT.');
+    expect(chartNote(9, 'OKX')).toBe('First 6 of 9 agents, USDT.');
     expect(chartNote(2, 'LIVE')).toBe('Paper accounts, USDT, sampled on the backend.');
     const html = page('OKX');
     expect(html).toContain(OKX_INTRO);

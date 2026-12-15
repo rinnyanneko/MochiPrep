@@ -13,21 +13,22 @@ import { exchangeNames } from '@/lib/venue';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { returnPct } from '@/lib/returns';
 import { useApp, useQuery, useSourceAccounts } from '@/store';
+import { t, tc, tn } from '@/lib/i18n';
 
 function Welcome() {
   const setPage = useApp((s) => s.setPage);
   const steps = [
-    { title: 'Add an AI provider key', detail: 'Settings → AI providers. Keys stay on this computer.', page: 'settings', action: 'Open settings', testid: 'add-ai-key' },
-    { title: 'Create an agent', detail: 'Pick a model, pairs, risk limits and the account it trades: paper, or a connected OKX account.', page: 'agents', action: 'Create an agent' },
-    { title: 'Watch it trade', detail: 'Positions, P&L and every decision show up here and in Trade History.', page: 'paper', action: 'Open trading' },
+    { title: t('Add an AI provider key'), detail: t('Settings → AI providers. Keys stay on this computer.'), page: 'settings', action: t('Open settings'), testid: 'add-ai-key' },
+    { title: t('Create an agent'), detail: t('Pick a model, pairs, risk limits and the account it trades: paper, or a connected OKX account.'), page: 'agents', action: t('Create an agent') },
+    { title: t('Watch it trade'), detail: t('Positions, {pnl} and every decision show up here and in Trade History.'), page: 'paper', action: t('Open trading') },
   ] as const;
   return (
     <Card className="mx-auto mt-6 max-w-2xl">
       <div className="flex items-center gap-3 border-b border-line px-5 py-4">
         <Mochi mood="sleeping" size={36} />
         <div>
-          <h1 className="text-base font-semibold">Get started</h1>
-          <p className="text-xs text-ink-3">AI agents for USDT perpetuals, on paper or on your OKX account.</p>
+          <h1 className="text-base font-semibold">{t('Get started')}</h1>
+          <p className="text-xs text-ink-3">{t('AI agents for USDT perpetuals, on paper or on your OKX account.')}</p>
         </div>
       </div>
       <ol className="divide-y divide-line">
@@ -74,6 +75,7 @@ export function DashboardPage() {
   const agents = useApp((s) => s.agents);
   const decisions = useApp((s) => s.decisions);
   const setPage = useApp((s) => s.setPage);
+  const locale = useApp((s) => s.locale);
 
   // The picked account can vanish under us (deleted elsewhere), so an unknown id means all accounts.
   const picked = accounts.find((a) => a.id === accountId);
@@ -89,7 +91,7 @@ export function DashboardPage() {
     ['orders'],
   );
 
-  const series = useMemo(() => [{ id: 'equity', name: 'Equity', color: '--series-1', points: combine(curves ?? []) }], [curves]);
+  const series = useMemo(() => [{ id: 'equity', name: t('Equity'), color: '--series-1', points: combine(curves ?? []) }], [curves, locale]);
 
   // Until the first load, "no accounts" only means "not fetched yet".
   if (!accountsLoaded) return null;
@@ -108,36 +110,36 @@ export function DashboardPage() {
   return (
     <>
       <PageTitle
-        title="Dashboard"
-        description={`${scope.length} ${source === 'REPLAY' ? 'replay' : 'live-data'} account${scope.length === 1 ? '' : 's'}. Paper numbers come from the local ledger, exchange numbers from ${exchangeNames(scope.map((a) => a.venue))}.`}
+        title={t('Dashboard')}
+        description={`${source === 'REPLAY' ? tn('{n} replay account.', '{n} replay accounts.', scope.length) : tn('{n} live-data account.', '{n} live-data accounts.', scope.length)} ${t('Paper numbers come from the local ledger, exchange numbers from {venues}.', { venues: exchangeNames(scope.map((a) => a.venue)) })}`}
         action={<AccountPicker allowAll />}
       />
       {scope.length === 0 ? (
         <EmptyState
-          title={`No ${source === 'LIVE' ? 'live-data' : 'replay'} accounts yet`}
-          action={<Button onClick={() => setPage('paper')}>Create one in Trading <ArrowRight /></Button>}
+          title={source === 'LIVE' ? t('No live-data accounts yet') : t('No replay accounts yet')}
+          action={<Button onClick={() => setPage('paper')}>{t('Create one in Trading')} <ArrowRight /></Button>}
         />
       ) : (
         <div className="space-y-4">
           <SignalsCard />
           <StatStrip>
-            <Stat label="Total equity" value={<span data-testid="total-equity">{money(equity)}</span>} sub={<span className={pnlClass(change)}>{pct(change)}</span>} />
-            <Stat label="Wallet balance" value={money(sum((a) => a.balance.walletBalance))} sub="USDT" />
-            <Stat label="Available" value={money(sum((a) => a.balance.availableBalance))} sub={`${money(sum((a) => a.balance.usedMargin))} in margin`} />
-            <Stat label="Realized PnL" value={<span className={pnlClass(realized)}>{signedMoney(realized)}</span>} sub={`Fees ${money(sum((a) => a.balance.feesPaid))}`} />
-            <Stat label="Unrealized PnL" value={<span className={pnlClass(unrealized)}>{signedMoney(unrealized)}</span>} sub={`${positions?.length ?? 0} open`} />
-            <Stat label="Active agents" value={active.length} sub={`of ${agents.filter((a) => scopeIds.has(a.accountId)).length}`} />
+            <Stat label={t('Total equity')} value={<span data-testid="total-equity">{money(equity)}</span>} sub={<span className={pnlClass(change)}>{pct(change)}</span>} />
+            <Stat label={t('Wallet balance')} value={money(sum((a) => a.balance.walletBalance))} sub="USDT" />
+            <Stat label={tc('balance', 'Available')} value={money(sum((a) => a.balance.availableBalance))} sub={t('{amount} in margin', { amount: money(sum((a) => a.balance.usedMargin)) })} />
+            <Stat label={t('Realized {pnl}')} value={<span className={pnlClass(realized)}>{signedMoney(realized)}</span>} sub={t('Fees {amount}', { amount: money(sum((a) => a.balance.feesPaid)) })} />
+            <Stat label={t('Unrealized {pnl}')} value={<span className={pnlClass(unrealized)}>{signedMoney(unrealized)}</span>} sub={t('{count} open', { count: positions?.length ?? 0 })} />
+            <Stat label={t('Active agents')} value={active.length} sub={t('of {total}', { total: agents.filter((a) => scopeIds.has(a.accountId)).length })} />
           </StatStrip>
 
           <div className="grid gap-4 xl:grid-cols-3">
             <Card className="xl:col-span-2">
-              <CardHeader title="Performance" description={initial === undefined ? 'Equity in USDT.' : 'Equity in USDT. The dashed line is starting capital.'} />
+              <CardHeader title={t('Performance')} description={initial === undefined ? t('Equity in USDT.') : t('Equity in USDT. The dashed line is starting capital.')} />
               <div className="h-72 pb-3">
                 <EquityChart series={series} baseline={initial} />
               </div>
             </Card>
             <Card className="flex max-h-[376px] flex-col">
-              <CardHeader title="Latest AI decisions" action={<Button size="sm" variant="ghost" onClick={() => { writeRemembered('history.outcome', ''); setPage('history'); }}>All</Button>} />
+              <CardHeader title={t('Latest AI decisions')} action={<Button size="sm" variant="ghost" onClick={() => { writeRemembered('history.outcome', ''); setPage('history'); }}>{t('All')}</Button>} />
               <div className="min-h-0 flex-1 overflow-y-auto">
                 <DecisionList
                   decisions={decisions.filter((d) => scopeIds.has(d.accountId)).slice(0, 12)}
@@ -145,18 +147,18 @@ export function DashboardPage() {
                     writeRemembered('history.outcome', '');
                     setPage('history', decision.id);
                   }}
-                  emptyText="No decisions yet. Start an agent, then press play."
+                  emptyText={t('No decisions yet. Start an agent, then press play.')}
                 />
               </div>
             </Card>
           </div>
 
           <Card>
-            <CardHeader title="Open positions" />
+            <CardHeader title={t('Open positions')} />
             <PositionsTable positions={positions ?? []} actions={false} accountNames={names} />
           </Card>
           <Card>
-            <CardHeader title="Recent trades" />
+            <CardHeader title={t('Recent trades')} />
             <FillsTable fills={fills ?? []} />
           </Card>
         </div>

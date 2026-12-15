@@ -196,16 +196,16 @@ describe('Pending Binance pair in the order ticket', () => {
     expect(html).toContain('data-testid="ticket-not-tradable"');
     // The server sends no quote or candles for it, so the empty price is explained.
     expect(html).toContain('No price data until Binance reports the leverage brackets.');
-    // Reduce only is on and locked, so no Long or Short entry is offered.
+    // Reduce only is on and locked, so no LONG or SHORT entry is offered.
     expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*checked=""\/> Reduce only/);
-    expect(html).not.toContain('>Long<');
+    expect(html).not.toContain('>LONG<');
     expect(html).toContain('Position to reduce');
   });
 
   it('leaves a tradable pair\'s ticket as it was', () => {
     const html = ticket('BTCUSDT');
     expect(html).not.toContain('ticket-not-tradable');
-    expect(html).toContain('>Long<');
+    expect(html).toContain('>LONG<');
   });
 });
 

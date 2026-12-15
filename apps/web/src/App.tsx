@@ -16,6 +16,10 @@ const PAGES: Record<Page, React.LazyExoticComponent<() => React.ReactNode>> = {
 
 export function App() {
   const page = useApp((s) => s.page);
+  // Texts are read while rendering, so a new language or term redraws the whole tree from here.
+  // Nothing remounts: what is typed in a form, the focus and the scroll position all stay.
+  useApp((s) => s.locale);
+  useApp((s) => s.terms);
   useEffect(() => {
     const onHash = () => {
       const next = location.hash.slice(1) as Page;
