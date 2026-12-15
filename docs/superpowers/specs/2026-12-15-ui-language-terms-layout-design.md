@@ -1,6 +1,6 @@
 # Web UI: languages, trading terms and page layout
 
-Status: waiting for the owner's approval.
+Status: approved by the owner on 2026-12-15.
 
 ## Why
 
