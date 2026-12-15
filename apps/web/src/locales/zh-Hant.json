@@ -858,7 +858,6 @@
   "Down / {short}": "跌 / {short}",
   "Up color": "上漲顏色",
   "Down color": "下跌顏色",
-  "Applies to prices, {pnl}, long and short, and charts: {up} {down}. Warnings and errors stay red.": "套用於價格、{pnl}、多空方向與圖表：{up} {down}。警告與錯誤維持紅色。",
   "Log retention saved": "紀錄保留設定已儲存",
   "Operation logs": "操作紀錄",
   "The backend writes operation results to the logs folder in its data directory.": "後端會把操作結果寫入資料目錄中的 logs 資料夾。",
@@ -890,5 +889,8 @@
   "Enter a word of up to {count} characters. The last valid word stays in use.": "請輸入最多 {count} 個字元的用語。目前仍使用上一個有效的用語。",
   "Buy to open": "買進開倉",
   "Sell to close it": "賣出平倉",
-  "These words change what you see, never an order, stored data or what the AI reads.": "這些用語只改變顯示，絕不影響訂單、儲存的資料或 AI 讀到的內容。"
+  "These words change what you see, never an order, stored data or what the AI reads.": "這些用語只改變顯示，絕不影響訂單、儲存的資料或 AI 讀到的內容。",
+  "balance|Available": "可用",
+  "time|Closed": "平倉時間",
+  "Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.": "套用於價格、{pnl}、{long} 與 {short}，以及圖表：{up} {down}。警告與錯誤維持紅色。"
 }

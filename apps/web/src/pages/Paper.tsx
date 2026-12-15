@@ -14,7 +14,7 @@ import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
 import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { useCandles } from './Markets';
-import { msg, t } from '@/lib/i18n';
+import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
   const source = useApp((s) => s.source);
@@ -532,7 +532,7 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
       <div className="space-y-0.5 rounded-md bg-surface-2 p-2.5 text-xs">
         <div className="flex justify-between"><span className="text-ink-3">{t('Quantity')}</span><span className="num">{valid ? `${displayedQuantity} ${instrument.baseCurrency}` : '–'}</span></div>
         <div className="flex justify-between"><span className="text-ink-3">{t('Notional')}</span><span className="num">{valid ? money(notional) : '–'}</span></div>
-        <div className="flex justify-between"><span className="text-ink-3">{t('Available')}</span><span className="num">{money(account.balance.availableBalance)}</span></div>
+        <div className="flex justify-between"><span className="text-ink-3">{tc('balance', 'Available')}</span><span className="num">{money(account.balance.availableBalance)}</span></div>
       </div>
       <Button className="w-full" size="lg" variant={(confirmation?.request.side ?? orderSide) === 'BUY' ? 'long' : 'short'} disabled={!confirmation?.retry && !valid} onClick={review}>
         {reviewLabel()}
@@ -663,7 +663,7 @@ export function PaperPage() {
       <StatStrip className="mb-3">
         <Stat label={t('Equity')} value={<span data-testid="account-equity">{money(b.equity)}</span>} />
         <Stat label={t('Wallet')} value={money(b.walletBalance)} />
-        <Stat label={t('Available')} value={money(b.availableBalance)} sub={Number(b.orderMargin) > 0 ? t('{amount} held by orders', { amount: money(b.orderMargin) }) : undefined} />
+        <Stat label={tc('balance', 'Available')} value={money(b.availableBalance)} sub={Number(b.orderMargin) > 0 ? t('{amount} held by orders', { amount: money(b.orderMargin) }) : undefined} />
         <Stat label={t('Used margin')} value={money(b.usedMargin)} />
         <Stat label={t('Realized · Unrealized')} value={<span className="text-sm whitespace-normal"><span className={pnlClass(b.realizedPnl)}>{signedMoney(b.realizedPnl)}</span> · <span className={pnlClass(b.unrealizedPnl)}>{signedMoney(b.unrealizedPnl)}</span></span>} />
         <Stat label={t('Fees · Funding')} value={<span className="text-sm whitespace-normal">{money(b.feesPaid)} · {signedMoney(Number(b.fundingPaid) * -1)}</span>} sub={t('Funding: + received, − paid')} />

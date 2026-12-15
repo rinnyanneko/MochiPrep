@@ -53,10 +53,20 @@ export function activate(locale: Locale, next: Catalog) {
 }
 export const currentLocale = (): Locale => active;
 
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const bothCjk = (a: string | undefined, b: string | undefined) => CJK.test(a ?? '') && CJK.test(b ?? '');
+
 // One pass over the text, so a value that itself holds `{name}` is shown as typed.
 const fill = (text: string, values: Values | undefined) => {
-  const all: Values = { ...termValues(active), ...values };
-  return text.replace(/\{(\w+)\}/g, (whole, name: string) => (name in all ? String(all[name] ?? '–') : whole));
+  const terms: Values = termValues(active);
+  const all: Values = { ...terms, ...values };
+  return text.replace(/( ?)\{(\w+)\}( ?)/g, (whole: string, before: string, name: string, after: string, at: number) => {
+    if (!(name in all)) return whole;
+    const value = String(all[name] ?? '–');
+    if (!(name in terms)) return before + value + after;
+    // Catalogs space the terms for "淨 PnL"; a Chinese or Japanese word joins on: 淨損益.
+    return (bothCjk(text[at - 1], value[0]) ? '' : before) + value + (bothCjk(value.at(-1), text[at + whole.length]) ? '' : after);
+  });
 };
 
 /**

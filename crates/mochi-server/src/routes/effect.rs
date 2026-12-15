@@ -169,7 +169,8 @@ fn paper_fill_effects(
 }
 
 /// An exchange account has no local ledger. The engine refuses an entry while the pair has a
-/// position, so an entry opens; one that still realized PnL met a position it did not know of.
+/// position, so an entry opens; one that still realized PnL met a position it did not know of. An exit of
+/// such a position at exactly its entry price realizes nothing and cannot be told from an entry.
 fn exchange_fill_effect(order: &Order, fill: &Fill) -> Option<OrderEffect> {
     if exits_only(order) || fill.liquidity == Liquidity::Liquidation {
         return Some(OrderEffect::Close);

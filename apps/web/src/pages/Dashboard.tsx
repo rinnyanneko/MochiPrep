@@ -13,7 +13,7 @@ import { exchangeNames } from '@/lib/venue';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { returnPct } from '@/lib/returns';
 import { useApp, useQuery, useSourceAccounts } from '@/store';
-import { t, tn } from '@/lib/i18n';
+import { t, tc, tn } from '@/lib/i18n';
 
 function Welcome() {
   const setPage = useApp((s) => s.setPage);
@@ -125,7 +125,7 @@ export function DashboardPage() {
           <StatStrip>
             <Stat label={t('Total equity')} value={<span data-testid="total-equity">{money(equity)}</span>} sub={<span className={pnlClass(change)}>{pct(change)}</span>} />
             <Stat label={t('Wallet balance')} value={money(sum((a) => a.balance.walletBalance))} sub="USDT" />
-            <Stat label={t('Available')} value={money(sum((a) => a.balance.availableBalance))} sub={t('{amount} in margin', { amount: money(sum((a) => a.balance.usedMargin)) })} />
+            <Stat label={tc('balance', 'Available')} value={money(sum((a) => a.balance.availableBalance))} sub={t('{amount} in margin', { amount: money(sum((a) => a.balance.usedMargin)) })} />
             <Stat label={t('Realized {pnl}')} value={<span className={pnlClass(realized)}>{signedMoney(realized)}</span>} sub={t('Fees {amount}', { amount: money(sum((a) => a.balance.feesPaid)) })} />
             <Stat label={t('Unrealized {pnl}')} value={<span className={pnlClass(unrealized)}>{signedMoney(unrealized)}</span>} sub={t('{count} open', { count: positions?.length ?? 0 })} />
             <Stat label={t('Active agents')} value={active.length} sub={t('of {total}', { total: agents.filter((a) => scopeIds.has(a.accountId)).length })} />

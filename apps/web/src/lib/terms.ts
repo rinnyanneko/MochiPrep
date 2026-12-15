@@ -43,7 +43,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function parseDirection(value: unknown): DirectionTerms | null {
   if (!isRecord(value)) return null;
   if (value.preset === 'custom') return customDirection(value.long, value.short);
-  return Object.hasOwn(DIRECTION_PRESETS, String(value.preset)) ? { preset: value.preset as DirectionPreset } : null;
+  return typeof value.preset === 'string' && Object.hasOwn(DIRECTION_PRESETS, value.preset) ? { preset: value.preset as DirectionPreset } : null;
 }
 
 function parseProfit(value: unknown): ProfitTerms | null {

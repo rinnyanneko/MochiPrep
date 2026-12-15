@@ -40,7 +40,9 @@ describe('t', () => {
   it("fills the user's terms by itself", () => {
     activateTerms({ direction: { preset: 'han' }, profit: { preset: 'local' } });
     activate('zh-Hans', { 'Net {pnl}': '净 {pnl}' });
-    expect([t('Net {pnl}'), t('Review {long}')]).toEqual(['净 盈亏', 'Review 多']);
+    expect([t('Net {pnl}'), t('Review {long}')]).toEqual(['净盈亏', 'Review 多']);
+    activateTerms(DEFAULT_TERMS);
+    expect(t('Net {pnl}')).toBe('净 PnL');
   });
   it('keeps two meanings of one English word apart', () => {
     activate('zh-Hant', { Close: '關閉', 'position|Close': '平倉' });

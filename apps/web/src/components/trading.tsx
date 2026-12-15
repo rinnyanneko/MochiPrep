@@ -339,7 +339,7 @@ export function ClosedPositionsTable({ positions }: { positions: Position[] }) {
   const dateTime = useDateTime();
   const tickOf = usePriceTicks();
   return (
-    <Table head={[t('Closed'), t('Symbol'), t('Side'), t('Max size'), t('Entry'), t('Exit'), t('Gross {pnl}'), t('Fees'), t('Funding'), t('Net {pnl}'), t('Result')]} empty={positions.length === 0 && t('No closed positions yet.')}>
+    <Table head={[tc('time', 'Closed'), t('Symbol'), t('Side'), t('Max size'), t('Entry'), t('Exit'), t('Gross {pnl}'), t('Fees'), t('Funding'), t('Net {pnl}'), t('Result')]} empty={positions.length === 0 && t('No closed positions yet.')}>
       {positions.map((p) => {
         const net = Number(p.realizedPnl) - Number(p.feesPaid) - Number(p.fundingPaid);
         return (

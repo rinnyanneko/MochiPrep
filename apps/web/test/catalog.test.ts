@@ -14,7 +14,7 @@ const TEXT_ARGUMENT: Record<string, number> = { t: 0, msg: 0, rich: 0, tn: 1, tc
 const TEXT_ATTRIBUTES = new Set(['title', 'label', 'placeholder', 'aria-label', 'description', 'hint', 'emptyText', 'alt', 'copied', 'detail', 'sub']);
 /** Names, codes and examples, which read the same in every language. */
 const SAME_EVERYWHERE = [
-  /^https?:\/\//, /^HTTP-Referer: /, /^123456:ABC/, /^(Mochi:?|Prep|Discord|Telegram|USDT|UTC|ADA|SL|TP|OKX|Bybit|Binance)$/, /^EMA \d+$/, /^RSI · EMA20 · EMA50$/, /^24h$/,
+  /^https?:\/\//, /^HTTP-Referer: /, /^123456:ABC/, /^(Mochi:?|Prep|Discord|Telegram|USDT|UTC|ADA|SL|TP|OKX|Bybit|Binance)$/, /^EMA \d+$/, /^RSI · EMA20 · EMA50$/, /^24h$/, /^ms$/,
 ];
 
 const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f));
@@ -29,6 +29,14 @@ for (const file of files) {
     const shown = text.trim();
     if (/[A-Za-z]{2,}/.test(shown) && !SAME_EVERYWHERE.some((known) => known.test(shown))) unwrapped.push(`${where(node)} ${shown}`);
   };
+  /** The texts an expression can show. A call is a helper's own business. */
+  const leaves = (e: ts.Expression): void => {
+    if (ts.isParenthesizedExpression(e)) leaves(e.expression);
+    else if (ts.isConditionalExpression(e)) [e.whenTrue, e.whenFalse].forEach(leaves);
+    else if (ts.isBinaryExpression(e) && e.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) leaves(e.right);
+    else if (ts.isStringLiteralLike(e)) flag(e, e.text);
+    else if (ts.isTemplateExpression(e)) flag(e, [e.head, ...e.templateSpans.map((s) => s.literal)].map((part) => part.text).join(' '));
+  };
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && Object.hasOwn(TEXT_ARGUMENT, node.expression.text)) {
       const helper = node.expression.text;
@@ -42,14 +50,10 @@ for (const file of files) {
       }
     }
     if (ts.isJsxText(node)) flag(node, node.text);
+    if (ts.isJsxExpression(node) && node.expression && !ts.isJsxAttribute(node.parent)) leaves(node.expression);
     if (ts.isJsxAttribute(node) && TEXT_ATTRIBUTES.has(node.name.getText(tree)) && node.initializer) {
       if (ts.isStringLiteral(node.initializer)) flag(node, node.initializer.text);
       const value = ts.isJsxExpression(node.initializer) ? node.initializer.expression : undefined;
-      const leaves = (e: ts.Expression): void => {
-        if (ts.isConditionalExpression(e)) [e.whenTrue, e.whenFalse].forEach(leaves);
-        else if (ts.isStringLiteralLike(e)) flag(e, e.text);
-        else if (ts.isTemplateExpression(e)) flag(e, [e.head, ...e.templateSpans.map((s) => s.literal)].map((part) => part.text).join(' '));
-      };
       if (value) leaves(value);
     }
     ts.forEachChild(node, visit);

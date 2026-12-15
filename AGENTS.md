@@ -37,7 +37,7 @@ The backend is Rust. Node is only for the web UI and the scripts.
     pnpm start                # build, then cargo run --release -p mochi-server
     pnpm test                 # vitest, apps/web
     pnpm typecheck
-    pnpm test:e2e             # Playwright against the release mochi-server (MOCHIPREP_E2E_API_PORT, default 8877); needs Chrome
+    pnpm test:e2e             # Playwright against the release mochi-server (MOCHIPREP_E2E_API_PORT, _WEB_PORT and _AI_PORT, default 8877, 5199 and 8879); needs Chrome
     cargo test --workspace    # Rust crates; on Linux mochi-launcher needs libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev (or add --exclude mochi-launcher)
     pnpm bundle -- --target <triple>   # installers
     pnpm measure:memory       # memory gate, see README

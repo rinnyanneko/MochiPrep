@@ -12,11 +12,11 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   const preview = page.getByTestId('terms-preview');
   await expect(preview).toContainText('開多');
   await expect(preview).toContainText('平多');
-  await expect(preview).toContainText('淨 賺賠');
+  await expect(preview).toContainText('淨賺賠');
   // An unusable word is refused in place and the last good one stays.
   await page.getByTestId('term-pnl').fill('');
   await expect(page.getByRole('alert').filter({ hasText: '12' })).toBeVisible();
-  await expect(preview).toContainText('淨 賺賠');
+  await expect(preview).toContainText('淨賺賠');
 
   await page.reload();
   await expect(page.getByTestId('language')).toHaveValue('zh-Hant');
@@ -34,7 +34,7 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await page.getByRole('button', { name: '前進 15 分鐘' }).click();
   await expect(clock).not.toHaveText(before ?? '');
 
-  await page.getByTestId('order-ticket').getByRole('button', { name: '檢視 多' }).click();
+  await page.getByTestId('order-ticket').getByRole('button', { name: '檢視多' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '下單' }).click();
   const position = page.getByTestId('position-row');
   await expect(position).toHaveCount(1);

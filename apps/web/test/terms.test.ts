@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 describe('parseTerms', () => {
-  it.each([null, '', 'not json', '[]', '7', '{"direction":{"preset":"toString"},"profit":{"preset":"x"}}', '{"direction":{"preset":"custom","long":"","short":"S"}}'])(
+  it.each([null, '', 'not json', '[]', '7', '{"direction":{"preset":"toString"},"profit":{"preset":"x"}}', '{"direction":{"preset":{"toString":null}}}', '{"direction":{"preset":["han"]}}', '{"direction":{"preset":"custom","long":"","short":"S"}}'])(
     'reads %j as the defaults',
     (raw) => expect(parseTerms(raw)).toEqual(DEFAULT_TERMS),
   );

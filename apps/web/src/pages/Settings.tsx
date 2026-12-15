@@ -199,7 +199,7 @@ function DisplayCard() {
             </label>)}
           </div>
           <span className="mt-1 block text-[11px] text-ink-3">
-            {rich('Applies to prices, {pnl}, long and short, and charts: {up} {down}. Warnings and errors stay red.', {
+            {rich('Applies to prices, {pnl}, {long} and {short}, and charts: {up} {down}. Warnings and errors stay red.', {
               up: <span className="num font-semibold text-rise">{pct(1.25)}</span>,
               down: <span className="num font-semibold text-fall">{pct(-1.25)}</span>,
             })}

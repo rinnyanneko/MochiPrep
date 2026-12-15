@@ -237,7 +237,7 @@ function ReplayControls() {
       <Button size="icon" variant="ghost" aria-label={t('Step 15 minutes')} title={t('Step 15 minutes')} disabled={replay.atEnd || replay.playing} onClick={() => send({ steps: 15 })}>
         <SkipForward />
       </Button>
-      <Select aria-label={t('Replay speed')} className="h-8 w-[104px] text-xs" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
+      <Select aria-label={t('Replay speed')} className="h-8 w-32 text-xs" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
         {[1, 5, 20, 60, 240].map((s) => (
           <option key={s} value={s}>{t('{n} min/s', { n: s })}</option>
         ))}
