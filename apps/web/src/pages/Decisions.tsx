@@ -16,8 +16,9 @@ export function DecisionsPage() {
   const [outcome, setOutcome] = useRemembered<DecisionOutcome | ''>('history.outcome', '', oneOf(['', ...OUTCOME_OPTIONS.map((o) => o.value)]));
   const [selected, setSelected] = useState(() => useApp.getState().decisionId);
   const { data } = useQuery(() => api.get<DecisionRecord[]>('/decisions?limit=1000'), [], ['decisions']);
-  const decisions = (data ?? []).filter((d) => ids.has(d.accountId) && (!outcome || d.outcome === outcome)).slice(0, 300);
-  const current = decisions.find((d) => d.id === selected) ?? decisions[0];
+  const matching = (data ?? []).filter((d) => ids.has(d.accountId) && (!outcome || d.outcome === outcome));
+  const decisions = matching.slice(0, 300);
+  const current = matching.find((d) => d.id === selected) ?? matching[0];
   return (
     <>
     <PageTitle title={t('Decisions')} description={source === 'REPLAY' ? t('Every decision on the replay tape.') : t('Every decision on live data.')} />
