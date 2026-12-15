@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { freshAccount, seed } from './seed';
 
 // The file name matters: this creates an account, so it must sort after agents.spec.
 test('language and trading terms apply at once, name an exit as a close, and survive a reload', async ({ page }) => {
@@ -51,7 +52,9 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await expect(page.getByTestId('fill-row').filter({ hasText: '開空' })).toHaveCount(0);
 });
 
-test('a language that loads while an order is under review reaches the whole dialog', async ({ page }) => {
+test('a language that loads while an order is under review reaches the whole dialog', async ({ page, request }) => {
+  await seed(request);
+  await freshAccount(request, 'Late language');
   let finish = () => {};
   const held = new Promise<void>((resolve) => { finish = resolve; });
   await page.route('**/locales/ja.json*', async (route) => {
@@ -61,6 +64,7 @@ test('a language that loads while an order is under review reaches the whole dia
   await page.goto('/#settings');
   await page.getByTestId('language').selectOption('ja');
   await page.getByRole('button', { name: /^(Paper Trading|Trading)$/ }).click();
+  await page.getByLabel('Paper account').selectOption({ label: 'Late language' });
   await page.getByRole('button', { name: 'Review LONG' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Estimated fee')).toBeVisible();
