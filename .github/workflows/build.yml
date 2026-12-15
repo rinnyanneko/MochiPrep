@@ -74,7 +74,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The interface shows the backend's version. A Dev version is in no Cargo.toml, so the
+      # compiler gets it here; empty means the workspace's version.
       - name: Build backend
+        env:
+          MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
         run: cargo build --locked --release -p mochi-server --target ${{ matrix.target }}
       - name: Stage backend as externalBin
         run: node scripts/stage-backend.mjs ${{ matrix.target }}

@@ -81,7 +81,7 @@ async fn session(
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({ "ok": true }))
+    Json(json!({ "ok": true, "version": crate::VERSION }))
 }
 
 async fn shutdown(State(state): State<AppState>) -> StatusCode {

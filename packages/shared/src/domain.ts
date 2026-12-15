@@ -904,6 +904,12 @@ export type ServerEvent =
 export type Topic = 'accounts' | 'orders' | 'positions' | 'agents' | 'decisions' | 'providers' | 'arena' | 'exchange' | 'instruments' | 'news' | 'vault' | 'templates';
 
 /** OFF: no master password, AI keys are stored unencrypted. LOCKED: secrets are sealed and not yet loaded. */
+/** `GET /api/health`. `version` is the running backend's own, so a Dev build names its Dev version. */
+export interface HealthStatus {
+  ok: boolean;
+  version: string;
+}
+
 export type VaultStatus = 'OFF' | 'LOCKED' | 'UNLOCKED';
 
 /** Typed to delete a vault whose password is lost. */

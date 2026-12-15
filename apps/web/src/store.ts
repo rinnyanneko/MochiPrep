@@ -10,6 +10,7 @@ import type {
   DecisionRecord,
   ExchangeStatus,
   FeedStatus,
+  HealthStatus,
   InstrumentSpecification,
   PendingInstrument,
   PaperAccount,
@@ -38,6 +39,8 @@ export interface Toast {
 
 interface State {
   connected: boolean;
+  /** The running backend's version; null until it has answered. */
+  version: string | null;
   /** Master password state. LOCKED means saved keys are sealed until the user unlocks. */
   vault: VaultStatus;
   replay: ReplayState | null;
@@ -76,6 +79,7 @@ interface State {
   toast(level: Toast['level'], message: string): void;
   dismissToast(id: number): void;
   refreshState(): Promise<void>;
+  refreshVersion(): Promise<void>;
   refresh(topics: Topic[]): Promise<void>;
   connect(): void;
 }
@@ -107,6 +111,7 @@ const ALL_TOPICS: Topic[] = ['accounts', 'orders', 'positions', 'agents', 'decis
 
 export const useApp = create<State>((set, get) => ({
   connected: false,
+  version: null,
   vault: 'OFF',
   replay: null,
   feeds: {},
@@ -178,6 +183,11 @@ export const useApp = create<State>((set, get) => ({
       replay: state.replay,
       feeds: Object.fromEntries(state.feeds.map((f) => [f.source, f])),
     });
+  },
+  async refreshVersion() {
+    // Unknown beats stale: after a failed read, the old version may be the replaced backend's.
+    const version = await api.get<HealthStatus>('/health').then((health) => health.version, () => null);
+    set({ version });
   },
   async refresh(topics) {
     const jobs: Promise<void>[] = [];
@@ -287,6 +297,8 @@ async function openStream() {
     useApp.setState({ connected: true });
     const app = useApp.getState();
     void app.refreshState();
+    // On every connect: an update restarts the backend under a page that stays open.
+    void app.refreshVersion();
     void app.refresh(ALL_TOPICS);
   };
   source.onmessage = (message) => {

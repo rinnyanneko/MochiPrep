@@ -120,7 +120,8 @@ The `Dev update` workflow runs on pushes to `dev` when the repository variable
 The publishing jobs have GitHub contents write access to update the feed. Build and verification
 jobs use read access. Use separate test hosting and keys when testing the rollout.
 Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
-when the release list or the workflow run number moves backwards.
+when the release list or the workflow run number moves backwards. The build compiles the version into
+`mochi-server` as `MOCHIPREP_BUILD_VERSION`, which `/api/health` reports and the interface shows.
 
 - Set the repository variable `MOCHIPREP_UPDATE_FEED_BASE` to
   `https://code.mirukuneko.cc/api/v1/repos/mirukuneko/MochiPrep/raw/update-feed`. Launchers append

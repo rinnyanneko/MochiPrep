@@ -10,6 +10,18 @@ pub mod routes;
 pub mod runtime;
 pub mod validate;
 
+/// The version the interface shows. A Dev build's version exists only in CI, which names it in
+/// `MOCHIPREP_BUILD_VERSION` when it compiles the server; any other build has the workspace's.
+pub const VERSION: &str = build_version(option_env!("MOCHIPREP_BUILD_VERSION"));
+
+/// CI sets the variable for every build and leaves it empty when it is not a Dev one.
+const fn build_version(named: Option<&'static str>) -> &'static str {
+    match named {
+        Some(version) if !version.is_empty() => version,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
 /// Start of the line the server prints once it listens; the bound port follows. A launcher reads
 /// it from stdout to learn the port.
 pub const READY_PREFIX: &str = "MochiPrep backend on http://127.0.0.1:";
@@ -114,5 +126,17 @@ mod bind_exit_code_tests {
             Some(EXIT_PORT_FORBIDDEN)
         );
         assert_eq!(bind_exit_code(ErrorKind::AddrNotAvailable), None);
+    }
+}
+
+#[cfg(test)]
+mod build_version_tests {
+    use super::build_version;
+
+    #[test]
+    fn a_dev_build_shows_its_own_version_and_any_other_the_workspaces() {
+        assert_eq!(build_version(Some("0.2.2-dev.14")), "0.2.2-dev.14");
+        assert_eq!(build_version(Some("")), env!("CARGO_PKG_VERSION"));
+        assert_eq!(build_version(None), env!("CARGO_PKG_VERSION"));
     }
 }
