@@ -117,6 +117,8 @@ pub enum ExecutionTarget {
 pub(super) struct SyncFailing {
     pub since: tokio::time::Instant,
     pub kind: &'static str,
+    /// The exchange's refusal code, when the failure was a refusal that carried one.
+    pub code: Option<String>,
     /// The last failure's text, for the toast when the run outlasts the grace period.
     pub text: String,
 }
