@@ -7,6 +7,8 @@ describe('parseRoute', () => {
     ['#trading', 'trading', null],
     ['#ai', 'ai', 'agents'],
     ['#ai/arena', 'ai', 'arena'],
+    // The store passes a place it goes to, without the sign.
+    ['ai/arena', 'ai', 'arena'],
     ['#ai/nothing', 'ai', 'agents'],
     ['#settings/security', 'settings', 'security'],
     ['#paper', 'trading', null],

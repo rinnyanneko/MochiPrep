@@ -1,5 +1,5 @@
-import { Plus, RotateCcw, TriangleAlert } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Plus, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { INSTRUMENTS, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
 import { NewsPanel } from '@/components/NewsPanel';
 import { TradingChart } from '@/components/TradingChart';
@@ -8,6 +8,7 @@ import { SignalsCard } from '@/components/SignalsCard';
 import { AccountPicker, OrdersTable, PositionsTable, useCurrentAccount } from '@/components/trading';
 import { Button, Card, Dialog, EmptyState, Field, Input, Segmented, Select, Stat, StatStrip, Tabs } from '@/components/ui';
 import { api, isNotDispatched } from '@/lib/api';
+import { cn } from '@/lib/utils';
 import { useMedia } from '@/lib/media';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
@@ -592,6 +593,50 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
   );
 }
 
+/**
+ * The ticket beside the chart, or (`sheet`) one that comes up from the bottom of a narrow window.
+ * It is one element that only changes its looks, never a second ticket: a ticket taken away while
+ * the window turns or the sheet closes would lose what was typed, and its hold on an order being sent.
+ */
+function TicketPanel({ sheet, open, onClose, title, children }: Readonly<{ sheet: boolean; open: boolean; onClose(): void; title: string; children: ReactNode }>) {
+  const panel = useRef<HTMLDivElement>(null);
+  const shown = sheet && open;
+  useEffect(() => {
+    if (!shown) return;
+    const opener = document.activeElement;
+    panel.current?.focus();
+    // The confirmation dialog above handles its own Escape first and marks it handled.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, [shown, onClose]);
+  return (
+    <div className={cn(sheet && !open && 'hidden')}>
+      {shown && <div className="fixed inset-0 z-30 bg-black/60" onClick={onClose} aria-hidden />}
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role={shown ? 'dialog' : undefined}
+        aria-label={shown ? title : undefined}
+        className={cn('outline-none', sheet && 'fixed inset-x-0 bottom-0 z-30 max-h-[88dvh] overflow-y-auto rounded-t-[var(--radius-card)] border-t border-line bg-surface p-4')}
+      >
+        {sheet && (
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold">{title}</h2>
+            <Button variant="ghost" size="icon" aria-label={t('Close')} onClick={onClose}><X /></Button>
+          </div>
+        )}
+        <div>{children}</div>
+      </div>
+    </div>
+  );
+}
+
 const TRADING_TABS = ['positions', 'orders', 'news'] as const;
 
 export function PaperPage() {
@@ -600,6 +645,7 @@ export function PaperPage() {
   // Beside the chart there is no room for the ticket below this width; a button opens it instead.
   const wide = useMedia('(min-width: 1024px)');
   const [ticketOpen, setTicketOpen] = useState(false);
+  const closeTicket = useCallback(() => setTicketOpen(false), []);
   const signals = useSourceSignals().length;
   const marketExchange = marketExchangeOf(account?.venue);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
@@ -691,7 +737,7 @@ export function PaperPage() {
       </StatStrip>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_320px]">
         {chart}
-        {wide && ticket}
+        <TicketPanel sheet={!wide} open={ticketOpen} onClose={closeTicket} title={t('Order on {symbol}', { symbol })}>{ticket}</TicketPanel>
       </div>
       <Card className="mt-3">
         <Tabs
@@ -709,12 +755,9 @@ export function PaperPage() {
         </Tabs>
       </Card>
       {!wide && (
-        <>
-          <div className="sticky bottom-0 z-10 mt-3 pb-1">
-            <Button variant="primary" className="w-full" onClick={() => setTicketOpen(true)} data-testid="open-ticket">{unresolved ? t('Review pending reduction') : t('Place an order')}</Button>
-          </div>
-          <Dialog open={ticketOpen} onOpenChange={setTicketOpen} title={t('Order on {symbol}', { symbol })}>{ticket}</Dialog>
-        </>
+        <div className="sticky bottom-0 z-10 mt-3 pb-1">
+          <Button variant="primary" className="w-full" onClick={() => setTicketOpen(true)} data-testid="open-ticket">{unresolved ? t('Review pending reduction') : t('Place an order')}</Button>
+        </div>
       )}
     </>
   );

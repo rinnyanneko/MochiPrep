@@ -43,6 +43,22 @@ test('a phone shows five pages, at most two top rows and no sideways scroll, and
   await closeAll(page);
 });
 
+test('what is typed into the ticket survives the window turning narrow and back', async ({ page, request }) => {
+  await seed(request);
+  await openTrading(page);
+  const stop = page.getByLabel('Stop loss', { exact: true });
+  await stop.fill('12345');
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(stop).toBeHidden();
+  await page.getByTestId('open-ticket').click();
+  await expect(stop).toHaveValue('12345');
+  await page.keyboard.press('Escape');
+  await expect(stop).toBeHidden();
+  await page.setViewportSize(desktop);
+  await expect(stop).toHaveValue('12345');
+});
+
 test('old addresses open the new place, and back returns to the last tab', async ({ page }) => {
   for (const [old, tab] of [['agents', 'Agents'], ['arena', 'Arena']] as const) {
     await page.goto(`/#${old}`);
