@@ -8,14 +8,14 @@ import {
   CandlestickChart,
   Moon,
   OctagonX,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Settings,
   SkipForward,
   Sun,
-  Swords,
   TriangleAlert,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -26,7 +26,9 @@ import { ReplayDataDialog } from '@/components/ReplayData';
 import type { ReplayDataView } from '@mochiprep/shared';
 import { cn } from '@/lib/utils';
 import { exchangeNames, isLiveVenue } from '@/lib/venue';
-import { attempt, disconnectBackend, useApp, useDateTime, useSourceSignals, type Page } from '@/store';
+import { isBoolean, useRemembered } from '@/lib/remembered';
+import type { Page } from '@/lib/route';
+import { attempt, disconnectBackend, useApp, useDateTime, useSourceSignals } from '@/store';
 import { Mochi, MOOD_LABEL, type MochiMood } from './Mochi';
 import { Badge, Button, Dialog, Segmented, Select, type Tone } from './ui';
 import { ShutdownButton, UpdateBanner } from './LauncherControls';
@@ -35,11 +37,9 @@ import { msg, t, tn } from '@/lib/i18n';
 
 const NAV: { id: Page; label: string; icon: typeof Bot }[] = [
   { id: 'dashboard', label: msg('Dashboard'), icon: LayoutDashboard },
-  { id: 'markets', label: msg('Markets'), icon: CandlestickChart },
-  { id: 'agents', label: msg('AI Agents'), icon: Bot },
-  { id: 'paper', label: msg('Trading'), icon: Wallet },
-  { id: 'arena', label: msg('Trading Arena'), icon: Swords },
-  { id: 'history', label: msg('Trade History'), icon: History },
+  { id: 'trading', label: msg('Trading'), icon: CandlestickChart },
+  { id: 'ai', label: 'AI', icon: Bot },
+  { id: 'history', label: msg('History'), icon: History },
   { id: 'settings', label: msg('Settings'), icon: Settings },
 ];
 
@@ -60,7 +60,8 @@ function useMood(): MochiMood {
   return 'sleeping';
 }
 
-function StopAllButton({ className, compact }: { className?: string; compact?: boolean }) {
+/** `icon` shows only the sign, for the collapsed sidebar and the phone; the name stays for a screen reader. */
+function StopAllButton({ className, icon }: { className?: string; icon?: boolean }) {
   const agents = useApp((s) => s.agents);
   const armed = useApp((s) => s.exchange.some((e) => isLiveVenue(e.venue) && e.armed));
   const venues = useApp((s) => s.exchange);
@@ -75,8 +76,16 @@ function StopAllButton({ className, compact }: { className?: string; compact?: b
 
   return (
     <>
-      <Button variant="danger" size={compact ? 'sm' : 'md'} className={className} onClick={() => setConfirming(true)} disabled={active === 0 && !armed}>
-        <OctagonX /> {compact ? t('Stop all') : t('Stop all agents')}{active > 0 ? ` (${active})` : ''}
+      <Button
+        variant="danger"
+        size={icon ? 'icon' : 'md'}
+        className={className}
+        aria-label={icon ? t('Stop all agents') : undefined}
+        title={icon ? t('Stop all agents') : undefined}
+        onClick={() => setConfirming(true)}
+        disabled={active === 0 && !armed}
+      >
+        <OctagonX /> {!icon && <>{t('Stop all agents')}{active > 0 ? ` (${active})` : ''}</>}
       </Button>
       <Dialog open={confirming} onOpenChange={setConfirming} title={t('Stop all agents?')} description={t('Every running agent stops, real orders are disarmed, and the replay pauses. Open positions, their stops and resting orders stay in place, on {venues} too.', { venues: exchangeNames(venues.map((e) => e.venue)) })}>
         <div className="flex justify-end gap-2">
@@ -91,12 +100,12 @@ function StopAllButton({ className, compact }: { className?: string; compact?: b
 }
 
 /** The mark and mascot. Its mood ticks every second, so it re-renders alone, not the whole sidebar. */
-function Brand() {
+function Brand({ collapsed }: { collapsed: boolean }) {
   const mood = useMood();
   return (
-    <div className="items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex">
+    <div className={cn('items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex', collapsed && 'justify-center px-0')} title={collapsed ? t(MOOD_LABEL[mood]) : undefined}>
       <Mochi mood={mood} size={30} />
-      <div className="min-w-0">
+      <div className={cn('min-w-0', collapsed && 'sr-only')}>
         <div className="text-[15px] leading-none font-semibold">
           Mochi<span className="text-brand">Prep</span>
         </div>
@@ -110,32 +119,46 @@ function Sidebar() {
   const page = useApp((s) => s.page);
   const setPage = useApp((s) => s.setPage);
   const pendingSignals = useSourceSignals().length;
+  // Below lg the entries are a bar at the bottom, which never collapses.
+  const [collapsed, setCollapsed] = useRemembered('sidebar.collapsed', false, isBoolean);
 
   return (
-    <aside className="flex shrink-0 flex-col border-line bg-surface max-lg:order-last max-lg:border-t lg:w-52 lg:border-r">
-      <Brand />
-      <nav className="flex gap-0.5 overflow-x-auto px-2 max-lg:py-1 lg:flex-1 lg:flex-col lg:py-2" aria-label={t('Main')}>
+    <aside className={cn('flex shrink-0 flex-col border-line bg-surface max-lg:order-last max-lg:border-t lg:border-r', collapsed ? 'lg:w-14' : 'lg:w-52')}>
+      <Brand collapsed={collapsed} />
+      <nav className="flex gap-0.5 px-2 max-lg:py-1 lg:flex-1 lg:flex-col lg:py-2" aria-label={t('Main')}>
         {NAV.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setPage(item.id)}
             aria-current={page === item.id ? 'page' : undefined}
+            title={collapsed ? t(item.label) : undefined}
             className={cn(
-              'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 max-lg:flex-col max-lg:gap-0.5 max-lg:px-2.5 max-lg:text-[10px]',
+              'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 max-lg:min-w-0 max-lg:flex-1 max-lg:flex-col max-lg:gap-0.5 max-lg:px-0 max-lg:text-[10px]',
+              collapsed && 'relative lg:justify-center lg:px-0',
               page === item.id ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
             )}
           >
             <item.icon className="size-4 shrink-0" />
-            {t(item.label)}
-            {item.id === 'paper' && pendingSignals > 0 && (
-              <span className="num ml-auto rounded bg-accent px-1.5 text-[11px] text-accent-ink" data-testid="signal-count">{pendingSignals}</span>
+            <span className={cn('max-lg:max-w-full max-lg:truncate', collapsed && 'lg:sr-only')}>{t(item.label)}</span>
+            {item.id === 'trading' && pendingSignals > 0 && (
+              <span className={cn('num ml-auto rounded bg-accent px-1.5 text-[11px] text-accent-ink', collapsed && 'lg:absolute lg:top-0 lg:right-0')} data-testid="signal-count">{pendingSignals}</span>
             )}
           </button>
         ))}
       </nav>
-      <div className="p-3 max-lg:hidden">
-        <StopAllButton className="w-full" />
+      <div className={cn('flex flex-col gap-2 max-lg:hidden', collapsed ? 'items-center px-2 py-3' : 'p-3')}>
+        <Button
+          size={collapsed ? 'icon' : 'sm'}
+          variant="ghost"
+          className={collapsed ? undefined : 'justify-start'}
+          aria-label={collapsed ? t('Expand the menu') : undefined}
+          title={collapsed ? t('Expand the menu') : undefined}
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          {collapsed ? <PanelLeftOpen /> : <><PanelLeftClose /> {t('Collapse the menu')}</>}
+        </Button>
+        <StopAllButton icon={collapsed} className={collapsed ? undefined : 'w-full'} />
       </div>
     </aside>
   );
@@ -265,7 +288,7 @@ function TopBar({ onStopped }: Readonly<{ onStopped: () => void }>) {
   const armedReal = useApp((s) => s.exchange.filter((e) => isLiveVenue(e.venue) && e.armed).length);
   const anyExchange = useApp((s) => s.exchange.some((e) => e.connected));
   return (
-    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2">
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2 max-sm:gap-x-2">
       <Segmented
         label={t('Market data source')}
         value={source}
@@ -275,14 +298,17 @@ function TopBar({ onStopped }: Readonly<{ onStopped: () => void }>) {
           { value: 'LIVE', label: t('Live OKX') },
         ]}
       />
-      <FeedBadge />
-      {source === 'REPLAY' && <ReplayControls />}
-      <div className="ml-auto flex items-center gap-2">
-        <StopAllButton compact className="lg:hidden" />
+      {/* On a phone the buttons share the first row with the source, and the feed goes below. */}
+      <div className="flex min-w-0 items-center gap-x-3 gap-y-2 max-sm:order-last max-sm:w-full max-sm:gap-x-1.5">
+        <FeedBadge />
+        {source === 'REPLAY' && <ReplayControls />}
+      </div>
+      <div className="ml-auto flex items-center gap-2 max-sm:gap-1">
+        <StopAllButton icon className="lg:hidden" />
         {armedReal > 0 ? (
           <Badge tone="down" data-testid="real-money-badge"><TriangleAlert /> {t('Real money armed')}</Badge>
         ) : (
-          <span className="text-xs text-ink-3">{anyExchange ? t('Real orders off') : t('Paper only')}</span>
+          <span className="text-xs text-ink-3 max-sm:hidden">{anyExchange ? t('Real orders off') : t('Paper only')}</span>
         )}
         {!connected && <Badge tone="down">{t('Backend offline')}</Badge>}
         <ShutdownButton onStopped={onStopped} />

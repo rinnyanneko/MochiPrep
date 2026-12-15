@@ -201,7 +201,7 @@ function clearMarketChart(slot: MarketSlot) {
   slot.chart.clearCrosshairPosition();
 }
 
-// Markets draws indicators and Trading does not, so they are two roles with a chart each.
+// The indicator panes are built with the chart, so each setting of the switch is a role of its own.
 const MARKET_CHARTS = {
   indicators: new ChartRole((element) => buildMarketChart(element, true)),
   plain: new ChartRole((element) => buildMarketChart(element, false)),

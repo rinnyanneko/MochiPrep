@@ -118,7 +118,7 @@ export function ArenaPage() {
       {rows.length === 0 ? (
         <EmptyState
           title={okx ? t('No agents on {exchange} accounts yet', { exchange: VIEW_EXCHANGE[view] ?? 'OKX' }) : t('No agents on this market yet')}
-          action={<Button onClick={() => setPage('agents')}>{t('Create an agent')} <ArrowRight /></Button>}
+          action={<Button onClick={() => setPage('ai', 'agents')}>{t('Create an agent')} <ArrowRight /></Button>}
         />
       ) : (
         <div className="space-y-3">
@@ -137,7 +137,7 @@ export function ArenaPage() {
           </Card>
           <Card>
             <CardHeader title={t('Leaderboard')} description={isOpenOnlyView(view) ? t('Sorted by {pnl} on open positions. Closed {exchange} positions are not counted.', { exchange: VIEW_EXCHANGE[view] ?? '' }) : okx ? t('Sorted by {pnl}.') : t('Sorted by return.')} action={<Button size="sm" onClick={() => setCsv({ text: arenaCsv(ranked), count: ranked.length })}><FileDown /> {t('Export CSV')}</Button>} />
-            <Table head={['#', t('Agent'), t('Provider / Model'), t('Equity'), t('Return'), profitTerm(currentLocale()), t('Realized'), t('Max DD'), t('Win rate'), t('Trades'), t('AI cost')]}>
+            <Table head={['#', t('Agent'), t('Provider / Model'), { figure: t('Equity') }, { figure: t('Return') }, { figure: profitTerm(currentLocale()) }, { figure: t('Realized') }, { figure: t('Max DD') }, { figure: t('Win rate') }, { figure: t('Trades') }, { figure: t('AI cost') }]}>
               {ranked.map((r: ArenaRow, i) => (
                 <tr key={r.agentId} data-testid="arena-row">
                   <td className="num text-ink-3">{i + 1}</td>
@@ -157,17 +157,17 @@ export function ArenaPage() {
                     <span className="block truncate text-xs text-ink-3" title={r.symbols.join(', ')}>{r.symbols.join(', ')}</span>
                   </td>
                   <td className="text-ink-2">{r.providerName}<span className="block text-xs text-ink-3">{r.model}</span></td>
-                  <td className="num">
+                  <td className="num text-right">
                     {money(r.equity)}
                     {r.attribution !== 'ACCOUNT' && <span className="block text-xs text-ink-3">{t('whole account')}</span>}
                   </td>
-                  <td className={cn('num font-semibold', pnlClass(r.returnPct))}>{pct(r.returnPct)}</td>
-                  <td className={cn('num font-semibold', pnlClass(r.pnl))}>{signedMoney(r.pnl)}</td>
-                  <td className={cn('num', pnlClass(r.realizedPnl))}>{signedMoney(r.realizedPnl)}</td>
-                  <td className="num">{r.maxDrawdownPct === null ? '–' : `${r.maxDrawdownPct.toFixed(2)}%`}</td>
-                  <td className="num">{r.winRatePct === null ? '–' : `${r.winRatePct.toFixed(0)}%`}</td>
-                  <td className="num">{r.tradeCount}</td>
-                  <td className="num">{r.isMock ? t('Free') : r.estimatedAiCost === null ? t('Unknown') : `$${Number(r.estimatedAiCost).toFixed(4)}`}</td>
+                  <td className={cn('num text-right font-semibold', pnlClass(r.returnPct))}>{pct(r.returnPct)}</td>
+                  <td className={cn('num text-right font-semibold', pnlClass(r.pnl))}>{signedMoney(r.pnl)}</td>
+                  <td className={cn('num text-right', pnlClass(r.realizedPnl))}>{signedMoney(r.realizedPnl)}</td>
+                  <td className="num text-right">{r.maxDrawdownPct === null ? '–' : `${r.maxDrawdownPct.toFixed(2)}%`}</td>
+                  <td className="num text-right">{r.winRatePct === null ? '–' : `${r.winRatePct.toFixed(0)}%`}</td>
+                  <td className="num text-right">{r.tradeCount}</td>
+                  <td className="num text-right">{r.isMock ? t('Free') : r.estimatedAiCost === null ? t('Unknown') : `$${Number(r.estimatedAiCost).toFixed(4)}`}</td>
                 </tr>
               ))}
             </Table>

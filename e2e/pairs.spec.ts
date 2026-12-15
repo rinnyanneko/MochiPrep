@@ -5,7 +5,7 @@ import { seed } from './seed';
 test('an agent picks several pairs and one cycle decides each of them', async ({ page, request }) => {
   await seed(request);
   await page.goto('/');
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
   await page.getByRole('button', { name: 'New agent' }).click();
   const form = page.getByRole('dialog');
   await form.getByPlaceholder('Careful Kinako').fill('Pair Pudding');
@@ -26,7 +26,7 @@ test('an agent picks several pairs and one cycle decides each of them', async ({
   await expect(rows.filter({ hasText: 'BTCUSDT' })).toHaveCount(1);
   await expect(rows.filter({ hasText: 'ETHUSDT' })).toHaveCount(1);
 
-  await page.getByRole('button', { name: 'Trading Arena' }).click();
+  await page.getByRole('tab', { name: 'Arena' }).click();
   await page.getByRole('group', { name: 'Arena market' }).getByRole('button', { name: 'OKX', exact: true }).click();
   await expect(page.getByText('No agents on OKX accounts yet')).toBeVisible();
 });

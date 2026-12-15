@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest';
+import { parseRoute } from '../src/lib/route';
+
+describe('parseRoute', () => {
+  it.each([
+    ['', 'dashboard', null],
+    ['#trading', 'trading', null],
+    ['#ai', 'ai', 'agents'],
+    ['#ai/arena', 'ai', 'arena'],
+    ['#ai/nothing', 'ai', 'agents'],
+    ['#settings/security', 'settings', 'security'],
+    ['#paper', 'trading', null],
+    ['#markets', 'trading', null],
+    ['#agents', 'ai', 'agents'],
+    ['#arena', 'ai', 'arena'],
+    ['#history', 'history', null],
+    ['#toString', 'dashboard', null],
+    ['#nothing/at/all', 'dashboard', null],
+  ])('%s opens %s, tab %s', (hash, page, tab) => {
+    expect(parseRoute(hash)).toEqual({ page, tab });
+  });
+});

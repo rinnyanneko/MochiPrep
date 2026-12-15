@@ -41,7 +41,7 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await position.getByRole('button', { name: '平倉', exact: true }).click();
   await expect(position).toHaveCount(0);
 
-  await page.getByRole('button', { name: '交易紀錄' }).click();
+  await page.getByRole('button', { name: '紀錄', exact: true }).click();
   await page.getByRole('tab', { name: /^成交/ }).click();
   const fills = page.getByTestId('fill-row');
   await expect(fills).toHaveCount(2);
