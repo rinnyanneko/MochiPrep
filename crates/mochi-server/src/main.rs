@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mochi_server::{
-    app, load_config, operation_log, AppState, RuntimeHandle, RuntimeOptions, EXIT_PORT_IN_USE,
+    app, bind_exit_code, load_config, operation_log, AppState, RuntimeHandle, RuntimeOptions,
     READY_PREFIX,
 };
 use tokio::net::TcpListener;
@@ -58,11 +58,7 @@ async fn run() -> ExitCode {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("Cannot listen on {}:{}: {error}", config.host, config.port);
-            return if error.kind() == std::io::ErrorKind::AddrInUse {
-                ExitCode::from(EXIT_PORT_IN_USE)
-            } else {
-                ExitCode::FAILURE
-            };
+            return bind_exit_code(error.kind()).map_or(ExitCode::FAILURE, ExitCode::from);
         }
     };
     // The port actually bound, which a launcher parses; flushed because piped stdout is buffered.

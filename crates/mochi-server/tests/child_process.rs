@@ -257,6 +257,30 @@ fn ignores_stdin_without_parent_mode() {
     assert!(body.starts_with("HTTP/1.1 401"), "response was {body:?}");
 }
 
+/// A port the system refuses outright (on Windows, one inside a range Hyper-V or WinNAT
+/// reserved; here, a privileged port for a user who may not bind it) exits with its own code,
+/// so the launcher can say what to do instead of showing the raw socket error.
+#[cfg(unix)]
+#[test]
+fn forbidden_port_exits_with_code_4() {
+    // Only a refusal for permission is the case under test: root may bind the port, and
+    // another program may hold it.
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, 1)) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
+    }
+    let data = tempfile::tempdir().unwrap();
+    let mut child = spawn(1, data.path(), false);
+    let status = wait_for_exit(&mut child, Duration::from_secs(10));
+    if status.is_none() {
+        child.kill().unwrap();
+    }
+    assert_eq!(
+        status.expect("exits on its own").code(),
+        Some(i32::from(mochi_server::EXIT_PORT_FORBIDDEN))
+    );
+}
+
 #[test]
 fn port_in_use_exits_with_code_3() {
     let data = tempfile::tempdir().unwrap();
