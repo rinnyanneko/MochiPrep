@@ -77,20 +77,19 @@ test('at 320px every control of the top bar is in view', async ({ page, request 
 
 test("History never shows one account's orders under another", async ({ page, request }) => {
   await seed(request);
-  await freshAccount(request, 'History A');
-  await freshAccount(request, 'History B');
-  const accounts = new Map<string, string>();
+  // Known before the page opens: either account may be the one it opens on.
+  const withOrders = await freshAccount(request, 'History A');
+  const failing = await freshAccount(request, 'History B');
   await page.route(/\/api\/accounts\/[^/]+\/orders/, async (route) => {
     const id = /accounts\/([^/]+)/.exec(route.request().url())![1]!;
-    if (id !== accounts.get('History A')) return route.fulfill({ status: 500, json: { error: 'No orders today' } });
+    if (id !== withOrders) return route.fulfill({ status: 500, json: { error: 'No orders today' } });
     return route.fulfill({ json: [{ id: 'a1', accountId: id, symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', status: 'CANCELED', quantity: '1', price: null, avgFillPrice: null, filledQuantity: '0', leverage: 1, reduceOnly: false, closePosition: false, createdAt: 1, updatedAt: 1 }] });
   });
   await page.goto('/#history/orders');
   const picker = page.getByLabel('Paper account');
-  for (const name of ['History A', 'History B']) accounts.set(name, (await picker.locator('option', { hasText: name }).getAttribute('value'))!);
-  await picker.selectOption({ label: 'History A' });
+  await picker.selectOption(withOrders);
   await expect(page.getByRole('cell', { name: 'BTCUSDT' })).toBeVisible();
-  await picker.selectOption({ label: 'History B' });
+  await picker.selectOption(failing);
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'BTCUSDT' })).toHaveCount(0);
 });
