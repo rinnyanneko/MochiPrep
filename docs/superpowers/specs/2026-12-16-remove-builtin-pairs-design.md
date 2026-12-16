@@ -19,9 +19,13 @@ turn them off in the backend instead of hiding them in the web UI.
   added pair. The last built-in pair cannot be removed: the replay has no others.
 - A removed pair comes back when the owner adds it again (no exchange is asked, so this works
   offline), or by **Restore built-in pairs**.
-- It also comes back by itself, with a message, when an account turns out to hold a position or an
-  open order on it: an account that was disconnected during the removal, or a trade made in the
-  exchange's own app. A held position needs quotes for its exit and protection.
+- It also comes back by itself, with a message, when an account turns out to hold a position on it
+  or an open order MochiPrep placed: an account that was disconnected during the removal, or a
+  position opened in the exchange's own app. A held position needs quotes for its exit and
+  protection. An unfilled order placed in that app is seen only once it fills: the exchange
+  plugins do not list plain orders.
+- An order is checked again in the step that records it, so one already on its way when the pair is
+  removed is refused unsent.
 - Reduce-only orders on a removed pair are always allowed.
 - The list is the setting `instruments.removedBuiltin`. An older version ignores it.
 

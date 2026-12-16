@@ -605,6 +605,43 @@ async fn a_removed_pair_held_on_okx_comes_back() {
     w.rt.shutdown().await;
 }
 
+/// The pair is removed after an order passed the route's check and before it was recorded: the
+/// entry is refused and nothing is sent, on OKX and on paper. An exit is not refused for it.
+#[tokio::test]
+async fn an_entry_on_its_way_when_its_pair_is_removed_is_not_sent() {
+    let w = World::new().await;
+    let okx = w.connect("OKX_LIVE").await;
+    let paper = json!({ "name": "P", "source": "LIVE", "initialBalance": "10000" });
+    let (_, paper) = w.send("POST", "/api/accounts", Some(paper)).await;
+    w.arm(&okx.id, "TRADE REAL MONEY").await.unwrap();
+    let request = |account: &str, reduce: bool| -> mochi_domain::OrderRequest {
+        serde_json::from_value(json!({
+            "accountId": account, "clientOrderId": format!("{account}-{reduce}"),
+            "symbol": "ETHUSDT", "side": "SELL", "type": "MARKET", "quantity": "1",
+            "leverage": 2, "reduceOnly": reduce,
+        }))
+        .unwrap()
+    };
+    let (status, _) = w.send("DELETE", "/api/instruments/ETHUSDT", None).await;
+    assert_eq!(status, 200);
+    for account in [okx.id.as_str(), paper["id"].as_str().unwrap()] {
+        let engine = w.rt.execution(account).await.unwrap();
+        let entry = engine.place_order(request(account, false)).await;
+        assert!(contains(&entry.unwrap_err(), "ETHUSDT was removed"));
+        if let Err(error) = engine.place_order(request(account, true)).await {
+            assert!(!contains(&error, "was removed"), "{error:?}");
+        }
+        let id = account.to_string();
+        let open =
+            w.rt.call(move |r| r.engine().store().list_open_orders(&id).unwrap())
+                .await
+                .unwrap();
+        assert!(open.is_empty());
+    }
+    assert!(w.okx.state().orders.is_empty());
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn signs_every_request_and_marks_only_demo_requests_as_simulated() {
     let w = World::new().await;

@@ -32,7 +32,15 @@ export function PairsCard() {
   const restore = async () => {
     setBusy(true);
     await attempt(async () => {
-      for (const symbol of removed) await api.post('/instruments', { symbol });
+      for (const symbol of removed) {
+        try {
+          await api.post('/instruments', { symbol });
+        } catch (error) {
+          // Back already, from another tab or because an account holds it: that is what was asked.
+          const listed = await api.get<InstrumentSpecification[]>('/instruments');
+          if (!listed.some((spec) => spec.symbol === symbol)) throw error;
+        }
+      }
     });
     setBusy(false);
   };

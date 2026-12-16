@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{InstrumentSpecification, ServerEvent, ToastLevel, Topic};
-use mochi_store::{get_setting, set_setting};
+use mochi_store::{get_setting, set_setting, StoreError};
 
 use super::Runtime;
 use crate::error::ApiError;
@@ -14,15 +14,10 @@ use crate::error::ApiError;
 const REMOVED_KEY: &str = "instruments.removedBuiltin";
 
 impl Runtime {
-    /// Reads the saved list at startup. One that cannot be read counts as empty: every pair is
-    /// then offered, as before there was a list.
-    pub(super) fn load_removed_pairs(&mut self) {
-        let saved =
-            get_setting::<Vec<String>>(self.connection(), REMOVED_KEY).unwrap_or_else(|error| {
-                tracing::warn!("could not read the removed pairs: {error}");
-                None
-            });
-        let saved = saved.unwrap_or_default();
+    /// Reads the saved list at startup. One that cannot be read stops the start: taken as empty,
+    /// removed pairs could be traded again, and the next removal would overwrite the list.
+    pub(super) fn load_removed_pairs(&mut self) -> Result<(), StoreError> {
+        let saved = get_setting::<Vec<String>>(self.connection(), REMOVED_KEY)?.unwrap_or_default();
         let removed: Vec<&'static str> = self
             .builtin
             .iter()
@@ -36,6 +31,7 @@ impl Runtime {
         for symbol in &self.removed_pairs {
             self.feeds.okx.untrack(symbol);
         }
+        Ok(())
     }
 
     pub(super) fn is_removed(&self, symbol: &str) -> bool {
@@ -109,9 +105,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// Puts back every removed pair an account holds a position or an open order on: one from an
-    /// account that was disconnected during the removal, or from a trade in the exchange's own
-    /// app. Without quotes its exits and protection could not work. Runs every live tick, so a
+    /// Puts back every removed pair an account holds a position on, or an open order MochiPrep
+    /// knows: one from an account that was disconnected during the removal, or a position opened in
+    /// the exchange's own app. An unfilled order placed in that app is not seen here until it
+    /// fills, since the venue adapters list positions and not plain orders. Without quotes its exits and protection could not work. Runs every live tick, so a
     /// failed read is tried again a second later.
     pub(super) fn restore_held_pairs(&mut self) {
         if self.removed_pairs.is_empty() {
@@ -184,6 +181,16 @@ mod tests {
         fn status(&self) -> FeedStatus {
             OfflineFeed.status()
         }
+    }
+
+    /// Taken as empty, an unreadable list would let removed pairs trade again.
+    #[tokio::test]
+    async fn an_unreadable_list_stops_the_start() {
+        let db = mochi_store::open_in_memory().unwrap();
+        mochi_store::set_setting(&db, super::REMOVED_KEY, &"BTCUSDT").unwrap();
+        let mut options = RuntimeOptions::new(db);
+        options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
+        assert!(RuntimeHandle::start(options).is_err());
     }
 
     /// During an exchange's first connect its feed already runs while its pairs are still being

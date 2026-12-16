@@ -775,7 +775,7 @@ impl Runtime {
             runtime.feeds.okx.track(&spec.symbol);
             runtime.register_instrument(spec);
         }
-        runtime.load_removed_pairs();
+        runtime.load_removed_pairs()?;
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;

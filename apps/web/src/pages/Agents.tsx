@@ -101,6 +101,17 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchangeSymbols]);
+  // A pair removed while the form is open would be refused on save, after the new account was
+  // made. The agent's own saved pairs stay: they cannot be removed, only be out of view here.
+  useEffect(() => {
+    if (accountExchange) return;
+    const usable = (s: SymbolId) => sharedSymbols.includes(s) || agent?.symbols.includes(s);
+    setForm((f) => {
+      if (f.symbols.every(usable)) return f;
+      const kept = f.symbols.filter(usable);
+      return { ...f, symbols: kept.length > 0 ? kept : [firstPair(sharedSymbols)] };
+    });
+  }, [accountExchange, sharedSymbols, agent]);
   // Switching to such an account also turns trailing stops off, so the agent never asks for one.
   useEffect(() => {
     if (canTrail) return;
