@@ -527,7 +527,10 @@ impl RuntimeHandle {
         // 2-6. The checks that ask the exchange: its account config first, then each contract.
         let config = match adapter.account_config().await {
             Ok(config) => config,
-            Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
+            Err(error) => {
+                let failure = SyncFailure::new(&error.into());
+                return Err(self.refused_for(&failure, &secrets).await);
+            }
         };
         if let Some(text) = key_refusal(&config, adapter.name(), environment) {
             return Err(self.refused(text, &secrets).await);
@@ -613,7 +616,7 @@ impl RuntimeHandle {
                     .await?;
                 return Err(match refusal {
                     Some(refusal) => refusal,
-                    None => self.refused(error.text.clone(), &secrets).await,
+                    None => self.refused_for(error, &secrets).await,
                 });
             }
         }
@@ -653,6 +656,15 @@ impl RuntimeHandle {
         match self.call(move |r| r.api_error(text)).await {
             Ok(error) | Err(error) => error,
         }
+    }
+
+    /// [`Self::refused`] for a failure whose cause the operation log may name. The code in it
+    /// came from outside, so the key's own values are removed from it too.
+    async fn refused_for(&self, failure: &SyncFailure, secrets: &Secrets) -> ApiError {
+        let cause = redact_secrets(&failure.cause(), secrets.iter().map(|s| s.as_str()));
+        self.refused(failure.text.clone(), secrets)
+            .await
+            .with_log_cause(cause)
     }
 }
 

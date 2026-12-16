@@ -2378,6 +2378,44 @@ async fn still_refuses_a_saved_key_that_gained_withdrawal_permission() {
     w.rt.shutdown().await;
 }
 
+/// A reconnect the exchange refuses logs the refusal's code, which tells a key bound to another
+/// IP from a deleted one, and never the exchange's message. The owner's toast keeps the message.
+#[tokio::test]
+async fn a_refused_reconnect_logs_its_code_and_not_its_message() {
+    let logs = tempfile::tempdir().unwrap();
+    let log = Arc::new(mochi_server::operation_log::OperationLog::open(logs.path(), -1).unwrap());
+    let mut w = World::new().await;
+    enable(&w).await;
+    w.connect_with("OKX_LIVE", true).await.unwrap();
+    // Restarted by hand, not by `World::restart`, to give the new runtime the log.
+    w.rt.shutdown().await;
+    let okx = w.okx.clone();
+    let plugin = okx_plugin::source(move || okx_plugin::trading_options(&okx));
+    let opened = log.clone();
+    w.rt = boot_with_options(&w.path, &w.seen, &w.answer, Some(plugin), |options| {
+        options.operation_logs = Some(opened);
+    });
+    w.okx.state().refuse_all = Some(mochi_okx::fake::Refusal::new(
+        "50110",
+        "IP 203.0.113.7 is not whitelisted",
+    ));
+    let mut events = w.rt.subscribe();
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, ["OKX"]);
+    log.flush().await;
+    let text = std::fs::read_to_string(logs.path().join("logs").join("latest.log")).unwrap();
+    assert!(
+        text.contains("exchange reconnect failed (okx): refused by the exchange, code 50110"),
+        "{text}"
+    );
+    assert!(!text.contains("203.0.113.7"), "{text}");
+    assert!(toasts(&mut events).contains(&(
+        ToastLevel::Error,
+        "OKX: could not reconnect to OKX. OKX 50110: IP 203.0.113.7 is not whitelisted".to_string()
+    )));
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn unlock_skips_saved_keys_of_accounts_already_connected() {
     let mut w = World::new().await;

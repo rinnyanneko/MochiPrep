@@ -77,6 +77,8 @@ pub struct FakeState {
     /// Loses the next order before it reaches the exchange.
     pub drop_next_request: bool,
     pub reject_next: Option<Refusal>,
+    /// Refuses every request, as OKX does for a key that was deleted or is bound to another IP.
+    pub refuse_all: Option<Refusal>,
     /// Same refusal, but the way OKX reports it with an overall success code.
     pub reject_row_next: Option<Refusal>,
     /// Makes order lookups fail with a code that does not mean "not found".
@@ -145,6 +147,7 @@ impl Default for FakeState {
             fail_next_positions: false,
             drop_next_request: false,
             reject_next: None,
+            refuse_all: None,
             reject_row_next: None,
             lookup_error_code: None,
             ct_val_override: None,
@@ -366,6 +369,9 @@ impl FakeOkx {
             || request.header("OK-ACCESS-PASSPHRASE") != Some(PASSPHRASE)
         {
             return Ok(answer(json!([]), "50119", "bad key"));
+        }
+        if let Some(refusal) = &state.refuse_all {
+            return Ok(answer(json!([]), &refusal.s_code, &refusal.s_msg));
         }
         let timestamp = request.header("OK-ACCESS-TIMESTAMP").unwrap_or("null");
         let expected = sign(SECRET_KEY, timestamp, method, &path, &body);

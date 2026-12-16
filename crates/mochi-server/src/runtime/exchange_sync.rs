@@ -64,15 +64,17 @@ impl SyncFailure {
         }
     }
 
+    /// What the operation log says about this failure: the cause's name, and the code if any.
+    pub fn cause(&self) -> String {
+        match &self.code {
+            Some(code) => format!("{}, code {code}", self.kind),
+            None => self.kind.to_string(),
+        }
+    }
+
     /// The operation-log line for this failure on `exchange`.
     fn note(&self, exchange: &str) -> String {
-        match &self.code {
-            Some(code) => format!(
-                "exchange sync failed ({exchange}): {}, code {code}",
-                self.kind
-            ),
-            None => format!("exchange sync failed ({exchange}): {}", self.kind),
-        }
+        format!("exchange sync failed ({exchange}): {}", self.cause())
     }
 }
 
@@ -289,6 +291,9 @@ impl RuntimeHandle {
             if let Err(error) = result {
                 let name = account.name.clone();
                 let text = error.message().to_string();
+                let cause = error
+                    .log_cause()
+                    .map_or_else(String::new, |cause| format!(": {cause}"));
                 let id = account_id.clone();
                 let exchange_id =
                     exchange_of(&account.venue).map_or_else(ExchangeId::okx, |(e, _)| e);
@@ -301,10 +306,10 @@ impl RuntimeHandle {
                         {
                             return false;
                         }
-                        // The operation log gets the fact, never the upstream text; the toast and
-                        // the owner's channels get the text.
+                        // The operation log gets the fact and its cause, never the upstream text;
+                        // the toast and the owner's channels get the text.
                         r.log_notes(&[format!(
-                            "exchange reconnect failed ({})",
+                            "exchange reconnect failed ({}){cause}",
                             exchange_id.as_str()
                         )]);
                         let message = format!(
