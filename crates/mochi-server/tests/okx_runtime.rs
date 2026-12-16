@@ -3863,6 +3863,17 @@ fn btc_position(pos: &str) -> serde_json::Map<String, Value> {
     .clone()
 }
 
+fn wording(locale: &str, open_long: &str, close_long: &str, only_if_unset: bool) -> Value {
+    json!({
+        "wording": {
+            "locale": locale, "long": "L", "short": "S",
+            "openLong": open_long, "openShort": "OS", "closeLong": close_long, "closeShort": "CS",
+            "rise": "#6fd6ae", "fall": "#f58a9e",
+        },
+        "onlyIfUnset": only_if_unset,
+    })
+}
+
 const DISCORD_URL: &str = "https://discord.com/api/webhooks/1/secret-webhook-token";
 
 #[tokio::test]
@@ -3886,6 +3897,29 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().position = Some(btc_position("3"));
     w.rt.sync_exchanges().await.unwrap();
+    // The owner picks Chinese in the app: later messages follow it. A page that only opens in
+    // another language does not change it back.
+    for (locale, open_long, close_long, only_if_unset) in [
+        ("zh-Hant", "開多", "平多", false),
+        ("en", "OPEN LONG", "CLOSE LONG", true),
+    ] {
+        let (status, _) = w
+            .send(
+                "PUT",
+                "/api/settings/notifications/wording",
+                Some(wording(locale, open_long, close_long, only_if_unset)),
+            )
+            .await;
+        assert_eq!(status, 204);
+    }
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/wording",
+            Some(wording("zh-Hant", "", "平多", false)),
+        )
+        .await;
+    assert_eq!(status, 400);
     w.okx.state().position = None;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().down = true;
@@ -3899,13 +3933,13 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
         .collect();
     assert!(sent.lock().unwrap().iter().all(|(c, _)| c == "discord"));
     assert_eq!(texts.len(), 3, "{texts:?}");
-    assert!(texts[0].starts_with("MochiPrep: "), "{texts:?}");
-    assert!(texts[0].contains("LONG BTCUSDT size"), "{texts:?}");
-    assert!(texts[1].ends_with("LONG BTCUSDT closed"), "{texts:?}");
     assert!(
-        texts[2].contains("lost sync with OKX. Agents paused."),
+        texts[0].starts_with("BTCUSDT position changed\n"),
         "{texts:?}"
     );
+    assert!(texts[0].contains("\nSide: LONG\nSize: "), "{texts:?}");
+    assert!(texts[1].starts_with("平多 BTCUSDT\n帳戶: "), "{texts:?}");
+    assert!(texts[2].starts_with("與 OKX 失去同步\n"), "{texts:?}");
     assert!(texts.iter().all(|t| !t.contains("secret-webhook-token")));
     w.rt.shutdown().await;
 }
