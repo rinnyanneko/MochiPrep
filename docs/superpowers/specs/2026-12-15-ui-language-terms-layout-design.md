@@ -50,7 +50,7 @@ zh-HK and zh-Hant give Traditional, other zh Simplified). `<html lang>` follows 
 en-US format and times ISO 8601.
 
 **Terms.** Settings > Display gains a direction term and a profit term, kept as `mochi.terms`.
-Direction: LONG/SHORT, BUY/SELL, 多/空, or custom. Profit: PnL, P&L, 損益 (written for the language),
+Direction: LONG/SHORT, BUY/SELL, the local words for either (做多/做空, 買入/賣出, ロング/ショート, 買い/売り; none in English), or custom. Profit: PnL, P&L, 損益 (written for the language),
 or custom. Custom text is trimmed, 1 to 12 characters, and the two directions must differ; invalid
 stored values fall back to the defaults. A preview shows an opening and a closing order.
 
@@ -64,12 +64,12 @@ stored values fall back to the defaults. A preview shows an opening and a closin
 | Filled order | The combination of its fills. |
 | Order not filled | Reduce-only or protection: `CLOSE`. An exchange entry: `OPEN`. A resting paper order: `OPEN` while no opposite position is held, else absent. |
 
-| Effect and side | LONG/SHORT | 多/空 in 繁中 | BUY/SELL |
+| Effect and side | LONG/SHORT | 做多/做空 in 繁中 | BUY/SELL |
 |---|---|---|---|
 | OPEN, BUY | OPEN LONG | 開多 | BUY · open |
 | CLOSE, SELL | CLOSE LONG | 平多 | SELL · close |
 | CLOSE_AND_OPEN, SELL | CLOSE LONG → OPEN SHORT | 平多 → 開空 | SELL · close + open |
-| absent, SELL | SELL | SELL | SELL |
+| absent, SELL | SELL | 賣出 | SELL |
 
 Chart markers, hover details and limit lines use the same function. Colours still follow the order
 side, as now.

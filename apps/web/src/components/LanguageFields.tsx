@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Badge, Field, Input, Select } from '@/components/ui';
 import { sideLabel } from '@/lib/effect';
 import { LOCALE_NAMES, LOCALES, t, type Locale } from '@/lib/i18n';
-import { cleanTerm, customDirection, DIRECTION_PRESETS, directionTerm, localProfitTerm, PROFIT_PRESETS, profitTerm, TERM_MAX, type DirectionPreset, type ProfitPreset } from '@/lib/terms';
+import { cleanTerm, customDirection, directionPresets, directionTerm, directionWords, listedDirection, localProfitTerm, positionTerm, PROFIT_PRESETS, profitTerm, TERM_MAX, type DirectionPreset, type ProfitPreset } from '@/lib/terms';
 import { attempt, useApp } from '@/store';
 
 /** The language and the user's own trading terms, inside Settings > Display. */
@@ -17,8 +17,8 @@ export function LanguageFields() {
 
   const pickDirection = (preset: DirectionPreset | 'custom') => {
     if (preset !== 'custom') return setTerms({ ...useApp.getState().terms, direction: { preset } });
-    // BUY/SELL names an order's side, so as a word for a position it would read "CLOSE BUY".
-    const from = direction.preset === 'buy-sell' ? DIRECTION_PRESETS['long-short'] : { LONG: directionTerm('LONG'), SHORT: directionTerm('SHORT') };
+    // Words for an order's side would name a position wrongly: "CLOSE BUY".
+    const from = direction.preset.endsWith('buy-sell') ? directionWords('long-short', locale) : { LONG: positionTerm('LONG'), SHORT: positionTerm('SHORT') };
     typeDirection(from.LONG, from.SHORT);
   };
   const typeDirection = (nextLong: string, nextShort: string) => {
@@ -46,8 +46,11 @@ export function LanguageFields() {
       </Field>
       <div className="space-y-2">
         <Field label={t('Words for direction')}>
-          <Select value={direction.preset} onChange={(e) => pickDirection(e.target.value as DirectionPreset | 'custom')} data-testid="direction-terms">
-            {Object.entries(DIRECTION_PRESETS).map(([preset, words]) => <option key={preset} value={preset}>{words.LONG} / {words.SHORT}</option>)}
+          <Select value={listedDirection(direction.preset, locale)} onChange={(e) => pickDirection(e.target.value as DirectionPreset | 'custom')} data-testid="direction-terms">
+            {directionPresets(locale).map((preset) => {
+              const words = directionWords(preset, locale);
+              return <option key={preset} value={preset}>{words.LONG} / {words.SHORT}</option>;
+            })}
             <option value="custom">{t('Custom')}</option>
           </Select>
         </Field>

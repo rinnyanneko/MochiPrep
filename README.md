@@ -143,7 +143,7 @@ The arena (**AI > Arena**) ranks agents side by side, in five views: **Historica
 
 The web interface comes in English, 繁體中文, 简体中文 and 日本語. It follows your browser until you pick one under **Settings > General**. Messages from the backend, alerts and the desktop launcher's own windows are in English only.
 
-The same card sets your words for direction (LONG / SHORT, BUY / SELL, 多 / 空, or your own) and for profit and loss (PnL, P&L, the local word, or your own). Orders and fills say whether they open or close a position, so the SELL that ends a long reads **CLOSE LONG**. When MochiPrep cannot tell, it shows the plain BUY or SELL. These choices stay in your browser and only change what is shown.
+The same card sets your words for direction (LONG / SHORT, BUY / SELL, the local words, or your own) and for profit and loss (PnL, P&L, the local word, or your own). The local words follow the interface language, such as 做多 / 做空 and 買入 / 賣出, or ロング / ショート and 買い / 売り; English offers none. Orders and fills say whether they open or close a position, so the SELL that ends a long reads **CLOSE LONG**. When MochiPrep cannot tell, it shows the plain BUY or SELL. These choices stay in your browser and only change what is shown.
 
 ## Notifications
 

@@ -7,7 +7,7 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await page.getByTestId('language').selectOption('zh-Hant');
   await expect(page.getByRole('heading', { name: '設定', exact: true })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hant');
-  await page.getByTestId('direction-terms').selectOption('han');
+  await page.getByTestId('direction-terms').selectOption('local-long-short');
   await page.getByTestId('profit-term').selectOption('custom');
   await page.getByTestId('term-pnl').fill('賺賠');
   const preview = page.getByTestId('terms-preview');
@@ -21,8 +21,19 @@ test('language and trading terms apply at once, name an exit as a close, and sur
 
   await page.reload();
   await expect(page.getByTestId('language')).toHaveValue('zh-Hant');
-  await expect(page.getByTestId('direction-terms')).toHaveValue('han');
+  await expect(page.getByTestId('direction-terms')).toHaveValue('local-long-short');
   await expect(page.getByTestId('term-pnl')).toHaveValue('賺賠');
+
+  // The local words follow the language, and English has none of its own to offer.
+  const directions = page.getByTestId('direction-terms').locator('option');
+  await page.getByTestId('language').selectOption('ja');
+  await expect(directions).toHaveText(['LONG / SHORT', 'BUY / SELL', 'ロング / ショート', '買い / 売り', 'カスタム']);
+  await expect(preview).toContainText('新規ロング');
+  await page.getByTestId('language').selectOption('en');
+  await expect(directions).toHaveText(['LONG / SHORT', 'BUY / SELL', 'Custom']);
+  await expect(page.getByTestId('direction-terms')).toHaveValue('long-short');
+  await page.getByTestId('language').selectOption('zh-Hant');
+  await expect(page.getByTestId('direction-terms')).toHaveValue('local-long-short');
 
   await page.getByRole('button', { name: '交易', exact: true }).click();
   await page.getByRole('button', { name: '新增帳戶' }).click();
@@ -35,7 +46,7 @@ test('language and trading terms apply at once, name an exit as a close, and sur
   await page.getByRole('button', { name: '前進 15 分鐘' }).click();
   await expect(clock).not.toHaveText(before ?? '');
 
-  await page.getByTestId('order-ticket').getByRole('button', { name: '檢視多' }).click();
+  await page.getByTestId('order-ticket').getByRole('button', { name: '檢視做多' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '下單' }).click();
   const position = page.getByTestId('position-row');
   await expect(position).toHaveCount(1);
