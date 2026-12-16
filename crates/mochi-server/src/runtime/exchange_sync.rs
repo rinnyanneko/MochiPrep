@@ -592,6 +592,7 @@ impl Runtime {
         self.stop_idle_plugins();
         // Every tick too: a sync pass still out must not hold back a pause that is due.
         self.pause_overdue_syncs();
+        self.restore_held_pairs();
         if self.live_ticking {
             return;
         }

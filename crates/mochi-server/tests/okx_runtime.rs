@@ -558,6 +558,53 @@ async fn a_pair_held_on_okx_cannot_be_removed() {
     w.rt.shutdown().await;
 }
 
+/// A position opened in OKX's own app on a pair the owner removed here: the pair comes back by
+/// itself, so its quotes, exits and protection work. Its exit is never refused meanwhile.
+#[tokio::test]
+async fn a_removed_pair_held_on_okx_comes_back() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let (status, _) = w.send("DELETE", "/api/instruments/ETHUSDT", None).await;
+    assert_eq!(status, 200);
+    let offered = |r: &mut mochi_server::runtime::Runtime| r.offers("ETHUSDT");
+    assert!(!w.rt.call(offered).await.unwrap());
+    let held = account.clone();
+    let (entry, exit) =
+        w.rt.call(move |r| {
+            (
+                r.assert_tradable_on(&held, "ETHUSDT"),
+                r.assert_exit_on(&held, "ETHUSDT"),
+            )
+        })
+        .await
+        .unwrap();
+    assert!(contains(&entry.unwrap_err(), "ETHUSDT was removed"));
+    exit.unwrap();
+
+    let mut events = w.rt.subscribe();
+    w.okx.state().position = Some(
+        json!({
+            "instId": "ETH-USDT-SWAP", "pos": "1", "avgPx": "3000", "markPx": "3000",
+            "upl": "0", "lever": "3", "liqPx": "2000", "margin": "100", "mgnMode": "isolated",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    w.rt.sync_exchanges().await.unwrap();
+    for _ in 0..100 {
+        if w.rt.call(offered).await.unwrap() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(w.rt.call(offered).await.unwrap());
+    assert!(toasts(&mut events)
+        .iter()
+        .any(|(_, text)| text.starts_with("ETHUSDT is back in the pair list")));
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn signs_every_request_and_marks_only_demo_requests_as_simulated() {
     let w = World::new().await;

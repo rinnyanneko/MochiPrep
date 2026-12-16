@@ -15,7 +15,7 @@ import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
@@ -692,10 +692,10 @@ export function PaperPage() {
   const { pending, error: pendingError, reload: reloadPending } = usePendingInstruments(marketExchange);
   const sharedSymbols = useSymbols();
   const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
-  const symbols = marketExchange ? [...new Set([...(exchangeSpecs ? Object.keys(exchangeSpecs) : ['BTCUSDT']), ...Object.keys(pending)])] : sharedSymbols;
-  // A remembered pair that was removed since falls back to BTC.
+  const symbols = marketExchange ? [...new Set([...(exchangeSpecs ? Object.keys(exchangeSpecs) : [firstPair(sharedSymbols)]), ...Object.keys(pending)])] : sharedSymbols;
+  // A remembered pair that was removed since falls back to BTC, or to the first pair without it.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
-  const symbol = symbols.includes(picked) ? picked : 'BTCUSDT';
+  const symbol = symbols.includes(picked) ? picked : firstPair(symbols);
   const [tabInView, setTab] = usePageTab('trading', 'positions');
   const quote = useQuote(source, symbol, marketExchange);
   const id = account?.id;

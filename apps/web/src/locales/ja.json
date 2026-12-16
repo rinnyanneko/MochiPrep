@@ -265,7 +265,6 @@
   "Pairs": "ペア",
   "{symbol} added, up to {maxLeverage}x on OKX.": "{symbol} を追加しました。OKX で最大 {maxLeverage}x です。",
   "Trading pairs": "取引ペア",
-  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape.": "OKX に上場中の USDT 建て暗号資産無期限契約を追加できます。追加したペアは OKX ライブの口座で使え、リプレイでは使えません。",
   "Up to {maxLeverage}x, min size {minQuantity}": "最大 {maxLeverage}x、最小数量 {minQuantity}",
   "Remove {symbol}": "{symbol} を削除",
   "Pair to add": "追加するペア",
@@ -905,5 +904,7 @@
   "AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.": "AI キーはローカルのデータベース（.mochiprep、自分のユーザーのみ読み取り可）に暗号化なしで保存され、再起動後も残ります。そのファイルを読める人はキーも読めます。「セキュリティ」でマスターパスワードを設定すると暗号化されます。",
   "Review {action}": "{action} を確認",
   "Confirm {action} {symbol}": "{action} の確認 {symbol}",
-  "Loading…": "読み込み中…"
+  "Loading…": "読み込み中…",
+  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape. A pair you remove takes no new orders or agents until you add it again.": "OKX に上場中の USDT 建て暗号資産無期限契約を追加できます。追加したペアは OKX ライブの口座で使え、リプレイでは使えません。削除したペアは、再び追加するまで新しい注文やエージェントに使えません。",
+  "Restore built-in pairs": "標準ペアを元に戻す"
 }

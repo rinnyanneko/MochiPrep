@@ -265,7 +265,6 @@
   "Pairs": "交易對",
   "{symbol} added, up to {maxLeverage}x on OKX.": "已加入 {symbol}，在 OKX 最高 {maxLeverage}x。",
   "Trading pairs": "交易對",
-  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape.": "可加入 OKX 上架的任何 USDT 加密貨幣永續合約。加入的交易對可用於 OKX 即時帳戶，不能用於重播。",
   "Up to {maxLeverage}x, min size {minQuantity}": "最高 {maxLeverage}x，最小數量 {minQuantity}",
   "Remove {symbol}": "移除 {symbol}",
   "Pair to add": "要加入的交易對",
@@ -905,5 +904,7 @@
   "AI keys are saved unencrypted in the local database (.mochiprep, readable only by your user) and survive restarts. Anyone who can read that file can read them. Set a master password under Security to encrypt them.": "AI 金鑰以未加密形式儲存在本機資料庫（.mochiprep，只有你的使用者可讀取），重新啟動後仍會保留。任何能讀取該檔案的人都能讀到金鑰。請在「安全性」設定主密碼以加密。",
   "Review {action}": "檢視 {action}",
   "Confirm {action} {symbol}": "確認 {action} {symbol}",
-  "Loading…": "載入中…"
+  "Loading…": "載入中…",
+  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape. A pair you remove takes no new orders or agents until you add it again.": "可加入 OKX 上架的任何 USDT 加密貨幣永續合約。加入的交易對可用於 OKX 即時帳戶，不能用於重播。移除的交易對不再接受新訂單和新代理，加回後恢復。",
+  "Restore built-in pairs": "還原內建交易對"
 }

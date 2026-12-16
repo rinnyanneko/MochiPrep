@@ -24,7 +24,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/instruments/{symbol}", delete(remove))
 }
 
-/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`. With `?exchange=bybit`,
+/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`, without the built-ins the
+/// owner removed. With `?exchange=bybit`,
 /// that exchange's own registry instead, by symbol: the pairs its accounts and agents can trade
 /// there, with its own contract specs. Empty until an account of it has connected. A pair its
 /// partial listing left waiting for a bracket read is not in it, never shown with a guessed
@@ -37,8 +38,8 @@ async fn list(
     let specs = state
         .runtime
         .call(move |runtime| match exchange {
-            Some(exchange) => runtime.contract_specs(&exchange),
-            None => runtime.instruments().to_vec(),
+            Some(exchange) => runtime.offered(runtime.contract_specs(&exchange)),
+            None => runtime.offered(runtime.instruments().to_vec()),
         })
         .await?;
     Ok(Json(specs))
@@ -86,7 +87,7 @@ async fn feed_error(state: &AppState, message: String) -> ApiError {
     }
 }
 
-/// `availableInstruments`: OKX's list (5 min cache) minus the pairs already registered.
+/// `availableInstruments`: OKX's list (5 min cache) minus the pairs already offered.
 async fn available(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<InstrumentSpecification>>, ApiError> {
@@ -100,14 +101,15 @@ async fn available(
         .call(move |runtime| {
             specs
                 .into_iter()
-                .filter(|spec| !runtime.has_instrument(&spec.symbol))
+                .filter(|spec| !runtime.offers(&spec.symbol))
                 .collect::<Vec<_>>()
         })
         .await?;
     Ok(Json(specs))
 }
 
-/// `addInstrument`: refused if already added, then looked up in a fresh OKX list.
+/// `addInstrument`: refused if already added, then looked up in a fresh OKX list. A built-in pair
+/// the owner removed comes back with the spec it kept, without asking OKX.
 async fn add(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -116,18 +118,21 @@ async fn add(
     let body = validate::read_body(&headers, &body)?;
     let input: AddInstrumentInput = validate::parse_input(Schema::AddInstrument, body.as_ref())?;
     let symbol = input.symbol;
-    let live = {
+    let (restored, live) = {
         let symbol = symbol.clone();
         state
             .runtime
             .call(move |runtime| {
-                if runtime.has_instrument(&symbol) {
+                if runtime.offers(&symbol) {
                     return Err(ApiError::bad_request(format!("{symbol} is already added")));
                 }
-                Ok(runtime.live())
+                Ok((runtime.restore_builtin(&symbol)?, runtime.live()))
             })
             .await??
     };
+    if let Some(spec) = restored {
+        return Ok(Json(spec));
+    }
     let specs = match live.list_instruments(true).await {
         Ok(specs) => specs,
         Err(message) => return Err(feed_error(&state, message).await),

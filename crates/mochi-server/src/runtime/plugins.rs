@@ -1054,6 +1054,9 @@ impl Runtime {
                 feed.track(&spec.symbol);
             }
         }
+        for symbol in &self.removed_pairs {
+            feed.untrack(symbol);
+        }
         feed.start();
         // After the old feed's last status, so the web app ends on the new one.
         switch.senders.send_status(feed.status());

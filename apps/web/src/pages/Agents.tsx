@@ -15,7 +15,7 @@ import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -54,7 +54,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       name: '',
       providerId: providers.find((p) => p.kind !== 'MOCK')?.id ?? '',
       model: providers.find((p) => p.kind !== 'MOCK')?.defaultModel ?? '',
-      symbols: ['BTCUSDT'],
+      symbols: [firstPair(sharedSymbols)],
       timeframe: '15m',
       strategy: '',
       accountId: 'NEW',
