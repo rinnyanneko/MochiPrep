@@ -166,9 +166,8 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
           <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
           <span className="mt-1 block text-[11px] text-ink-3">
             {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
-            {accountExchange
-              ? t('Only pairs {accountExchange} lists can be picked.', { accountExchange: exchangeName(accountExchange) })
-              : source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.')}
+            {accountExchange && t('Only pairs {accountExchange} lists can be picked.', { accountExchange: exchangeName(accountExchange) })}
+            {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
           {accountExchange && !exchangeSymbols && (
             <span className="mt-1 block text-[11px] text-ink-3" role="status" data-testid="pairs-unknown">

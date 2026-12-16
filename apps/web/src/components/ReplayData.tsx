@@ -16,7 +16,8 @@ const dayText = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (text: string) => Date.parse(`${text}T00:00:00Z`);
 
 /** What loading the picked dates takes, or why it cannot be worked out. */
-function Estimate({ plan, error }: Readonly<{ plan: ReplayPlan | null; error: string | null }>) {
+function Estimate({ plan, error, noPairs }: Readonly<{ plan: ReplayPlan | null; error: string | null; noPairs: boolean }>) {
+  if (noPairs) return <>{t('Choose at least one pair.')}</>;
   if (error) return <span className="text-down">{error}</span>;
   if (!plan) return <>{t('Working out what this needs...')}</>;
   if (plan.missingMinutes === 0) {
@@ -135,7 +136,7 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
             </div>
           )}
           <div className="rounded-md bg-surface-2 px-3 py-2.5 text-[13px] text-ink-2" data-testid="replay-estimate">
-            {view && pairs.length === 0 ? t('Choose at least one pair.') : <Estimate plan={plan} error={planError} />}
+            <Estimate plan={plan} error={planError} noPairs={picked?.length === 0} />
             {view && (
               <span className="mt-1 block text-[11px] text-ink-3">
                 {t('Includes {warmupDays} days before the start, so indicators are ready on the first bar. At most {maxDays} days; the last day is the day before today (UTC).', { warmupDays: view.warmupDays, maxDays: view.maxDays })}

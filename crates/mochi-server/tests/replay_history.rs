@@ -638,7 +638,7 @@ fn ada() -> mochi_domain::InstrumentSpecification {
 }
 
 fn named(pairs: &[&str]) -> Vec<String> {
-    pairs.iter().map(|s| s.to_string()).collect()
+    pairs.iter().map(ToString::to_string).collect()
 }
 
 /// Only the chosen pairs are downloaded, an added one included. Choosing others over the same
