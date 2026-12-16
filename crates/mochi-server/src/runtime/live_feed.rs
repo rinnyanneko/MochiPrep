@@ -214,6 +214,11 @@ impl LiveFeeds {
         self.others.get(exchange).map(|feed| feed.feed.clone())
     }
 
+    /// Every running feed, OKX's first. Includes one whose exchange has not listed its pairs yet.
+    pub fn all(&self) -> impl Iterator<Item = &Arc<dyn LiveFeed>> {
+        std::iter::once(&self.okx).chain(self.others.values().map(|feed| &feed.feed))
+    }
+
     /// Another exchange's running feed, with its plugin.
     pub fn other(&self, exchange: &ExchangeId) -> Option<&ExchangeFeed> {
         self.others.get(exchange)

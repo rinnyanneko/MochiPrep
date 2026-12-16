@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use mochi_core::paper::{PaperStore, StoreFailure};
-use mochi_domain::{ExchangeId, InstrumentSpecification, ServerEvent, ToastLevel, Topic};
+use mochi_domain::{InstrumentSpecification, ServerEvent, ToastLevel, Topic};
 use mochi_store::{get_setting, set_setting};
 
 use super::Runtime;
@@ -73,11 +73,8 @@ impl Runtime {
         let mut removed = self.removed_pairs.clone();
         removed.extend(self.builtin.iter().copied().filter(|s| *s == symbol));
         self.save_removed(removed)?;
-        self.feeds.okx.untrack(symbol);
-        for exchange in self.other_listed_exchanges() {
-            if let Some(feed) = self.feeds.get(&exchange) {
-                feed.untrack(symbol);
-            }
+        for feed in self.feeds.all() {
+            feed.untrack(symbol);
         }
         self.invalidate(&[Topic::Instruments]);
         Ok(())
@@ -94,15 +91,9 @@ impl Runtime {
         let mut removed = self.removed_pairs.clone();
         removed.retain(|s| *s != symbol);
         self.save_removed(removed)?;
-        self.feeds.okx.track(symbol);
-        for exchange in self.other_listed_exchanges() {
-            let listed = self
-                .known_specs(&exchange)
-                .iter()
-                .any(|spec| spec.symbol == symbol);
-            if let Some(feed) = self.feeds.get(&exchange).filter(|_| listed) {
-                feed.track(symbol);
-            }
+        // Listed there or not: a plugin's feed follows every built-in pair unless told otherwise.
+        for feed in self.feeds.all() {
+            feed.track(symbol);
         }
         self.invalidate(&[Topic::Instruments]);
         Ok(self
@@ -116,10 +107,6 @@ impl Runtime {
         set_setting(self.connection(), REMOVED_KEY, &removed).map_err(|e| self.api_error(e))?;
         self.removed_pairs = removed;
         Ok(())
-    }
-
-    fn other_listed_exchanges(&self) -> Vec<ExchangeId> {
-        self.exchange_listings.keys().cloned().collect()
     }
 
     /// Puts back every removed pair an account holds a position or an open order on: one from an
@@ -169,5 +156,72 @@ impl Runtime {
             held.extend(orders.into_iter().map(|o| o.symbol));
         }
         Ok(held)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use mochi_domain::{ExchangeId, FeedStatus, Quote};
+
+    use crate::runtime::live_feed::{ExchangeFeed, LiveFeed, OfflineFeed};
+    use crate::{RuntimeHandle, RuntimeOptions};
+
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+
+    impl LiveFeed for Recording {
+        fn track(&self, symbol: &str) {
+            self.0.lock().unwrap().push(format!("track {symbol}"));
+        }
+        fn untrack(&self, symbol: &str) {
+            self.0.lock().unwrap().push(format!("untrack {symbol}"));
+        }
+        fn get_quote(&self, _: &str) -> Option<Quote> {
+            None
+        }
+        fn status(&self) -> FeedStatus {
+            OfflineFeed.status()
+        }
+    }
+
+    /// During an exchange's first connect its feed already runs while its pairs are still being
+    /// listed. A pair restored then must be followed there too, or it would never get quotes.
+    #[tokio::test]
+    async fn a_feed_whose_exchange_has_not_listed_yet_follows_too() {
+        let mut options = RuntimeOptions::new(mochi_store::open_in_memory().unwrap());
+        options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
+        let runtime = RuntimeHandle::start(options).unwrap();
+        let feed = Arc::new(Recording::default());
+        let inserted = feed.clone();
+        runtime
+            .call(move |r| {
+                let source =
+                    mochi_plugin_host::PluginSource::InProcess(Arc::new(|_, _| Box::pin(async {})));
+                let serving = Arc::new(mochi_plugin_host::Supervisor::new(
+                    source,
+                    Arc::new(|text: &str| text.to_string()),
+                    mochi_plugin_host::RestartPolicy::default(),
+                ));
+                let exchange = ExchangeId::new("bybit").unwrap();
+                assert!(!r.exchange_listings.contains_key(&exchange));
+                r.feeds.insert(
+                    exchange,
+                    ExchangeFeed {
+                        feed: inserted,
+                        serving,
+                    },
+                );
+                r.remove_instrument("BTCUSDT").unwrap();
+                r.restore_builtin("BTCUSDT").unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            *feed.0.lock().unwrap(),
+            ["untrack BTCUSDT", "track BTCUSDT"]
+        );
+        runtime.shutdown().await;
     }
 }
