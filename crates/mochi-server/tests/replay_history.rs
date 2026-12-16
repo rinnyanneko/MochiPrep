@@ -129,7 +129,11 @@ async fn picked_dates_download_once_overlaps_are_reused_and_saved_ranges_can_be_
         (None, None, None)
     );
     assert_eq!(unloaded.progress, 0.0);
-    let refused = rt.call(|r| r.load_replay(None)).await.unwrap().unwrap_err();
+    let refused = rt
+        .call(|r| r.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(refused.message(), "Choose the replay's dates first");
     let refused = rt
         .call(|r| r.assert_replay_loaded())
@@ -142,7 +146,7 @@ async fn picked_dates_download_once_overlaps_are_reused_and_saved_ranges_can_be_
     // quiet first minute would repeat: six days and an hour a pair to fetch.
     let first = range(3, 2);
     let plan = rt
-        .call(move |r| r.plan_replay(first))
+        .call(move |r| r.plan_replay(first, None))
         .await
         .unwrap()
         .unwrap();
@@ -154,7 +158,7 @@ async fn picked_dates_download_once_overlaps_are_reused_and_saved_ranges_can_be_
     assert_eq!(plan.saved_bytes, 0);
     assert_eq!(plan.span.from, first.from - 4 * DAY);
 
-    rt.call(move |r| r.load_replay(Some(first)))
+    rt.call(move |r| r.load_replay(Some(first), None))
         .await
         .unwrap()
         .unwrap();
@@ -185,13 +189,13 @@ async fn picked_dates_download_once_overlaps_are_reused_and_saved_ranges_can_be_
         to: first.to + DAY,
     };
     let plan = rt
-        .call(move |r| r.plan_replay(later))
+        .call(move |r| r.plan_replay(later, None))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(plan.missing_minutes, 2 * 1440);
     assert_eq!(plan.saved_bytes, 2 * 5 * 1440 * 57);
-    rt.call(move |r| r.load_replay(Some(later)))
+    rt.call(move |r| r.load_replay(Some(later), None))
         .await
         .unwrap()
         .unwrap();
@@ -229,7 +233,10 @@ async fn picked_dates_download_once_overlaps_are_reused_and_saved_ranges_can_be_
     });
     let rt = start(&path, offline.clone());
     assert!(!rt.replay_state().await.unwrap().loaded);
-    rt.call(|r| r.load_replay(None)).await.unwrap().unwrap();
+    rt.call(|r| r.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
     let again = rt.replay_state().await.unwrap();
     assert!(again.loaded);
     assert_eq!(again.end_time, Some(later.to));
@@ -250,7 +257,7 @@ async fn a_minute_without_a_trade_repeats_the_last_close() {
         ..Default::default()
     });
     let rt = start(&dir.path().join("mochiprep.db"), feed);
-    rt.call(move |x| x.load_replay(Some(r)))
+    rt.call(move |x| x.load_replay(Some(r), None))
         .await
         .unwrap()
         .unwrap();
@@ -293,12 +300,12 @@ async fn a_deleted_lead_in_is_fetched_again() {
     let rt = start(&path, quiet());
     // Older bars are saved too, days before: their last close is no price for this window.
     let older = range(12, 1);
-    rt.call(move |x| x.load_replay(Some(older)))
+    rt.call(move |x| x.load_replay(Some(older), None))
         .await
         .unwrap()
         .unwrap();
     assert!(settle(&rt).await.loaded);
-    rt.call(move |x| x.load_replay(Some(r)))
+    rt.call(move |x| x.load_replay(Some(r), None))
         .await
         .unwrap()
         .unwrap();
@@ -312,9 +319,16 @@ async fn a_deleted_lead_in_is_fetched_again() {
 
     let feed = quiet();
     let rt = start(&path, feed.clone());
-    let plan = rt.call(move |x| x.plan_replay(r)).await.unwrap().unwrap();
+    let plan = rt
+        .call(move |x| x.plan_replay(r, None))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(plan.missing_minutes, PAIRS.len() as u64 * LEAD);
-    rt.call(|x| x.load_replay(None)).await.unwrap().unwrap();
+    rt.call(|x| x.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
     let state = settle(&rt).await;
     assert!(state.loaded, "{:?}", state.load_error);
     let asked = feed.asked.lock().unwrap().clone();
@@ -335,7 +349,7 @@ async fn nothing_plays_or_steps_during_a_download() {
     });
     let rt = start(&dir.path().join("mochiprep.db"), feed);
     let first = range(3, 1);
-    rt.call(move |x| x.load_replay(Some(first)))
+    rt.call(move |x| x.load_replay(Some(first), None))
         .await
         .unwrap()
         .unwrap();
@@ -344,7 +358,7 @@ async fn nothing_plays_or_steps_during_a_download() {
     let later = range(1, 1);
     let playing = rt
         .call(move |x| {
-            x.load_replay(Some(later)).unwrap();
+            x.load_replay(Some(later), None).unwrap();
             x.set_playing(true);
             x.replay_state().playing
         })
@@ -378,7 +392,7 @@ async fn dates_picked_again_after_a_failed_download_keep_their_bar() {
         ..Default::default()
     });
     let rt = start(&path, feed);
-    rt.call(move |x| x.load_replay(Some(first)))
+    rt.call(move |x| x.load_replay(Some(first), None))
         .await
         .unwrap()
         .unwrap();
@@ -386,21 +400,24 @@ async fn dates_picked_again_after_a_failed_download_keep_their_bar() {
     rt.step_replay(10).await.unwrap();
     let at = rt.replay_state().await.unwrap().now;
 
-    rt.call(move |x| x.load_replay(Some(later)))
+    rt.call(move |x| x.load_replay(Some(later), None))
         .await
         .unwrap()
         .unwrap();
     let failed = settle(&rt).await;
     assert!(failed.load_error.is_some());
     assert_eq!(failed.now, at, "the loaded dates stay where they were");
-    rt.call(move |x| x.load_replay(Some(first)))
+    rt.call(move |x| x.load_replay(Some(first), None))
         .await
         .unwrap()
         .unwrap();
     rt.shutdown().await;
 
     let rt = start(&path, Arc::new(History::default()));
-    rt.call(|x| x.load_replay(None)).await.unwrap().unwrap();
+    rt.call(|x| x.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
     let again = rt.replay_state().await.unwrap();
     assert!(again.loaded);
     assert_eq!(again.end_time, Some(first.to));
@@ -421,12 +438,12 @@ async fn a_cursor_saved_on_other_dates_is_not_used() {
         ..Default::default()
     });
     let rt = start(&path, feed);
-    rt.call(move |x| x.load_replay(Some(first)))
+    rt.call(move |x| x.load_replay(Some(first), None))
         .await
         .unwrap()
         .unwrap();
     assert!(settle(&rt).await.loaded);
-    rt.call(move |x| x.load_replay(Some(later)))
+    rt.call(move |x| x.load_replay(Some(later), None))
         .await
         .unwrap()
         .unwrap();
@@ -435,7 +452,10 @@ async fn a_cursor_saved_on_other_dates_is_not_used() {
     rt.shutdown().await;
 
     let rt = start(&path, Arc::new(History::default()));
-    rt.call(|x| x.load_replay(None)).await.unwrap().unwrap();
+    rt.call(|x| x.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
     let state = settle(&rt).await;
     assert!(state.loaded, "{:?}", state.load_error);
     assert_eq!(state.end_time, Some(later.to));
@@ -469,14 +489,14 @@ async fn bad_dates_are_refused_and_a_failed_download_can_be_retried() {
         (odd, "whole UTC days"),
     ] {
         let error = rt
-            .call(move |r| r.plan_replay(bad))
+            .call(move |r| r.plan_replay(bad, None))
             .await
             .unwrap()
             .unwrap_err();
         assert!(error.message().contains(message), "{}", error.message());
     }
     let r = range(3, 1);
-    rt.call(move |x| x.load_replay(Some(r)))
+    rt.call(move |x| x.load_replay(Some(r), None))
         .await
         .unwrap()
         .unwrap();
@@ -489,7 +509,10 @@ async fn bad_dates_are_refused_and_a_failed_download_can_be_retried() {
     rt.shutdown().await;
 
     let rt = start(&path, Arc::new(History::default()));
-    rt.call(|x| x.load_replay(None)).await.unwrap().unwrap();
+    rt.call(|x| x.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(settle(&rt).await.loaded);
     rt.shutdown().await;
 }
@@ -563,7 +586,7 @@ async fn saved_dates_estimate_and_load_without_the_plugin() {
     let path = dir.path().join("mochiprep.db");
     let saved = range(3, 1);
     let rt = start(&path, Arc::new(History::default()));
-    rt.call(move |r| r.load_replay(Some(saved)))
+    rt.call(move |r| r.load_replay(Some(saved), None))
         .await
         .unwrap()
         .unwrap();
@@ -576,7 +599,7 @@ async fn saved_dates_estimate_and_load_without_the_plugin() {
     options.live = Arc::new(NeedsPluginFeed::missing());
     let rt = RuntimeHandle::start(options).unwrap();
     let plan = rt
-        .call(move |r| r.plan_replay(saved))
+        .call(move |r| r.plan_replay(saved, None))
         .await
         .unwrap()
         .unwrap();
@@ -585,7 +608,7 @@ async fn saved_dates_estimate_and_load_without_the_plugin() {
         (0, 0, 0)
     );
     assert!(plan.saved_bytes > 0);
-    rt.call(move |r| r.load_replay(Some(saved)))
+    rt.call(move |r| r.load_replay(Some(saved), None))
         .await
         .unwrap()
         .unwrap();
@@ -595,7 +618,7 @@ async fn saved_dates_estimate_and_load_without_the_plugin() {
 
     let unsaved = range(10, 1);
     let refused = rt
-        .call(move |r| r.plan_replay(unsaved))
+        .call(move |r| r.plan_replay(unsaved, None))
         .await
         .unwrap()
         .unwrap_err();
@@ -603,5 +626,159 @@ async fn saved_dates_estimate_and_load_without_the_plugin() {
         refused.message(),
         "Needs the OKX plugin. Install it in Settings > Exchanges."
     );
+    rt.shutdown().await;
+}
+
+fn ada() -> mochi_domain::InstrumentSpecification {
+    let mut ada = mochi_domain::default_instrument("SOLUSDT").unwrap();
+    ada.symbol = "ADAUSDT".into();
+    ada.base_currency = "ADA".into();
+    ada.price_tick = "0.0001".into();
+    ada
+}
+
+fn named(pairs: &[&str]) -> Vec<String> {
+    pairs.iter().map(|s| s.to_string()).collect()
+}
+
+/// Only the chosen pairs are downloaded, an added one included. Choosing others over the same
+/// dates fetches just what is new and keeps the replay at its bar, also after a restart.
+#[tokio::test]
+async fn the_owner_chooses_which_pairs_to_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mochiprep.db");
+    let feed = Arc::new(History::default());
+    let rt = start(&path, feed.clone());
+    let r = range(3, 1);
+    let minutes = 5 * 1440 + LEAD;
+    let fetched = |feed: &History| -> Vec<String> {
+        let asked = feed.asked.lock().unwrap();
+        asked.iter().map(|(symbol, ..)| symbol.clone()).collect()
+    };
+
+    let view = rt
+        .call(|x| {
+            x.add_instrument(ada()).unwrap();
+            x.replay_data().unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(view.pairs, PAIRS, "the built-in pairs until chosen");
+    assert!(view.required_pairs.is_empty());
+
+    let ada_only = named(&["ADAUSDT"]);
+    let plan = rt
+        .call(move |x| {
+            let plan = x.plan_replay(r, Some(&ada_only)).unwrap();
+            x.load_replay(Some(r), Some(&ada_only)).unwrap();
+            plan
+        })
+        .await
+        .unwrap();
+    assert_eq!((plan.pairs, plan.missing_minutes), (1, minutes));
+    let state = settle(&rt).await;
+    assert_eq!(state.pairs, Some(named(&["ADAUSDT"])));
+    assert_eq!(fetched(&feed), ["ADAUSDT"]);
+    let (quotes, entry, refused) = rt
+        .call(|x| {
+            let replay = mochi_domain::DataSource::Replay;
+            (
+                x.quotes(replay),
+                x.assert_tradable("ADAUSDT", replay),
+                x.assert_tradable("BTCUSDT", replay).unwrap_err(),
+            )
+        })
+        .await
+        .unwrap();
+    entry.unwrap();
+    assert!(refused.message().contains("loaded replay has no BTCUSDT"));
+    // Priced with its own tick, not a built-in pair's.
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(quotes[0].last.split('.').nth(1).unwrap().len(), 4);
+
+    rt.step_replay(10).await.unwrap();
+    let at = rt.replay_state().await.unwrap().now;
+    let both = named(&["BTCUSDT", "ADAUSDT"]);
+    let plan = rt
+        .call(move |x| {
+            let plan = x.plan_replay(r, Some(&both)).unwrap();
+            x.load_replay(Some(r), Some(&both)).unwrap();
+            plan
+        })
+        .await
+        .unwrap();
+    assert_eq!((plan.pairs, plan.missing_minutes), (1, minutes));
+    assert_eq!(plan.saved_bytes, 5 * 1440 * 57);
+    let state = settle(&rt).await;
+    assert_eq!(state.pairs, Some(named(&["BTCUSDT", "ADAUSDT"])));
+    assert_eq!(state.now, at, "the same dates stay at their bar");
+    assert_eq!(fetched(&feed), ["ADAUSDT", "BTCUSDT"]);
+    rt.shutdown().await;
+
+    let rt = start(&path, Arc::new(History::default()));
+    rt.call(|x| x.load_replay(None, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let state = rt.replay_state().await.unwrap();
+    assert_eq!(state.pairs, Some(named(&["BTCUSDT", "ADAUSDT"])));
+    assert_eq!(state.now, at);
+
+    // Removing a loaded pair nothing uses must not stop the replay on its next quote.
+    rt.call(|x| x.remove_instrument("ADAUSDT"))
+        .await
+        .unwrap()
+        .unwrap();
+    rt.step_replay(5).await.unwrap();
+    assert_ne!(rt.replay_state().await.unwrap().now, at);
+    let view = rt.call(|x| x.replay_data()).await.unwrap().unwrap();
+    assert_eq!(view.pairs, ["BTCUSDT"]);
+    rt.shutdown().await;
+}
+
+/// A pair a replay account holds is loaded whether ticked or not, so it can still be closed.
+#[tokio::test]
+async fn a_held_pair_is_always_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = start(
+        &dir.path().join("mochiprep.db"),
+        Arc::new(History::default()),
+    );
+    let state = mochi_server::AppState::new(
+        Arc::new(mochi_server::config::config_from(|_| None)),
+        rt.clone(),
+    );
+    let r = range(3, 1);
+    let body = |pairs: &[&str]| serde_json::json!({ "from": r.from, "to": r.to, "pairs": pairs });
+    let (status, answer) = post(&state, "/api/replay/load", body(&["ETHUSDT"])).await;
+    assert_eq!(status, 200, "{answer}");
+    settle(&rt).await;
+    let account = serde_json::json!({ "name": "R", "source": "REPLAY", "initialBalance": "10000" });
+    let (_, account) = post(&state, "/api/accounts", account).await;
+    let order = serde_json::json!({
+        "accountId": account["id"], "clientOrderId": "a", "symbol": "ETHUSDT", "side": "BUY",
+        "type": "MARKET", "quantity": "1", "leverage": 2,
+    });
+    let (status, placed) = post(&state, "/api/orders", order).await;
+    assert_eq!(status, 200, "{placed}");
+
+    let (status, answer) = post(&state, "/api/replay/load", body(&["BTCUSDT"])).await;
+    assert_eq!(status, 200, "{answer}");
+    let loaded = settle(&rt).await;
+    assert_eq!(loaded.pairs, Some(named(&["BTCUSDT", "ETHUSDT"])));
+    let view = rt.call(|x| x.replay_data()).await.unwrap().unwrap();
+    assert_eq!(view.required_pairs, ["ETHUSDT"]);
+
+    for (pairs, text) in [
+        (vec![], "choose at least one pair"),
+        (vec!["AVAXUSDT"], "AVAXUSDT is not an added pair"),
+    ] {
+        let (status, refused) = post(&state, "/api/replay/estimate", body(&pairs)).await;
+        assert_eq!(status, 400);
+        assert!(
+            refused["error"].as_str().unwrap().contains(text),
+            "{refused}"
+        );
+    }
     rt.shutdown().await;
 }

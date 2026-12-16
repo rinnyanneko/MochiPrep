@@ -58,6 +58,10 @@ pub struct ReplayState {
     /// Why the last load failed; absent unless it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_error: Option<String>,
+    /// The pairs the loaded OKX history covers; absent on the synthetic tape, which has the
+    /// built-in ones, and until loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<Vec<String>>,
 }
 
 /// What an `invalidate` event asks the web app to refetch.

@@ -106,6 +106,11 @@ impl Runtime {
                     return Ok(false);
                 }
                 batch.quotes = next;
+                // A pair removed since the bars were loaded: the engine knows no spec for it, and
+                // would stop the whole replay over a quote nobody needs.
+                batch
+                    .quotes
+                    .retain(|quote| self.has_instrument(&quote.symbol));
                 batch.request.steps -= 1;
                 for quote in &batch.quotes {
                     let result = self.engine.on_quote(quote);

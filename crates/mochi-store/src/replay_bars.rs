@@ -125,6 +125,19 @@ pub fn count_replay_bars(conn: &Connection, span: Span) -> Result<u64, StoreErro
     )?)
 }
 
+/// How many bars `symbol` has saved in `span`.
+pub fn count_replay_bars_of(
+    conn: &Connection,
+    symbol: &str,
+    span: Span,
+) -> Result<u64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM replay_bars WHERE symbol=? AND ts>=? AND ts<?",
+        params![symbol, span.0, span.1],
+        |row| row.get(0),
+    )?)
+}
+
 /// Forgets every pair's bars in `span`, and that they were downloaded. One transaction.
 pub fn delete_replay_span(conn: &Connection, span: Span) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;

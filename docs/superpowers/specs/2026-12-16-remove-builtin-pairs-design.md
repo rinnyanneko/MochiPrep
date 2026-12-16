@@ -1,5 +1,8 @@
 # Removing built-in pairs
 
+> Changed on 2026-12-17: the replay now plays the pairs the owner ticks, so the last built-in pair
+> can be removed too. See `2026-12-17-replay-pairs-design.md`.
+
 The owner wants to remove any trading pair, the ten built-in ones too, and chose (2026-12-16) to
 turn them off in the backend instead of hiding them in the web UI.
 

@@ -3,15 +3,17 @@
 //! until then. Only minutes not already saved are fetched, and what arrives is merged with what
 //! is there, so a range that overlaps an earlier one reuses it. Saved ranges can be deleted.
 //! Every other runtime replays the bundled synthetic tape from the start.
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use mochi_core::paper::PaperStore;
 use mochi_domain::{Candle, DataSource, ExchangeId, ServerEvent, Topic};
-use mochi_market::replay::ReplayMarketData;
+use mochi_market::replay::{PairTape, ReplayMarketData};
 use mochi_market::tape::{Tape, WARMUP_MINUTES};
 use mochi_store::{
-    count_replay_bars, delete_replay_span, get_setting, load_replay_bars, replay_bar_before,
-    replay_coverage, replay_coverage_of, save_replay_bars, set_setting, Span,
+    count_replay_bars, count_replay_bars_of, delete_replay_span, get_setting, load_replay_bars,
+    replay_bar_before, replay_coverage, replay_coverage_of, save_replay_bars, set_setting, Span,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,8 @@ use crate::error::ApiError;
 const DAY_MS: i64 = 86_400_000;
 const MINUTE_MS: i64 = 60_000;
 const WINDOW_KEY: &str = "replay.window";
+/// The pairs the owner chose to replay.
+const PAIRS_KEY: &str = "replay.pairs";
 const CURSOR_KEY: &str = "replay.cursor";
 /// The window the saved cursor counts minutes into. A cursor saved on other dates is not used.
 const CURSOR_WINDOW_KEY: &str = "replay.cursor.window";
@@ -30,6 +34,9 @@ const LEAD_MINUTES: i64 = 60;
 /// The longest range the owner can pick. Every pair's bars are held in memory while it plays
 /// (about 40 bytes a minute a pair), and a fresh download of it takes close to an hour.
 pub const MAX_RANGE_DAYS: i64 = 90;
+/// The most pairs one replay holds, for the same memory: the longest range of them takes about
+/// 100 MB.
+pub const MAX_REPLAY_PAIRS: usize = 20;
 /// The days before the picked range that are downloaded too, so indicators start warm.
 pub const WARMUP_DAYS: i64 = WARMUP_MINUTES as i64 / 1440;
 /// Measured on 2026-11-22: 2,592 requests took 595 s, pauses for OKX's rate limit included.
@@ -47,6 +54,14 @@ const OFFLINE: &str =
 pub struct ReplayRange {
     pub from: i64,
     pub to: i64,
+}
+
+/// What the owner picks in the replay data dialog. No `pairs` means the ones chosen before.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReplayChoice {
+    #[serde(flatten)]
+    pub range: ReplayRange,
+    pub pairs: Option<Vec<String>>,
 }
 
 /// What a replay covers: the picked range with its warm-up days in front.
@@ -89,6 +104,7 @@ pub struct ReplayPlan {
     pub range: DateRange,
     /// What is downloaded and held: the picked dates and the warm-up days before them.
     pub span: DateRange,
+    /// How many of the pairs have anything to fetch.
     pub pairs: usize,
     /// Minutes still to fetch, summed over the pairs.
     pub missing_minutes: u64,
@@ -107,7 +123,9 @@ pub struct ReplayPlan {
 pub struct SavedRange {
     pub start: i64,
     pub end: i64,
-    /// Every built-in pair is saved over the whole stretch; else only some are.
+    /// The pairs with any bars in the stretch.
+    pub pairs: Vec<String>,
+    /// Each of `pairs` is saved over the whole stretch; else some miss a part of it.
     pub complete: bool,
     pub bytes: u64,
     /// The loaded replay plays part of it, so it cannot be deleted now.
@@ -123,6 +141,11 @@ pub struct ReplayDataView {
     pub loaded: Option<DateRange>,
     /// The dates last picked, which a restart loads again.
     pub chosen: Option<DateRange>,
+    /// The pairs `chosen` replays: the owner's choice, or the default until there is one.
+    pub pairs: Vec<String>,
+    /// Those of `pairs` that replay accounts use, which cannot be left out.
+    pub required_pairs: Vec<String>,
+    pub max_pairs: usize,
     /// Whether every minute of `chosen` is saved, so it loads with no download.
     pub chosen_ready: bool,
     pub saved: Vec<SavedRange>,
@@ -221,12 +244,98 @@ impl Runtime {
         get_setting::<Window>(self.connection(), WINDOW_KEY).map_err(|e| self.api_error(e))
     }
 
+    /// The pairs that replay accounts hold, have open orders on or have agents for. Without bars
+    /// they could be neither closed nor decided on, so every replay includes them.
+    fn required_pairs(&self) -> Result<Vec<String>, ApiError> {
+        let store = self.engine.store();
+        let mut used = HashSet::new();
+        let mut accounts = HashSet::new();
+        for account in store.list_accounts().map_err(|e| self.api_error(e))? {
+            if account.source != DataSource::Replay {
+                continue;
+            }
+            let positions = store.list_open_positions(&account.id);
+            let positions = positions.map_err(|e| self.api_error(e))?;
+            used.extend(positions.into_iter().map(|p| p.symbol));
+            let orders = store.list_open_orders(&account.id);
+            let orders = orders.map_err(|e| self.api_error(e))?;
+            used.extend(orders.into_iter().map(|o| o.symbol));
+            accounts.insert(account.id);
+        }
+        let agents = mochi_store::rows::list_agents(self.connection());
+        for agent in agents.map_err(|e| self.api_error(e))? {
+            if accounts.contains(&agent.account_id) {
+                used.extend(agent.symbols);
+            }
+        }
+        Ok(self.in_list_order(&used))
+    }
+
+    fn in_list_order(&self, symbols: &HashSet<String>) -> Vec<String> {
+        self.instruments
+            .iter()
+            .map(|spec| &spec.symbol)
+            .filter(|symbol| symbols.contains(*symbol))
+            .cloned()
+            .collect()
+    }
+
+    /// The pairs to replay: `picked`, or the ones chosen before that are still listed, or the
+    /// listed built-in ones; and always the ones in use.
+    fn replay_pairs(&self, picked: Option<&[String]>) -> Result<Vec<String>, ApiError> {
+        let required = self.required_pairs()?;
+        let mut pairs: HashSet<String> = HashSet::new();
+        match picked {
+            Some(picked) => {
+                for symbol in picked {
+                    if !self.offers(symbol) && !required.contains(symbol) {
+                        return Err(bad(format!(
+                            "{symbol} is not an added pair. Add it in Settings first."
+                        )));
+                    }
+                }
+                pairs.extend(picked.iter().cloned());
+            }
+            None => {
+                let saved = get_setting::<Vec<String>>(self.connection(), PAIRS_KEY)
+                    .map_err(|e| self.api_error(e))?
+                    .unwrap_or_default();
+                let listed = || {
+                    let symbols = self.instruments.iter().map(|spec| &spec.symbol);
+                    symbols.filter(|symbol| self.offers(symbol))
+                };
+                // The first of these that leaves anything to replay.
+                let chosen = |symbol: &&String| saved.contains(symbol);
+                let builtin = |symbol: &&String| self.builtin.contains(&symbol.as_str());
+                let mut default: Vec<&String> = listed().filter(chosen).collect();
+                if default.is_empty() {
+                    default = listed().filter(builtin).collect();
+                }
+                if default.is_empty() {
+                    default = listed().collect();
+                }
+                default.retain(|symbol| !required.contains(symbol));
+                // Pairs that came into use since take the place of chosen ones, never fail.
+                default.truncate(MAX_REPLAY_PAIRS.saturating_sub(required.len()));
+                pairs.extend(default.into_iter().cloned());
+            }
+        }
+        let in_use = required.len();
+        pairs.extend(required);
+        if pairs.len() > MAX_REPLAY_PAIRS.max(in_use) {
+            return Err(bad(format!(
+                "The replay holds at most {MAX_REPLAY_PAIRS} pairs, the ones in use included"
+            )));
+        }
+        Ok(self.in_list_order(&pairs))
+    }
+
     /// Each pair's spans of `window` that are not saved yet. A gap at the window's first
     /// minute starts an hour earlier: if that minute had no trade, the bar before it gives the
     /// price it repeats.
-    fn missing(&self, window: Window) -> Result<Vec<(&'static str, Span)>, ApiError> {
+    fn missing(&self, window: Window, pairs: &[String]) -> Result<Vec<(String, Span)>, ApiError> {
         let mut out = Vec::new();
-        for symbol in lock(&self.replay).symbols() {
+        for symbol in pairs {
             let covered =
                 replay_coverage_of(self.connection(), symbol).map_err(|e| self.api_error(e))?;
             let gaps = gaps(window.span(), &covered);
@@ -236,11 +345,11 @@ impl Runtime {
             if gaps.first().is_none_or(|gap| gap.0 != window.start)
                 && self.lacks_opening_close(symbol, window)?
             {
-                out.push((symbol, lead));
+                out.push((symbol.clone(), lead));
             }
             for gap in gaps {
                 let start = if gap.0 == window.start { lead.0 } else { gap.0 };
-                out.push((symbol, (start, gap.1)));
+                out.push((symbol.clone(), (start, gap.1)));
             }
         }
         Ok(out)
@@ -269,13 +378,18 @@ impl Runtime {
             .map(|bar| bar.close))
     }
 
-    /// What loading `range` would download and take on disk.
-    pub fn plan_replay(&self, range: ReplayRange) -> Result<ReplayPlan, ApiError> {
+    /// What loading `pairs` over `range` would download and take on disk.
+    pub fn plan_replay(
+        &self,
+        range: ReplayRange,
+        pairs: Option<&[String]>,
+    ) -> Result<ReplayPlan, ApiError> {
         if !self.replay_history {
             return Err(bad(OFFLINE));
         }
         let window = self.check_range(range)?;
-        let missing = self.missing(window)?;
+        let pairs = self.replay_pairs(pairs)?;
+        let missing = self.missing(window, &pairs)?;
         let missing_minutes: u64 = missing
             .iter()
             .map(|(_, (s, e))| ((e - s) / MINUTE_MS) as u64)
@@ -296,15 +410,19 @@ impl Runtime {
                 .map(|(_, (s, e))| (((e - s) / MINUTE_MS) as u64).div_ceil(bars_per_request))
                 .sum()
         };
-        let saved_bars =
-            count_replay_bars(self.connection(), window.span()).map_err(|e| self.api_error(e))?;
+        let mut saved_bars = 0;
+        for symbol in &pairs {
+            saved_bars += count_replay_bars_of(self.connection(), symbol, window.span())
+                .map_err(|e| self.api_error(e))?;
+        }
+        let to_fetch: BTreeSet<&String> = missing.iter().map(|(symbol, _)| symbol).collect();
         Ok(ReplayPlan {
             range: window.range(),
             span: DateRange {
                 from: window.span().0,
                 to: window.span().1,
             },
-            pairs: lock(&self.replay).symbols().len(),
+            pairs: to_fetch.len(),
             missing_minutes,
             requests,
             seconds: (requests as f64 * SECONDS_PER_REQUEST).ceil() as u64,
@@ -313,10 +431,14 @@ impl Runtime {
         })
     }
 
-    /// Loads the replay over `range`, or over the dates last picked when `range` is `None`:
+    /// Loads `pairs` over `range`, each as last picked when `None`:
     /// from the database when every minute is saved, else by downloading the missing minutes
     /// from OKX in the background and merging them in.
-    pub fn load_replay(&mut self, range: Option<ReplayRange>) -> Result<(), ApiError> {
+    pub fn load_replay(
+        &mut self,
+        range: Option<ReplayRange>,
+        pairs: Option<&[String]>,
+    ) -> Result<(), ApiError> {
         if !self.replay_history {
             return match range {
                 None => Ok(()),
@@ -332,10 +454,16 @@ impl Runtime {
                 .chosen_window()?
                 .ok_or_else(|| bad("Choose the replay's dates first"))?,
         };
-        if self.replay_window == Some(window) && self.replay_loaded() {
+        let pairs = self.replay_pairs(pairs)?;
+        let same_pairs = {
+            let loaded = lock(&self.replay).symbols();
+            loaded.len() == pairs.len() && loaded.iter().all(|symbol| pairs.contains(symbol))
+        };
+        if self.replay_window == Some(window) && same_pairs {
             // Picked again after other dates failed to download: these are the dates to keep,
             // at the bar they are on. Picking the other dates set the cursor to their start.
             set_setting(self.connection(), WINDOW_KEY, &window).map_err(|e| self.api_error(e))?;
+            set_setting(self.connection(), PAIRS_KEY, &pairs).map_err(|e| self.api_error(e))?;
             let position = lock(&self.replay).position() as i64;
             self.save_cursor(Some(window), position)?;
             return Ok(());
@@ -343,15 +471,22 @@ impl Runtime {
         if self.replay_loaded() {
             self.assert_replay_replaceable()?;
         }
+        set_setting(self.connection(), PAIRS_KEY, &pairs).map_err(|e| self.api_error(e))?;
         if self.chosen_window()? != Some(window) {
             set_setting(self.connection(), WINDOW_KEY, &window).map_err(|e| self.api_error(e))?;
-            // A cursor counts minutes into the old dates; the new ones start after the warm-up.
-            self.save_cursor(Some(window), WARMUP_MINUTES as i64)?;
+            // A cursor counts minutes into the old dates; new ones start after the warm-up. The
+            // loaded dates picked again with other pairs keep the bar they are on.
+            let cursor = if self.replay_window == Some(window) {
+                lock(&self.replay).position() as i64
+            } else {
+                WARMUP_MINUTES as i64
+            };
+            self.save_cursor(Some(window), cursor)?;
         }
         self.replay_error = None;
-        let missing = self.missing(window)?;
+        let missing = self.missing(window, &pairs)?;
         if missing.is_empty() {
-            let tapes = self.assemble(window)?;
+            let tapes = self.assemble(window, &pairs)?;
             return self.install_replay(window, tapes);
         }
         let total: usize = missing
@@ -374,7 +509,7 @@ impl Runtime {
                 let minutes = ((span.1 - span.0) / MINUTE_MS) as usize;
                 let before = done.load(Ordering::Relaxed);
                 let progress = |n: usize| done.store(before + n, Ordering::Relaxed);
-                match live.history_bars(symbol, span.0, minutes, &progress).await {
+                match live.history_bars(&symbol, span.0, minutes, &progress).await {
                     Ok(bars) => fetched.push((symbol, span, bars)),
                     Err(e) => {
                         error = Some(format!("Could not download the {symbol} replay data: {e}"));
@@ -382,7 +517,8 @@ impl Runtime {
                     }
                 }
             }
-            Box::new(move |r: &mut Runtime| r.finish_download(window, fetched, error)) as Command
+            Box::new(move |r: &mut Runtime| r.finish_download(window, pairs, fetched, error))
+                as Command
         }));
         Ok(())
     }
@@ -449,12 +585,13 @@ impl Runtime {
     fn finish_download(
         &mut self,
         window: Window,
-        fetched: Vec<(&'static str, Span, Vec<Candle>)>,
+        pairs: Vec<String>,
+        fetched: Vec<(String, Span, Vec<Candle>)>,
         error: Option<String>,
     ) {
         self.replay_download = None;
         for (symbol, span, bars) in fetched {
-            if let Err(e) = save_replay_bars(self.connection(), symbol, span, &bars) {
+            if let Err(e) = save_replay_bars(self.connection(), &symbol, span, &bars) {
                 let e = self.api_error(e);
                 return self.replay_failed(e.message().to_string());
             }
@@ -476,7 +613,13 @@ impl Runtime {
             if self.replay_loaded() {
                 self.assert_replay_replaceable()?;
             }
-            let tapes = self.assemble(window)?;
+            // The old bars could still be traded by hand while these downloaded.
+            if let Some(symbol) = self.required_pairs()?.iter().find(|s| !pairs.contains(s)) {
+                return Err(bad(format!(
+                    "{symbol} came into use while the replay downloaded. Load the dates again."
+                )));
+            }
+            let tapes = self.assemble(window, &pairs)?;
             self.install_replay(window, tapes)
         })();
         if let Err(e) = result {
@@ -486,9 +629,13 @@ impl Runtime {
 
     /// Every pair's tape over `window`, from the database. A minute without a trade repeats
     /// the last close with no volume: the price did not move.
-    fn assemble(&self, window: Window) -> Result<Vec<(&'static str, Tape)>, ApiError> {
+    fn assemble(&self, window: Window, pairs: &[String]) -> Result<Vec<PairTape>, ApiError> {
         let mut tapes = Vec::new();
-        for symbol in lock(&self.replay).symbols() {
+        for symbol in pairs {
+            // Removed while its bars downloaded: there is no spec left to quote it by.
+            let Some(spec) = self.instruments.iter().find(|spec| spec.symbol == *symbol) else {
+                continue;
+            };
             let bars = load_replay_bars(self.connection(), symbol, window.span())
                 .map_err(|e| self.api_error(e))?;
             let mut last = match bars.first() {
@@ -521,10 +668,11 @@ impl Runtime {
                 last = Some(candle.close);
                 candles.push(candle);
             }
-            tapes.push((
-                symbol,
-                Tape::from_candles(window.start, &candles).map_err(bad)?,
-            ));
+            tapes.push(PairTape {
+                symbol: symbol.clone(),
+                price_tick: spec.price_tick.clone(),
+                tape: Tape::from_candles(window.start, &candles).map_err(bad)?,
+            });
         }
         Ok(tapes)
     }
@@ -536,12 +684,8 @@ impl Runtime {
         });
     }
 
-    /// Puts the bars in place, in the built-in pairs' order, and restores the saved cursor.
-    fn install_replay(
-        &mut self,
-        window: Window,
-        tapes: Vec<(&'static str, Tape)>,
-    ) -> Result<(), ApiError> {
+    /// Puts the bars in place, in the pair list's order, and restores the saved cursor.
+    fn install_replay(&mut self, window: Window, tapes: Vec<PairTape>) -> Result<(), ApiError> {
         let mut replay = ReplayMarketData::from_tapes(tapes).map_err(bad)?;
         // Other dates than the loaded ones start after their warm-up; the saved cursor only
         // belongs to the dates it was saved on, as at a restart.
@@ -568,7 +712,7 @@ impl Runtime {
 
     /// The saved bars as stretches of time, with what each takes on disk.
     pub fn replay_data(&self) -> Result<ReplayDataView, ApiError> {
-        let symbols = lock(&self.replay).symbols();
+        let pairs = self.replay_pairs(None)?;
         let coverage = replay_coverage(self.connection()).map_err(|e| self.api_error(e))?;
         // Stretches where any pair is saved, merged.
         let mut stretches: Vec<Span> = Vec::new();
@@ -581,17 +725,23 @@ impl Runtime {
         let loaded = self.replay_window.filter(|_| self.replay_loaded());
         let mut saved = Vec::new();
         for (start, end) in stretches {
-            let complete = symbols.iter().all(|symbol| {
+            let covers = |symbol: &str| {
                 coverage
                     .iter()
                     .any(|(s, (cs, ce))| s == symbol && *cs <= start && *ce >= end)
-            });
+            };
+            let saved_pairs: BTreeSet<&String> = coverage
+                .iter()
+                .filter(|(_, (cs, ce))| *cs < end && *ce > start)
+                .map(|(symbol, _)| symbol)
+                .collect();
             let bars = count_replay_bars(self.connection(), (start, end))
                 .map_err(|e| self.api_error(e))?;
             saved.push(SavedRange {
                 start,
                 end,
-                complete,
+                complete: saved_pairs.iter().all(|symbol| covers(symbol)),
+                pairs: saved_pairs.into_iter().cloned().collect(),
                 bytes: bars * BYTES_PER_BAR,
                 in_use: loaded.is_some_and(|w| w.span().0 < end && w.span().1 > start),
             });
@@ -602,9 +752,12 @@ impl Runtime {
             loaded: loaded.map(Window::range),
             chosen: chosen.map(Window::range),
             chosen_ready: match chosen {
-                Some(window) => self.missing(window)?.is_empty(),
+                Some(window) => self.missing(window, &pairs)?.is_empty(),
                 None => false,
             },
+            pairs,
+            required_pairs: self.required_pairs()?,
+            max_pairs: MAX_REPLAY_PAIRS,
             saved,
             latest: last_midnight(),
             max_days: MAX_RANGE_DAYS,

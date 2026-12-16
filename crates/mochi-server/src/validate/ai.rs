@@ -278,6 +278,11 @@ impl AgentInput {
 /// limit keeps that prompt within what models read reliably.
 pub const MAX_AGENT_SYMBOLS: usize = 10;
 fn agent_symbols(input: Input) -> Checked {
+    let too_many = format!("an agent trades at most {MAX_AGENT_SYMBOLS} pairs");
+    pair_list(input, MAX_AGENT_SYMBOLS, &too_many)
+}
+/// One to `max` pairs, each once.
+pub(super) fn pair_list(input: Input, max: usize, too_many: &str) -> Checked {
     let Some(Value::Array(items)) = input else {
         return Err(vec![Issue::new(msg::invalid_type(
             "array",
@@ -287,10 +292,8 @@ fn agent_symbols(input: Input) -> Checked {
     if items.is_empty() {
         return Err(vec![Issue::new("choose at least one pair")]);
     }
-    if items.len() > MAX_AGENT_SYMBOLS {
-        return Err(vec![Issue::new(format!(
-            "an agent trades at most {MAX_AGENT_SYMBOLS} pairs"
-        ))]);
+    if items.len() > max {
+        return Err(vec![Issue::new(too_many)]);
     }
     let mut issues = Vec::new();
     let mut output = Vec::new();

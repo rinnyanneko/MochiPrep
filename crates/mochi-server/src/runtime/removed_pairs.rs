@@ -29,8 +29,8 @@ impl Runtime {
             .copied()
             .filter(|symbol| saved.iter().any(|s| s == symbol))
             .collect();
-        // The replay has only the built-in pairs, so a list of all of them is not one we wrote.
-        if removed.len() < self.builtin.len() {
+        // At least one pair always stays listed, so a list that leaves none is not one we wrote.
+        if removed.len() < self.instruments.len() {
             self.removed_pairs = removed;
         }
         for symbol in &self.removed_pairs {
@@ -65,11 +65,6 @@ impl Runtime {
 
     /// The caller has checked that nothing uses the pair.
     pub(super) fn remove_builtin(&mut self, symbol: &str) -> Result<(), ApiError> {
-        if self.removed_pairs.len() + 1 >= self.builtin.len() {
-            return Err(ApiError::bad_request(
-                "Keep at least one built-in pair: the replay has no others",
-            ));
-        }
         let mut removed = self.removed_pairs.clone();
         removed.extend(self.builtin.iter().copied().filter(|s| *s == symbol));
         self.save_removed(removed)?;

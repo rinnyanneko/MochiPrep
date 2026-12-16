@@ -276,7 +276,6 @@
   "{size} already saved for these dates is reused.": "この期間の保存済みデータ {size} は再利用されます。",
   "{from} to {to}": "{from} ～ {to}",
   "Replay data": "リプレイデータ",
-  "Recorded OKX one-minute bars of the built-in pairs. Pick the dates to replay; only the minutes not saved yet are downloaded.": "内蔵ペアの OKX 1 分足の記録です。リプレイする日付を選ぶと、未保存の分だけダウンロードします。",
   "Offline, the replay plays the bundled synthetic tape, so there is no OKX history to download.": "オフラインでは付属の合成データを再生するため、ダウンロードする OKX の履歴はありません。",
   "From (UTC)": "開始（UTC）",
   "Replay from": "リプレイ開始日",
@@ -287,7 +286,6 @@
   "Load": "読み込む",
   "Saved on this computer": "このコンピューターに保存済み",
   "Nothing yet.": "まだありません。",
-  "Some pairs only": "一部のペアのみ",
   "In use": "使用中",
   "The loaded replay uses these bars. Load other dates first.": "読み込み中のリプレイが使っています。先に別の日付を読み込んでください。",
   "Delete": "削除",
@@ -592,7 +590,6 @@
   "Pairs ({count} of up to {max})": "ペア（{count}、最大 {max}）",
   "One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.": "1 サイクルにつき 1 回の AI 呼び出しで、選んだ全ペアを判断します。リスクエンジンの確認はペアごとに行われます。",
   "Only pairs {accountExchange} lists can be picked.": "{accountExchange} に上場しているペアだけ選べます。",
-  "Added pairs need Live OKX: the replay has only these.": "追加したペアには OKX ライブが必要です。リプレイにはこれらしかありません。",
   "Add more pairs in Settings.": "「設定」でペアを追加できます。",
   "{accountExchange}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.": "{accountExchange} のペア一覧がまだ分からないため、選択済みのペアを残しています。口座が接続されると反映され、保存時にサーバーが確認します。",
   "Removed pairs {exchange} does not list: {pairs}.": "{exchange} に上場していないペアを外しました：{pairs}。",
@@ -905,6 +902,12 @@
   "Review {action}": "{action} を確認",
   "Confirm {action} {symbol}": "{action} の確認 {symbol}",
   "Loading…": "読み込み中…",
-  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape. A pair you remove takes no new orders or agents until you add it again.": "OKX に上場中の USDT 建て暗号資産無期限契約を追加できます。追加したペアは OKX ライブの口座で使え、リプレイでは使えません。削除したペアは、再び追加するまで新しい注文やエージェントに使えません。",
-  "Restore built-in pairs": "標準ペアを元に戻す"
+  "Restore built-in pairs": "標準ペアを元に戻す",
+  "Partly saved": "一部のみ保存",
+  "Choose at least one pair.": "ペアを1つ以上選んでください。",
+  "In use by a replay account, so it is always included.": "リプレイ口座で使用中のため、常に含まれます。",
+  "These are the pairs on the replay. Choose others in its replay data.": "現在のリプレイに含まれるペアです。他のペアはリプレイデータで選べます。",
+  "Recorded OKX one-minute bars. Pick the dates and the pairs to replay; only the minutes not saved yet are downloaded.": "OKX の1分足の記録です。リプレイする日付とペアを選ぶと、未保存の分だけをダウンロードします。",
+  "Downloads {days} days for one pair, in {duration} at OKX's rate limit, and takes about {size} on disk.": "1 ペアの {days} 日分をダウンロードします。OKX のレート制限で{duration}かかり、ディスクを約 {size} 使います。",
+  "Add any live USDT crypto perpetual listed on OKX. To replay a pair, choose it in the replay data. A pair you remove takes no new orders or agents until you add it again.": "OKX に上場している USDT 建て暗号資産無期限契約を追加できます。リプレイするには、リプレイデータでそのペアを選びます。削除したペアは、再び追加するまで新しい注文やエージェントを受け付けません。"
 }

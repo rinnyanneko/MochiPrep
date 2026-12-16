@@ -41,7 +41,7 @@ export function PairsCard() {
     <Card>
       <CardHeader
         title={t('Trading pairs')}
-        description={t('Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape. A pair you remove takes no new orders or agents until you add it again.')}
+        description={t('Add any live USDT crypto perpetual listed on OKX. To replay a pair, choose it in the replay data. A pair you remove takes no new orders or agents until you add it again.')}
       />
       <div className="flex flex-wrap gap-1.5 px-5 pb-3" data-testid="pair-list">
         {symbols.map((symbol) => (
