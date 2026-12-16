@@ -135,7 +135,7 @@ The chart on **Trading** shows the selected account's trades: markers that say w
 
 Ten pairs are built in: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, add it in **Settings > Exchanges**. Any live USDT crypto perpetual listed on OKX can be added, and its contract specifications are read from OKX. To replay a pair you added, tick it in the replay data.
 
-You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order uses it. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position or an open order on it, so you can always close it. At least one pair always stays in the list.
+You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order uses it. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
 
 ## Trading Arena
 

@@ -50,6 +50,7 @@ impl StoreAccess for Local {
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
+                removed: &[],
             });
             if let Some(action) = self.after_next_store_work.lock().unwrap().take() {
                 action(&inner.0);
@@ -3640,6 +3641,7 @@ async fn retirement_preserves_an_unsent_manual_close_and_its_predecessors_restor
             &Rows {
                 store: &local.0,
                 instruments: &local.1,
+                removed: &[],
             },
             ACCOUNT,
             START,
@@ -4890,6 +4892,7 @@ async fn a_held_rejection_survives_a_candidate_expiring_the_unsent_order() {
             &Rows {
                 store: &local.0,
                 instruments: &local.1,
+                removed: &[],
             },
             ACCOUNT,
             START,
@@ -4951,6 +4954,7 @@ async fn a_retired_submission_is_rejected_even_after_a_candidate_expired_it() {
                     &Rows {
                         store: &local.0,
                         instruments: &local.1,
+                        removed: &[],
                     },
                     ACCOUNT,
                     START,

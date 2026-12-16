@@ -306,6 +306,7 @@ impl Runtime {
             let rows = Rows {
                 store: self.engine().store(),
                 instruments: &specs,
+                removed: &self.removed_pairs,
             };
             let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
@@ -476,6 +477,7 @@ impl StoreAccess for ActorStore {
                         work(&Rows {
                             store: runtime.engine().store(),
                             instruments: &specs,
+                            removed: &runtime.removed_pairs,
                         })
                     })
                     .await;
@@ -502,6 +504,11 @@ impl ExecutionEngine for PaperExecution {
         Box::pin(async move {
             self.runtime
                 .call(move |r| {
+                    // Again after the caller's check, in the step that places it: the owner can
+                    // remove the pair in between.
+                    if request.reduce_only != Some(true) {
+                        r.assert_not_removed(&request.symbol)?;
+                    }
                     r.engine_mut()
                         .place_order(request)
                         .map_err(|e| r.api_error(e))
