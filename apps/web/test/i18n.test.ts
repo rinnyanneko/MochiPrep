@@ -38,9 +38,9 @@ describe('t', () => {
     expect(t('{a} {b}', { a: null })).toBe('– {b}');
   });
   it("fills the user's terms by itself", () => {
-    activateTerms({ direction: { preset: 'han' }, profit: { preset: 'local' } });
+    activateTerms({ direction: { preset: 'local-long-short' }, profit: { preset: 'local' } });
     activate('zh-Hans', { 'Net {pnl}': '净 {pnl}' });
-    expect([t('Net {pnl}'), t('Review {long}')]).toEqual(['净盈亏', 'Review 多']);
+    expect([t('Net {pnl}'), t('Review {long}')]).toEqual(['净盈亏', 'Review 做多']);
     activateTerms(DEFAULT_TERMS);
     expect(t('Net {pnl}')).toBe('净 PnL');
   });
