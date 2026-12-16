@@ -1777,12 +1777,13 @@ impl ExchangeEngine {
         let attached = self.deps.venue.capabilities().attached_protection;
         self.rows(move |rows| {
             // The owner can remove the pair after the caller's check and before this row exists.
-            // From this row on, removing it is refused.
+            // From this row on, removing it is refused. Not `RefusedBeforeDispatch`: no row claims
+            // the client order id, so the caller must keep it for a retry.
             if row.status == OrderStatus::Open
                 && !row.reduce_only
                 && rows.closed_to_entries(&row.symbol)
             {
-                return Err(EngineError::RefusedBeforeDispatch(format!(
+                return Err(EngineError::message(format!(
                     "{} was removed. Add it in Settings first.",
                     row.symbol
                 )));

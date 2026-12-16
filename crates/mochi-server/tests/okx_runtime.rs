@@ -617,8 +617,9 @@ async fn an_entry_on_its_way_when_its_pair_is_removed_is_not_sent() {
     let request = |account: &str, reduce: bool| -> mochi_domain::OrderRequest {
         serde_json::from_value(json!({
             "accountId": account, "clientOrderId": format!("{account}-{reduce}"),
-            "symbol": "ETHUSDT", "side": "SELL", "type": "MARKET", "quantity": "1",
+            "symbol": "ETHUSDT", "side": "BUY", "type": "MARKET", "quantity": "0.001",
             "leverage": 2, "reduceOnly": reduce,
+            "stopLoss": if reduce { None } else { Some("74000") },
         }))
         .unwrap()
     };
