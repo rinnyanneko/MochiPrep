@@ -25,7 +25,7 @@ function SourceBadge({ venue, exchange }: Readonly<{ venue: AccountVenue | undef
   const recorded = useRecordedReplay();
   if (source === 'REPLAY') {
     return recorded
-      ? <Badge tone="info" title={t('Recorded OKX one-minute bars, played back. These prices are past, not live.')}>{t('Past prices')}</Badge>
+      ? <Badge tone="info" title={t('Recorded {name} one-minute bars, played back. These prices are past, not live.', { name: exchangeName(exchange) })}>{t('Past prices')}</Badge>
       : <Badge tone="info" title={t('Synthetic replay tape. These prices are not real.')}>{t('Synthetic')}</Badge>;
   }
   if (venue && venue !== 'PAPER') return <VenueBadge venue={venue} />;

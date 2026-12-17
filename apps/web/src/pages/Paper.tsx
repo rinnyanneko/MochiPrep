@@ -1,6 +1,6 @@
 import { Plus, RotateCcw, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { INSTRUMENTS, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
+import { INSTRUMENTS, type DataSource, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
 import { NewsPanel } from '@/components/NewsPanel';
 import { TradingChart } from '@/components/TradingChart';
 import { PageTitle } from '@/components/Shell';
@@ -15,8 +15,15 @@ import { exchangeName, isLiveVenue, marketOf } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairListsQuery, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairListsQuery, usePendingInstruments, useQuery, useQuote, useRecordedReplay, useReplayedExchanges, useReplayedSymbols, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
+
+/** What a new paper account trades against: live prices, the recorded replay of its exchange, or the synthetic tape. */
+function replayDescription(source: DataSource, recorded: boolean, exchange: string): string {
+  if (source === 'LIVE') return t('Trades against live {name} prices, simulated locally.', { name: exchangeName(exchange) });
+  if (recorded) return t("Trades against the replay's recorded {name} bars, simulated locally.", { name: exchangeName(exchange) });
+  return t('Trades against the synthetic replay tape.');
+}
 
 function CreateAccount() {
   const source = useApp((s) => s.source);
@@ -26,11 +33,14 @@ function CreateAccount() {
   const [picked, setPicked] = useState('okx');
   const [busy, setBusy] = useState(false);
   const { data: known, error: listsError, reload } = usePairListsQuery();
-  const lists = known ?? [];
+  const recorded = useRecordedReplay();
+  const replayed = useReplayedExchanges();
+  // Live data: every installed exchange. The replay: OKX, plus the exchanges whose pairs it plays now;
+  // the synthetic tape is OKX's alone.
+  const lists = (known ?? []).filter((l) => source === 'LIVE' || l.exchange === 'okx' || (recorded && replayed.includes(l.exchange)));
   // Until the exchanges are known an OKX account could be made by mistake, and never changed.
   const waiting = source === 'LIVE' && !known;
-  // The replay plays OKX's history only.
-  const exchange = source === 'LIVE' && lists.some((l) => l.exchange === picked) ? picked : 'okx';
+  const exchange = lists.some((l) => l.exchange === picked) ? picked : 'okx';
   const create = async () => {
     setBusy(true);
     const account = await attempt(() => api.post<AccountView>('/accounts', { name, source, initialBalance: balance, ...(exchange === 'okx' ? {} : { exchange }) }));
@@ -45,10 +55,10 @@ function CreateAccount() {
   return (
     <>
       <Button onClick={() => setOpen(true)}><Plus /> {t('New account')}</Button>
-      <Dialog open={open} onOpenChange={setOpen} title={t('New paper account')} description={source === 'REPLAY' ? t('Trades against the synthetic replay tape.') : t('Trades against live {name} prices, simulated locally.', { name: exchangeName(exchange) })}>
+      <Dialog open={open} onOpenChange={setOpen} title={t('New paper account')} description={replayDescription(source, recorded, exchange)}>
         <div className="space-y-3">
           <Field label={t('Name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('My paper account')} /></Field>
-          {source === 'LIVE' && lists.length > 1 && (
+          {lists.length > 1 && (
             <Field label={t('Exchange')} hint={t('Prices, pairs and contract rules come from this exchange. It cannot be changed later.')}>
               <Select value={exchange} onChange={(e) => setPicked(e.target.value)}>
                 {lists.map((l) => <option key={l.exchange} value={l.exchange}>{l.name}</option>)}
@@ -713,8 +723,11 @@ export function PaperPage() {
   // Pairs waiting for their brackets are listed too, so a position held on one can be exited.
   const { pending, error: pendingError, reload: reloadPending } = usePendingInstruments(marketExchange);
   const sharedSymbols = useSymbols();
+  // A replay account on another exchange trades the pairs the replay plays there, not all it lists.
+  const replayed = useReplayedSymbols(marketExchange);
   const specs = marketExchange ? exchangeSpecs : INSTRUMENTS;
-  const symbols = marketExchange ? [...new Set([...(exchangeSpecs ? Object.keys(exchangeSpecs) : [firstPair(sharedSymbols)]), ...Object.keys(pending)])] : sharedSymbols;
+  const listed = replayed ?? (exchangeSpecs ? Object.keys(exchangeSpecs) : [firstPair(sharedSymbols)]);
+  const symbols = marketExchange ? [...new Set([...listed, ...(replayed ? [] : Object.keys(pending))])] : sharedSymbols;
   // A remembered pair that was removed since falls back to BTC, or to the first pair without it.
   const [picked, setSymbol] = useRemembered<SymbolId>('trading.symbol', 'BTCUSDT', isString);
   const symbol = symbols.includes(picked) ? picked : firstPair(symbols);

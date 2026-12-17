@@ -1,13 +1,14 @@
 import { Download, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { ReplayDataView, ReplayPlan, SymbolId } from '@mochiprep/shared';
+import type { ReplayDataView, ReplayPair, ReplayPlan, SymbolId } from '@mochiprep/shared';
 import { PairPicker } from '@/components/PairPicker';
-import { Badge, Button, Dialog, Field, Input } from '@/components/ui';
+import { Badge, Button, Dialog, Field, Input, Select } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cancellable } from '@/lib/cancellable';
 import { formatBytes, formatDuration } from '@/lib/estimates';
-import { attempt, useApp } from '@/store';
-import { rich, t } from '@/lib/i18n';
+import { exchangeName } from '@/lib/venue';
+import { attempt, useApp, usePairLists } from '@/store';
+import { joinList, rich, t } from '@/lib/i18n';
 
 const DAY = 86_400_000;
 
@@ -26,14 +27,15 @@ function Estimate({ plan, error, noPairs }: Readonly<{ plan: ReplayPlan | null; 
   const values = {
     days: Math.round((plan.missingMinutes / 1440 / plan.pairs) * 10) / 10,
     pairs: plan.pairs,
+    exchanges: joinList(plan.exchanges.map(exchangeName)),
     duration: <strong>{formatDuration(plan.seconds)}</strong>,
     size: <strong>{formatBytes(plan.downloadBytes)}</strong>,
   };
   return (
     <>
       {plan.pairs === 1
-        ? rich("Downloads {days} days for one pair, in {duration} at OKX's rate limit, and takes about {size} on disk.", values)
-        : rich("Downloads {days} days for each of {pairs} pairs, in {duration} at OKX's rate limit, and takes about {size} on disk.", values)}
+        ? rich('Downloads {days} days for one pair from {exchanges}, in {duration} at the rate it allows, and takes about {size} on disk.', values)
+        : rich('Downloads {days} days for each of {pairs} pairs from {exchanges}, in {duration} at the rates they allow, and takes about {size} on disk.', values)}
       {plan.savedBytes > 0 && ` ${t('{size} already saved for these dates is reused.', { size: formatBytes(plan.savedBytes) })}`}
     </>
   );
@@ -42,7 +44,17 @@ function Estimate({ plan, error, noPairs }: Readonly<{ plan: ReplayPlan | null; 
 /** Saved bars cover `[start, end)`, not always whole days; people read the last day included. */
 const spanText = (start: number, end: number) => t('{from} to {to}', { from: dayText(start), to: dayText(end - 1) });
 
-const pairNames = (pairs: SymbolId[]) => pairs.map((symbol) => symbol.replace(/USDT$/, '')).join(', ');
+const coins = (symbols: SymbolId[]) => symbols.map((symbol) => symbol.replace(/USDT$/, '')).join(', ');
+
+/** The pairs by exchange, as "OKX: BTC, ETH · Bybit: BTC"; OKX's alone need no name. */
+function pairNames(pairs: readonly ReplayPair[]): string {
+  const exchanges = [...new Set(pairs.map((p) => p.exchange))];
+  const of = (exchange: string) => pairs.filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  if (exchanges.length === 1 && exchanges[0] === 'okx') return coins(of('okx'));
+  return exchanges.map((exchange) => `${exchangeName(exchange)}: ${coins(of(exchange))}`).join(' · ');
+}
+
+const pairKey = (p: ReplayPair) => `${p.exchange}:${p.symbol}`;
 
 /**
  * Picks the replay's dates and pairs, says what loading them takes before anything downloads, and lists
@@ -53,9 +65,17 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const symbols = useApp((s) => s.symbols);
+  const lists = usePairLists() ?? [];
+  // Whose pair list the picker shows: each pair's bars come from its own exchange.
+  const [exchange, setExchange] = useState('okx');
   // Null until the owner changes them: the backend's own choice until then.
-  const [picked, setPicked] = useState<SymbolId[] | null>(null);
+  const [picked, setPicked] = useState<ReplayPair[] | null>(null);
   const pairs = picked ?? view?.pairs ?? [];
+  const here = pairs.filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  const elsewhere = pairs.filter((p) => p.exchange !== exchange);
+  const options = exchange === 'okx' ? symbols : (lists.find((l) => l.exchange === exchange)?.symbols ?? []);
+  const locked = (view?.requiredPairs ?? []).filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  const pickHere = (next: SymbolId[]) => setPicked([...elsewhere, ...next.map((symbol) => ({ exchange, symbol }))]);
   const [plan, setPlan] = useState<ReplayPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<{ start: number; end: number } | null>(null);
@@ -97,7 +117,7 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
       clearTimeout(timer);
       request.cancel();
     };
-  }, [from, to, pairs.join(), view?.history, view?.saved.length]);
+  }, [from, to, pairs.map(pairKey).join(), view?.history, view?.saved.length]);
 
   const load = async () => {
     if (!range) return;
@@ -115,9 +135,9 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
   };
 
   return (
-    <Dialog open onOpenChange={onClose} title={t('Replay data')} description={t('Recorded OKX one-minute bars. Pick the dates and the pairs to replay; only the minutes not saved yet are downloaded.')} wide>
+    <Dialog open onOpenChange={onClose} title={t('Replay data')} description={t("Recorded one-minute bars, each pair's from its own exchange. Pick the dates and the pairs to replay; only the minutes not saved yet are downloaded.")} wide>
       {view && !view.history ? (
-        <p className="text-[13px] text-ink-2">{t('Offline, the replay plays the bundled synthetic tape, so there is no OKX history to download.')}</p>
+        <p className="text-[13px] text-ink-2">{t('Offline, the replay plays the bundled synthetic tape, so there is no recorded history to download.')}</p>
       ) : (
         <div className="space-y-4" data-testid="replay-data">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -129,10 +149,22 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
             </Field>
           </div>
           {view && (
-            <div data-testid="replay-pairs">
-              <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: pairs.length, max: view.maxPairs })}</span>
-              <PairPicker options={symbols} value={pairs} onChange={setPicked} max={view.maxPairs} locked={view.requiredPairs} />
-              <span className="mt-1 block text-[11px] text-ink-3">{t('Add more pairs in Settings.')}</span>
+            <div className="space-y-2">
+              {lists.length > 1 && (
+                <Field label={t('Exchange')} hint={t('The pairs below are this exchange\'s, and so are their bars and prices.')}>
+                  <Select aria-label={t('Replay exchange')} value={exchange} onChange={(e) => setExchange(e.target.value)}>
+                    {lists.map((l) => <option key={l.exchange} value={l.exchange}>{l.name}</option>)}
+                  </Select>
+                </Field>
+              )}
+              <div data-testid="replay-pairs">
+                <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: pairs.length, max: view.maxPairs })}</span>
+                <PairPicker options={options} value={here} onChange={pickHere} max={view.maxPairs - elsewhere.length} locked={locked} />
+                {elsewhere.length > 0 && (
+                  <span className="mt-1 block text-[11px] text-ink-2" data-testid="replay-pairs-elsewhere">{t('Also replays {pairs}.', { pairs: pairNames(elsewhere) })}</span>
+                )}
+                <span className="mt-1 block text-[11px] text-ink-3">{t('Add more pairs in Settings.')}</span>
+              </div>
             </div>
           )}
           <div className="rounded-md bg-surface-2 px-3 py-2.5 text-[13px] text-ink-2" data-testid="replay-estimate">
@@ -174,7 +206,7 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
         </div>
       )}
       {deleting && (
-        <Dialog open onOpenChange={() => setDeleting(null)} title={t('Delete these bars?')} description={t('{dates}, every pair. Loading these dates again downloads them again.', { dates: spanText(deleting.start, deleting.end) })}>
+        <Dialog open onOpenChange={() => setDeleting(null)} title={t('Delete these bars?')} description={t('{dates}, every pair on every exchange. Loading these dates again downloads them again.', { dates: spanText(deleting.start, deleting.end) })}>
           <div className="flex justify-end gap-2">
             <Button onClick={() => setDeleting(null)}>{t('Cancel')}</Button>
             <Button variant="danger" onClick={remove} data-testid="confirm-delete-replay">{t('Delete')}</Button>

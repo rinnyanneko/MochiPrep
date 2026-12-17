@@ -50,7 +50,8 @@ interface State {
   feeds: Partial<Record<DataSource, FeedStatus>>;
   quotes: Record<DataSource, Partial<Record<SymbolId, Quote>>>;
   /** Live quotes of the exchanges other than OKX, by lowercase exchange id. They never mix with `quotes`. */
-  exchangeQuotes: Record<string, Partial<Record<SymbolId, Quote>>>;
+  /** Other exchanges' quotes, by data source and exchange: a replayed Bybit price is never a live one. */
+  exchangeQuotes: Record<DataSource, Record<string, Partial<Record<SymbolId, Quote>>>>;
   accounts: AccountView[];
   agents: Agent[];
   providers: ProviderView[];
@@ -126,7 +127,7 @@ export const useApp = create<State>((set, get) => ({
   replay: null,
   feeds: {},
   quotes: { REPLAY: {}, LIVE: {} },
-  exchangeQuotes: {},
+  exchangeQuotes: { LIVE: {}, REPLAY: {} },
   accounts: [],
   agents: [],
   providers: [],
@@ -341,9 +342,11 @@ function applyQuote(quote: Quote) {
 }
 
 function applyExchangeQuote(exchange: string, quote: Quote) {
-  useApp.setState((s) => ({
-    exchangeQuotes: { ...s.exchangeQuotes, [exchange]: { ...s.exchangeQuotes[exchange], [quote.symbol]: quote } },
-  }));
+  useApp.setState((s) => {
+    const source = s.exchangeQuotes[quote.source];
+    const own = { ...source[exchange], [quote.symbol]: quote };
+    return { exchangeQuotes: { ...s.exchangeQuotes, [quote.source]: { ...source, [exchange]: own } } };
+  });
 }
 
 function onEvent(event: ServerEvent) {
@@ -492,8 +495,25 @@ export const useSymbols = (): SymbolId[] => {
   const replayed = useApp((s) => s.replay?.pairs);
   return useMemo(() => {
     if (source !== 'REPLAY') return symbols;
-    return symbols.filter(replayed ? (symbol) => replayed.includes(symbol) : isDefaultSymbol);
+    const okx = replayed?.filter((p) => p.exchange === 'okx').map((p) => p.symbol);
+    return symbols.filter(okx ? (symbol) => okx.includes(symbol) : isDefaultSymbol);
   }, [source, symbols, replayed]);
+};
+
+/** The loaded replay's pairs on `exchange`, in its order; null without one, or off the replay. */
+export const useReplayedSymbols = (exchange: string | undefined): SymbolId[] | null => {
+  const source = useApp((s) => s.source);
+  const replayed = useApp((s) => s.replay?.pairs);
+  return useMemo(() => {
+    if (source !== 'REPLAY' || !exchange || !replayed) return null;
+    return replayed.filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  }, [source, exchange, replayed]);
+};
+
+/** The other exchanges the loaded replay plays, in its order. */
+export const useReplayedExchanges = (): string[] => {
+  const replayed = useApp((s) => s.replay?.pairs);
+  return useMemo(() => [...new Set((replayed ?? []).map((p) => p.exchange).filter((e) => e !== 'okx'))], [replayed]);
 };
 
 /**
@@ -502,17 +522,17 @@ export const useSymbols = (): SymbolId[] => {
  * stream only sends changes.
  */
 export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string): Quote | undefined => {
-  const own = useApp((s) => (exchange ? s.exchangeQuotes[exchange]?.[symbol] : undefined));
+  const own = useApp((s) => (exchange ? s.exchangeQuotes[source][exchange]?.[symbol] : undefined));
   const shared = useApp((s) => s.quotes[source][symbol]);
   useEffect(() => {
     if (!exchange) return;
     void api
-      .get<Quote[]>(`/market/quotes?source=LIVE&exchange=${exchange}`)
+      .get<Quote[]>(`/market/quotes?source=${source}&exchange=${exchange}`)
       .then((quotes) => {
         for (const quote of quotes) applyExchangeQuote(exchange, quote);
       })
       .catch(() => undefined);
-  }, [exchange]);
+  }, [source, exchange]);
   return exchange ? own : shared;
 };
 
