@@ -276,7 +276,6 @@
   "{size} already saved for these dates is reused.": "这些日期已保存的 {size} 会直接沿用。",
   "{from} to {to}": "{from} 至 {to}",
   "Replay data": "回放数据",
-  "Recorded OKX one-minute bars of the built-in pairs. Pick the dates to replay; only the minutes not saved yet are downloaded.": "内置交易对的 OKX 一分钟 K 线记录。选择要回放的日期，只会下载尚未保存的部分。",
   "Offline, the replay plays the bundled synthetic tape, so there is no OKX history to download.": "离线时，回放使用内附的合成行情，因此没有 OKX 历史数据可下载。",
   "From (UTC)": "开始（UTC）",
   "Replay from": "回放开始日",
@@ -287,7 +286,6 @@
   "Load": "加载",
   "Saved on this computer": "已保存在这台电脑",
   "Nothing yet.": "还没有数据。",
-  "Some pairs only": "仅部分交易对",
   "In use": "使用中",
   "The loaded replay uses these bars. Load other dates first.": "当前加载的回放正在使用这些 K 线。请先加载其他日期。",
   "Delete": "删除",
@@ -592,7 +590,6 @@
   "Pairs ({count} of up to {max})": "交易对（{count}，最多 {max}）",
   "One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.": "每个周期以一次 AI 调用决定所有选中的交易对；每个交易对仍各自通过风险引擎。",
   "Only pairs {accountExchange} lists can be picked.": "只能选择 {accountExchange} 上架的交易对。",
-  "Added pairs need Live OKX: the replay has only these.": "添加的交易对需要 OKX 实时行情：回放只有这些。",
   "Add more pairs in Settings.": "可在“设置”中添加更多交易对。",
   "{accountExchange}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.": "还不知道 {accountExchange} 的交易对列表，因此保留已选的交易对。账户连接后会自动补上；保存时由服务器检查。",
   "Removed pairs {exchange} does not list: {pairs}.": "已移除 {exchange} 未上架的交易对：{pairs}。",
@@ -905,6 +902,12 @@
   "Review {action}": "查看 {action}",
   "Confirm {action} {symbol}": "确认 {action} {symbol}",
   "Loading…": "加载中…",
-  "Add any live USDT crypto perpetual listed on OKX. Added pairs work on Live OKX accounts, not on the replay tape. A pair you remove takes no new orders or agents until you add it again.": "可添加 OKX 上架的任何 USDT 加密货币永续合约。添加的交易对可用于 OKX 实时账户，不能用于回放。移除的交易对不再接受新订单和新代理，加回后恢复。",
-  "Restore built-in pairs": "恢复内置交易对"
+  "Restore built-in pairs": "恢复内置交易对",
+  "Partly saved": "部分保存",
+  "Choose at least one pair.": "请至少选择一个交易对。",
+  "In use by a replay account, so it is always included.": "回放账户正在使用，因此始终包含。",
+  "These are the pairs on the replay. Choose others in its replay data.": "这些是当前回放中的交易对。可在回放数据中选择其他交易对。",
+  "Recorded OKX one-minute bars. Pick the dates and the pairs to replay; only the minutes not saved yet are downloaded.": "OKX 一分钟 K 线记录。选择要回放的日期和交易对，只会下载尚未保存的部分。",
+  "Downloads {days} days for one pair, in {duration} at OKX's rate limit, and takes about {size} on disk.": "为 1 个交易对下载 {days} 天的数据，按 OKX 的速率限制需时{duration}，约占用 {size} 磁盘空间。",
+  "Add any live USDT crypto perpetual listed on OKX. To replay a pair, choose it in the replay data. A pair you remove takes no new orders or agents until you add it again.": "可添加 OKX 上架的任何 USDT 加密货币永续合约。要回放某个交易对，请在回放数据中选择它。移除的交易对不再接受新订单和新代理，加回后恢复。"
 }

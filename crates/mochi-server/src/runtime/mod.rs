@@ -81,7 +81,9 @@ use plugins::{LiveSwitch, PendingPlugins};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
-pub use replay_data::{ReplayDataView, ReplayPlan, ReplayRange, NOT_LOADED};
+pub use replay_data::{
+    ReplayChoice, ReplayDataView, ReplayPlan, ReplayRange, MAX_REPLAY_PAIRS, NOT_LOADED,
+};
 
 /// Equity history points on the replay, in tape time (Node's REPLAY_EQUITY_EVERY_MS).
 const REPLAY_EQUITY_EVERY_MS: i64 = 15 * 60_000;
@@ -325,13 +327,13 @@ impl RuntimeHandle {
             exchange_quotes: exchange_quotes_rx,
         };
         let replay = if options.replay_history {
-            ReplayMarketData::unloaded(&options.builtin_symbols)
+            ReplayMarketData::unloaded()
         } else {
             ReplayMarketData::with_symbols(options.replay_minutes, &options.builtin_symbols)?
         };
         let mut runtime = Runtime::open(
             options.db,
-            replay,
+            (replay, options.builtin_symbols),
             live_feed,
             options.news,
             options.provider_factory,
@@ -484,7 +486,8 @@ pub struct Runtime {
     /// Each exchange's own contract specs. OKX's is kept in step with `instruments`; an account
     /// reads the registry of the exchange it trades on.
     exchange_instruments: ExchangeInstruments,
-    /// The pairs on the replay tape. Their specs always stay registered.
+    /// The pairs the app ships with, which the synthetic tape has. Their specs always stay
+    /// registered.
     builtin: Vec<&'static str>,
     /// The built-in pairs the owner removed (see [`removed_pairs`]).
     removed_pairs: Vec<&'static str>,
@@ -660,14 +663,13 @@ impl Runtime {
     /// registered and tracked, then the tape cursor and speed restored. The replay is paused.
     fn open(
         db: Connection,
-        replay: ReplayMarketData,
+        (replay, builtin): (ReplayMarketData, Vec<&'static str>),
         live: Arc<dyn LiveFeed>,
         news: NewsService,
         provider_factory: Option<agents::ProviderFactory>,
         kdf: KdfParams,
         exchanges: Exchanges,
     ) -> Result<Self, StartError> {
-        let builtin = replay.symbols();
         let replay = Arc::new(Mutex::new(replay));
         let engine_events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
@@ -1405,6 +1407,9 @@ impl Runtime {
                 "{symbol} is not an added pair"
             )));
         }
+        if self.instruments.len() - self.removed_pairs.len() <= 1 {
+            return Err(ApiError::bad_request("Keep at least one pair"));
+        }
         let agents = rows::list_agents(self.connection()).map_err(|e| self.api_error(e))?;
         if agents
             .iter()
@@ -1533,20 +1538,26 @@ impl Runtime {
 
     // ---- market ---------------------------------------------------------------------------
 
-    /// Custom pairs exist only on live data: the replay tape has just the built-in pairs.
+    /// A replay account trades only the pairs on its replay: the ones the owner chose for the
+    /// recorded history, or the built-in ones on the synthetic tape.
     pub fn assert_tradable(&self, symbol: &str, source: DataSource) -> Result<(), ApiError> {
         if !self.instruments.iter().any(|spec| spec.symbol == symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair. Add it in Settings first."
             )));
         }
-        if source == DataSource::Replay && !self.builtin.contains(&symbol) {
+        if source == DataSource::Replay && !self.replay_history && !self.builtin.contains(&symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} has no replay data. Use a Live OKX account."
             )));
         }
         if source == DataSource::Replay {
             self.assert_replay_loaded()?;
+            if self.replay_history && !lock(&self.replay).has(symbol) {
+                return Err(ApiError::bad_request(format!(
+                    "The loaded replay has no {symbol}. Open the replay data and choose it."
+                )));
+            }
         }
         Ok(())
     }
@@ -1645,6 +1656,7 @@ impl Runtime {
             },
             downloading: self.replay_download.as_ref().map(|d| d.fraction()),
             load_error: self.replay_error.clone(),
+            pairs: (loaded && self.replay_history).then(|| replay.symbols()),
         }
     }
 

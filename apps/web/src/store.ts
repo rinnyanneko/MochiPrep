@@ -61,7 +61,7 @@ interface State {
   exchange: ExchangeStatus[];
   /** Suggestions waiting for the user. */
   signals: DecisionRecord[];
-  /** Every pair available on live data. Replay only has the built-in ones. */
+  /** Every pair in the list. The replay has only the ones chosen for it. */
   symbols: SymbolId[];
   versions: Record<Topic, number>;
   page: Page;
@@ -480,17 +480,21 @@ export async function attempt<T>(action: () => T | Promise<T>): Promise<T | unde
   }
 }
 
-/** Pairs that exist on the data source in view. */
 /** The replay plays recorded OKX bars; false while it plays the bundled synthetic tape (offline). */
 export const useRecordedReplay = (): boolean => useApp((s) => s.feeds.REPLAY?.provider === 'OKX history replay');
 
 /** BTC, or the first of `symbols` when the owner removed it. */
 export const firstPair = (symbols: SymbolId[]): SymbolId => (symbols.includes('BTCUSDT') ? 'BTCUSDT' : (symbols[0] ?? 'BTCUSDT'));
 
+/** Pairs that exist on the data source in view. */
 export const useSymbols = (): SymbolId[] => {
   const symbols = useApp((s) => s.symbols);
   const source = useApp((s) => s.source);
-  return useMemo(() => (source === 'REPLAY' ? symbols.filter(isDefaultSymbol) : symbols), [source, symbols]);
+  const replayed = useApp((s) => s.replay?.pairs);
+  return useMemo(() => {
+    if (source !== 'REPLAY') return symbols;
+    return symbols.filter(replayed ? (symbol) => replayed.includes(symbol) : isDefaultSymbol);
+  }, [source, symbols, replayed]);
 };
 
 /**

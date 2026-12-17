@@ -852,6 +852,8 @@ export interface ReplayState {
   downloading?: number;
   /** Why the last load failed; absent unless it did. */
   loadError?: string;
+  /** The pairs the loaded OKX history covers; absent on the synthetic tape and until loaded. */
+  pairs?: SymbolId[];
 }
 
 /** Whole UTC days: `from` included, `to` excluded. */
@@ -865,6 +867,7 @@ export interface ReplayPlan {
   range: DateRange;
   /** The dates plus the warm-up days before them: what is downloaded and held. */
   span: DateRange;
+  /** How many of the pairs have anything to download. */
   pairs: number;
   /** Minutes still to download, summed over the pairs. */
   missingMinutes: number;
@@ -879,7 +882,9 @@ export interface ReplayPlan {
 export interface SavedReplayRange {
   start: number;
   end: number;
-  /** Every built-in pair is saved over the whole stretch. */
+  /** The pairs with any bars in the stretch. */
+  pairs: SymbolId[];
+  /** Each of `pairs` is saved over the whole stretch. */
   complete: boolean;
   bytes: number;
   /** The loaded replay plays part of it, so it cannot be deleted now. */
@@ -891,6 +896,11 @@ export interface ReplayDataView {
   history: boolean;
   loaded: DateRange | null;
   chosen: DateRange | null;
+  /** The pairs chosen last, or the built-in ones until then. */
+  pairs: SymbolId[];
+  /** Those of `pairs` that replay accounts use, which cannot be left out. */
+  requiredPairs: SymbolId[];
+  maxPairs: number;
   /** Every minute of `chosen` is saved, so it loads with no download. */
   chosenReady: boolean;
   saved: SavedReplayRange[];

@@ -387,26 +387,28 @@ async fn built_in_pairs_can_be_removed_and_added_again() {
         error(400, "BTCUSDT is not an added pair")
     );
 
-    let others = &mochi_domain::DEFAULT_SYMBOLS[1..];
-    let (last, rest) = others.split_last().unwrap();
-    for symbol in rest {
+    // Every built-in pair can go while an added one stays; the last pair of all cannot.
+    let body = Some(json!({ "symbol": "ADAUSDT" }));
+    assert_eq!(send(&state, "POST", "/api/instruments", body).await.0, 200);
+    for symbol in &mochi_domain::DEFAULT_SYMBOLS[1..] {
         let path = format!("/api/instruments/{symbol}");
         assert_eq!(send(&state, "DELETE", &path, None).await.0, 200);
     }
     assert_eq!(
-        send(&state, "DELETE", &format!("/api/instruments/{last}"), None).await,
-        error(
-            400,
-            "Keep at least one built-in pair: the replay has no others"
-        )
+        send(&state, "DELETE", "/api/instruments/ADAUSDT", None).await,
+        error(400, "Keep at least one pair")
     );
+    state.runtime.shutdown().await;
+    let state = boot();
+    let (_, list) = send(&state, "GET", "/api/instruments", None).await;
+    assert_eq!(symbols(&list), ["ADAUSDT"]);
 
     let asked = feed.listed.lock().unwrap().len();
     let body = Some(json!({ "symbol": "BTCUSDT" }));
     let (status, added) = send(&state, "POST", "/api/instruments", body).await;
     assert_eq!((status, &added["symbol"]), (200, &json!("BTCUSDT")));
     assert_eq!(feed.listed.lock().unwrap().len(), asked);
-    assert_eq!(*feed.tracked.lock().unwrap(), ["BTCUSDT"]);
+    assert!(feed.tracked.lock().unwrap().contains(&"BTCUSDT".into()));
     let (status, placed) = send(
         &state,
         "POST",

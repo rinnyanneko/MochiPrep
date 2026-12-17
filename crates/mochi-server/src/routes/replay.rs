@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use mochi_domain::ReplayState;
 
 use crate::error::ApiError;
-use crate::runtime::{ReplayDataView, ReplayPlan, ReplayRange};
+use crate::runtime::{ReplayChoice, ReplayDataView, ReplayPlan, ReplayRange};
 use crate::validate::{self, ReplayControl, Schema};
 use crate::AppState;
 
@@ -22,12 +22,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/replay/data/delete", post(delete))
 }
 
-/// The dates in a body, or `None` for an empty one.
-fn range(headers: &HeaderMap, body: &Bytes) -> Result<Option<ReplayRange>, ApiError> {
+/// The dates and pairs in a body, or `None` for an empty one.
+fn choice(headers: &HeaderMap, body: &Bytes) -> Result<Option<ReplayChoice>, ApiError> {
     match validate::read_body(headers, body)? {
         None => Ok(None),
         Some(value) if value.as_object().is_some_and(|o| o.is_empty()) => Ok(None),
-        Some(value) => validate::parse_input(Schema::ReplayRange, Some(&value)).map(Some),
+        Some(value) => validate::parse_input(Schema::ReplayChoice, Some(&value)).map(Some),
     }
 }
 
@@ -35,31 +35,37 @@ async fn data(State(state): State<AppState>) -> Result<Json<ReplayDataView>, Api
     Ok(Json(state.runtime.call(|r| r.replay_data()).await??))
 }
 
-/// What loading `{from, to}` would download, how long that may take, and the disk it needs.
+/// What loading `{from, to, pairs}` would download, how long that may take, and the disk it needs.
 async fn estimate(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ReplayPlan>, ApiError> {
-    let range = range(&headers, &body)?.ok_or_else(|| ApiError::bad_request("from: required"))?;
+    let choice = choice(&headers, &body)?.ok_or_else(|| ApiError::bad_request("from: required"))?;
     Ok(Json(
-        state.runtime.call(move |r| r.plan_replay(range)).await??,
+        state
+            .runtime
+            .call(move |r| r.plan_replay(choice.range, choice.pairs.as_deref()))
+            .await??,
     ))
 }
 
-/// Loads `{from, to}`, or the dates last picked for an empty body. Answers the state at once;
+/// Loads `{from, to, pairs}`, or the dates and pairs last picked for an empty body. Answers the state at once;
 /// `downloading` tracks a download from OKX.
 async fn load(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ReplayState>, ApiError> {
-    let range = range(&headers, &body)?;
+    let choice = choice(&headers, &body)?;
     Ok(Json(
         state
             .runtime
             .call(move |r| {
-                r.load_replay(range)?;
+                match choice {
+                    Some(choice) => r.load_replay(Some(choice.range), choice.pairs.as_deref())?,
+                    None => r.load_replay(None, None)?,
+                }
                 Ok::<_, ApiError>(r.replay_state())
             })
             .await??,
@@ -72,7 +78,8 @@ async fn delete(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ReplayDataView>, ApiError> {
-    let span = range(&headers, &body)?.ok_or_else(|| ApiError::bad_request("from: required"))?;
+    let body = validate::read_body(&headers, &body)?;
+    let span: ReplayRange = validate::parse_input(Schema::ReplayRange, body.as_ref())?;
     Ok(Json(
         state
             .runtime

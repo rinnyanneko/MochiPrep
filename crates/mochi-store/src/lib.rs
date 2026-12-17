@@ -13,8 +13,8 @@ mod vault;
 pub use paper::SqlitePaperStore;
 pub use plugins::{delete_plugin, key_line, plugins, upsert_plugin, PluginRecord};
 pub use replay_bars::{
-    count_replay_bars, delete_replay_span, load_replay_bars, replay_bar_before, replay_coverage,
-    replay_coverage_of, save_replay_bars, Span,
+    count_replay_bars, count_replay_bars_of, delete_replay_span, load_replay_bars,
+    replay_bar_before, replay_coverage, replay_coverage_of, save_replay_bars, Span,
 };
 pub use settings::{
     delete_instrument, delete_setting, get_setting, has_vault, list_instruments, save_instrument,

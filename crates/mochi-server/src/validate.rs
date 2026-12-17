@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
+use crate::runtime::MAX_REPLAY_PAIRS;
 
 mod ai;
 mod exchange;
@@ -94,6 +95,8 @@ pub enum Schema {
     ReplayControl,
     /// `{from, to}` in ms: replay dates to estimate or load, or a span of saved bars to delete.
     ReplayRange,
+    /// [`Schema::ReplayRange`] and the pairs to replay over it.
+    ReplayChoice,
     /// `{text}`: what the user tells an agent for its next decision.
     AgentMessage,
     CandleQuery,
@@ -275,6 +278,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::NewsSourceToggle => news_source_toggle(input),
         Schema::ReplayControl => replay_control(input),
         Schema::ReplayRange => replay_range(input),
+        Schema::ReplayChoice => replay_choice(input),
         Schema::AgentMessage => agent_message(input),
         Schema::CandleQuery => candle_query(input),
         Schema::SourceQuery => source_query(input),
@@ -442,13 +446,28 @@ fn replay_control(input: Input) -> Checked {
     fields.strict()
 }
 
+/// `{from, to}`, with `pairs` when the owner chose them.
+fn replay_choice(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    replay_dates(&mut fields);
+    fields.optional("pairs", |v| {
+        let too_many = format!("the replay holds at most {MAX_REPLAY_PAIRS} pairs");
+        ai::pair_list(v, MAX_REPLAY_PAIRS, &too_many)
+    });
+    fields.strict()
+}
+
 fn replay_range(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
+    replay_dates(&mut fields);
+    fields.strict()
+}
+
+fn replay_dates(fields: &mut Fields) {
     // Milliseconds since 1970, well inside the integers an f64 holds exactly.
     let time = |v: Input| check_number(v, &NumberRule::int(0.0, 8.64e15));
     fields.required("from", time);
     fields.required("to", time);
-    fields.strict()
 }
 
 fn agent_message(input: Input) -> Checked {
