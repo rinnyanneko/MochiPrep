@@ -453,10 +453,67 @@ fn replay_control(input: Input) -> Checked {
 fn replay_choice(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
     replay_dates(&mut fields);
-    fields.optional("pairs", |v| {
+    fields.optional("pairs", replay_pairs);
+    fields.strict()
+}
+
+/// One to [`MAX_REPLAY_PAIRS`] pairs over every exchange, each `{exchange, symbol}` once. A bare
+/// symbol is OKX's, as the pairs were before a replay could mix exchanges.
+fn replay_pairs(input: Input) -> Checked {
+    let Some(Value::Array(items)) = input else {
+        return Err(vec![Issue::new(msg::invalid_type(
+            "array",
+            received(input),
+        ))]);
+    };
+    if items.is_empty() {
+        return Err(vec![Issue::new("choose at least one pair")]);
+    }
+    if items.len() > MAX_REPLAY_PAIRS {
         let too_many = format!("the replay holds at most {MAX_REPLAY_PAIRS} pairs");
-        ai::pair_list(v, MAX_REPLAY_PAIRS, &too_many)
+        return Err(vec![Issue::new(too_many)]);
+    }
+    let mut issues = Vec::new();
+    let mut output: Vec<Value> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let pair = match item {
+            Value::String(_) => check_string(Some(item), &SYMBOL)
+                .map(|symbol| serde_json::json!({ "exchange": "okx", "symbol": symbol })),
+            _ => replay_pair(Some(item)),
+        };
+        match pair {
+            Ok(value) if output.contains(&value) => {
+                let mut issue = Issue::new("each pair can be chosen once");
+                issue.path.push(i.to_string());
+                issues.push(issue);
+            }
+            Ok(value) => output.push(value),
+            Err(found) => {
+                for mut issue in found {
+                    issue.path.insert(0, i.to_string());
+                    issues.push(issue);
+                }
+            }
+        }
+    }
+    if issues.is_empty() {
+        Ok(Value::Array(output))
+    } else {
+        Err(issues)
+    }
+}
+
+fn replay_pair(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("exchange", |v| {
+        let id = check_string(v, &StringRule::PLAIN)?;
+        let text = id.as_str().unwrap_or_default();
+        match mochi_domain::ExchangeId::new(text) {
+            Some(exchange) if exchange.as_str() == text => Ok(id),
+            _ => Err(vec![Issue::new(format!("No exchange is called {text:?}"))]),
+        }
     });
+    fields.required("symbol", |v| check_string(v, &SYMBOL));
     fields.strict()
 }
 
