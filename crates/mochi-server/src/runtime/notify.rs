@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::notify_message::{Message, PositionChange, Wording};
+use super::notify_routing::{NotifyRouting, NOTIFY_ROUTING_SETTING};
 use super::{unix_ms, Runtime};
 use crate::error::ApiError;
 
@@ -48,6 +49,8 @@ pub enum NotifyKind {
     SyncLost,
     ReconnectFailed,
     PositionChanged,
+    SignalNew,
+    IpRefused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,17 +69,6 @@ impl Default for NotifyEvents {
             sync_lost: true,
             reconnect_failed: true,
             position_changed: true,
-        }
-    }
-}
-
-impl NotifyEvents {
-    fn wants(&self, kind: NotifyKind) -> bool {
-        match kind {
-            NotifyKind::AgentPaused => self.agent_paused,
-            NotifyKind::SyncLost => self.sync_lost,
-            NotifyKind::ReconnectFailed => self.reconnect_failed,
-            NotifyKind::PositionChanged => self.position_changed,
         }
     }
 }
@@ -431,6 +423,12 @@ pub(super) fn position_changes(
         .collect()
 }
 
+/// A private chat's id is the person's own id, a positive number; groups and channels have
+/// negative ids, and `@name` is a public channel.
+pub(super) fn telegram_private(chat_id: &str) -> bool {
+    chat_id.parse::<i64>().is_ok_and(|id| id > 0)
+}
+
 fn notification_context(channel: &str) -> String {
     format!("notification-channel:{channel}")
 }
@@ -453,7 +451,8 @@ impl Runtime {
         kind: NotifyKind,
         build: impl FnOnce(&Wording, i64) -> Message,
     ) {
-        if !self.notify_events().wants(kind) {
+        let route = self.notify_routing().route(kind);
+        if route.is_off() {
             return;
         }
         let message = build(&self.notify_wording(), unix_ms());
@@ -497,6 +496,38 @@ impl Runtime {
             .ok()
             .flatten()
             .unwrap_or_default()
+    }
+
+    /// The saved routing, or what the old event switches stand for. A stored routing is checked
+    /// again as when it was saved: the database file is not trusted to hold only what this code
+    /// wrote.
+    pub fn notify_routing(&self) -> NotifyRouting {
+        let telegram_private = self.telegram_chat_private();
+        get_setting::<NotifyRouting>(self.connection(), NOTIFY_ROUTING_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|routing| routing.validate(telegram_private).ok())
+            .unwrap_or_else(|| {
+                let legacy =
+                    get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
+                        .ok()
+                        .flatten();
+                NotifyRouting::from_legacy(legacy)
+            })
+    }
+
+    pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
+        let routing = routing.validate(self.telegram_chat_private())?;
+        set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &routing)
+            .map_err(|e| self.api_error(e))
+    }
+
+    /// Whether the saved Telegram chat is a private chat with one person.
+    fn telegram_chat_private(&self) -> bool {
+        match self.notifier.channels.get(TELEGRAM) {
+            Some(ChannelConfig::Telegram { chat_id, .. }) => telegram_private(chat_id),
+            _ => false,
+        }
     }
 
     /// The configured channels' secrets, for redaction.

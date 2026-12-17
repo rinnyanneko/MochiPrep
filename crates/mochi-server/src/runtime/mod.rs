@@ -29,6 +29,7 @@ pub mod live_feed;
 pub mod news;
 pub mod notify;
 pub mod notify_message;
+pub mod notify_routing;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
