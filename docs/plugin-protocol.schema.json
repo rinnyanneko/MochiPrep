@@ -1139,6 +1139,13 @@
           }
         ]
       },
+      "ip_refusal_codes": {
+        "description": "The exchange's refusal codes that mean the caller's IP is not on the key's allowlist, so\nthe core can tell the owner to update it. Absent is none, and none is left out when\nwritten, so manifests and cores from before it read each other unchanged.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
       "executable_sha256": {
         "description": "Filled in by the package; the plugin's own `hello` answer leaves it out.",
         "type": [

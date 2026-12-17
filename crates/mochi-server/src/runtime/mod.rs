@@ -30,6 +30,7 @@ pub mod news;
 pub mod notify;
 pub mod notify_message;
 pub mod notify_routing;
+mod ip_refusal;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;

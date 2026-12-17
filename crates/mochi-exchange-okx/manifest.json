@@ -27,5 +27,6 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "OKX public", "history_page": 100 }
+  "feed": { "provider": "OKX public", "history_page": 100 },
+  "ip_refusal_codes": ["50110"]
 }
