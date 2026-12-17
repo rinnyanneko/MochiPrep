@@ -245,7 +245,10 @@ plus:
 
 - `signal_new`: a suggestion is waiting, with Execute and Dismiss buttons on platforms that have
   them (`execute` still asks for confirmation);
-- `ip_refused`: an exchange refused the key because of the caller's IP. Each exchange plugin maps
+- `ip_refused`: an exchange refused the key because of the caller's IP. (As built in phase 1: the
+  plugin's manifest lists these codes in `ip_refusal_codes` and the core reads the IP out of the
+  refusal text, so no protocol field or `reject_kind` was added. The rest of this item is the
+  original design.) Each exchange plugin maps
   its own error code to a new `reject_kind` value `ip_not_allowed` (OKX 50110, Bybit 10010 and
   Binance -2015 are believed to be these codes; -2015 also covers a bad key or permission, so the
   Binance text says so). The card names the exchange and account, says the key's IP whitelist

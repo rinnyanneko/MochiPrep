@@ -149,7 +149,9 @@ The same card sets your words for direction (LONG / SHORT, BUY / SELL, the local
 
 ## Notifications
 
-In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. Choose which of these are sent, and use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
+In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. MochiPrep can also tell you when an agent suggests a trade (live data only, not replays) and when an exchange refuses your API key because of your IP address, which happens when your home IP changes. That alert names the IP the exchange saw when its error says it (OKX and Binance do; Bybit does not). If you allow it, MochiPrep then asks `api.ipify.org` for this computer's public IP instead; this is off until you turn it on.
+
+For each event, choose **Off**, **On** or **Ping** for the desktop, Discord and Telegram separately. **Ping** mentions the Discord or Telegram user ids you list, so your phone rings. In a private Telegram chat, **On** arrives silently and **Ping** with sound. Use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
 
 The desktop app also shows the same events as system notifications, with no setup and with its window closed. Turn this off, or send a test, in **Settings > General > Desktop**. If the test does not appear, check that your system allows notifications from MochiPrep. A browser without the desktop app shows none.
 
@@ -180,7 +182,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - **Notification channels** (a Discord webhook URL or a Telegram bot token) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
-- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, the replay history and OKX paper accounts; a paper account on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, and to Discord or Telegram when you set up notifications.
+- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, the replay history and OKX paper accounts; a paper account on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, and to Discord or Telegram when you set up notifications, and to `api.ipify.org` only if you turn on the public IP lookup.
 
 ## Current limits
 
