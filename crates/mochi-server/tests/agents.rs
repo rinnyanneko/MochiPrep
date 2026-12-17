@@ -81,7 +81,7 @@ async fn setup_with(
  let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,initial_balance:None,is_demo:None,config:None}).unwrap();
  rows::insert_provider(r.connection(),&serde_json::from_value(json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1})).unwrap()).unwrap();
  r.set_key("provider","custom-secret-agent-key").unwrap();
- rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
+ rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,learn_from_trades:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
  }).await.unwrap();
     (rt, model, account)
 }
@@ -1930,5 +1930,108 @@ async fn a_pair_added_back_starts_from_what_is_there() {
     edit(&["BTCUSDT", "ETHUSDT"]).await;
     rt.step_replay(2).await.unwrap();
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
+    rt.shutdown().await;
+}
+
+async fn learn(rt: &RuntimeHandle) {
+    rt.call(|r| {
+        let mut a = r.require_agent("agent").unwrap();
+        a.learn_from_trades = true;
+        rows::save_agent(r.connection(), &a).unwrap();
+    })
+    .await
+    .unwrap();
+}
+fn last_request(m: &Model) -> AiRequest {
+    m.requests.lock().unwrap().last().unwrap().clone()
+}
+/// Opens a long and closes it again, through the agent's own cycles.
+async fn round_trip(rt: &RuntimeHandle, m: &Model) {
+    for action in ["LONG", "CLOSE"] {
+        *m.response.lock().unwrap() = Ok(decision(action).to_string());
+        assert_eq!(
+            cycle(rt, CycleTrigger::RunOnce).await["outcome"],
+            "EXECUTED"
+        );
+    }
+    *m.response.lock().unwrap() = Ok(decision("HOLD").to_string());
+}
+#[tokio::test]
+async fn an_agent_sees_its_own_closed_trades_only_when_its_owner_turned_it_on() {
+    let (rt, m, _) = setup("AUTO").await;
+    round_trip(&rt, &m).await;
+    let off = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert!(off.get("pastTrades").is_none());
+    let request = last_request(&m);
+    for text in [&request.system, &request.user] {
+        assert!(!text.contains("trackRecord") && !text.contains("roundTripCostPct"));
+    }
+
+    learn(&rt).await;
+    let on = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(on["pastTrades"]["closedTrades"], 1, "{on}");
+    // Bought and sold at the same quote, the trade lost its fees and the spread.
+    let net = on["pastTrades"]["recent"][0]["netPnl"].as_str().unwrap();
+    assert!(net.starts_with('-'), "{net}");
+    let request = last_request(&m);
+    assert!(request.system.starts_with(&off_system()));
+    assert!(request
+        .system
+        .contains("Never open a position to win back a loss"));
+    assert!(request.user.contains("\"costs\":{"), "{}", request.user);
+    assert!(request
+        .user
+        .contains("\"trackRecord\":{\"closedTrades\":1,\"note\":\"Too few closed trades"));
+    assert!(request.user.contains(&format!("\"netPnl\":\"{net}\"")));
+    rt.shutdown().await;
+}
+fn off_system() -> String {
+    mochi_ai::build_system_prompt(false)
+}
+#[tokio::test]
+async fn a_track_record_holds_only_trades_that_are_the_agents_own_and_past() {
+    // The owner's own trade is not the agent's.
+    let (rt, m, _) = setup("AUTO").await;
+    learn(&rt).await;
+    open_position(&rt, Some("60000"), false).await;
+    *m.response.lock().unwrap() = Ok(decision("CLOSE").to_string());
+    assert_eq!(
+        cycle(&rt, CycleTrigger::RunOnce).await["outcome"],
+        "EXECUTED"
+    );
+    round_trip(&rt, &m).await;
+    let seen = |r: &Value| r["pastTrades"]["closedTrades"].clone();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 1);
+
+    // A position that closed later on the tape than now is the future, not the past.
+    rt.call(|r| {
+        r.connection()
+            .execute("UPDATE positions SET closed_at=closed_at+60000", [])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let later = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(seen(&later), 0);
+    assert!(!last_request(&m).user.contains("trackRecord"));
+    rt.call(|r| {
+        r.connection()
+            .execute("UPDATE positions SET closed_at=closed_at-60000", [])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 1);
+
+    // Another agent on the pair: whose result it was can no longer be told. Costs stay.
+    rt.call(|r| {
+        let mut other = r.require_agent("agent").unwrap();
+        other.id = "other".into();
+        rows::insert_agent(r.connection(), &other).unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 0);
+    assert!(last_request(&m).user.contains("\"roundTripCostPct\":0.12"));
     rt.shutdown().await;
 }

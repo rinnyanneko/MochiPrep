@@ -4120,3 +4120,47 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
     assert_eq!(status, 404);
     w.rt.shutdown().await;
 }
+
+/// The agent is shown the closed positions the Arena attributes to it: the one its own order
+/// opened, and not the owner's. OKX's result is already after fees.
+#[tokio::test]
+async fn an_okx_agent_is_shown_the_positions_it_opened() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    let (id, account_id) = (agent.clone(), account.id.clone());
+    w.rt.call(move |r| {
+        r.connection()
+            .execute_batch(&format!(
+                "UPDATE agents SET learn_from_trades=1, created_at=1 WHERE id='{id}';
+                 INSERT INTO orders (id,account_id,client_order_id,symbol,side,type,quantity,
+                   leverage,reduce_only,close_position,status,filled_quantity,reserved_margin,
+                   agent_id,created_at,updated_at) VALUES
+                   ('o1','{account_id}','c1','BTCUSDT','SELL','MARKET','1',1,0,0,'FILLED','1','0',
+                     '{id}',1000,1000);
+                 INSERT INTO exchange_order_executions (order_id,trade_id,executed_at)
+                   VALUES ('o1','1',1000);
+                 INSERT INTO exchange_position_history
+                   (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,
+                    opening_side) VALUES
+                   ('{account_id}','p',1000,'BTC-USDT-SWAP',301000,'-0.0257','2','SELL'),
+                   ('{account_id}','p',900000,'BTC-USDT-SWAP',960000,'5','2','BUY');"
+            ))
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    assert_eq!(record["pastTrades"]["closedTrades"], 1, "{record}");
+    assert_eq!(
+        record["pastTrades"]["recent"],
+        json!([{"side": "SHORT", "minutesHeld": 5.0, "netPnl": "-0.0257"}])
+    );
+    let shown = w.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        shown.contains(r#""recent":[{"minutesHeld":5,"netPnl":"-0.0257","side":"SHORT"}]"#)
+            || shown.contains(r#""recent":[{"side":"SHORT","minutesHeld":5,"netPnl":"-0.0257"}]"#),
+        "{shown}"
+    );
+    w.rt.shutdown().await;
+}

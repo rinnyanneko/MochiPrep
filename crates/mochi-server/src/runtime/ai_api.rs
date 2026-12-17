@@ -71,6 +71,7 @@ impl Runtime {
             execution_mode: input.execution_mode,
             use_news: input.use_news,
             allow_trailing_stop: input.allow_trailing_stop,
+            learn_from_trades: input.learn_from_trades,
             status: "IDLE".into(),
             running: false,
             next_run_at: None,
@@ -224,5 +225,6 @@ fn apply_input(agent: &mut rows::Agent, input: AgentInput) -> Result<(), ApiErro
     agent.execution_mode = input.execution_mode;
     agent.use_news = input.use_news;
     agent.allow_trailing_stop = input.allow_trailing_stop;
+    agent.learn_from_trades = input.learn_from_trades;
     Ok(())
 }

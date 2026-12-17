@@ -1617,3 +1617,27 @@ async fn reconnect_rewrites_the_main_account_and_keeps_the_group_name() {
     assert_eq!(row["groupLabel"], "Desk A", "{accounts}");
     w.rt.shutdown().await;
 }
+
+/// Bybit keeps no history that tells whose a closed position was, so an agent that learns from
+/// past trades is shown the costs there and no record, rather than a record of nothing.
+#[tokio::test]
+async fn a_bybit_agent_that_learns_is_shown_only_the_costs() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    w.bybit_quote("BTCUSDT").await;
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    w.rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.learn_from_trades = true;
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    w.answer(decision("BTCUSDT", "HOLD", None, None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["pastTrades"]["closedTrades"], 0, "{record}");
+    let prompt = w.model.prompts().pop().unwrap();
+    assert!(prompt.contains("\"costs\":{"), "{prompt}");
+    assert!(!prompt.contains("trackRecord"), "{prompt}");
+    w.rt.shutdown().await;
+}

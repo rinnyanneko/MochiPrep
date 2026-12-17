@@ -155,6 +155,10 @@ In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear
 
 On Live OKX, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
 
+## Learning from past trades
+
+An agent normally starts every decision from nothing. Turn on **Learn from past trades** in its settings and each prompt also shows, per pair, what a trade costs and what the agent's own last closed trades made after fees: up to 30 summed up, once there are ten, and the last five one by one. MochiPrep computes these numbers; no AI writes them. The costs are estimates from the account's fee settings, not your exchange's own fee tier. This works on paper and OKX accounts. On Bybit and Binance, and when two agents trade the same pair on one account, only the costs are shown. A decision in History shows what its agent saw. A record of past trades does not predict the next one, and the risk checks stay the same.
+
 ## Trading on OKX
 
 Connect an account in **Settings > Exchanges**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md).

@@ -973,3 +973,63 @@ async fn a_suggestion_waiting_on_another_pair_s_retry_is_not_kept_after_stop_all
     );
     t.close().await;
 }
+
+#[tokio::test]
+async fn the_past_trades_switch_is_saved_and_covers_every_pair_of_one_call() {
+    let t = Test::new().await;
+    let id = multi_agent(&t, &["BTCUSDT", "ETHUSDT"]).await;
+    let agents = t.ok("GET", "/api/agents", None).await;
+    let mut agent = agents[0].clone();
+    // Off reads as it did before the switch existed.
+    assert!(agent.get("learnFromTrades").is_none());
+    let keep = [
+        "name",
+        "providerId",
+        "model",
+        "symbols",
+        "timeframe",
+        "strategy",
+        "accountId",
+        "risk",
+        "intervalSec",
+        "executionMode",
+    ];
+    agent
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| keep.contains(&key.as_str()));
+    agent["learnFromTrades"] = json!(true);
+    let path = format!("/api/agents/{id}");
+    let saved = t.ok("PUT", &path, Some(agent.clone())).await;
+    assert_eq!(saved["learnFromTrades"], true);
+
+    *t.gateway.text.lock().unwrap() = json!({"decisions":[
+        decision("BTCUSDT", "HOLD", None),
+        decision("ETHUSDT", "HOLD", None),
+    ]})
+    .to_string();
+    t.ok("POST", &format!("{path}/run"), None).await;
+    let prompt = t.gateway.requests.lock().unwrap()[0].to_string();
+    assert_eq!(prompt.matches("takerFeePct").count(), 2, "{prompt}");
+    assert!(prompt.contains("win back a loss"));
+
+    // One pair's trades are never shown as the other's.
+    for (action, stop) in [("LONG", Some(60000.0)), ("CLOSE", None), ("HOLD", None)] {
+        *t.gateway.text.lock().unwrap() = json!({"decisions":[
+            decision("BTCUSDT", action, stop),
+            decision("ETHUSDT", "HOLD", None),
+        ]})
+        .to_string();
+        t.ok("POST", &format!("{path}/run"), None).await;
+    }
+    let decisions = t
+        .ok("GET", &format!("/api/decisions?agentId={id}&limit=2"), None)
+        .await;
+    for record in decisions.as_array().unwrap() {
+        let expected = u64::from(record["symbol"] == "BTCUSDT");
+        assert_eq!(record["pastTrades"]["closedTrades"], expected, "{record}");
+    }
+
+    agent["learnFromTrades"] = json!("yes");
+    assert_eq!(t.send("PUT", &path, Some(agent)).await.0, 400);
+}

@@ -73,6 +73,7 @@ async fn create_fills_defaults_and_edits() {
     assert_eq!(saved["executionMode"], "SIGNAL");
     assert_eq!(saved["useNews"], false);
     assert_eq!(saved["allowTrailingStop"], false);
+    assert_eq!(saved["learnFromTrades"], false);
     assert_eq!(saved["builtIn"], false);
     // The paper defaults, written as JS numbers.
     assert_eq!(saved["risk"]["maxLeverage"], json!(3));
@@ -81,12 +82,14 @@ async fn create_fills_defaults_and_edits() {
 
     let mut edit = template("Edited");
     edit["executionMode"] = json!("AUTO");
+    edit["learnFromTrades"] = json!(true);
     edit["risk"] = json!({"maxLeverage":2,"maxRiskPerTradePct":0.25,"maxDailyLossPct":1,"maxOpenPositions":1,"requireStopLoss":true,"maxQuoteAgeSec":20,"maxNotional":1000});
     let path = format!("/api/agent-templates/{id}");
     let (status, updated) = send(&s, "PUT", &path, Some(edit)).await;
     assert_eq!(status, 200, "{updated}");
     assert_eq!(updated["name"], "Edited");
     assert_eq!(updated["executionMode"], "AUTO");
+    assert_eq!(updated["learnFromTrades"], true);
     assert_eq!(updated["risk"]["maxNotional"], json!(1000));
 
     let (_, list) = send(&s, "GET", "/api/agent-templates", None).await;

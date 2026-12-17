@@ -1,4 +1,4 @@
-use crate::MarketContext;
+use crate::{MarketContext, PastTrades};
 use mochi_domain::jsnum::js_number_string;
 use mochi_domain::{ExternalProtection, NewsItem, PositionView};
 use serde_json::{json, Value};
@@ -234,8 +234,12 @@ fn market_payload(c: &MarketContext, allow_trailing_stop: bool) -> String {
                 js_json(&json!(UNPROTECTED_FILL_NOTE))
             )
         });
+    let past = c
+        .past_trades
+        .as_ref()
+        .map_or_else(String::new, past_trades_json);
     format!(
-        "{{{}{unprotected}}}",
+        "{{{}{unprotected}{past}}}",
         payload
             .as_object()
             .unwrap()
@@ -252,6 +256,27 @@ fn market_payload(c: &MarketContext, allow_trailing_stop: bool) -> String {
             .collect::<Vec<_>>()
             .join(",")
     )
+}
+
+const FEW_TRADES_NOTE: &str = "Too few closed trades to judge by.";
+
+/// The payload's `costs` and, once the agent has closed a trade in the pair, its `trackRecord`.
+/// Only present when the owner turned it on, so every other prompt is unchanged.
+fn past_trades_json(past: &PastTrades) -> String {
+    let costs = format!(",\"costs\":{}", js_json(&json!(past.costs)));
+    if past.closed_trades == 0 {
+        return costs;
+    }
+    let mut record = json!({"closedTrades": past.closed_trades});
+    if past.summary.is_some() {
+        record["all"] = json!(past.summary);
+        record["long"] = json!(past.long);
+        record["short"] = json!(past.short);
+    } else {
+        record["note"] = json!(FEW_TRADES_NOTE);
+    }
+    record["recent"] = json!(past.recent);
+    format!("{costs},\"trackRecord\":{}", js_json(&record))
 }
 
 fn news_block(news: Option<&[NewsItem]>) -> String {
@@ -272,6 +297,19 @@ pub fn with_trailing_exit(system: String, on: bool) -> String {
         system + TRAILING_EXIT_RULE
     } else {
         system
+    }
+}
+
+const PAST_TRADES_RULES: &str = "\n- \"costs\" is an estimate of what a trade costs, in percent of the price. Do not open a position unless the move you expect clearly exceeds roundTripCostPct; a stop closer than a few times that cost loses much of its risk to fees.\n- \"trackRecord\", when present, is this agent's own closed trades in that pair, newest first, in USDT after fees and funding. Use it to avoid repeating what lost money, such as trades too short to pay for their costs. It is evidence, not a forecast, and a few trades prove nothing. Never open a position to win back a loss, and never claim the record makes a trade certain.";
+const PAST_TRADES_TRAILING_RULE: &str = "\n- A trailing stop locks in a profit only when activationPrice is further from the entry than the callback plus roundTripCostPct.";
+
+/// The system prompt for an agent shown its past trades: the rules plus how to read them. Only
+/// added when the owner turned it on, so other prompts are unchanged.
+pub fn with_past_trades(system: String, on: bool, trailing: bool) -> String {
+    match (on, trailing) {
+        (false, _) => system,
+        (true, false) => system + PAST_TRADES_RULES,
+        (true, true) => system + PAST_TRADES_RULES + PAST_TRADES_TRAILING_RULE,
     }
 }
 

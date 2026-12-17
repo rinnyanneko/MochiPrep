@@ -50,6 +50,8 @@ pub struct AgentInput {
     pub execution_mode: String,
     pub use_news: bool,
     pub allow_trailing_stop: bool,
+    #[serde(default)]
+    pub learn_from_trades: bool,
 }
 const POSITIVE: NumberRule = NumberRule {
     int: false,
@@ -344,6 +346,7 @@ fn agent_settings(f: &mut Fields<'_>) {
     });
     f.defaulted("useNews", json!(false), check_bool);
     f.defaulted("allowTrailingStop", json!(false), check_bool);
+    f.optional("learnFromTrades", check_bool);
 }
 /// The agent form fields a template saves: no provider, model, symbol or account, which belong
 /// to the agent being created. The same bounds as [`agent_input`], since a template only

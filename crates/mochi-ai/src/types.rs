@@ -59,6 +59,58 @@ pub struct MarketContext {
     /// OKX, Bybit or paper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unprotected_fill: Option<UnprotectedFillNote>,
+    /// The agent's own closed trades in the pair and what a trade costs. Only set for an agent
+    /// whose owner turned it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_trades: Option<PastTrades>,
+}
+
+/// What an agent is shown of its own past in one pair. Computed from stored results: numbers and
+/// fixed words only, never text a model or an exchange wrote.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastTrades {
+    pub costs: TradingCosts,
+    /// How many closed positions the rest is about, at most the newest 30. 0 when the agent has
+    /// none it can claim.
+    pub closed_trades: usize,
+    /// All of them, then the longs and the shorts. `None` while there are too few to judge by.
+    pub summary: Option<TradeSummary>,
+    pub long: Option<TradeSummary>,
+    pub short: Option<TradeSummary>,
+    /// The newest few, newest first.
+    pub recent: Vec<RecentTrade>,
+}
+
+/// Percentages of the price, from the rates the risk engine sizes with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradingCosts {
+    pub taker_fee_pct: f64,
+    pub round_trip_fee_pct: f64,
+    /// The round-trip fee plus the expected slippage.
+    pub round_trip_cost_pct: f64,
+}
+
+/// Results in USDT, after fees and funding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeSummary {
+    pub trades: usize,
+    pub win_rate_pct: f64,
+    pub net_pnl: String,
+    pub average_win: Option<String>,
+    pub average_loss: Option<String>,
+    pub median_minutes_held: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentTrade {
+    /// `LONG` or `SHORT`.
+    pub side: String,
+    pub minutes_held: f64,
+    pub net_pnl: String,
 }
 
 /// What the model is told about an unprotected fill: only its side and why, already redacted.
