@@ -1,7 +1,9 @@
 //! Downloading replay bars from Binance's `/fapi/v1/klines`, against an in-memory Binance that
 //! pages as Binance does: oldest first, at most `limit` bars from `startTime` to `endTime`.
 
+use std::collections::HashMap;
 use std::io;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,31 +15,32 @@ const WS: &str = "ws://binance.test";
 const START: i64 = 1_767_225_600_000;
 const MINUTE: i64 = 60_000;
 
+/// Bars exist over `bars`, minute by minute, except the minutes in `gaps`.
 struct Klines {
-    /// Bars exist from `first` up to (not including) `last`, except the minutes in `gaps`.
-    first: i64,
-    last: i64,
+    bars: Range<i64>,
     gaps: Vec<i64>,
     gets: Mutex<Vec<String>>,
 }
 
-fn query(url: &str, key: &str) -> Option<i64> {
-    let (_, query) = url.split_once('?')?;
-    let pair = query
+/// The URL's numeric query parameters, by name.
+fn params(url: &str) -> HashMap<String, i64> {
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    query
         .split('&')
-        .find_map(|p| p.strip_prefix(&format!("{key}=")))?;
-    pair.parse().ok()
+        .filter_map(|p| p.split_once('='))
+        .filter_map(|(k, v)| Some((k.to_string(), v.parse().ok()?)))
+        .collect()
 }
 
 impl Transport for Klines {
     fn get(&self, url: String) -> BoxFuture<'static, Result<HttpReply, String>> {
         self.gets.lock().unwrap().push(url.clone());
-        let start = query(&url, "startTime").unwrap();
-        let end = query(&url, "endTime").unwrap();
-        let limit = query(&url, "limit").unwrap() as usize;
+        let asked = params(&url);
+        let (start, end) = (asked["startTime"], asked["endTime"]);
+        let limit = asked["limit"] as usize;
         let mut rows = Vec::new();
-        let mut t = (start.max(self.first) + MINUTE - 1) / MINUTE * MINUTE;
-        while t <= end && t < self.last && rows.len() < limit {
+        let mut t = (start.max(self.bars.start) + MINUTE - 1) / MINUTE * MINUTE;
+        while t <= end && t < self.bars.end && rows.len() < limit {
             if !self.gaps.contains(&t) {
                 let price = (100 + (t - START) / MINUTE).to_string();
                 rows.push(json!([
@@ -73,8 +76,7 @@ impl Transport for Klines {
 
 fn feed(first: i64, last: i64, gaps: Vec<i64>) -> (BinancePublicFeed, Arc<Klines>) {
     let fake = Arc::new(Klines {
-        first,
-        last,
+        bars: first..last,
         gaps,
         gets: Mutex::default(),
     });
