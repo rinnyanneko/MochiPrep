@@ -11,7 +11,10 @@ import { t } from '@/lib/i18n';
 export function NewsPanel({ symbol, exchange }: Readonly<{ symbol: SymbolId; exchange?: string }>) {
   const dateTime = useDateTime();
   const on = exchange ? '&exchange=' + exchange : '';
-  const { data, error } = useQuery(() => api.get<{ items: NewsItem[]; error: string | null }>(`/news?symbol=${symbol}${on}`), [symbol, exchange], ['news']);
+  const key = `${exchange ?? 'okx'}/${symbol}`;
+  const { data: loaded, error } = useQuery(() => api.get<{ items: NewsItem[]; error: string | null }>(`/news?symbol=${symbol}${on}`).then((news) => ({ key, news })), [symbol, exchange], ['news']);
+  // The same symbol can name another coin on another exchange: never show that one's headlines.
+  const data = loaded?.key === key ? loaded.news : null;
   return (
     <div data-testid="news-panel">
       <p className="px-5 py-3 text-xs text-ink-3">{t('Latest headlines, this coin first. Third-party text, unverified. DYOR.')}</p>
@@ -48,7 +51,7 @@ export function NewsSourcesCard() {
 
   return (
     <Card>
-      <CardHeader title={t('News sources')} description={t('RSS feeds agents can read on Live OKX. Turn news on per agent. Feeds are third-party text, so add only ones you trust.')} />
+      <CardHeader title={t('News sources')} description={t('RSS feeds agents can read on live data. Turn news on per agent. Feeds are third-party text, so add only ones you trust.')} />
       {sources?.map((source) => (
         <div key={source.id} className="flex items-center gap-2 border-t border-line px-5 py-2" data-testid="news-source">
           <label className="flex min-w-0 items-center gap-2 text-[13px]">

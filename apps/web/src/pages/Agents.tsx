@@ -126,6 +126,10 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
   }, [canTrail]);
 
+  // A new account on another exchange is made before the agent: only once its pairs are known and
+  // picked, so a refused agent never leaves an account behind.
+  const newAccountReady = !newOn || (!!exchangeSymbols && form.symbols.every((s) => exchangeSymbols.includes(s)));
+
   const save = async () => {
     const done = await attempt(async () => {
       let accountId = form.accountId;
@@ -221,7 +225,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       )}
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>{t('Cancel')}</Button>
-        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
+        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0 || !newAccountReady} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
       </div>
     </>
   );

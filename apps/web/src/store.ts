@@ -616,8 +616,10 @@ export const marketExchangeOf = (account: MarketAccount | undefined): string | u
 export interface PairList { exchange: string; name: string; symbols: SymbolId[] }
 
 /** OKX's pair list and every other installed exchange's. Null until loaded. */
-export const usePairLists = (): PairList[] | null =>
-  useQuery(() => api.get<PairList[]>('/instruments/lists'), [], ['instruments', 'exchange']).data;
+export const usePairLists = (): PairList[] | null => usePairListsQuery().data;
+
+/** [`usePairLists`] with why it could not be read, and a retry. */
+export const usePairListsQuery = () => useQuery(() => api.get<PairList[]>('/instruments/lists'), [], ['instruments', 'exchange']);
 
 /** Pending suggestions on the data source in view. */
 export const useSourceSignals = () => {

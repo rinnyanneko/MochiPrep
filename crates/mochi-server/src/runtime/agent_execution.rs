@@ -505,7 +505,9 @@ impl Runtime {
             let exchange = Self::market_exchange(account);
             let environment =
                 super::execution::exchange_of(&account.venue).map(|(_, environment)| environment);
-            if self.awaits_brackets_for(account, &a.symbol) {
+            if self.awaits_brackets_for(account, &a.symbol)
+                || self.delisted_paper(account, &a.symbol)
+            {
                 let detail = self
                     .not_tradable_in(&exchange, environment, &a.symbol)
                     .unwrap_or_default();

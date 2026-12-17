@@ -5,6 +5,7 @@ import { EquityChart } from '@/components/charts';
 import { ExportDialog } from '@/components/ExportDialog';
 import { PageTitle } from '@/components/Shell';
 import { VenueBadge } from '@/components/trading';
+import { exchangeName } from '@/lib/venue';
 import { Badge, Button, Card, CardHeader, EmptyState, Segmented, Table } from '@/components/ui';
 import { arenaCsv } from '@/lib/arenaCsv';
 import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, isOpenOnlyView, type ArenaView } from '@/lib/arena';
@@ -34,7 +35,7 @@ const VIEW_EXCHANGE: Partial<Record<ArenaView, string>> = { OKX: 'OKX', BYBIT: '
 
 const NOTES: Record<'REPLAY' | 'LIVE', string> = {
   REPLAY: msg('Replay results on recorded OKX bars. Every agent saw the same bars, so runs are comparable, but past results say nothing about what comes next.'),
-  LIVE: msg('Live OKX prices, simulated paper accounts. Agents started at different times are not directly comparable.'),
+  LIVE: msg('Live prices of each paper account\'s own exchange, simulated locally. Agents on different exchanges or started at different times are not directly comparable.'),
 };
 
 /** What the view's numbers are. An exchange view adds its open-positions-only caveat, where it has one. */
@@ -147,6 +148,7 @@ export function ArenaPage() {
                       {r.agentName}
                       {r.isMock && <Badge tone="info">{t('Mock')}</Badge>}
                       {r.venue !== 'PAPER' && <VenueBadge venue={r.venue} />}
+                      {r.venue === 'PAPER' && r.source === 'LIVE' && <Badge tone="neutral">{exchangeName(r.marketExchange)}</Badge>}
                       {r.attribution === 'SHARED' && (
                         <span title={t('Another agent on this account trades one of the same pairs, so its {pnl} cannot be split.')}>
                           <Badge tone="warn">{t('Shared pair')}</Badge>

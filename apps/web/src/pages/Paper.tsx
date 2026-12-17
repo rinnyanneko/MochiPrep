@@ -15,7 +15,7 @@ import { exchangeName, isLiveVenue, marketOf } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairLists, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairLists, usePairListsQuery, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
@@ -25,7 +25,10 @@ function CreateAccount() {
   const [balance, setBalance] = useState('10000');
   const [picked, setPicked] = useState('okx');
   const [busy, setBusy] = useState(false);
-  const lists = usePairLists() ?? [];
+  const { data: known, error: listsError, reload } = usePairListsQuery();
+  const lists = known ?? [];
+  // Until the exchanges are known an OKX account could be made by mistake, and never changed.
+  const waiting = source === 'LIVE' && !known;
   // The replay plays OKX's history only.
   const exchange = source === 'LIVE' && lists.some((l) => l.exchange === picked) ? picked : 'okx';
   const create = async () => {
@@ -52,11 +55,16 @@ function CreateAccount() {
               </Select>
             </Field>
           )}
+          {waiting && listsError && (
+            <p className="text-[13px] text-down" role="alert">
+              {listsError} <Button size="sm" onClick={reload}>{t('Retry')}</Button>
+            </p>
+          )}
           <Field label={t('Starting balance (USDT)')}><Input inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} /></Field>
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
-          <Button variant="primary" disabled={busy || !name.trim()} onClick={create}>{t('Create')}</Button>
+          <Button variant="primary" disabled={busy || waiting || !name.trim()} onClick={create}>{t('Create')}</Button>
         </div>
       </Dialog>
     </>

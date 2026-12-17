@@ -45,6 +45,8 @@ pub(super) struct ExchangePairs {
     brackets: SavedBrackets,
     /// When each exchange's market data was last started for a paper account.
     tried: HashMap<ExchangeId, Instant>,
+    /// Exchanges whose paper specs changed but could not be saved, tried again on the next refresh.
+    unsaved: HashSet<ExchangeId>,
 }
 
 /// One exchange's pair list, for Settings and the forms that choose an exchange.
@@ -175,11 +177,21 @@ impl Runtime {
         if *exchange == ExchangeId::okx() {
             return self.removed_pairs.iter().map(|s| s.to_string()).collect();
         }
-        self.known_specs(exchange)
-            .into_iter()
-            .map(|spec| spec.symbol)
+        // From everything it lists, not only the registry: a pair just removed has left the
+        // registry, and an order checked before the removal must still be stopped.
+        let listed = self.exchange_listings.get(exchange).into_iter().flatten();
+        let mut closed: Vec<String> = listed
+            .map(|spec| spec.symbol.clone())
+            .chain(
+                self.known_specs(exchange)
+                    .into_iter()
+                    .map(|spec| spec.symbol),
+            )
             .filter(|symbol| !self.offers_on(exchange, symbol))
-            .collect()
+            .collect();
+        closed.sort();
+        closed.dedup();
+        closed
     }
 
     /// Why an order that opens or adds, or an agent, is refused on a pair the owner does not keep
@@ -349,7 +361,7 @@ impl Runtime {
                 .map(by_symbol)
                 .unwrap_or_default(),
         );
-        if next == old {
+        if next == old && !self.exchange_pairs.unsaved.contains(exchange) {
             return;
         }
         let mut registry = Instruments::empty();
@@ -362,8 +374,14 @@ impl Runtime {
             saved.insert(exchange.as_str().to_string(), next.into_values().collect());
             set_setting(self.connection(), SPECS_KEY, &saved)
         });
-        if let Err(error) = saved {
-            tracing::warn!("could not save {}'s contracts: {error}", exchange.as_str());
+        match saved {
+            Ok(()) => {
+                self.exchange_pairs.unsaved.remove(exchange);
+            }
+            Err(error) => {
+                self.exchange_pairs.unsaved.insert(exchange.clone());
+                tracing::warn!("could not save {}'s contracts: {error}", exchange.as_str());
+            }
         }
     }
 
@@ -460,6 +478,35 @@ impl Runtime {
                 }
             });
         }
+    }
+
+    /// The paper engine's specs of `exchange` that it no longer lists (or has not listed yet): kept
+    /// for the exits of the positions and orders on them, never for an entry.
+    pub(super) fn retained_paper(&self, exchange: &ExchangeId) -> Vec<InstrumentSpecification> {
+        let Some(registry) = self.engine.market_instruments(exchange) else {
+            return Vec::new();
+        };
+        let known: HashSet<String> = self
+            .known_specs(exchange)
+            .into_iter()
+            .map(|spec| spec.symbol)
+            .collect();
+        let retained = registry
+            .specs()
+            .filter(|spec| !known.contains(&spec.symbol));
+        retained.cloned().collect()
+    }
+
+    /// Whether `account` is a paper account on another exchange that no longer lists `symbol`:
+    /// its position there may only be closed.
+    pub(super) fn delisted_paper(&self, account: &PaperAccount, symbol: &str) -> bool {
+        let exchange = account.market();
+        account.venue == AccountVenue::Paper
+            && exchange != ExchangeId::okx()
+            && !self.awaits_brackets(&exchange, symbol)
+            && self
+                .contract_registry(&exchange)
+                .is_some_and(|registry| registry.get(symbol).is_none())
     }
 
     /// Whether `symbol` waits for a bracket read before `account` may open on it: one in its own

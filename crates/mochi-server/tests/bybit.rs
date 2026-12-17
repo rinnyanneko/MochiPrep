@@ -15,7 +15,7 @@ use mochi_bybit::{HttpReply, HttpRequest, Transport};
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{
     default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus,
-    InstrumentSpecification, Quote, ServerEvent, Timeframe, ToastLevel, VaultStatus,
+    InstrumentSpecification, Quote, ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus,
 };
 use mochi_exchange_bybit::mochi_bybit;
 use mochi_exchange_bybit::{manifest, serve, BybitPluginOptions};
@@ -1399,6 +1399,10 @@ async fn a_bybit_paper_account_trades_bybits_market() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(w.plugin_state().await, PluginStatus::Running);
     assert!(w.bybit.state().requests.is_empty(), "nothing was signed");
+    // The arena says whose prices made the result.
+    let (_, arena) = w.send("GET", "/api/arena", None).await;
+    assert_eq!(arena[0]["venue"], "PAPER", "{arena}");
+    assert_eq!(arena[0]["marketExchange"], "bybit", "{arena}");
 
     w.restart(true).await;
     assert_eq!(w.paper_positions(&here).await.len(), 1);
@@ -1417,8 +1421,9 @@ async fn a_bybit_paper_account_trades_bybits_market() {
     w.rt.shutdown().await;
 }
 
-/// Without its plugin a Bybit paper account still shows what it holds, opens nothing, and no new
-/// one can be made.
+/// Without its plugin a Bybit paper account still shows what it holds, without a price: it is
+/// neither valued nor closed until Bybit's quotes come again, since nothing invents one. It opens
+/// nothing, and no new one can be made.
 #[tokio::test]
 async fn a_bybit_paper_account_without_its_plugin_only_shows() {
     let mut w = World::new().await;
@@ -1432,6 +1437,17 @@ async fn a_bybit_paper_account_without_its_plugin_only_shows() {
     };
     assert_eq!(w.send("POST", "/api/orders", order("in")).await.0, 200);
     w.restart(false).await;
+    let held = w.paper_positions(&id).await;
+    assert_eq!(held.len(), 1);
+    assert!(held[0]["markPrice"].is_null(), "{held:?}");
+    let (_, closed) = w
+        .send(
+            "POST",
+            &format!("/api/positions/{id}/BTCUSDT/close"),
+            Some(json!({ "fraction": 1, "clientOrderId": "out" })),
+        )
+        .await;
+    assert_ne!(closed["order"]["status"], "FILLED", "{closed}");
     assert_eq!(w.paper_positions(&id).await.len(), 1);
     let (status, accounts) = w.send("GET", "/api/accounts", None).await;
     assert_eq!(status, 200, "{accounts}");
@@ -1852,5 +1868,77 @@ async fn a_bybit_agent_that_learns_is_shown_only_the_costs() {
     let prompt = w.model.prompts().pop().unwrap();
     assert!(prompt.contains("\"costs\":{"), "{prompt}");
     assert!(!prompt.contains("trackRecord"), "{prompt}");
+    w.rt.shutdown().await;
+}
+
+/// Bybit stops listing a pair a Bybit paper account holds. Its quotes keep coming and the web is
+/// told, so the position can be closed; nothing may open or add there, by hand or by an agent.
+#[tokio::test]
+async fn a_delisted_paper_pair_can_only_be_closed() {
+    let w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        false,
+    )
+    .await;
+    let id = w.bybit_paper().await;
+    let avax = Some(json!({ "symbol": "AVAXUSDT" }));
+    let (status, body) = w
+        .send("POST", "/api/instruments?exchange=bybit", avax)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.bybit_quote("AVAXUSDT").await;
+    let order = |client: &str| {
+        Some(json!({
+            "accountId": id, "clientOrderId": client, "symbol": "AVAXUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "1", "leverage": 3,
+        }))
+    };
+    let (status, body) = w.send("POST", "/api/orders", order("in")).await;
+    assert_eq!(status, 200, "{body}");
+
+    w.bybit
+        .state()
+        .instruments
+        .retain(|spec| spec["symbol"] != "AVAXUSDT");
+    let mut events = w.rt.subscribe();
+    let bybit = ExchangeId::new("bybit").unwrap();
+    w.rt.list_exchange(&bybit, true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(ServerEvent::Invalidate { topics }) = events.recv().await {
+                if topics.contains(&Topic::Instruments) {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the web is told the pairs changed");
+    assert!(!w.bybit_registers("AVAXUSDT").await);
+    let quote = w.rt.exchange_quote_for_test("bybit", "AVAXUSDT").await;
+    assert!(quote.unwrap().is_some(), "its quotes are still followed");
+    let (_, pending) = w
+        .send("GET", "/api/instruments/pending?exchange=bybit", None)
+        .await;
+    assert_eq!(pending[0]["symbol"], "AVAXUSDT", "{pending}");
+    assert_eq!(pending[0]["notTradable"], "Bybit does not list AVAXUSDT");
+
+    let (status, body) = w.send("POST", "/api/orders", order("more")).await;
+    assert_eq!(status, 400, "{body}");
+    w.add_agent(&id, &["AVAXUSDT"], "AUTO").await;
+    w.answer(decision("AVAXUSDT", "LONG", Some(90.), None).to_string());
+    let record = w.cycle().await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    assert_eq!(w.paper_positions(&id).await[0]["quantity"], "1");
+
+    let (status, closed) = w
+        .send(
+            "POST",
+            &format!("/api/positions/{id}/AVAXUSDT/close"),
+            Some(json!({ "fraction": 1, "clientOrderId": "out" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{closed}");
+    assert!(w.paper_positions(&id).await.is_empty());
     w.rt.shutdown().await;
 }

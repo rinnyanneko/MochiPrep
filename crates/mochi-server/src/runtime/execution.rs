@@ -515,6 +515,10 @@ impl ExecutionEngine for PaperExecution {
                     if request.reduce_only != Some(true) {
                         let account = r.require_account(&request.account_id)?;
                         r.assert_offered_on(&account.market(), &request.symbol)?;
+                        // A pair another exchange stopped listing keeps quotes for its exits only.
+                        if account.market() != ExchangeId::okx() {
+                            r.assert_listed_on(&account, &request.symbol)?;
+                        }
                     }
                     r.engine_mut()
                         .place_order(request)

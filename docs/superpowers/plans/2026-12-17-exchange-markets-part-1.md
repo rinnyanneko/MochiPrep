@@ -9,7 +9,7 @@ is guessed: no listing or no brackets means no entry, and exits stay possible.
 
 ## Tasks
 
-1. **Account's market.** Migration 022 adds `accounts.market_exchange` (NULL = OKX, or the venue's
+1. **Account's market.** Migration 023 adds `accounts.market_exchange` (NULL = OKX, or the venue's
    exchange). `PaperAccount.market_exchange: Option<ExchangeId>`, `PaperAccount::market()`.
    Tests: round trip; an account without one serializes as before.
 2. **Paper engine per market.** `QuoteLookup` gets the account; specs come from the account's

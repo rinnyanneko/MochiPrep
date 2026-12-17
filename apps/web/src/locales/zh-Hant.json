@@ -8,8 +8,6 @@
   "On: this agent can set, change and remove trailing stops.": "已開啟：這個代理可以設定、修改和移除移動停損。",
   "Off: this agent cannot set, change or remove trailing stops.": "已關閉：這個代理不能設定、修改或移除移動停損。",
   "Headlines are unverified third-party text. They can be wrong or written to mislead an AI. Sources are in Settings.": "新聞標題是未經查證的第三方文字，可能有誤，也可能刻意誤導 AI。來源在「設定」中管理。",
-  "Live OKX only: real headlines would not match the synthetic tape.": "僅限 OKX 即時行情：真實新聞與合成行情對不上。",
-  "Used only by agents on Live OKX.": "只有使用 OKX 即時行情的代理會用到。",
   "Timeframe": "K 線週期",
   "Schedule": "排程",
   "Replay agents run on tape time, not wall time.": "重播代理依重播時間執行，不依現實時間。",
@@ -228,7 +226,6 @@
   "Latest headlines, this coin first. Third-party text, unverified. DYOR.": "最新標題，這個幣種優先。第三方文字，未經查證。DYOR。",
   "No recent headlines.": "沒有近期標題。",
   "News sources": "新聞來源",
-  "RSS feeds agents can read on Live OKX. Turn news on per agent. Feeds are third-party text, so add only ones you trust.": "使用 OKX 即時行情的代理可讀取的 RSS 訂閱。請為各個代理分別開啟新聞。訂閱內容是第三方文字，請只加入你信任的來源。",
   "Custom": "自訂",
   "Remove {name}": "移除 {name}",
   "Feed name": "訂閱名稱",
@@ -630,7 +627,6 @@
   "Results cover open positions only: closed Bybit positions are not counted, since Bybit's closed-PnL records cannot rebuild a position's lifetime. The leaderboard is not cumulative performance.": "結果只涵蓋未平倉的持倉：已平倉的 Bybit 持倉不計入，因為 Bybit 的平倉盈虧紀錄無法還原持倉的完整過程。排行榜不代表累積績效。",
   "Results cover open positions only: closed Binance positions are not counted, since Binance keeps no record that rebuilds a closed position. The leaderboard is not cumulative performance.": "結果只涵蓋未平倉的持倉：已平倉的 Binance 持倉不計入，因為 Binance 沒有能還原已平倉持倉的紀錄。排行榜不代表累積績效。",
   "Replay results on recorded OKX bars. Every agent saw the same bars, so runs are comparable, but past results say nothing about what comes next.": "以 OKX K 線紀錄重播的結果。每個代理看到相同的 K 線，因此彼此可以比較，但過去的結果無法說明接下來會如何。",
-  "Live OKX prices, simulated paper accounts. Agents started at different times are not directly comparable.": "OKX 即時價格、模擬帳戶。在不同時間啟動的代理不宜直接比較。",
   "Agents trading on {exchange} accounts, demo or real money. {pnl} is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate {pnl}.": "在 {exchange} 帳戶上交易的代理，包含模擬與真錢。{pnl} 只算代理自己的：存款與轉帳不計入，但會改變其淨持倉的手動交易會計入。在同一帳戶共用交易對的代理沒有各自的 {pnl}。",
   "First {shown} of {total} agents, USDT.": "{total} 個代理中的前 {shown} 個，USDT。",
   "Each agent's own {pnl} on its open positions, USDT.": "每個代理未平倉持倉的 {pnl}，USDT。",
@@ -925,5 +921,9 @@
   "{symbol} added on {name}.": "已在 {name} 新增 {symbol}。",
   "Each exchange has its own list, added from its own contracts. To replay a pair, choose it in the replay data. A pair you remove takes no new orders or agents on that exchange until you add it again.": "每家交易所各有一份清單，從該交易所自己的合約新增。要回放某個交易對，請在回放資料中選擇。移除後，該交易所不再接受此交易對的新委託或代理，直到你重新新增。",
   "Could not load the {name} pair list: {error}": "無法載入 {name} 交易對清單：{error}",
-  "Exchange": "交易所"
+  "Exchange": "交易所",
+  "Live data only: real headlines would not match the synthetic tape.": "僅限即時行情：真實新聞與合成行情對不上。",
+  "Used only by agents on live data.": "只有使用即時行情的代理會用到。",
+  "RSS feeds agents can read on live data. Turn news on per agent. Feeds are third-party text, so add only ones you trust.": "使用即時行情的代理可讀取的 RSS 訂閱。請為各個代理分別開啟新聞。訂閱內容是第三方文字，請只加入你信任的來源。",
+  "Live prices of each paper account's own exchange, simulated locally. Agents on different exchanges or started at different times are not directly comparable.": "各模擬帳戶所屬交易所的即時價格，在本機模擬。不同交易所或在不同時間啟動的代理不宜直接比較。"
 }

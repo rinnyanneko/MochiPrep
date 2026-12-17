@@ -8,8 +8,6 @@
   "On: this agent can set, change and remove trailing stops.": "オン：このエージェントはトレーリングストップの設定・変更・解除ができます。",
   "Off: this agent cannot set, change or remove trailing stops.": "オフ：このエージェントはトレーリングストップの設定・変更・解除ができません。",
   "Headlines are unverified third-party text. They can be wrong or written to mislead an AI. Sources are in Settings.": "見出しは未検証の第三者の文章です。誤りや、AI を誤誘導する意図が含まれることがあります。配信元は「設定」にあります。",
-  "Live OKX only: real headlines would not match the synthetic tape.": "OKX ライブのみ：実際のニュースは合成データの値動きと一致しません。",
-  "Used only by agents on Live OKX.": "OKX ライブのエージェントだけが使います。",
   "Timeframe": "時間足",
   "Schedule": "スケジュール",
   "Replay agents run on tape time, not wall time.": "リプレイのエージェントは実時間ではなくリプレイ内の時刻で動きます。",
@@ -228,7 +226,6 @@
   "Latest headlines, this coin first. Third-party text, unverified. DYOR.": "最新の見出し。この銘柄を優先します。第三者の文章で未検証です。DYOR。",
   "No recent headlines.": "最近の見出しはありません。",
   "News sources": "ニュース配信元",
-  "RSS feeds agents can read on Live OKX. Turn news on per agent. Feeds are third-party text, so add only ones you trust.": "OKX ライブのエージェントが読める RSS フィードです。ニュースはエージェントごとに有効にします。第三者の文章なので、信頼できるものだけ追加してください。",
   "Custom": "カスタム",
   "Remove {name}": "{name} を削除",
   "Feed name": "フィード名",
@@ -630,7 +627,6 @@
   "Results cover open positions only: closed Bybit positions are not counted, since Bybit's closed-PnL records cannot rebuild a position's lifetime. The leaderboard is not cumulative performance.": "結果は保有中のポジションだけです。Bybit の決済記録からはポジションの全期間を復元できないため、決済済みの Bybit ポジションは含まれません。ランキングは累積成績ではありません。",
   "Results cover open positions only: closed Binance positions are not counted, since Binance keeps no record that rebuilds a closed position. The leaderboard is not cumulative performance.": "結果は保有中のポジションだけです。Binance には決済済みポジションを復元できる記録がないため、決済済みの Binance ポジションは含まれません。ランキングは累積成績ではありません。",
   "Replay results on recorded OKX bars. Every agent saw the same bars, so runs are comparable, but past results say nothing about what comes next.": "OKX の足の記録によるリプレイの結果です。全エージェントが同じ足を見ているため比較できますが、過去の結果は今後について何も示しません。",
-  "Live OKX prices, simulated paper accounts. Agents started at different times are not directly comparable.": "OKX のライブ価格とペーパー口座です。開始時期の違うエージェント同士は直接比較できません。",
   "Agents trading on {exchange} accounts, demo or real money. {pnl} is the agent's own: deposits and transfers do not count, but manual trades that change its net position do. Agents sharing a pair on one account have no separate {pnl}.": "{exchange} の口座（デモまたは本物のお金）で取引するエージェントです。{pnl} はエージェント自身の分で、入金や振替は含みませんが、ネットポジションを変える手動取引は含みます。同じ口座でペアを共有するエージェントには個別の {pnl} がありません。",
   "First {shown} of {total} agents, USDT.": "{total} エージェント中、最初の {shown} 件。USDT。",
   "Each agent's own {pnl} on its open positions, USDT.": "各エージェントの保有中ポジションの {pnl}、USDT。",
@@ -925,5 +921,9 @@
   "{symbol} added on {name}.": "{name} に {symbol} を追加しました。",
   "Each exchange has its own list, added from its own contracts. To replay a pair, choose it in the replay data. A pair you remove takes no new orders or agents on that exchange until you add it again.": "取引所ごとに個別のリストがあり、その取引所の契約から追加します。リプレイするペアはリプレイデータで選択してください。削除したペアは、再び追加するまでその取引所で新規注文やエージェントに使えません。",
   "Could not load the {name} pair list: {error}": "{name} の取引ペア一覧を読み込めませんでした: {error}",
-  "Exchange": "取引所"
+  "Exchange": "取引所",
+  "Live data only: real headlines would not match the synthetic tape.": "ライブデータのみ：実際のニュースは合成データの値動きと一致しません。",
+  "Used only by agents on live data.": "ライブデータのエージェントだけが使います。",
+  "RSS feeds agents can read on live data. Turn news on per agent. Feeds are third-party text, so add only ones you trust.": "ライブデータのエージェントが読める RSS フィードです。ニュースはエージェントごとに有効にします。第三者の文章なので、信頼できるものだけ追加してください。",
+  "Live prices of each paper account's own exchange, simulated locally. Agents on different exchanges or started at different times are not directly comparable.": "各ペーパー口座の取引所のライブ価格で、ローカルでシミュレーションします。取引所や開始時期の違うエージェント同士は直接比較できません。"
 }

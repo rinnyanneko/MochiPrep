@@ -709,6 +709,8 @@ export interface ArenaRow {
   accountId: string;
   source: DataSource;
   venue: AccountVenue;
+  /** The exchange whose prices and contracts produced the result, `okx` included. */
+  marketExchange: string;
   isMock: boolean;
   providerName: string;
   model: string;

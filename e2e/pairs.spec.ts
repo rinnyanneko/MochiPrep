@@ -130,3 +130,30 @@ test('each exchange has its own pair list, and a paper account is made on one', 
   await dialog.getByRole('button', { name: 'Create' }).click();
   await expect.poll(() => sent.at(-1)?.body).toEqual({ name: 'On Bybit', source: 'LIVE', initialBalance: '10000', exchange: 'bybit' });
 });
+
+// The same symbol can name another coin on another exchange, so one account's headlines must never
+// stay in view under another's while those load or fail. Both accounts are stubbed.
+test('news never shows another exchange\'s headlines', async ({ page, request }) => {
+  await seed(request);
+  await page.route('**/api/accounts', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const real = (await (await route.fetch()).json()) as Record<string, unknown>[];
+    const paper = (id: string, name: string, marketExchange?: string) => ({ ...real[0], id, name, source: 'LIVE', venue: 'PAPER', marketExchange });
+    return route.fulfill({ json: [...real, paper('news-okx', 'News OKX'), paper('news-bybit', 'News Bybit', 'bybit')] });
+  });
+  await page.route('**/api/accounts/news-*/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/news?**', (route) => {
+    if (route.request().url().includes('exchange=bybit')) return route.fulfill({ status: 400, json: { error: 'Bybit news failed' } });
+    return route.fulfill({ json: { items: [{ id: 'n1', source: 'Wire', title: 'OKX coin headline', url: '', publishedAt: Date.now() }], error: null } });
+  });
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Data source' }).getByRole('button', { name: 'Live OKX' }).click();
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  const news = page.getByTestId('news-panel');
+  await page.getByLabel('Paper account').selectOption({ label: 'News OKX' });
+  await page.getByRole('tab', { name: 'News' }).click();
+  await expect(news).toContainText('OKX coin headline');
+  await page.getByLabel('Paper account').selectOption({ label: 'News Bybit (Bybit paper)' });
+  await expect(news).toContainText('Bybit news failed');
+  await expect(news).not.toContainText('OKX coin headline');
+});

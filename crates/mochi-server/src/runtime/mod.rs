@@ -1081,10 +1081,16 @@ impl Runtime {
     /// open a position. A held position on one still closes reduce-only, so the web offers its
     /// exit with this text instead of an entry.
     pub fn pending_pairs(&self, exchange: &ExchangeId) -> Vec<(InstrumentSpecification, String)> {
-        let Some(pending) = self.exchange_pending.get(exchange) else {
-            return Vec::new();
-        };
-        let mut specs = self.offered_on(exchange, pending.specs().cloned().collect());
+        let pending = self.exchange_pending.get(exchange);
+        let pending = pending
+            .into_iter()
+            .flat_map(|pending| pending.specs().cloned());
+        let mut specs = self.offered_on(exchange, pending.collect());
+        // A paper position or order on a pair the exchange no longer lists: only its exit, so
+        // the web can still offer it.
+        if self.exchange_listings.contains_key(exchange) {
+            specs.extend(self.retained_paper(exchange));
+        }
         specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         specs
             .into_iter()
@@ -1119,6 +1125,26 @@ impl Runtime {
     /// kept aside as pending instead, so refusals, sizing, agents and the web treat it as not
     /// listed yet; the next connect reads its brackets.
     pub(super) fn refresh_exchange_registry(&mut self, exchange: &ExchangeId) {
+        if !self.exchange_listings.contains_key(exchange) {
+            return;
+        }
+        let shown = self.listing_view(exchange);
+        self.rebuild_exchange_registry(exchange);
+        // The web reads the registry and the pending pairs: a reinstall, a bracket read or a
+        // refused connect changes them without any other event.
+        if self.listing_view(exchange) != shown {
+            self.invalidate(&[Topic::Instruments]);
+        }
+    }
+
+    /// What the web is shown of `exchange`'s contracts, to see whether a refresh changed it.
+    fn listing_view(&self, exchange: &ExchangeId) -> (Vec<InstrumentSpecification>, Vec<String>) {
+        let retained = self.retained_paper(exchange);
+        let retained = retained.into_iter().map(|spec| spec.symbol).collect();
+        (self.known_specs(exchange), retained)
+    }
+
+    fn rebuild_exchange_registry(&mut self, exchange: &ExchangeId) {
         let Some(listed) = self.exchange_listings.get(exchange) else {
             return;
         };
@@ -1157,7 +1183,17 @@ impl Runtime {
             }
         }
         // Pending pairs are tracked too: a held position on one needs quotes for its agent's
-        // exit or protection. The web's quotes still leave them out (`live_quotes_on`).
+        // exit or protection. The web's quotes still leave them out (`live_quotes_on`). So is a
+        // pair the exchange no longer lists that a paper position or order still uses, for its
+        // exit: the paper engine keeps its last spec (see `refresh_paper_market`).
+        let held: std::collections::HashSet<String> = self
+            .engine
+            .market_instruments(exchange)
+            .into_iter()
+            .flat_map(|registry| registry.specs())
+            .map(|spec| spec.symbol.clone())
+            .filter(|symbol| !complete || in_use.contains(symbol))
+            .collect();
         let before: Vec<String> = self
             .known_specs(exchange)
             .into_iter()
@@ -1167,13 +1203,18 @@ impl Runtime {
             // A plugin's feed follows the built-in pairs unless told otherwise.
             let default = DEFAULT_SYMBOLS.iter().copied();
             for symbol in before.iter().map(String::as_str).chain(default) {
-                let kept = registry.get(symbol).is_some() || pending.get(symbol).is_some();
+                let kept = registry.get(symbol).is_some()
+                    || pending.get(symbol).is_some()
+                    || held.contains(symbol);
                 if !kept {
                     feed.untrack(symbol);
                 }
             }
             for spec in registry.specs().chain(pending.specs()) {
                 feed.track(&spec.symbol);
+            }
+            for symbol in &held {
+                feed.track(symbol);
             }
         }
         *self.exchange_instruments.for_exchange_mut(exchange) = registry;
@@ -1327,7 +1368,8 @@ impl Runtime {
         });
         let feed: Arc<dyn LiveFeed> = Arc::new(feed);
         // With the pairs waiting for their brackets, as `refresh_exchange_registry` tracks them.
-        let known = self.known_specs(exchange);
+        let mut known = self.known_specs(exchange);
+        known.extend(self.retained_paper(exchange));
         for spec in &known {
             feed.track(&spec.symbol);
         }
