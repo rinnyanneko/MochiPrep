@@ -3,14 +3,37 @@
 
 use mochi_launcher_core::client::{BackendClient, DesktopNote};
 use mochi_launcher_core::model::{BackendState, SeenNotes};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager};
 
 use crate::app::{lock, AppState};
 
-/// Shows the alerts the running backend raised since the last call. While they are switched off
-/// they are still read past, so switching them on does not show old ones.
-pub async fn show_new(app: &AppHandle, seen: &mut SeenNotes) {
+/// Alerts waiting for the system. Past this, new ones are dropped: a notification service that
+/// has stopped answering must not grow memory without bound.
+const QUEUE: usize = 16;
+/// How long the test button waits for the system to take its notification.
+const TEST_WAIT: Duration = Duration::from_secs(10);
+
+/// What the poll remembers between calls.
+#[derive(Debug, Default)]
+pub struct Shown {
+    seen: SeenNotes,
+    /// Alerts were seen switched off and nothing has been read since, so what the next read
+    /// returns was raised while they were off. Clear at first, so the alerts a backend raises as
+    /// it starts (a saved key that cannot reconnect) are shown.
+    read_while_off: bool,
+}
+
+/// Hands the alerts the running backend raised since the last call to the system. While they are
+/// switched off they are still read past, so switching them on does not show old ones.
+pub async fn show_new(app: &AppHandle, shown: &mut Shown) {
     let state = app.state::<AppState>();
+    if !lock(&state.settings).desktop_notifications {
+        shown.read_while_off = true;
+    }
     // Taken first: any state change from here on makes the answer about another process.
     let generation = lock(&state.snapshot).generation();
     if *lock(&state.state) != BackendState::Running {
@@ -24,7 +47,7 @@ pub async fn show_new(app: &AppHandle, seen: &mut SeenNotes) {
         return;
     };
     let Ok(notes) = BackendClient::new(port)
-        .desktop_notes(seen.after(generation))
+        .desktop_notes(shown.seen.after(generation))
         .await
     else {
         return;
@@ -32,13 +55,17 @@ pub async fn show_new(app: &AppHandle, seen: &mut SeenNotes) {
     if lock(&state.snapshot).generation() != generation {
         return;
     }
-    seen.saw(generation, &notes);
-    if !lock(&state.settings).desktop_notifications {
+    shown.seen.saw(generation, &notes);
+    // Read again: the switch may have changed while the request was out.
+    let on = lock(&state.settings).desktop_notifications;
+    let show = on && !shown.read_while_off;
+    shown.read_while_off = !on;
+    if !show {
         return;
     }
+    let identifier = identifier(app);
     for note in notes {
-        // A system without a notification service fails every time; the test button says so.
-        let _ = show(app, note).await;
+        queue(identifier.clone(), note);
     }
 }
 
@@ -51,19 +78,49 @@ pub async fn show_test(app: &AppHandle) -> Result<(), String> {
         .test_note()
         .await
         .map_err(|error| error.to_string())?;
-    show(app, note)
-        .await
-        .map_err(|error| format!("The system did not show the notification: {error}"))
+    let identifier = identifier(app);
+    // The call waits for the system's notification service, so it stays off the async threads,
+    // and the button gives up on a service that does not answer.
+    let shown =
+        tauri::async_runtime::spawn_blocking(move || show_now(identifier.as_deref(), &note));
+    match tokio::time::timeout(TEST_WAIT, shown).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(error))) => Err(format!("The system did not show the notification: {error}")),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("The system's notification service did not answer".into()),
+    }
 }
 
-async fn show(app: &AppHandle, note: DesktopNote) -> Result<(), String> {
-    // Windows and macOS show a notification under an id the installer registered. A development
-    // build has none, so it goes out under the library's default one.
-    let identifier = (!tauri::is_dev()).then(|| app.config().identifier.clone());
-    // The call waits for the system's notification service, so it stays off the async threads.
-    tauri::async_runtime::spawn_blocking(move || show_now(identifier.as_deref(), &note))
-        .await
-        .map_err(|error| error.to_string())?
+/// Windows and macOS show a notification under an id the installer registered. A development
+/// build has none, so it goes out under the library's default one.
+fn identifier(app: &AppHandle) -> Option<String> {
+    (!tauri::is_dev()).then(|| app.config().identifier.clone())
+}
+
+/// An alert waiting for the system, with the app id to show it under.
+type Queued = (Option<String>, DesktopNote);
+
+/// Queues an alert for the thread that shows them, one at a time. A service that hangs holds up
+/// only that thread, never the poll that also watches the backend.
+fn queue(identifier: Option<String>, note: DesktopNote) {
+    static SENDER: OnceLock<Option<SyncSender<Queued>>> = OnceLock::new();
+    let sender = SENDER.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<Queued>(QUEUE);
+        std::thread::Builder::new()
+            .name("notifications".into())
+            .spawn(move || {
+                for (identifier, note) in receiver {
+                    // A system without a notification service fails every time; the test button
+                    // says so.
+                    let _ = show_now(identifier.as_deref(), &note);
+                }
+            })
+            .ok()
+            .map(|_| sender)
+    });
+    if let Some(sender) = sender {
+        let _ = sender.try_send((identifier, note));
+    }
 }
 
 fn show_now(identifier: Option<&str>, note: &DesktopNote) -> Result<(), String> {

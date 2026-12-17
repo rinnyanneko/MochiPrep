@@ -13,7 +13,7 @@ use super::notify::PositionSeen;
 const TITLE_MAX: usize = 256;
 const VALUE_MAX: usize = 256;
 const NOTE_MAX: usize = 1500;
-/// A desktop notification shows a few lines at most.
+/// A desktop notification shows a few lines at most: this bounds each of its two.
 const DESKTOP_NOTE_MAX: usize = 200;
 /// A custom term has at most 12 characters; the longest phrase around two of them fits easily.
 const WORD_MAX: usize = 60;
@@ -442,7 +442,7 @@ impl Message {
             .collect();
         let mut lines = Vec::new();
         if !fields.is_empty() {
-            lines.push(fields.join(" · "));
+            lines.push(truncate(&fields.join(" · "), DESKTOP_NOTE_MAX));
         }
         lines.extend(self.note().map(|note| truncate(&note, DESKTOP_NOTE_MAX)));
         (

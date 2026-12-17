@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use mochi_launcher_core::client::BackendClient;
 use mochi_launcher_core::model::{
-    menu_model, needs_confirmation, BackendState, SeenNotes, SnapshotSlot, CONFIRM_TEXT,
-    CONFIRM_TITLE,
+    menu_model, needs_confirmation, BackendState, SnapshotSlot, CONFIRM_TEXT, CONFIRM_TITLE,
 };
 use mochi_launcher_core::settings::{load_settings, terms_accepted, LauncherSettings};
 use mochi_launcher_core::supervisor::{self, Backend, BackendCommand};
@@ -492,11 +491,11 @@ async fn poll(app: AppHandle) {
     // catch-up ticks.
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Only this loop reads alerts, so none is shown twice.
-    let mut seen = SeenNotes::default();
+    let mut shown = notifications::Shown::default();
     loop {
         ticks.tick().await;
         refresh_snapshot(&app).await;
-        notifications::show_new(&app, &mut seen).await;
+        notifications::show_new(&app, &mut shown).await;
     }
 }
 

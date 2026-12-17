@@ -13,6 +13,43 @@ test('browser Settings does not offer desktop commands', async ({ page }) => {
   await expect(page.getByLabel('Update channel')).toHaveCount(0);
 });
 
+test('desktop Settings turn notifications off and send a test', async ({ page }) => {
+  await page.addInitScript(() => {
+    const desktop = window as DesktopTestWindow & { desktopCommands?: string[] };
+    desktop.desktopCommands = [];
+    const settings = { port: 8787, autostart: false, checkUpdates: true, desktopNotifications: true, updateChannel: 'stable', devAvailable: true };
+    desktop.__TAURI__ = {
+      core: {
+        invoke: async (command: string, args?: { changes?: { desktopNotifications?: boolean } }) => {
+          desktop.desktopCommands?.push(command);
+          switch (command) {
+            case 'interface_get_settings':
+              return settings;
+            case 'interface_status':
+              return { phase: 'idle', installedChannel: 'stable', version: '0.2.2', commit: null, progress: null, error: null, packageManaged: false, candidate: null };
+            case 'interface_save_settings':
+              desktop.desktopChanges = args?.changes;
+              return { ...settings, ...args?.changes };
+            case 'interface_test_notification':
+              return null;
+            default:
+              throw new Error(`Unexpected desktop command ${command}`);
+          }
+        },
+      },
+    };
+  });
+  await page.goto('/#settings');
+  const toggle = page.getByLabel('Show desktop notifications');
+  await expect(toggle).toBeChecked();
+  await page.getByRole('button', { name: 'Test desktop notification' }).click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { desktopCommands?: string[] }).desktopCommands)).toContain('interface_test_notification');
+  await toggle.uncheck();
+  await page.getByRole('button', { name: 'Save desktop settings' }).click();
+  await expect.poll(() => page.evaluate(() => (window as DesktopTestWindow).desktopChanges)).toEqual({ desktopNotifications: false });
+  await expect(toggle).not.toBeChecked();
+});
+
 test('desktop Settings distinguish installed and ready builds before handing off installation', async ({ page }) => {
   await page.addInitScript(() => {
     const desktop = window as DesktopTestWindow;
