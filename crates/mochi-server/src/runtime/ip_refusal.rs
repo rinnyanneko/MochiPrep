@@ -21,8 +21,15 @@ pub(super) struct IpRefusal {
 /// IP 198.51.100.4 is not included…") write it. The unspecified address names no one.
 pub(super) fn ip_in_text(text: &str) -> Option<IpAddr> {
     text.split(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':'))
-        .map(|piece| piece.trim_end_matches(['.', ':']))
-        .filter_map(|piece| piece.parse::<IpAddr>().ok())
+        // Whole first: an IPv6 address may end in "::". Only then without a sentence's
+        // trailing punctuation.
+        .filter_map(|piece| {
+            piece
+                .parse::<IpAddr>()
+                .or_else(|_| piece.trim_end_matches(['.', ':']).parse())
+                .or_else(|_| piece.trim_end_matches('.').parse())
+                .ok()
+        })
         .find(|ip| !ip.is_unspecified())
 }
 
@@ -142,6 +149,8 @@ mod tests {
             ip("198.51.100.4")
         );
         assert_eq!(ip_in_text("request ip: 2001:db8::1"), ip("2001:db8::1"));
+        assert_eq!(ip_in_text("request ip: 2001:db8::"), ip("2001:db8::"));
+        assert_eq!(ip_in_text("request ip: 2001:db8::."), ip("2001:db8::"));
         assert_eq!(
             ip_in_text("Unmatched IP, please check your API key's bound IP addresses."),
             None

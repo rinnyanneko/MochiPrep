@@ -53,6 +53,12 @@ export function parsePingIds(text: string): string[] {
   return text.split(',').map((id) => id.trim()).filter(Boolean);
 }
 
+/** What a ping-id field shows after the settings reload: the saved ids, unless the owner is
+ * typing there (another field's save reloads the card too). */
+export function pingDraft(draft: string, editing: boolean, saved: string[]): string {
+  return editing ? draft : saved.join(', ');
+}
+
 const DELIVERY_LABELS: Record<Delivery, string> = { off: msg('Off'), on: msg('On'), ping: msg('Ping') };
 
 interface TestResult {
@@ -80,11 +86,13 @@ export function NotificationsCard() {
   const confirmed = useRef<NotifyRouting | null>(null);
   const [pingDiscord, setPingDiscord] = useState('');
   const [pingTelegram, setPingTelegram] = useState('');
+  // Which ping-id field holds text not saved yet.
+  const editing = useRef({ pingDiscord: false, pingTelegram: false });
   useEffect(() => {
     confirmed.current = data?.routing ?? null;
     setRouting(data?.routing ?? null);
-    setPingDiscord(data?.routing.pingDiscord.join(', ') ?? '');
-    setPingTelegram(data?.routing.pingTelegram.join(', ') ?? '');
+    setPingDiscord((draft) => pingDraft(draft, editing.current.pingDiscord, data?.routing.pingDiscord ?? []));
+    setPingTelegram((draft) => pingDraft(draft, editing.current.pingTelegram, data?.routing.pingTelegram ?? []));
   }, [data]);
 
   const run = async <T,>(work: () => Promise<T>, done?: (value: T) => void) => {
@@ -123,6 +131,7 @@ export function NotificationsCard() {
     if (routing) saveRouting(setDelivery(routing, event, destination, delivery));
   };
   const savePings = (key: 'pingDiscord' | 'pingTelegram', text: string) => {
+    editing.current[key] = false;
     if (!routing) return;
     const ids = parsePingIds(text);
     if (ids.join(',') !== routing[key].join(',')) saveRouting({ ...routing, [key]: ids });
@@ -220,12 +229,18 @@ export function NotificationsCard() {
                 <div className="flex flex-wrap gap-3">
                   {data.discord && (
                     <Field label={t('Ping these Discord user ids')} hint={t('Comma separated. Developer Mode → right-click a user → Copy User ID')} className="min-w-60 flex-1">
-                      <Input value={pingDiscord} disabled={busy || data.locked} onChange={(e) => setPingDiscord(e.target.value)} onBlur={() => savePings('pingDiscord', pingDiscord)} placeholder="123456789012345678" />
+                      <Input value={pingDiscord} disabled={busy || data.locked} onChange={(e) => {
+                          editing.current.pingDiscord = true;
+                          setPingDiscord(e.target.value);
+                        }} onBlur={() => savePings('pingDiscord', pingDiscord)} placeholder="123456789012345678" />
                     </Field>
                   )}
                   {data.telegram && !data.telegramPrivate && (
                     <Field label={t('Ping these Telegram user ids')} hint={t('Comma separated. Your numeric user id, not your @name')} className="min-w-60 flex-1">
-                      <Input value={pingTelegram} disabled={busy || data.locked} onChange={(e) => setPingTelegram(e.target.value)} onBlur={() => savePings('pingTelegram', pingTelegram)} placeholder="123456789" />
+                      <Input value={pingTelegram} disabled={busy || data.locked} onChange={(e) => {
+                          editing.current.pingTelegram = true;
+                          setPingTelegram(e.target.value);
+                        }} onBlur={() => savePings('pingTelegram', pingTelegram)} placeholder="123456789" />
                     </Field>
                   )}
                 </div>
