@@ -1311,10 +1311,8 @@ async fn live_signal_is_notified() {
         texts[0].contains(record["symbol"].as_str().unwrap()),
         "{texts:?}"
     );
-    assert!(
-        texts[0].contains(record["agentName"].as_str().unwrap_or("Agent: ")),
-        "{texts:?}"
-    );
+    // `agent_on` names every agent "auto".
+    assert!(texts[0].contains("\nAgent: auto\n"), "{texts:?}");
     w.rt.shutdown().await;
 }
 

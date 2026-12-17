@@ -155,6 +155,8 @@ export function NotificationsCard() {
   const change = (event: NotifyEvent, destination: Destination, delivery: Delivery) => {
     if (routing) saveRouting(setDelivery(routing, event, destination, delivery));
   };
+  // The ping-id fields stay usable during a save: leaving one saves it, and the next one must
+  // still take what is typed into it.
   const savePings = (key: 'pingDiscord' | 'pingTelegram', text: string) => {
     editing.current[key] = false;
     if (!routing) return;
@@ -254,7 +256,7 @@ export function NotificationsCard() {
                 <div className="flex flex-wrap gap-3">
                   {data.discord && (
                     <Field label={t('Ping these Discord user ids')} hint={t('Comma separated. Developer Mode → right-click a user → Copy User ID')} className="min-w-60 flex-1">
-                      <Input value={pingDiscord} disabled={busy || data.locked} onChange={(e) => {
+                      <Input value={pingDiscord} disabled={data.locked} onChange={(e) => {
                           editing.current.pingDiscord = true;
                           setPingDiscord(e.target.value);
                         }} onBlur={() => savePings('pingDiscord', pingDiscord)} placeholder="123456789012345678" />
@@ -262,7 +264,7 @@ export function NotificationsCard() {
                   )}
                   {data.telegram && !data.telegramPrivate && (
                     <Field label={t('Ping these Telegram user ids')} hint={t('Comma separated. Your numeric user id, not your @name')} className="min-w-60 flex-1">
-                      <Input value={pingTelegram} disabled={busy || data.locked} onChange={(e) => {
+                      <Input value={pingTelegram} disabled={data.locked} onChange={(e) => {
                           editing.current.pingTelegram = true;
                           setPingTelegram(e.target.value);
                         }} onBlur={() => savePings('pingTelegram', pingTelegram)} placeholder="123456789" />

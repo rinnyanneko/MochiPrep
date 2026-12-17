@@ -265,24 +265,26 @@ plus:
 
 - `signal_new`: a suggestion is waiting, with Execute and Dismiss buttons on platforms that have
   them (`execute` still asks for confirmation);
-- `ip_refused`: an exchange refused the key because of the caller's IP. (As built in phase 1: the
-  plugin's manifest lists these codes in `ip_refusal_codes` and the core reads the IP out of the
-  refusal text, so no protocol field or `reject_kind` was added. The rest of this item is the
-  original design.) Each exchange plugin maps
-  its own error code to a new `reject_kind` value `ip_not_allowed` (OKX 50110, Bybit 10010 and
-  Binance -2015 are believed to be these codes; -2015 also covers a bad key or permission, so the
-  Binance text says so). The card names the exchange and account, says the key's IP whitelist
-  must be updated, and gives the IP the exchange saw when its error carries one. The plugin
-  extracts it into an optional field and the core keeps it only if it parses as an IP address:
-  Binance -2015 ends "request ip: <ip>", and OKX 50110 reads "Your IP <ip> is not included in
-  your API key's IP whitelist" (from a third-party error list; UNCONFIRMED against OKX). Bybit
-  10010 carries none. Only when no IP came with the error, and the owner turned on "look up my
-  public IP" (off by default), the core fetches it from one fixed https service at that moment.
-  Compatibility: `RejectKind` is a closed enum, so a new variant from a new exchange plugin would
-  be unreadable to a released core and could turn a clean refusal into an unknown outcome. The
-  mark is therefore an optional field on the rejection (absent means no), which older cores
-  ignore; the builder confirms the rejection type accepts unknown fields, or adds the field in a
-  way that keeps old cores reading it as an ordinary rejection.
+- `ip_refused`: an exchange refused the key because of the caller's IP. As built in phase 1, and
+  binding:
+  - each exchange plugin's manifest lists its codes for this in `ip_refusal_codes` (OKX `50110`,
+    Bybit `10010`, Binance `-2015`); no protocol field and no `RejectKind` variant are added, so
+    released cores and plugins read each other unchanged;
+  - the core sends it when a sync, or the automatic reconnect of a saved key, is refused with one
+    of those codes, once per failing run; a connect the owner starts by hand returns the error;
+  - the card names the exchange and account, says to add the IP to the key's allowlist and
+    reconnect, and, for Binance, that `-2015` also covers a wrong key or a missing permission;
+  - the IP is read from the refusal text by the core, kept only if it parses as an address
+    (Binance `-2015` ends "request ip: <ip>"; OKX `50110` reads "Your IP <ip> is not included in
+    your API key's IP whitelist", from a third-party error list, unconfirmed against OKX; Bybit
+    `10010` carries none);
+  - only when the text has no IP, and the owner turned on "look up my public IP" (off by
+    default), the core asks `https://api.ipify.org` at that moment, and the card says the IP was
+    looked up and may not be the one the exchange saw.
+
+  Superseded original design, kept for the record only: each plugin mapped its codes to a new
+  `reject_kind` value `ip_not_allowed` and extracted the IP into an optional protocol field. It
+  was dropped because `RejectKind` is a closed enum that a released core could not read.
 
 ### Lifecycle
 

@@ -93,7 +93,7 @@ impl Language {
                 ip_hint: "Add this IP to the API key's IP allowlist on {}, then reconnect.",
                 ip_hint_binance: "This code also covers a wrong key or a missing permission.",
                 ip_looked_up: "This computer's public IP (looked up)",
-                ip_hint_looked_up: "{} did not say which IP it refused. Check that the IP looked up here is the one it saw, add it to the API key's IP allowlist on {}, then reconnect.",
+                ip_hint_looked_up: "{} did not name the refused IP. If it is the one looked up here, add it to the key's IP allowlist on {}, then reconnect.",
             },
             Language::ZhHant => Words {
                 account: "帳戶",
@@ -688,8 +688,21 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("· IP: "), "{body}");
-        assert!(body.contains("did not say which IP"), "{body}");
+        assert!(body.contains("did not name the refused IP"), "{body}");
         assert!(!body.contains("Add this IP to"), "{body}");
+        // The longest card, a Binance refusal with a looked-up IP, keeps its whole note on the
+        // desktop in every language.
+        for locale in [Language::En, Language::ZhHant, Language::ZhHans, Language::Ja] {
+            let words = Wording {
+                locale,
+                ..Wording::default()
+            };
+            let message =
+                Message::ip_refused(&words, "Main", "Binance", Some(IpSeen::LookedUp("203.0.113.9")), true, 0);
+            let note = message.note().unwrap();
+            let (_, body) = message.desktop();
+            assert!(body.ends_with(&note), "{locale:?}: {body}");
+        }
         let (_, body) = Message::ip_refused(&words, "Main", "Bybit", None, false, 0).desktop();
         assert!(
             !body.contains("IP: ") && !body.contains("looked up"),
