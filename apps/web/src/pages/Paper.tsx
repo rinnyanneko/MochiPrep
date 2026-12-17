@@ -15,7 +15,7 @@ import { exchangeName, isLiveVenue, marketOf } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairLists, usePairListsQuery, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairListsQuery, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
