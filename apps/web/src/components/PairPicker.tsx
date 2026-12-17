@@ -52,10 +52,10 @@ export function PairPicker({ options, value, onChange, max = MAX_AGENT_PAIRS, lo
     <fieldset className="space-y-2" data-testid="pair-picker">
       <legend className="sr-only">{t('Pairs')}</legend>
       {groups.map((group) => (
-        <div key={group.kind} role="group" aria-label={assetKindLabel(group.kind)} data-testid={`pair-group-${group.kind.toLowerCase()}`}>
-          <span className="mb-1 block text-[11px] font-semibold text-ink-3">{assetKindLabel(group.kind)}</span>
+        <fieldset key={group.kind} data-testid={`pair-group-${group.kind.toLowerCase()}`}>
+          <legend className="mb-1 block text-[11px] font-semibold text-ink-3">{assetKindLabel(group.kind)}</legend>
           <div className="flex flex-wrap gap-1.5">{group.symbols.map(button)}</div>
-        </div>
+        </fieldset>
       ))}
     </fieldset>
   );

@@ -79,8 +79,9 @@ export function PairsCard() {
       )}
       <div className="space-y-2 px-5 pb-3" data-testid="pair-list">
         {groups.map((group) => (
-          <div key={group.kind} role="group" aria-label={assetKindLabel(group.kind)}>
-            {groups.length > 1 && <span className="mb-1 block text-[11px] font-semibold text-ink-3">{assetKindLabel(group.kind)}</span>}
+          <fieldset key={group.kind}>
+            {/* One kind needs no heading on screen, but the group keeps its name. */}
+            <legend className={groups.length > 1 ? 'mb-1 block text-[11px] font-semibold text-ink-3' : 'sr-only'}>{assetKindLabel(group.kind)}</legend>
             <div className="flex flex-wrap gap-1.5">
               {group.symbols.map((symbol) => (
                 <Badge key={symbol} tone={isDefaultSymbol(symbol) ? undefined : 'accent'} title={specs?.[symbol] ? t('Up to {maxLeverage}x, min size {minQuantity}', { maxLeverage: specs[symbol].maxLeverage, minQuantity: specs[symbol].minQuantity }) : pending[symbol]?.notTradable}>
@@ -91,7 +92,7 @@ export function PairsCard() {
                 </Badge>
               ))}
             </div>
-          </div>
+          </fieldset>
         ))}
       </div>
       <form
