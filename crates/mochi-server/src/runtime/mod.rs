@@ -29,6 +29,7 @@ pub mod notify_message;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
+mod removed_pairs;
 pub mod replay_clock;
 mod replay_data;
 mod scheduling;
@@ -483,8 +484,10 @@ pub struct Runtime {
     /// Each exchange's own contract specs. OKX's is kept in step with `instruments`; an account
     /// reads the registry of the exchange it trades on.
     exchange_instruments: ExchangeInstruments,
-    /// The pairs on the replay tape, which can never be removed.
+    /// The pairs on the replay tape. Their specs always stay registered.
     builtin: Vec<&'static str>,
+    /// The built-in pairs the owner removed (see [`removed_pairs`]).
+    removed_pairs: Vec<&'static str>,
     /// The replay plays recorded OKX history rather than the synthetic tape.
     replay_history: bool,
     replay_download: Option<replay_data::Download>,
@@ -715,6 +718,7 @@ impl Runtime {
                 &builtin,
             )),
             builtin,
+            removed_pairs: Vec::new(),
             replay_history: false,
             replay_download: None,
             replay_error: None,
@@ -772,6 +776,7 @@ impl Runtime {
             runtime.feeds.okx.track(&spec.symbol);
             runtime.register_instrument(spec);
         }
+        runtime.load_removed_pairs()?;
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
@@ -1052,7 +1057,7 @@ impl Runtime {
         let Some(pending) = self.exchange_pending.get(exchange) else {
             return Vec::new();
         };
-        let mut specs: Vec<_> = pending.specs().cloned().collect();
+        let mut specs = self.offered(pending.specs().cloned().collect());
         specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         specs
             .into_iter()
@@ -1309,6 +1314,9 @@ impl Runtime {
                 feed.track(&spec.symbol);
             }
         }
+        for symbol in &self.removed_pairs {
+            feed.untrack(symbol);
+        }
         feed.start();
         self.feeds.insert(
             exchange.clone(),
@@ -1389,13 +1397,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// Node's `removeInstrument`, refusals in its order. Positions are Node's `positionsOf`: a
+    /// Node's `removeInstrument`, refusals in its order, and the built-in pairs too. Positions are Node's `positionsOf`: a
     /// connected exchange account's from its last sync, none for a disconnected one.
     pub fn remove_instrument(&mut self, symbol: &str) -> Result<(), ApiError> {
-        if self.builtin.contains(&symbol) {
-            return Err(ApiError::bad_request(format!("{symbol} is built in")));
-        }
-        if !self.has_instrument(symbol) {
+        if !self.offers(symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair"
             )));
@@ -1439,6 +1444,9 @@ impl Runtime {
                     account.name
                 )));
             }
+        }
+        if self.builtin.contains(&symbol) {
+            return self.remove_builtin(symbol);
         }
         delete_instrument(self.connection(), symbol).map_err(|e| self.api_error(e))?;
         self.feeds.okx.untrack(symbol);
@@ -1543,11 +1551,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// [`Self::assert_listed_on`], and the owner has not removed the pair.
+    pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+        self.assert_not_removed(symbol)?;
+        self.assert_listed_on(account, symbol)
+    }
+
     /// [`Self::assert_tradable`] for a pair on `account`, checked against the account's own
     /// exchange (ruling 7). A pair another exchange lists is tradable there even when it is not
     /// an added OKX pair, and one it does not list is not. Before that exchange's registry is
     /// known, the added OKX pairs are the rule, as before.
-    pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+    fn assert_listed_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return self.assert_tradable(symbol, account.source);
@@ -1563,22 +1577,23 @@ impl Runtime {
         }
     }
 
-    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A pair waiting
-    /// for its brackets can still be exited: exits stay possible, and need no leverage or
-    /// margin rate.
+    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A removed pair, or
+    /// one waiting for its brackets, can still be exited: exits stay possible, and need no
+    /// leverage or margin rate.
     pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
         if let Some((exchange, environment)) = execution::exchange_of(&account.venue) {
             if self.awaits_brackets_in(&exchange, environment, symbol) {
                 return Ok(());
             }
         }
-        self.assert_tradable_on(account, symbol)
+        self.assert_listed_on(account, symbol)
     }
 
-    /// The latest quote of every registered pair that has one, in registry order.
+    /// The latest quote of every offered pair that has one, in registry order.
     pub fn quotes(&self, source: DataSource) -> Vec<Quote> {
         self.instruments
             .iter()
+            .filter(|spec| !self.is_removed(&spec.symbol))
             .filter_map(|spec| match source {
                 DataSource::Replay => lock(&self.replay).get_quote(&spec.symbol),
                 DataSource::Live => self.feeds.okx.get_quote(&spec.symbol),
@@ -1593,7 +1608,7 @@ impl Runtime {
         let Some(feed) = self.feeds.get(exchange) else {
             return Vec::new();
         };
-        self.contract_specs(exchange)
+        self.offered(self.contract_specs(exchange))
             .iter()
             .filter_map(|spec| feed.get_quote(&spec.symbol))
             .collect()
@@ -1656,7 +1671,7 @@ impl Runtime {
             vault: self.vault_status()?,
             replay: self.replay_state(),
             feeds: self.feeds(),
-            instruments: self.instruments.clone(),
+            instruments: self.offered(self.instruments.clone()),
         })
     }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { DEFAULT_SYMBOLS, registerInstrument } from '@mochiprep/shared';
+import { DEFAULT_SYMBOLS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
 import type {
   AccountBalance,
   AccountVenue,
@@ -484,10 +484,13 @@ export async function attempt<T>(action: () => T | Promise<T>): Promise<T | unde
 /** The replay plays recorded OKX bars; false while it plays the bundled synthetic tape (offline). */
 export const useRecordedReplay = (): boolean => useApp((s) => s.feeds.REPLAY?.provider === 'OKX history replay');
 
+/** BTC, or the first of `symbols` when the owner removed it. */
+export const firstPair = (symbols: SymbolId[]): SymbolId => (symbols.includes('BTCUSDT') ? 'BTCUSDT' : (symbols[0] ?? 'BTCUSDT'));
+
 export const useSymbols = (): SymbolId[] => {
   const symbols = useApp((s) => s.symbols);
   const source = useApp((s) => s.source);
-  return source === 'REPLAY' ? [...DEFAULT_SYMBOLS] : symbols;
+  return useMemo(() => (source === 'REPLAY' ? symbols.filter(isDefaultSymbol) : symbols), [source, symbols]);
 };
 
 /**

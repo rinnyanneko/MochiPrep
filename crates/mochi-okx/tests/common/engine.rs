@@ -22,6 +22,7 @@ impl StoreAccess for Local {
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
+                removed: &[],
             });
         }
         Box::pin(async {})

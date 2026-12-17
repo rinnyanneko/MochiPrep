@@ -15,7 +15,7 @@ import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -54,7 +54,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       name: '',
       providerId: providers.find((p) => p.kind !== 'MOCK')?.id ?? '',
       model: providers.find((p) => p.kind !== 'MOCK')?.defaultModel ?? '',
-      symbols: ['BTCUSDT'],
+      symbols: [firstPair(sharedSymbols)],
       timeframe: '15m',
       strategy: '',
       accountId: 'NEW',
@@ -101,6 +101,17 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchangeSymbols]);
+  // A pair removed while the form is open would be refused on save, after the new account was
+  // made. The agent's own saved pairs stay: they cannot be removed, only be out of view here.
+  useEffect(() => {
+    if (accountExchange) return;
+    const usable = (s: SymbolId) => sharedSymbols.includes(s) || agent?.symbols.includes(s);
+    setForm((f) => {
+      if (f.symbols.every(usable)) return f;
+      const kept = f.symbols.filter(usable);
+      return { ...f, symbols: kept.length > 0 ? kept : [firstPair(sharedSymbols)] };
+    });
+  }, [accountExchange, sharedSymbols, agent]);
   // Switching to such an account also turns trailing stops off, so the agent never asks for one.
   useEffect(() => {
     if (canTrail) return;

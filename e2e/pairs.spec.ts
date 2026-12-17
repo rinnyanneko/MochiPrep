@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { seed } from './seed';
+import { seed, TRADING_NAV } from './seed';
 
 // Sorts after agents.spec, since creating an agent here also creates a paper account.
 test('an agent picks several pairs and one cycle decides each of them', async ({ page, request }) => {
@@ -29,4 +29,22 @@ test('an agent picks several pairs and one cycle decides each of them', async ({
   await page.getByRole('tab', { name: 'Arena' }).click();
   await page.getByRole('group', { name: 'Arena market' }).getByRole('button', { name: 'OKX', exact: true }).click();
   await expect(page.getByText('No agents on OKX accounts yet')).toBeVisible();
+});
+
+test('a built-in pair can be removed and restored', async ({ page }) => {
+  await page.goto('/#settings');
+  await page.getByRole('tab', { name: 'Exchanges' }).click();
+  const list = page.getByTestId('pair-list');
+  await expect(list).toContainText('LINKUSDT');
+  await list.getByRole('button', { name: 'Remove LINKUSDT' }).click();
+  await expect(list).not.toContainText('LINKUSDT');
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  await expect(page.locator('option[value="ETHUSDT"]').first()).toBeAttached();
+  await expect(page.locator('option[value="LINKUSDT"]')).toHaveCount(0);
+
+  await page.goto('/#settings');
+  await page.getByRole('tab', { name: 'Exchanges' }).click();
+  await page.getByRole('button', { name: 'Restore built-in pairs' }).click();
+  await expect(list).toContainText('LINKUSDT');
+  await expect(page.getByRole('button', { name: 'Restore built-in pairs' })).toHaveCount(0);
 });

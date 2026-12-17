@@ -407,6 +407,7 @@ impl Harness {
         let rows = Rows {
             store: &local.0,
             instruments: &local.1,
+            removed: &[],
         };
         retired
             .iter()

@@ -195,10 +195,6 @@ async fn instrument_add_and_remove_texts() {
     // Removal refusals, in Node's order.
     let remove = |symbol: &str| format!("/api/instruments/{symbol}");
     assert_eq!(
-        send(&state, "DELETE", &remove("BTCUSDT"), None).await,
-        error(400, "BTCUSDT is built in")
-    );
-    assert_eq!(
         send(&state, "DELETE", &remove("AVAXUSDT"), None).await,
         error(400, "AVAXUSDT is not an added pair")
     );
@@ -297,6 +293,128 @@ async fn instrument_add_and_remove_texts() {
         .await
         .unwrap();
     assert!(!in_engine);
+    state.runtime.shutdown().await;
+}
+
+/// A removed built-in pair is neither listed, quoted, followed nor traded, survives a restart, and
+/// comes back without asking OKX. The last one stays.
+#[tokio::test]
+async fn built_in_pairs_can_be_removed_and_added_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let feed = Arc::new(FakeFeed::default());
+    let boot = || {
+        let mut options = short_tape(RuntimeOptions::new(
+            mochi_store::open_database(&path).unwrap(),
+        ));
+        options.live = feed.clone();
+        AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap())
+    };
+    let symbols = |list: &Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|s| s["symbol"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let state = boot();
+    let mut account_ids = Vec::new();
+    for source in ["LIVE", "REPLAY"] {
+        let body = json!({ "name": source, "source": source, "initialBalance": "10000" });
+        let (_, account) = send(&state, "POST", "/api/accounts", Some(body)).await;
+        account_ids.push(account["id"].as_str().unwrap().to_string());
+    }
+    let order = |account: &str, client: &str, side: &str, reduce: bool| {
+        Some(json!({
+            "accountId": account, "clientOrderId": client, "symbol": "BTCUSDT", "side": side,
+            "type": "MARKET", "quantity": "1", "leverage": 2, "reduceOnly": reduce,
+        }))
+    };
+
+    // As with an added pair, not while it is held.
+    let (status, placed) = send(
+        &state,
+        "POST",
+        "/api/orders",
+        order(&account_ids[0], "a", "BUY", false),
+    )
+    .await;
+    assert_eq!(status, 200, "{placed}");
+    assert_eq!(
+        send(&state, "DELETE", "/api/instruments/BTCUSDT", None).await,
+        error(400, "LIVE has an open BTCUSDT position")
+    );
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/api/orders",
+        order(&account_ids[0], "b", "SELL", true),
+    )
+    .await;
+    assert_eq!(status, 200);
+    feed.track("BTCUSDT");
+    assert_eq!(
+        send(&state, "DELETE", "/api/instruments/BTCUSDT", None).await,
+        (200, json!({ "ok": true }))
+    );
+    assert!(feed.tracked.lock().unwrap().is_empty());
+
+    state.runtime.shutdown().await;
+    feed.track("BTCUSDT");
+    let state = boot();
+    assert!(feed.tracked.lock().unwrap().is_empty());
+    let (_, list) = send(&state, "GET", "/api/instruments", None).await;
+    assert_eq!(symbols(&list), mochi_domain::DEFAULT_SYMBOLS[1..]);
+    let (_, body) = send(&state, "GET", "/api/state", None).await;
+    assert!(body["instruments"]["BTCUSDT"].is_null());
+    for source in ["LIVE", "REPLAY"] {
+        let path = format!("/api/market/quotes?source={source}");
+        let (_, quotes) = send(&state, "GET", &path, None).await;
+        assert_eq!(symbols(&quotes), mochi_domain::DEFAULT_SYMBOLS[1..]);
+    }
+    for account in &account_ids {
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                "/api/orders",
+                order(account, "c", "BUY", false)
+            )
+            .await,
+            error(400, "BTCUSDT was removed. Add it in Settings first.")
+        );
+    }
+    assert_eq!(
+        send(&state, "DELETE", "/api/instruments/BTCUSDT", None).await,
+        error(400, "BTCUSDT is not an added pair")
+    );
+
+    let others = &mochi_domain::DEFAULT_SYMBOLS[1..];
+    let (last, rest) = others.split_last().unwrap();
+    for symbol in rest {
+        let path = format!("/api/instruments/{symbol}");
+        assert_eq!(send(&state, "DELETE", &path, None).await.0, 200);
+    }
+    assert_eq!(
+        send(&state, "DELETE", &format!("/api/instruments/{last}"), None).await,
+        error(
+            400,
+            "Keep at least one built-in pair: the replay has no others"
+        )
+    );
+
+    let asked = feed.listed.lock().unwrap().len();
+    let body = Some(json!({ "symbol": "BTCUSDT" }));
+    let (status, added) = send(&state, "POST", "/api/instruments", body).await;
+    assert_eq!((status, &added["symbol"]), (200, &json!("BTCUSDT")));
+    assert_eq!(feed.listed.lock().unwrap().len(), asked);
+    assert_eq!(*feed.tracked.lock().unwrap(), ["BTCUSDT"]);
+    let (status, placed) = send(
+        &state,
+        "POST",
+        "/api/orders",
+        order(&account_ids[0], "d", "BUY", false),
+    )
+    .await;
+    assert_eq!(status, 200, "{placed}");
     state.runtime.shutdown().await;
 }
 
@@ -538,7 +656,8 @@ async fn without_the_okx_plugin_the_feed_says_so() {
 }
 
 /// A restarted OKX plugin is started on its feed again, with the pairs the owner added: the
-/// first run dies on the owner's `track`, and the next run hears `feed_start` and that `track`.
+/// first run dies on the owner's `track`, and the next run hears `feed_start`, that `track`, and
+/// which built-in pair the owner removed.
 #[tokio::test]
 async fn a_restarted_plugin_is_subscribed_again() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -593,7 +712,10 @@ async fn a_restarted_plugin_is_subscribed_again() {
     let state = AppState::new(Arc::new(config()), RuntimeHandle::start(options).unwrap());
     state
         .runtime
-        .call(|r| r.add_instrument(spec("ADAUSDT", "ADA")).unwrap())
+        .call(|r| {
+            r.remove_instrument("BTCUSDT").unwrap();
+            r.add_instrument(spec("ADAUSDT", "ADA")).unwrap();
+        })
         .await
         .unwrap();
 
@@ -606,7 +728,7 @@ async fn a_restarted_plugin_is_subscribed_again() {
     timeout(Duration::from_secs(10), async {
         loop {
             let second = runs.lock().unwrap().get(1).map(|run| methods(run));
-            if second.as_ref().is_some_and(|run| run.len() >= 2) {
+            if second.as_ref().is_some_and(|run| run.len() >= 3) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -617,10 +739,11 @@ async fn a_restarted_plugin_is_subscribed_again() {
     let runs = runs.lock().unwrap().clone();
     assert_eq!(methods(&runs[0]).first().unwrap().0, "feed_start");
     assert_eq!(
-        methods(&runs[1])[..2],
+        methods(&runs[1])[..3],
         [
             ("feed_start".to_string(), Value::Null),
             ("track".to_string(), json!({ "symbol": "ADAUSDT" })),
+            ("untrack".to_string(), json!({ "symbol": "BTCUSDT" })),
         ]
     );
     state.runtime.shutdown().await;
