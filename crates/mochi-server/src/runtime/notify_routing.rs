@@ -88,6 +88,65 @@ impl NotifyRouting {
         }
     }
 
+    /// [`Self::from_legacy`] for the saved Telegram chat: a private chat rang for every alert
+    /// before routing, and still does (a ping there is only a sound).
+    pub fn from_legacy_for(events: Option<NotifyEvents>, telegram_private: bool) -> NotifyRouting {
+        let mut routing = NotifyRouting::from_legacy(events);
+        if telegram_private {
+            for route in routing.routes_mut() {
+                if route.telegram == Delivery::On {
+                    route.telegram = Delivery::Ping;
+                }
+            }
+        }
+        routing
+    }
+
+    /// The routing as saved. An event missing from it (added since) is off, and a field this
+    /// version does not know (written by a newer one) is ignored. It is checked as on saving,
+    /// except that a Telegram ping needs no ids: the chat may have changed or not be readable yet,
+    /// and such a ping then just sends. `None` when it is not a routing at all.
+    pub fn from_stored(value: serde_json::Value) -> Option<NotifyRouting> {
+        let serde_json::Value::Object(stored) = value else {
+            return None;
+        };
+        let mut base = serde_json::to_value(NotifyRouting::all_off()).ok()?;
+        let fields = base.as_object_mut()?;
+        for (key, value) in stored {
+            if let Some(field) = fields.get_mut(&key) {
+                *field = value;
+            }
+        }
+        let routing: NotifyRouting = serde_json::from_value(base).ok()?;
+        routing.validate(true).ok()
+    }
+
+    fn all_off() -> NotifyRouting {
+        let off = EventRoute::all(Delivery::Off);
+        NotifyRouting {
+            agent_paused: off,
+            sync_lost: off,
+            reconnect_failed: off,
+            position_changed: off,
+            signal_new: off,
+            ip_refused: off,
+            ping_discord: Vec::new(),
+            ping_telegram: Vec::new(),
+            lookup_public_ip: false,
+        }
+    }
+
+    fn routes_mut(&mut self) -> [&mut EventRoute; 6] {
+        [
+            &mut self.agent_paused,
+            &mut self.sync_lost,
+            &mut self.reconnect_failed,
+            &mut self.position_changed,
+            &mut self.signal_new,
+            &mut self.ip_refused,
+        ]
+    }
+
     pub fn route(&self, kind: NotifyKind) -> EventRoute {
         match kind {
             NotifyKind::AgentPaused => self.agent_paused,
@@ -206,6 +265,63 @@ mod tests {
         ] {
             assert_eq!(r.route(kind), ON);
         }
+    }
+
+    /// A routing saved with a private Telegram chat stays as saved when the chat changes or is
+    /// not readable yet: a Telegram ping without ids then just sends, never resets the routing.
+    #[test]
+    fn stored_telegram_ping_without_ids_survives_a_group_chat() {
+        let mut saved = NotifyRouting::from_legacy(None);
+        saved.sync_lost.telegram = Delivery::Ping;
+        saved.agent_paused = OFF;
+        let read = NotifyRouting::from_stored(serde_json::to_value(&saved).unwrap());
+        assert_eq!(read, Some(saved));
+    }
+
+    /// A routing saved before an event existed reads with that event off, and a field this
+    /// version does not know (saved by a newer one) is ignored, not a reason to drop the routing.
+    #[test]
+    fn stored_routing_survives_new_and_unknown_events() {
+        let mut value = serde_json::to_value(NotifyRouting::from_legacy(None)).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("signalNew");
+        object.insert("futureEvent".into(), serde_json::json!({ "desktop": "on" }));
+        let read = NotifyRouting::from_stored(value).unwrap();
+        assert_eq!(read.signal_new, OFF);
+        assert_eq!(read.sync_lost, ON);
+        // What could only be written past validation is still refused.
+        let mut bad = serde_json::to_value(NotifyRouting::from_legacy(None)).unwrap();
+        bad["syncLost"]["desktop"] = "ping".into();
+        assert_eq!(NotifyRouting::from_stored(bad), None);
+        assert_eq!(NotifyRouting::from_stored(serde_json::json!("x")), None);
+    }
+
+    /// An owner whose bot writes to them privately heard every alert ring before routing: the
+    /// legacy routing keeps that, as a ping (which needs no ids there).
+    #[test]
+    fn legacy_private_telegram_still_rings() {
+        let legacy = NotifyEvents {
+            agent_paused: true,
+            sync_lost: false,
+            reconnect_failed: true,
+            position_changed: false,
+        };
+        let r = NotifyRouting::from_legacy_for(Some(legacy), true);
+        assert_eq!(r.agent_paused.telegram, Delivery::Ping);
+        assert_eq!(r.agent_paused.discord, Delivery::On);
+        assert_eq!(r.agent_paused.desktop, Delivery::On);
+        assert_eq!(r.sync_lost, OFF);
+        assert!(r.clone().validate(true).is_ok());
+        assert_eq!(
+            NotifyRouting::from_legacy_for(Some(legacy), false),
+            NotifyRouting::from_legacy(Some(legacy))
+        );
+        assert_eq!(
+            NotifyRouting::from_legacy_for(None, true)
+                .signal_new
+                .telegram,
+            Delivery::Ping
+        );
     }
 
     #[test]

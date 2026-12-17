@@ -549,19 +549,19 @@ impl Runtime {
     }
 
     /// The saved routing, or what the old event switches stand for. A stored routing is checked
-    /// again as when it was saved: the database file is not trusted to hold only what this code
-    /// wrote.
+    /// again (the database file is not trusted to hold only what this code wrote), but never
+    /// against the Telegram chat: changing or locking the chat must not reset the owner's choices
+    /// (see [`NotifyRouting::from_stored`]).
     pub fn notify_routing(&self) -> NotifyRouting {
-        let telegram_private = self.telegram_chat_private();
-        get_setting::<NotifyRouting>(self.connection(), NOTIFY_ROUTING_SETTING)
+        get_setting::<serde_json::Value>(self.connection(), NOTIFY_ROUTING_SETTING)
             .ok()
             .flatten()
-            .and_then(|routing| routing.validate(telegram_private).ok())
+            .and_then(NotifyRouting::from_stored)
             .unwrap_or_else(|| {
                 let legacy = get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
                     .ok()
                     .flatten();
-                NotifyRouting::from_legacy(legacy)
+                NotifyRouting::from_legacy_for(legacy, self.telegram_chat_private())
             })
     }
 
