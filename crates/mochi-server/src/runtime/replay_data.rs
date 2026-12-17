@@ -604,17 +604,24 @@ impl Runtime {
             }
             feeds.insert(pair.exchange.clone(), self.exchange_feed(&pair.exchange));
         }
-        let using: Vec<ExchangeId> = feeds.keys().cloned().collect();
+        // Every other exchange of the replay that has not listed its contracts yet, its bars
+        // saved or not: the download waits for them, so the bars are assembled with their specs.
+        let mut unlisted: Vec<ExchangeId> = Vec::new();
+        for pair in &pairs {
+            let exchange = &pair.exchange;
+            if *exchange != ExchangeId::okx()
+                && !self.exchange_listings.contains_key(exchange)
+                && self.plugins.manifest(exchange).is_some()
+                && !unlisted.contains(exchange)
+            {
+                unlisted.push(exchange.clone());
+            }
+        }
+        let mut using: Vec<ExchangeId> = feeds.keys().cloned().collect();
+        using.extend(unlisted.iter().filter(|e| !feeds.contains_key(*e)).cloned());
         for exchange in &using {
             self.note_connecting(exchange, true);
         }
-        // The other exchanges that have not listed their contracts yet: the download waits for
-        // them, so the bars are assembled with their specs.
-        let unlisted: Vec<ExchangeId> = using
-            .iter()
-            .filter(|e| **e != ExchangeId::okx() && !self.exchange_listings.contains_key(*e))
-            .cloned()
-            .collect();
         let handle = self.handle.clone();
         let total: usize = missing
             .iter()

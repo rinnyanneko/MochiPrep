@@ -341,6 +341,14 @@ function applyQuote(quote: Quote) {
   }));
 }
 
+/**
+ * How many streamed quotes each source's exchange pair has had. A snapshot read while one
+ * arrived is older than it, and a replay can move backward, so times cannot tell which is newer.
+ */
+const quoteRevisions = new Map<string, number>();
+const revisionKey = (source: DataSource, exchange: string, symbol: SymbolId) => `${source}/${exchange}/${symbol}`;
+const quoteRevision = (key: string) => quoteRevisions.get(key) ?? 0;
+
 function applyExchangeQuote(exchange: string, quote: Quote) {
   useApp.setState((s) => {
     const source = s.exchangeQuotes[quote.source];
@@ -349,13 +357,32 @@ function applyExchangeQuote(exchange: string, quote: Quote) {
   });
 }
 
+/** A streamed quote of another exchange than OKX: always the newest. */
+export function streamExchangeQuote(exchange: string, quote: Quote) {
+  const key = revisionKey(quote.source, exchange, quote.symbol);
+  quoteRevisions.set(key, quoteRevision(key) + 1);
+  applyExchangeQuote(exchange, quote);
+}
+
+/** Notes what the stream had delivered as a snapshot of the exchange's quotes is asked for, then applies the snapshot's answer. */
+export function quoteSnapshot(source: DataSource, exchange: string): (quotes: Quote[]) => void {
+  const asked = new Map([...quoteRevisions].filter(([key]) => key.startsWith(`${source}/${exchange}/`)));
+  return (quotes) => {
+    for (const quote of quotes) {
+      // A pair streamed since the snapshot was asked for keeps its newer quote.
+      const key = revisionKey(source, exchange, quote.symbol);
+      if (quoteRevision(key) === (asked.get(key) ?? 0)) applyExchangeQuote(exchange, quote);
+    }
+  };
+}
+
 function onEvent(event: ServerEvent) {
   const app = useApp.getState();
   switch (event.type) {
     case 'heartbeat':
       break;
     case 'quote':
-      if (event.exchange && event.exchange !== 'okx') applyExchangeQuote(event.exchange, event.quote);
+      if (event.exchange && event.exchange !== 'okx') streamExchangeQuote(event.exchange, event.quote);
       else applyQuote(event.quote);
       break;
     case 'feed':
@@ -526,11 +553,10 @@ export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string
   const shared = useApp((s) => s.quotes[source][symbol]);
   useEffect(() => {
     if (!exchange) return;
+    const apply = quoteSnapshot(source, exchange);
     void api
       .get<Quote[]>(`/market/quotes?source=${source}&exchange=${exchange}`)
-      .then((quotes) => {
-        for (const quote of quotes) applyExchangeQuote(exchange, quote);
-      })
+      .then(apply)
       .catch(() => undefined);
   }, [source, exchange]);
   return exchange ? own : shared;

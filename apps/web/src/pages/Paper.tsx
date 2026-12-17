@@ -39,7 +39,8 @@ function CreateAccount() {
   // the synthetic tape is OKX's alone.
   const lists = (known ?? []).filter((l) => source === 'LIVE' || l.exchange === 'okx' || (recorded && replayed.includes(l.exchange)));
   // Until the exchanges are known an OKX account could be made by mistake, and never changed.
-  const waiting = source === 'LIVE' && !known;
+  // The synthetic tape is OKX's alone, so only it needs no list.
+  const waiting = (source === 'LIVE' || recorded) && !known;
   const exchange = lists.some((l) => l.exchange === picked) ? picked : 'okx';
   const create = async () => {
     setBusy(true);
