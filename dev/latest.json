@@ -1,130 +1,130 @@
 {
-  "version": "0.2.2-dev.19",
-  "commit": "1a988f4412b145e858bba2afff834f69437ec533",
-  "notes": "MochiPrep Dev 1a988f4412b145e858bba2afff834f69437ec533",
-  "pub_date": "2026-12-16T15:16:03.882Z",
+  "version": "0.2.2-dev.22",
+  "commit": "f3735ec61e7ea213882fd817158499e781f3c45a",
+  "notes": "MochiPrep Dev f3735ec61e7ea213882fd817158499e781f3c45a",
+  "pub_date": "2026-12-17T01:57:06.239Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDNwL2NxVnJvU1lZcGJpQVRXamhuaTJyeUYwU09rWVBZZ0JkL2NaalUxTFRnNG5NYVJoWFp3V1dZSTBWTSswWUowdXpTcjVXM21xWjl2UjExdXZGSGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDg4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjItZGV2LjE5ClRpcEFrK3FUa1dwZnhwR3Bnd29jdkVLVmRBazNKZHBRbzdWMmlPU1M2WW8zQ0FDZlphNlJpOSs3U29ZRWdldE93ckZrRk5TL250cld6c0VtUUhackRnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTCtWU2IwSU5wVGYvWStnRGpEZWRLbk5VdTJuZ0ZIK1NnZi85M2hNcnhuTjRoOERUNCtYYlRDbWp6Sk5FVmkvbXJlUW9MS1R5enJZOEtENmRNdzJiZHdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzU2CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjItZGV2LjIyCmMrdHUxTFU0czBmWVM3THNPbjhMMERLdEtqNnlLd3JIeE1LS08zdmQ3ZjZLb2JMQnpNckJ1UWt0UHd4ajhEeHBPVlAwRkR6cDl2RWlpUGVoQS9SYUJRPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDNwL2NxVnJvU1lZcGJpQVRXamhuaTJyeUYwU09rWVBZZ0JkL2NaalUxTFRnNG5NYVJoWFp3V1dZSTBWTSswWUowdXpTcjVXM21xWjl2UjExdXZGSGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDg4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjItZGV2LjE5ClRpcEFrK3FUa1dwZnhwR3Bnd29jdkVLVmRBazNKZHBRbzdWMmlPU1M2WW8zQ0FDZlphNlJpOSs3U29ZRWdldE93ckZrRk5TL250cld6c0VtUUhackRnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTCtWU2IwSU5wVGYvWStnRGpEZWRLbk5VdTJuZ0ZIK1NnZi85M2hNcnhuTjRoOERUNCtYYlRDbWp6Sk5FVmkvbXJlUW9MS1R5enJZOEtENmRNdzJiZHdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzU2CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjItZGV2LjIyCmMrdHUxTFU0czBmWVM3THNPbjhMMERLdEtqNnlLd3JIeE1LS08zdmQ3ZjZLb2JMQnpNckJ1UWt0UHd4ajhEeHBPVlAwRkR6cDl2RWlpUGVoQS9SYUJRPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_x64-setup.exe"
     },
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTHdUSmJkWU8rT2l1QlVoNFRiclJBcXUrYmF6Wk9sYmZxbERsWFhlZ2xTVjBXMWtsZTNEU1M5QUlNT2VaaUtGQjF4Y0RmR2NadmM4b0VzRVFnREl2ZkFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDg4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV94NjRfZW4tVVMubXNpCXZlcnNpb246MC4yLjItZGV2LjE5CnZYajExeWNqU01kSG5oMzJIR0grZFJaUVVyMmxWcDcydHBiUkkvYmhiR3VOODhsa1JuVXNRaVFKL1V1ZXF5QUxxbSt0Wk81MW12YXh0TTdYZ3k5akRnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTHkrNjFyRkZTeWczQ3FMM1pIMnJwYlRHcjUvMWtVYjVoMk5hbGF1TnBJMFlMZmMwaHlrL1R1YU8yYTAyMjFxMnlBNHhmU3g2OHNFdERRaFllREU3amdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzU2CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl94NjRfZW4tVVMubXNpCXZlcnNpb246MC4yLjItZGV2LjIyCkR0RlZTc2NrSWVZd3hvdG9TSjJCUFZKNjRTMEs0RDNLQUtXcVJRbjFjRUo0bHBRTWlxdXhuaE5nKy9Td3E4cGJHbUlGWmlMa2tlYW5HQ3dzbWM0MENRPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_x64_en-US.msi"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTC8xVXBGNmhybWFnVDZoK0tTcmMwc2tHajhMc2pjNWNnWHVyMm55RTltVEt0Z04rODJEMjdoV3J3ejVadzFZTnZmUG9JS2xXNmcxTlFGZ2NXU2laK1FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDM0MTA2CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMTkKTUdKR010Y00rWG1sME5uQzU5VVVpK05LN0c0Y0I5MHlhdXV4S3pBa3dVM0hlNkJ1bzhneFdvdWpsM0hOaTlZU3VyZXZ3dlkvRlFid3NYOC9QVFZlREE9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDlXOEk4VnZWT0hlOGFjdmZ3SWVCTVJJRStpdFJvRXFvY2dSOEk2WWhmU1pxdCt1WnExRjdWQ2taZ0g4VXd2bW5HaHJkbWl1RnFmV0xPTkh1dW9UdWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcyNTk3CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMjIKck9RVmZsMjdLTFdGWHpDWElVSWhhcE81dHV1R1lxYlBXa0JhTlRJSnpxR00vdUUxam1oNS94NFVKT3BEYjMvdHVYQ0xiUVFkZkZxM2pBdDhra0dhQkE9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_x64.app.tar.gz"
     },
     "darwin-x86_64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTC8xVXBGNmhybWFnVDZoK0tTcmMwc2tHajhMc2pjNWNnWHVyMm55RTltVEt0Z04rODJEMjdoV3J3ejVadzFZTnZmUG9JS2xXNmcxTlFGZ2NXU2laK1FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDM0MTA2CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMTkKTUdKR010Y00rWG1sME5uQzU5VVVpK05LN0c0Y0I5MHlhdXV4S3pBa3dVM0hlNkJ1bzhneFdvdWpsM0hOaTlZU3VyZXZ3dlkvRlFid3NYOC9QVFZlREE9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDlXOEk4VnZWT0hlOGFjdmZ3SWVCTVJJRStpdFJvRXFvY2dSOEk2WWhmU1pxdCt1WnExRjdWQ2taZ0g4VXd2bW5HaHJkbWl1RnFmV0xPTkh1dW9UdWdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcyNTk3CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMjIKck9RVmZsMjdLTFdGWHpDWElVSWhhcE81dHV1R1lxYlBXa0JhTlRJSnpxR00vdUUxam1oNS94NFVKT3BEYjMvdHVYQ0xiUVFkZkZxM2pBdDhra0dhQkE9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_x64.app.tar.gz"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTCtlTnBjU28weXcwRGtRY201QkZVK0tRcnY1ekRtQXcwWWN6ZXlZMHJyT3k0MmVYVzhMdWFqdXIrYVF3OExZRHE5YmdTQm9Lb1BjVFRrWUhkQStLWmdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDc4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4xOQpVVTkvMXZYZkNxYTVsUi9XcnNZc3N3eGN4ZnUrVWlXT0lBQXVaVzVQZWFzcHRFKzlWaDdnb2RWTmhTRDRaanBhUHF1QWxtU3liQ2NxOVZ6WlM4Z1JCZz09Cg==",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTC82QkdKRkEzeFpId3VqWHNzYXlnRTE2SHI5b2plOWM0eWJUanRldkhVOVFmSVJJYk94dzFOS3FFWnlTam9CZzFaNER2bXdEcmJOb2JLL1gyVzlPeXdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNDg3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4yMgpQV0xqRVFGcVowYjYxR0VuRWVjZFJCdVNjODhiVXF0SmtJZEM0QU9ycjZYVVBhZmhiamUvc05qNkU4VTN4UFNidG1wRWdOYVBvemRJRk5LN0RUbmxDUT09Cg==",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part2",
-          "size": 44116472
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part2",
+          "size": 44186104
         }
       ]
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTCtlTnBjU28weXcwRGtRY201QkZVK0tRcnY1ekRtQXcwWWN6ZXlZMHJyT3k0MmVYVzhMdWFqdXIrYVF3OExZRHE5YmdTQm9Lb1BjVFRrWUhkQStLWmdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDc4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4xOQpVVTkvMXZYZkNxYTVsUi9XcnNZc3N3eGN4ZnUrVWlXT0lBQXVaVzVQZWFzcHRFKzlWaDdnb2RWTmhTRDRaanBhUHF1QWxtU3liQ2NxOVZ6WlM4Z1JCZz09Cg==",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTC82QkdKRkEzeFpId3VqWHNzYXlnRTE2SHI5b2plOWM0eWJUanRldkhVOVFmSVJJYk94dzFOS3FFWnlTam9CZzFaNER2bXdEcmJOb2JLL1gyVzlPeXdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNDg3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4yMgpQV0xqRVFGcVowYjYxR0VuRWVjZFJCdVNjODhiVXF0SmtJZEM0QU9ycjZYVVBhZmhiamUvc05qNkU4VTN4UFNidG1wRWdOYVBvemRJRk5LN0RUbmxDUT09Cg==",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part2",
-          "size": 44116472
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part2",
+          "size": 44186104
         }
       ]
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTCtlTnBjU28weXcwRGtRY201QkZVK0tRcnY1ekRtQXcwWWN6ZXlZMHJyT3k0MmVYVzhMdWFqdXIrYVF3OExZRHE5YmdTQm9Lb1BjVFRrWUhkQStLWmdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDc4CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4xOQpVVTkvMXZYZkNxYTVsUi9XcnNZc3N3eGN4ZnUrVWlXT0lBQXVaVzVQZWFzcHRFKzlWaDdnb2RWTmhTRDRaanBhUHF1QWxtU3liQ2NxOVZ6WlM4Z1JCZz09Cg==",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTC82QkdKRkEzeFpId3VqWHNzYXlnRTE2SHI5b2plOWM0eWJUanRldkhVOVFmSVJJYk94dzFOS3FFWnlTam9CZzFaNER2bXdEcmJOb2JLL1gyVzlPeXdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNDg3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuMi4yLWRldi4yMgpQV0xqRVFGcVowYjYxR0VuRWVjZFJCdVNjODhiVXF0SmtJZEM0QU9ycjZYVVBhZmhiamUvc05qNkU4VTN4UFNidG1wRWdOYVBvemRJRk5LN0RUbmxDUT09Cg==",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_amd64.AppImage.part2",
-          "size": 44116472
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_amd64.AppImage.part2",
+          "size": 44186104
         }
       ]
     },
     "windows-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDYrWEdDL0VabVZLNm5jdkNPcmN1cXB1UnlnZkJMQkZ0OGV6VzNqQWIzVU9POEhISWozZTRHL3A0YjNBL1EwVklBVTRlWnV6RXFVeHhoRG5OYXZJbVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNjM3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hcm02NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuMi1kZXYuMTkKSC9aczhoUkFPVnNnS1hSYVFjeEQ0Yzg3aVMzYVVDY1p1VlVOWGl2cFhCVWEwaUVqbGJuTVhpd3FhSUNGV0FIS29QWnAzQ2t3TE41WktqVE8zRHBKQmc9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_arm64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDJLdVZ0Z2pPbHdmMWhYZmdyRTRNQ3ZWUG9wR3hKaytISnBPSjRnbDM2WkxNRmVoVFQ3Q2V3amdsMGpiQURMcDJmMmt0U2RKNlpsdGZDY2dRUHk4bndrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzcyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hcm02NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuMi1kZXYuMjIKOXFOZHMvbTZyVDJodGlvU05EMFV6dTJpdVh1ZGdTY0x3QUxselJENm41MldPeFJCYVpUUEVTQXhzV1pXUWlnNEkwZnVLa3RaekhEdEJIbjl5QlI4QXc9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_arm64-setup.exe"
     },
     "windows-aarch64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDYrWEdDL0VabVZLNm5jdkNPcmN1cXB1UnlnZkJMQkZ0OGV6VzNqQWIzVU9POEhISWozZTRHL3A0YjNBL1EwVklBVTRlWnV6RXFVeHhoRG5OYXZJbVFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNjM3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hcm02NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuMi1kZXYuMTkKSC9aczhoUkFPVnNnS1hSYVFjeEQ0Yzg3aVMzYVVDY1p1VlVOWGl2cFhCVWEwaUVqbGJuTVhpd3FhSUNGV0FIS29QWnAzQ2t3TE41WktqVE8zRHBKQmc9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_arm64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDJLdVZ0Z2pPbHdmMWhYZmdyRTRNQ3ZWUG9wR3hKaytISnBPSjRnbDM2WkxNRmVoVFQ3Q2V3amdsMGpiQURMcDJmMmt0U2RKNlpsdGZDY2dRUHk4bndrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzcyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hcm02NC1zZXR1cC5leGUJdmVyc2lvbjowLjIuMi1kZXYuMjIKOXFOZHMvbTZyVDJodGlvU05EMFV6dTJpdVh1ZGdTY0x3QUxselJENm41MldPeFJCYVpUUEVTQXhzV1pXUWlnNEkwZnVLa3RaekhEdEJIbjl5QlI4QXc9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_arm64-setup.exe"
     },
     "windows-aarch64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDVnbUIrYUdaK1hDdy9TdGFKMG85V1FMVk9INzFiZEUxUk05M0hpZnFCOUsxSmwyMXpXdWFOejlYcW9vVUlDYzVCR0hZMGZwOXl2U2NWOXdvQkl3WHdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNjM3CWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hcm02NF9lbi1VUy5tc2kJdmVyc2lvbjowLjIuMi1kZXYuMTkKZjl0b1BLcytIY3pFUTF3S3FwV0g5WHFWcWRVSTE3MTJWN1F4enZMbGZ6UlRXMkJRaXV1Vlliemd1b0lIQXprOTc4NlNIb2NGOUoxZTR2c1htUVVXQUE9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_arm64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDY5QjVRMzZEVENLWWFSeXBSclJYUFEvNzZ3eiswT05qN1d4Nm9ISnVmd2hHT3dGNFRGYWJvVEdMMVpHUkVwWU5jcTFzcEJiRllsSGFGeTh2eHA4OVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzcyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hcm02NF9lbi1VUy5tc2kJdmVyc2lvbjowLjIuMi1kZXYuMjIKNzFvYU1BRUhjRFFRVnJJWUQ5UTUvKzJWbWZpTDg2UjFsTTNzQmZpN2t6Ni9uWGZYSFRHek1SQ1ZMRFR6aVI4dnRSeWN0dEc0a2dHNHBSTG1QVTNGQmc9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_arm64_en-US.msi"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDBQM0gxY0dZbDBVbEZFVEVBelRYTDBrbHpWN1huaTBzdWQ5clhuOHlvVUNvdzNiakluZ05NOHZ1NGxFY0QyR1pjZS94NHRFR3M1ZW05T2hZT1hEdmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNzc4CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMTkKUjhXbS83a05xaVN2bFRGMVQ1M0FocS9ZWWdUVDREeGJFeFRnUmJMN2NWMUFEZnNMQ2tHcTJwUHhreVdGSkNiTERpYjJsV2ZGVFZaa1B0TG5idjRhQmc9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDM1NzhSMWFyanViUVZBUy90VFdvNWFWdDJtWStWditGWHdIUkJRL3pOcVQzcnRzL3k5N3BUTmZNdkRialFBNy9JZnlVT1RORWFYcTJZSlV3NnRJWFFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzU1CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMjIKVm9paFZlaU91WWlMZGZGWVlGbU1OMCtuMlJLK1hoVVZYYkFqWmorbGhyaWcxTEkzUm1HbFN6aEo0WkwwOVhHUlRFV1FKRkE0ajFBeS9JQW5kZXRKQWc9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_aarch64.app.tar.gz"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDBQM0gxY0dZbDBVbEZFVEVBelRYTDBrbHpWN1huaTBzdWQ5clhuOHlvVUNvdzNiakluZ05NOHZ1NGxFY0QyR1pjZS94NHRFR3M1ZW05T2hZT1hEdmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNzc4CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMTkKUjhXbS83a05xaVN2bFRGMVQ1M0FocS9ZWWdUVDREeGJFeFRnUmJMN2NWMUFEZnNMQ2tHcTJwUHhreVdGSkNiTERpYjJsV2ZGVFZaa1B0TG5idjRhQmc9PQo=",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDM1NzhSMWFyanViUVZBUy90VFdvNWFWdDJtWStWditGWHdIUkJRL3pOcVQzcnRzL3k5N3BUTmZNdkRialFBNy9JZnlVT1RORWFYcTJZSlV3NnRJWFFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNzU1CWZpbGU6TW9jaGlQcmVwLmFwcC50YXIuZ3oJdmVyc2lvbjowLjIuMi1kZXYuMjIKVm9paFZlaU91WWlMZGZGWVlGbU1OMCtuMlJLK1hoVVZYYkFqWmorbGhyaWcxTEkzUm1HbFN6aEo0WkwwOVhHUlRFV1FKRkE0ajFBeS9JQW5kZXRKQWc9PQo=",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_aarch64.app.tar.gz"
     },
     "linux-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDVNdUtSeERGTFA2UXRZMlN4djljZFJTdWszcVZjT0ZuemY1N1VIOUFpVy9vaGpnQzVMdmVqWHdENjBxK2ZzSllUeWJOajlwR05lYitWSXo2VEtGOXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDExCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjE5CmNqSU84OEZXeittdy9uUy9LM3Z6cW9KUW1BQXBONTJFQ0ZzZDlaeENRMng1UkZsOGxCWmJyREVUQ2w5K0F2ZnBnK1NMREkrM3NuY0p1VVQ2RHVMVEFnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDNMTmRtWGtHblZJZjZpOG5VNGpKb1lIQTljeUprOC85dk0vVExXOGhOOG9zZWQzZFlJQ3ZGLzk0d1ZMSG1jY1NuUjlpcmdPUlcvcW5PeEQ3R1Q3RndnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNTQyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjIyClFTZndPa0VUdzVXOVJlcEVLbXl2Wjk5d3Y0MHVTYXJMcFJtdTdEVmlUYVFpYjhGODY3WGgvT3B1bG9HajArSFk3Z2ZCS1RlSHFZaHZaYXdONitqUUFBPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part2",
-          "size": 41687560
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part2",
+          "size": 41761288
         }
       ]
     },
     "linux-aarch64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDVNdUtSeERGTFA2UXRZMlN4djljZFJTdWszcVZjT0ZuemY1N1VIOUFpVy9vaGpnQzVMdmVqWHdENjBxK2ZzSllUeWJOajlwR05lYitWSXo2VEtGOXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDExCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjE5CmNqSU84OEZXeittdy9uUy9LM3Z6cW9KUW1BQXBONTJFQ0ZzZDlaeENRMng1UkZsOGxCWmJyREVUQ2w5K0F2ZnBnK1NMREkrM3NuY0p1VVQ2RHVMVEFnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDNMTmRtWGtHblZJZjZpOG5VNGpKb1lIQTljeUprOC85dk0vVExXOGhOOG9zZWQzZFlJQ3ZGLzk0d1ZMSG1jY1NuUjlpcmdPUlcvcW5PeEQ3R1Q3RndnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNTQyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjIyClFTZndPa0VUdzVXOVJlcEVLbXl2Wjk5d3Y0MHVTYXJMcFJtdTdEVmlUYVFpYjhGODY3WGgvT3B1bG9HajArSFk3Z2ZCS1RlSHFZaHZaYXdONitqUUFBPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part2",
-          "size": 41687560
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part2",
+          "size": 41761288
         }
       ]
     },
     "linux-aarch64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDVNdUtSeERGTFA2UXRZMlN4djljZFJTdWszcVZjT0ZuemY1N1VIOUFpVy9vaGpnQzVMdmVqWHdENjBxK2ZzSllUeWJOajlwR05lYitWSXo2VEtGOXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDMzNDExCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4xOV9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjE5CmNqSU84OEZXeittdy9uUy9LM3Z6cW9KUW1BQXBONTJFQ0ZzZDlaeENRMng1UkZsOGxCWmJyREVUQ2w5K0F2ZnBnK1NMREkrM3NuY0p1VVQ2RHVMVEFnPT0K",
-      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUL1hCVWw5c2VPTDNMTmRtWGtHblZJZjZpOG5VNGpKb1lIQTljeUprOC85dk0vVExXOGhOOG9zZWQzZFlJQ3ZGLzk0d1ZMSG1jY1NuUjlpcmdPUlcvcW5PeEQ3R1Q3RndnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NDcxNTQyCWZpbGU6TW9jaGlQcmVwXzAuMi4yLWRldi4yMl9hYXJjaDY0LkFwcEltYWdlCXZlcnNpb246MC4yLjItZGV2LjIyClFTZndPa0VUdzVXOVJlcEVLbXl2Wjk5d3Y0MHVTYXJMcFJtdTdEVmlUYVFpYjhGODY3WGgvT3B1bG9HajArSFk3Z2ZCS1RlSHFZaHZaYXdONitqUUFBPT0K",
+      "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
       "parts": [
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part1",
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part1",
           "size": 67108864
         },
         {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.19-1a988f4412b145e858bba2afff834f69437ec533-r1/MochiPrep_0.2.2-dev.19_aarch64.AppImage.part2",
-          "size": 41687560
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.22-f3735ec61e7ea213882fd817158499e781f3c45a-r1/MochiPrep_0.2.2-dev.22_aarch64.AppImage.part2",
+          "size": 41761288
         }
       ]
     }
