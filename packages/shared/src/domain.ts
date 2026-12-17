@@ -24,7 +24,12 @@ export interface InstrumentSpecification {
   venueContractValue: string;
   /** Smallest contract increment on OKX. */
   venueLotSize: string;
+  /** What the price follows, from the exchange's own field. Absent means crypto. */
+  assetKind?: AssetKind;
 }
+
+/** Stocks and ETFs are one kind: OKX and Binance do not tell them apart. */
+export type AssetKind = 'CRYPTO' | 'EQUITY' | 'COMMODITY';
 
 /**
  * Always available, and the only pairs on the replay tape: the ten largest coins by market cap

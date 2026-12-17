@@ -15,7 +15,7 @@ import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -94,6 +94,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // On the replay, an account on another exchange has the pairs the replay plays there.
   const replayedSymbols = useReplayedSymbols(accountExchange);
   const exchangeSymbols = replayedSymbols ?? listedSymbols;
+  const kindOf = useAssetKinds(accountExchange);
   const { pending } = usePendingInstruments(accountExchange);
   // Until the exchange's list is known the picked pairs stay as they are, so they can still be seen and removed.
   const symbols = accountExchange ? (exchangeSymbols ?? form.symbols) : sharedSymbols;
@@ -194,7 +195,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         </Field>
         <div className="sm:col-span-2">
           <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: form.symbols.length, max: MAX_AGENT_PAIRS })}</span>
-          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
+          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} kindOf={kindOf} />
           <span className="mt-1 block text-[11px] text-ink-3">
             {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
             {source === 'LIVE' && t('This agent trades on {name}: its pairs, prices and contract rules.', { name: exchangeName(accountExchange ?? 'okx') })}{' '}

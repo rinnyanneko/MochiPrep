@@ -25,7 +25,7 @@ Rust doc comments that name `packages/...` or `apps/server/...` refer to the Nod
 
 The instrument registry (`mochi-domain`) holds the three built-in pairs plus any the user adds, stored in the `instruments` table and registered at startup. An added pair's specs come from OKX at the moment of adding, and connecting an exchange account rechecks every registered pair. That is OKX's list. Every other exchange's is a list of symbols in the `instruments.exchangePairs` setting (`runtime/exchange_pairs.rs`), and its specs always come from its plugin. An account's `market()` names the exchange it uses: the venue's own, or the one a paper account was made on (`accounts.market_exchange`, empty for OKX). The paper engine keeps one registry per market, and a quote only reaches the accounts on its market.
 
-`parse_okx_instrument` decides what is tradable. Its crypto filter uses `instCategory: 1`, a meaning inferred from OKX's data rather than documentation: 3 holds stocks and 4 holds commodities.
+`parse_okx_instrument` decides what is tradable. It reads the kind from `instCategory`, a meaning inferred from OKX's data rather than documentation: 1 is crypto, 3 stocks and ETFs, 4 commodities; any other is left out, and so is `ruleType` `pre_market`. Bybit's parser reads `symbolType` and Binance's `contractType` and `underlyingType` (see `docs/superpowers/plans/2026-12-17-exchange-markets-part-3.md`). A spec carries the kind as `assetKind`, left out for crypto, so a crypto spec and a crypto prompt read as before.
 
 ## Agent cycle
 

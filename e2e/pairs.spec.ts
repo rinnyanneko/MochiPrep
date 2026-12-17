@@ -93,8 +93,9 @@ test('each exchange has its own pair list, and a paper account is made on one', 
   const spec = (symbol: string) => ({
     symbol, baseCurrency: symbol.replace('USDT', ''), quoteCurrency: 'USDT', marketType: 'CRYPTO_PERP', contractType: 'LINEAR', contractValue: '1', venueInstId: symbol, venueContractValue: '1',
     venueLotSize: '0.001', priceTick: '0.1', quantityStep: '0.001', minQuantity: '0.001', maxLeverage: 50, maintenanceMarginRate: '0.005', fundingIntervalHours: 8,
+    ...(symbol === 'TSLAUSDT' ? { assetKind: 'EQUITY' } : {}),
   });
-  const bybit = ['BTCUSDT', 'ETHUSDT'];
+  const bybit = ['BTCUSDT', 'ETHUSDT', 'TSLAUSDT'];
   const sent: { method: string; url: string; body: unknown }[] = [];
   await page.route('**/api/instruments/lists', (route) => route.fulfill({
     json: [{ exchange: 'okx', name: 'OKX', symbols: ['BTCUSDT', 'SOLUSDT'] }, { exchange: 'bybit', name: 'Bybit', symbols: bybit }],
@@ -121,6 +122,9 @@ test('each exchange has its own pair list, and a paper account is made on one', 
   await page.getByRole('group', { name: 'Exchange', exact: true }).getByRole('button', { name: 'Bybit' }).click();
   await expect(list).not.toContainText('SOLUSDT');
   await expect(list).toContainText('ETHUSDT');
+  // A stock is listed apart from the crypto pairs.
+  await expect(list.getByRole('group', { name: 'Stocks and ETFs' })).toHaveText(/TSLAUSDT/);
+  await expect(list.getByRole('group', { name: 'Crypto' })).not.toContainText('TSLAUSDT');
   await page.getByLabel('Pair to add').fill('sui');
   await page.getByRole('button', { name: 'Add pair' }).click();
   await expect(page.getByText('SUIUSDT added, up to 50x on Bybit.')).toBeVisible();

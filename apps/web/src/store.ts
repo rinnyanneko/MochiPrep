@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { DEFAULT_SYMBOLS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
+import { DEFAULT_SYMBOLS, INSTRUMENTS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
 import type {
+  AssetKind,
   AccountBalance,
   Agent,
   ArenaRow,
@@ -24,6 +25,7 @@ import type {
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
 import { UNKNOWN_TICK } from './lib/format';
+import { assetKindOf } from './lib/assets';
 import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
 import { notificationWording } from './lib/notification-wording';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
@@ -656,6 +658,18 @@ export const accountPriceTick = (
 export const marketExchangeOf = (account: MarketAccount | undefined): string | undefined => {
   const id = account && marketOf(account);
   return id && id !== 'okx' ? id : undefined;
+};
+
+/**
+ * What each pair on `exchange` follows: OKX's registered specs, or that exchange's own. A pair
+ * not known yet reads as crypto, as every pair did before stocks.
+ */
+export const useAssetKinds = (exchange: string | undefined): ((symbol: SymbolId) => AssetKind) => {
+  const own = exchange && exchange !== 'okx' ? exchange : undefined;
+  const { specs } = useExchangeInstruments(own);
+  // OKX's specs are registered as the list loads, so they change with it.
+  const symbols = useApp((s) => s.symbols);
+  return useCallback((symbol: SymbolId) => assetKindOf(own ? specs?.[symbol] : INSTRUMENTS[symbol]), [own, specs, symbols]);
 };
 
 /** One exchange's own pair list. */

@@ -933,5 +933,9 @@
   "Also replays {pairs}.": "另外也回放 {pairs}。",
   "{dates}, every pair on every exchange. Loading these dates again downloads them again.": "{dates}，所有交易所的所有交易对。再次加载这些日期时需要重新下载。",
   "These are the replay's {name} pairs. Choose others in its replay data.": "这些是回放中的 {name} 交易对。可在回放数据中选择其他交易对。",
-  "Trades against the replay's recorded {name} bars, simulated locally.": "以回放中的 {name} K 线记录交易，在本机模拟。"
+  "Trades against the replay's recorded {name} bars, simulated locally.": "以回放中的 {name} K 线记录交易，在本机模拟。",
+  "Binance trades stock and commodity pairs only once you have signed its TradFi agreement on Binance. MochiPrep never signs it for you.": "Binance 要你先在 Binance 上签署它的 TradFi 协议，才能交易股票和商品交易对。MochiPrep 绝不会替你签署。",
+  "Stocks and ETFs": "股票与 ETF",
+  "Commodities": "商品",
+  "Crypto": "加密货币"
 }
