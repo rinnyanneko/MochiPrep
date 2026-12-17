@@ -59,6 +59,21 @@ export function pingDraft(draft: string, editing: boolean, saved: string[]): str
   return editing ? draft : saved.join(', ');
 }
 
+/** Counts routing saves in flight. Settings loaded meanwhile may predate the save, so they are
+ * not shown: the save's own answer is, then a fresh load. */
+export class SaveGate {
+  private pending = 0;
+  begin() {
+    this.pending += 1;
+  }
+  end() {
+    this.pending = Math.max(0, this.pending - 1);
+  }
+  acceptsLoad() {
+    return this.pending === 0;
+  }
+}
+
 const DELIVERY_LABELS: Record<Delivery, string> = { off: msg('Off'), on: msg('On'), ping: msg('Ping') };
 
 interface TestResult {
@@ -88,11 +103,17 @@ export function NotificationsCard() {
   const [pingTelegram, setPingTelegram] = useState('');
   // Which ping-id field holds text not saved yet.
   const editing = useRef({ pingDiscord: false, pingTelegram: false });
+  const saves = useRef(new SaveGate());
+  // Shows `next` as the server's routing, keeping ping ids still being typed.
+  const show = (next: NotifyRouting | null) => {
+    confirmed.current = next;
+    setRouting(next);
+    setPingDiscord((draft) => pingDraft(draft, editing.current.pingDiscord, next?.pingDiscord ?? []));
+    setPingTelegram((draft) => pingDraft(draft, editing.current.pingTelegram, next?.pingTelegram ?? []));
+  };
   useEffect(() => {
-    confirmed.current = data?.routing ?? null;
-    setRouting(data?.routing ?? null);
-    setPingDiscord((draft) => pingDraft(draft, editing.current.pingDiscord, data?.routing.pingDiscord ?? []));
-    setPingTelegram((draft) => pingDraft(draft, editing.current.pingTelegram, data?.routing.pingTelegram ?? []));
+    if (saves.current.acceptsLoad()) show(data?.routing ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
   const run = async <T,>(work: () => Promise<T>, done?: (value: T) => void) => {
@@ -120,10 +141,14 @@ export function NotificationsCard() {
     setRouting(next);
     void (async () => {
       setBusy(true);
+      saves.current.begin();
       const saved = await attempt(() => api.put<NotificationSettings>('/settings/notifications/routing', next));
-      setBusy(false);
-      // A failed save puts back what the server last confirmed, and the reload settles any doubt.
+      saves.current.end();
+      // The server's answer is what it stored; a failed save puts back what it last confirmed.
+      // The reload after it supersedes any load that started before the save.
       if (saved === undefined) setRouting(confirmed.current);
+      else show(saved.routing);
+      setBusy(false);
       reload();
     })();
   };

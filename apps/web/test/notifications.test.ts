@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NOTIFY_EVENT_LABELS, deliveryOptions, parsePingIds, pingDraft, setDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
+import { NOTIFY_EVENT_LABELS, SaveGate, deliveryOptions, parsePingIds, pingDraft, setDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -46,6 +46,19 @@ describe('notifications card', () => {
     expect(pingDraft('111, 22', true, ['111'])).toBe('111, 22');
     expect(pingDraft('', false, ['111', '222'])).toBe('111, 222');
     expect(pingDraft('old', false, [])).toBe('');
+  });
+
+  it('ignores settings loaded while a save is in flight', () => {
+    const gate = new SaveGate();
+    expect(gate.acceptsLoad()).toBe(true);
+    gate.begin();
+    gate.begin();
+    gate.end();
+    expect(gate.acceptsLoad()).toBe(false);
+    gate.end();
+    expect(gate.acceptsLoad()).toBe(true);
+    gate.end();
+    expect(gate.acceptsLoad()).toBe(true);
   });
 
   it('summarizes a test send per channel', () => {
