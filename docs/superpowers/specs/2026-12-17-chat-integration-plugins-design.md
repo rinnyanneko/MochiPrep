@@ -81,9 +81,12 @@ The plugin is trusted to relay faithfully, and nothing more. The core:
   should post and the answers to commands it relayed;
 - treats every field the plugin sends as untrusted input, validated like an HTTP body.
 
-The worst a compromised but correctly signed plugin can do is what its granted scopes allow,
-through the command table, each confirmed-tier command still needing a confirmation the plugin
-relays. That bound is accepted: it is why the owner approves scopes and keys.
+Scopes bound what a plugin can ask the core to do through the command table. They do not bound
+the process: a plugin runs as the same user as MochiPrep, with a cleared environment but no
+sandbox, so it can read what that user can, the database and any key not sealed by a master
+password included. This is true of exchange plugins today. Approving a plugin therefore trusts
+its publisher with full local access, and the approval prompt says so in those words; process
+isolation is not part of this design (owner, 2026-12-17, after CodeRabbit's review of PR 65).
 
 ### Package, manifest and records
 
@@ -96,7 +99,10 @@ relays. That bound is accepted: it is why the owner approves scopes and keys.
 - A new table `integration_plugins` (id, version, publisher_key, official, enabled, approved_at,
   scopes as JSON) mirrors `exchange_plugins`. Exchange flows are untouched. Builder may instead
   add a `kind` column to `exchange_plugins` if that is clearly simpler; say which in the plan.
-- The approval prompt shows the scopes the manifest asks for; approving grants exactly those.
+- The approval prompt shows the scopes the manifest asks for; approving grants exactly those. It
+  also states that the plugin runs with full access to this computer's MochiPrep data, and, for
+  `act_confirmed`, `instruct` or `settings`, that it can confirm those commands itself (see
+  Commands).
   An update asking for more scopes than granted needs approval again, even under the same key.
 - Official integration plugins are listed in a separate signed catalog file (for example
   `integrations.json`), built and signed by the release workflow. Released builds read the latest
@@ -185,16 +191,30 @@ name is refused with the choices.
 | instruct | `instruct` | `tell <agent> <text>` (the existing agent message; the model's answer comes back as a card). `message_agent` runs a cycle at once, so for an agent in AUTO mode on an armed exchange account it is confirmed like `act_confirmed`, the prompt naming the agent, account and that it may trade now; otherwise (paper, SIGNAL, disarmed) it runs at once (owner, 2026-12-17) |
 | settings | `settings` | `mode <agent> signal` (immediate), `mode <agent> auto` (confirmed) |
 
-Each calls the same runtime method its HTTP route calls (`pause_agent`, `stop_all_agents`,
-`disarm` with `pause_disarmed_auto_agents`, `dismiss_signal`, `resume_agent`, `start_agent`, the
-position close path, `execute_signal`, `message_agent`), so every existing check, the risk
-engine re-run in `execute_signal` included, applies unchanged.
+Each runs what its HTTP route runs, checks included, not only the runtime method behind it
+(`pause_agent`; for `stop_all` the route's whole sequence: disarm every live account, stop replay,
+then `stop_all_agents`; `disarm` with `pause_disarmed_auto_agents`; `dismiss_signal`;
+`resume_agent`; `start_agent`; the position close path; for `execute`,
+`assert_can_execute_signal` before `execute_signal`, so a signal refused for a disarmed account
+stays pending; `message_agent`). Every existing check, the risk engine re-run in
+`execute_signal` included, applies unchanged.
+
+A `tell` that `message_agent` queues because the agent is busy is dropped, with a card saying
+so, if the agent's mode changes before the cycle that would read it: a confirmation decided for
+SIGNAL never carries into an AUTO cycle.
 
 Confirmation: the core answers a confirmed-tier command with a prompt that names exactly what
 will happen (agent, account, symbol, size, side) and a nonce bound to that user, chat and command.
 It expires after 60 seconds and works once. Only `confirm` with that nonce from the same user runs
 it; the action is re-resolved at that moment, and refused if what it would do changed (the
 position is gone, the signal expired).
+
+The plugin relays both the command and its confirmation, so the confirmation guards against a
+mistaken tap, not against the plugin: a compromised plugin holding `act_confirmed` (or
+`instruct`, `settings` for their confirmed commands) can send a command as a whitelisted user and
+confirm it itself. Granting those scopes trusts the plugin to run confirmed-tier commands without
+the owner, and the approval prompt says so (owner, 2026-12-17). A confirmation path the plugin
+cannot see was considered and not chosen.
 
 Not in the table, ever: arm, connect, vault, keys, limits, plugins, agent creation or editing.
 
@@ -227,8 +247,8 @@ Settings > Integrations, per plugin:
 - enabled or not, its status, its scopes.
 
 Settings > Notifications gains routing: a table of events by destinations. Destinations are the
-existing Discord webhook and Telegram chat, plus each integration plugin's destinations. Each
-cell is off, on, or on with a ping (owner, 2026-12-17):
+desktop (off or on only), the existing Discord webhook and Telegram chat, plus each integration
+plugin's destinations. Each other cell is off, on, or on with a ping (owner, 2026-12-17):
 
 - in a group or channel, a ping mentions the platform's ping list (Discord `<@id>` with
   `allowed_mentions.users`, today `[]`; Telegram a mention by user id), and "on" mentions no one;
