@@ -23,7 +23,7 @@ test('desktop Settings distinguish installed and ready builds before handing off
         invoke: async (command: string, args?: { candidate?: string; changes?: unknown }) => {
           switch (command) {
             case 'interface_get_settings':
-              return { port: 8787, autostart: false, checkUpdates: true, updateChannel: 'dev', devAvailable: true };
+              return { port: 8787, autostart: false, checkUpdates: true, desktopNotifications: true, updateChannel: 'dev', devAvailable: true };
             case 'interface_status':
               return {
                 phase: desktop.desktopPhase, installedChannel: 'dev', version: '0.1.3-dev.42',
@@ -37,7 +37,7 @@ test('desktop Settings distinguish installed and ready builds before handing off
               return null;
             case 'interface_save_settings':
               desktop.desktopChanges = args?.changes;
-              return { port: 8899, autostart: false, checkUpdates: false, updateChannel: 'stable', devAvailable: true };
+              return { port: 8899, autostart: false, checkUpdates: false, desktopNotifications: true, updateChannel: 'stable', devAvailable: true };
             default:
               throw new Error(`Unexpected desktop command ${command}`);
           }

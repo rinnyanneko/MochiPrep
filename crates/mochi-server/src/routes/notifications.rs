@@ -1,13 +1,17 @@
 //! Outside notifications (see `runtime::notify`): which events are sent, the Discord and
-//! Telegram channels, and a test message. Nothing here ever returns a channel's secret.
+//! Telegram channels, a test message, and what the desktop launcher shows. Nothing here ever returns a channel's secret.
 
-use axum::extract::{rejection::JsonRejection, State};
+use axum::extract::{
+    rejection::{JsonRejection, QueryRejection},
+    Query, State,
+};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::notify::{
-    deliver, send_client, ChannelConfig, NotificationSettings, NotifyEvents, DISCORD, TELEGRAM,
+    deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, NotifyEvents, DISCORD,
+    TELEGRAM,
 };
 use crate::runtime::notify_message::{Message, Wording};
 use crate::{ApiError, AppState};
@@ -33,6 +37,12 @@ struct SaveWording {
     only_if_unset: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct After {
+    after: u64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TestResult {
@@ -56,6 +66,8 @@ pub(super) fn router() -> Router<AppState> {
             put(telegram).delete(|state| remove(state, TELEGRAM)),
         )
         .route("/api/settings/notifications/test", post(test))
+        .route("/api/notifications/desktop", get(desktop))
+        .route("/api/notifications/desktop/test", get(desktop_test))
 }
 
 async fn read(State(state): State<AppState>) -> Result<Json<NotificationSettings>, ApiError> {
@@ -144,6 +156,30 @@ async fn remove(
                 runtime.notification_settings()
             })
             .await??,
+    ))
+}
+
+/// The notifications after the last one the launcher saw.
+async fn desktop(
+    State(state): State<AppState>,
+    query: Result<Query<After>, QueryRejection>,
+) -> Result<Json<Vec<DesktopNote>>, ApiError> {
+    let Query(After { after }) =
+        query.map_err(|_| ApiError::bad_request("Say which notification was seen last"))?;
+    Ok(Json(
+        state
+            .runtime
+            .call(move |runtime| runtime.desktop_notes(after))
+            .await?,
+    ))
+}
+
+async fn desktop_test(State(state): State<AppState>) -> Result<Json<DesktopNote>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .call(|runtime| runtime.desktop_test_note())
+            .await?,
     ))
 }
 

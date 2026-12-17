@@ -4058,6 +4058,45 @@ async fn notification_events_can_be_turned_off() {
     w.rt.shutdown().await;
 }
 
+/// The launcher's notifications need no channel, and follow the same event choices.
+#[tokio::test]
+async fn desktop_notifications_need_no_channel() {
+    let w = World::new().await;
+    let read = |after: u64| format!("/api/notifications/desktop?after={after}");
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().position = Some(btc_position("1"));
+    w.rt.sync_exchanges().await.unwrap();
+    let (status, body) = w.send("GET", &read(0), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body[0]["seq"], 1);
+    assert_eq!(body[0]["title"], "OPEN LONG BTCUSDT");
+    let (_, again) = w.send("GET", &read(0), None).await;
+    assert_eq!(again, body);
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    w.send(
+        "PUT",
+        "/api/settings/notifications/events",
+        Some(json!({
+            "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
+        })),
+    )
+    .await;
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    let (_, test) = w.send("GET", "/api/notifications/desktop/test", None).await;
+    assert_eq!(test["title"], "Test notification");
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    let (status, _) = w.send("GET", "/api/notifications/desktop", None).await;
+    assert_eq!(status, 400);
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
     let w = World::new().await;

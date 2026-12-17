@@ -29,7 +29,7 @@ Changing the port starts those saved preferences fresh, because they belong to t
 - On macOS there is no Dock icon. Quit is available in the tray menu and in the desktop interface.
 - On Linux without a tray (for example GNOME without the AppIndicator extension), a small panel window with the same items replaces the tray icon.
 - Quitting the launcher stops the backend cleanly.
-- **Settings → General → Desktop** in the desktop interface provides the update channel, startup at login, the backend port, Restart, and Disarm all. The launcher's tray and native Settings window are also available. The launcher grants desktop commands to its own interface window while it shows the running backend's address. Regular browser tabs have no desktop controls.
+- **Settings → General → Desktop** in the desktop interface provides the update channel, startup at login, desktop notifications, the backend port, Restart, and Disarm all. The launcher's tray and native Settings window are also available. The launcher grants desktop commands to its own interface window while it shows the running backend's address. Regular browser tabs have no desktop controls.
 
 ## Updates
 

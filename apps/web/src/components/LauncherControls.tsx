@@ -161,6 +161,7 @@ export function DesktopSettings() {
                 ...(port !== String(saved.port) ? { port } : {}),
                 ...(settings.autostart !== saved.autostart ? { autostart: settings.autostart } : {}),
                 ...(settings.checkUpdates !== saved.checkUpdates ? { checkUpdates: settings.checkUpdates } : {}),
+                ...(settings.desktopNotifications !== saved.desktopNotifications ? { desktopNotifications: settings.desktopNotifications } : {}),
                 ...(settings.updateChannel !== saved.updateChannel ? { updateChannel: settings.updateChannel } : {}),
               },
             });
@@ -191,10 +192,18 @@ export function DesktopSettings() {
             <input type="checkbox" checked={settings.checkUpdates} disabled={disabled} onChange={(event) => setSettings({ ...settings, checkUpdates: event.target.checked })} />
             {t('Check and download updates automatically')}
           </label>
+          <div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={settings.desktopNotifications} disabled={disabled} onChange={(event) => setSettings({ ...settings, desktopNotifications: event.target.checked })} />
+              {t('Show desktop notifications')}
+            </label>
+            <p className="mt-1 text-xs text-ink-2">{t('Shown by this computer even with this window closed, while MochiPrep runs in the tray. The Notifications settings choose which events.')}</p>
+          </div>
           <Button type="submit" size="sm" variant="primary" disabled={disabled}>{t('Save desktop settings')}</Button>
         </form>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={disabled || status?.phase === 'checking' || status?.phase === 'downloading'} onClick={() => void run(() => invoke('interface_check_update'))}>{t('Check for updates')}</Button>
+          <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_test_notification'))}>{t('Test desktop notification')}</Button>
           <Button size="sm" disabled={disabled} onClick={() => void run(() => invoke('interface_restart'))}>{t('Restart backend')}</Button>
           <Button size="sm" disabled={disarming} onClick={() => void disarm()}>{t('Disarm all real accounts')}</Button>
         </div>

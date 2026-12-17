@@ -18,6 +18,7 @@ export interface LauncherSettings {
   port: number;
   autostart: boolean;
   checkUpdates: boolean;
+  desktopNotifications: boolean;
   updateChannel: UpdateChannel;
   devAvailable: boolean;
 }
@@ -25,7 +26,7 @@ export interface LauncherSettings {
 type LauncherCommand = 'interface_status' | 'interface_quit'
   | 'interface_get_settings' | 'interface_save_settings'
   | 'interface_check_update' | 'interface_install_update'
-  | 'interface_restart' | 'interface_disarm';
+  | 'interface_restart' | 'interface_disarm' | 'interface_test_notification';
 
 export function launcherInvoke() {
   return (window as Window & {

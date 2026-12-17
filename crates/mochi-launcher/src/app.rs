@@ -1,5 +1,5 @@
 //! The launcher's state and the flows that change it: start, stop, restart, quit, disarm, and
-//! the poll that keeps the tray honest about a backend that died on its own.
+//! the poll that keeps the tray honest about a backend that died on its own and shows its alerts.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use mochi_launcher_core::client::BackendClient;
 use mochi_launcher_core::model::{
-    menu_model, needs_confirmation, BackendState, SnapshotSlot, CONFIRM_TEXT, CONFIRM_TITLE,
+    menu_model, needs_confirmation, BackendState, SeenNotes, SnapshotSlot, CONFIRM_TEXT,
+    CONFIRM_TITLE,
 };
 use mochi_launcher_core::settings::{load_settings, terms_accepted, LauncherSettings};
 use mochi_launcher_core::supervisor::{self, Backend, BackendCommand};
@@ -17,6 +18,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::import_window::{self, should_offer_import, IMPORT};
+use crate::notifications;
 use crate::panel::{self, PANEL};
 use crate::tray::refresh_menu;
 use crate::updater;
@@ -489,9 +491,12 @@ async fn poll(app: AppHandle) {
     // A slow poll (a hung backend takes 5 s per request) must not be followed by a burst of
     // catch-up ticks.
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Only this loop reads alerts, so none is shown twice.
+    let mut seen = SeenNotes::default();
     loop {
         ticks.tick().await;
         refresh_snapshot(&app).await;
+        notifications::show_new(&app, &mut seen).await;
     }
 }
 

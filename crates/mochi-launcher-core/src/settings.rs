@@ -31,6 +31,7 @@ pub struct LauncherSettings {
     pub autostart: bool,
     pub import_offered: bool,
     pub check_updates: bool,
+    pub desktop_notifications: bool,
     #[serde(deserialize_with = "lenient_channel")]
     pub update_channel: UpdateChannel,
     pub waiting_for_stable_since: Option<i64>,
@@ -44,6 +45,7 @@ impl Default for LauncherSettings {
             autostart: false,
             import_offered: false,
             check_updates: true,
+            desktop_notifications: true,
             update_channel: UpdateChannel::Stable,
             waiting_for_stable_since: None,
         }
@@ -196,7 +198,7 @@ mod tests {
         )
         .unwrap();
         let s = load_settings(&p);
-        assert!(s.check_updates);
+        assert!(s.check_updates && s.desktop_notifications);
         assert_eq!(s.accepted_terms_version, Some(1));
         // Consent to the first terms is kept, but no longer counts for the current ones.
         assert!(!terms_accepted(&s));
@@ -220,6 +222,7 @@ mod tests {
             autostart: true,
             import_offered: true,
             check_updates: false,
+            desktop_notifications: false,
             update_channel: UpdateChannel::Dev,
             waiting_for_stable_since: None,
         };

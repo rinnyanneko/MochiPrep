@@ -21,6 +21,7 @@ fn main() {
             "interface_install_update",
             "interface_restart",
             "interface_disarm",
+            "interface_test_notification",
         ]),
     ))
     .expect("tauri build step failed");

@@ -17,6 +17,7 @@ pub struct SettingsView {
     port: u16,
     autostart: bool,
     check_updates: bool,
+    desktop_notifications: bool,
     update_channel: UpdateChannel,
     dev_available: bool,
 }
@@ -27,6 +28,7 @@ pub struct SettingsChanges {
     port: Option<String>,
     autostart: Option<bool>,
     check_updates: Option<bool>,
+    desktop_notifications: Option<bool>,
     update_channel: Option<UpdateChannel>,
 }
 
@@ -39,6 +41,9 @@ impl SettingsChanges {
             self.autostart.unwrap_or(current.autostart),
             self.check_updates.unwrap_or(current.check_updates),
         )?;
+        next.desktop_notifications = self
+            .desktop_notifications
+            .unwrap_or(current.desktop_notifications);
         next.update_channel = self.update_channel.unwrap_or(current.update_channel);
         Ok((next, port_changed))
     }
@@ -71,7 +76,7 @@ pub fn open_settings(app: &AppHandle) {
     }
     let built = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
         .title("MochiPrep: Settings")
-        .inner_size(460.0, 330.0)
+        .inner_size(460.0, 360.0)
         .resizable(false)
         .center()
         .build();
@@ -91,6 +96,7 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
         port: settings.port,
         autostart: settings.autostart,
         check_updates: settings.check_updates,
+        desktop_notifications: settings.desktop_notifications,
         update_channel: updater::selected_channel(settings.update_channel),
         dev_available: updater::can_select_dev(),
     }
@@ -249,6 +255,22 @@ mod tests {
                 port: 8899,
                 ..current
             }
+        );
+    }
+
+    #[test]
+    fn turning_desktop_notifications_off_changes_nothing_else() {
+        let changes: SettingsChanges =
+            serde_json::from_str(r#"{"desktopNotifications":false}"#).unwrap();
+        assert_eq!(
+            changes.apply(&current()),
+            Ok((
+                LauncherSettings {
+                    desktop_notifications: false,
+                    ..current()
+                },
+                false
+            ))
         );
     }
 

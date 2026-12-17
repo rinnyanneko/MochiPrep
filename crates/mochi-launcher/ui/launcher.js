@@ -69,6 +69,7 @@ function setUpSettings() {
   const port = document.getElementById("port");
   const autostart = document.getElementById("autostart");
   const checkUpdates = document.getElementById("check-updates");
+  const desktopNotifications = document.getElementById("desktop-notifications");
   const updateChannel = document.getElementById("update-channel");
   const save = document.getElementById("save");
   const saved = document.getElementById("saved");
@@ -80,6 +81,7 @@ function setUpSettings() {
     port.disabled = locked;
     autostart.disabled = locked;
     checkUpdates.disabled = locked;
+    desktopNotifications.disabled = locked;
     updateChannel.disabled = locked;
     save.disabled = locked;
   }
@@ -89,6 +91,7 @@ function setUpSettings() {
     port.value = String(settings.port);
     autostart.checked = settings.autostart;
     checkUpdates.checked = settings.checkUpdates;
+    desktopNotifications.checked = settings.desktopNotifications;
     updateChannel.querySelector('[value="dev"]').disabled = !settings.devAvailable;
     updateChannel.value = settings.updateChannel;
   }
@@ -114,6 +117,7 @@ function setUpSettings() {
     if (port.value !== String(previous.port)) changes.port = port.value;
     if (autostart.checked !== previous.autostart) changes.autostart = autostart.checked;
     if (checkUpdates.checked !== previous.checkUpdates) changes.checkUpdates = checkUpdates.checked;
+    if (desktopNotifications.checked !== previous.desktopNotifications) changes.desktopNotifications = desktopNotifications.checked;
     if (updateChannel.value !== previous.updateChannel) changes.updateChannel = updateChannel.value;
     invoke("save_settings", { changes })
       .then((settings) => {
