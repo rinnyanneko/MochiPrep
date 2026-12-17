@@ -14,6 +14,7 @@ use crate::runtime::notify::{
     TELEGRAM,
 };
 use crate::runtime::notify_message::{Message, Wording};
+use crate::runtime::notify_routing::Delivery;
 use crate::{ApiError, AppState};
 
 #[derive(Deserialize)]
@@ -198,7 +199,7 @@ async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, Ap
     let client = send_client();
     let mut results = Vec::new();
     for channel in &channels {
-        let outcome = deliver(&client, channel, &message).await;
+        let outcome = deliver(&client, channel, &message, Delivery::On, &[]).await;
         results.push(TestResult {
             channel: channel.channel(),
             ok: outcome.is_ok(),

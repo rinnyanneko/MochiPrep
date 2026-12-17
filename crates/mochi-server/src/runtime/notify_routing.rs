@@ -122,9 +122,7 @@ impl NotifyRouting {
             ));
         }
         if self.ping_discord.is_empty() && routes.iter().any(|r| r.discord == Delivery::Ping) {
-            return Err(ApiError::bad_request(
-                "Add a Discord user id to ping first",
-            ));
+            return Err(ApiError::bad_request("Add a Discord user id to ping first"));
         }
         if !telegram_private
             && self.ping_telegram.is_empty()
