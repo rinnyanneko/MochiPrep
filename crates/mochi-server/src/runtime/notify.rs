@@ -25,7 +25,8 @@ use super::notify_routing::{Delivery, EventRoute, NotifyRouting, NOTIFY_ROUTING_
 use super::{unix_ms, Runtime};
 use crate::error::ApiError;
 
-/// Which events the owner wants sent (all of them until changed).
+/// Which events the owner wanted sent, before routing replaced these switches. Read only: it is
+/// what an owner who never saved a routing gets (see `notify_routing`).
 pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
 /// The app's language, position words and colours, for the messages (English until it sends them).
 pub const NOTIFY_WORDING_SETTING: &str = "notifications.wording";
@@ -183,7 +184,9 @@ pub struct NotificationSettings {
     pub telegram: bool,
     /// The Telegram chat id, which is not a secret, so the owner can see where alerts go.
     pub telegram_chat_id: Option<String>,
-    pub events: NotifyEvents,
+    /// The saved Telegram chat is a private one: a ping there rings instead of mentioning.
+    pub telegram_private: bool,
+    pub routing: NotifyRouting,
     /// A master password is set and not unlocked: saved channels cannot be read, so nothing is
     /// sent and none can be saved until it is.
     pub locked: bool,
@@ -545,13 +548,6 @@ impl Runtime {
             .map_err(|e| self.api_error(e))
     }
 
-    fn notify_events(&self) -> NotifyEvents {
-        get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-
     /// The saved routing, or what the old event switches stand for. A stored routing is checked
     /// again as when it was saved: the database file is not trusted to hold only what this code
     /// wrote.
@@ -718,15 +714,11 @@ impl Runtime {
             discord,
             telegram,
             telegram_chat_id,
-            events: self.notify_events(),
+            telegram_private: self.telegram_chat_private(),
+            routing: self.notify_routing(),
             locked,
             unreadable,
         })
-    }
-
-    pub fn set_notify_events(&mut self, events: NotifyEvents) -> Result<(), ApiError> {
-        set_setting(self.connection(), NOTIFY_EVENTS_SETTING, &events)
-            .map_err(|e| self.api_error(e))
     }
 
     /// Saves a channel, sealed if a master password is set. Refused while it is locked, since the

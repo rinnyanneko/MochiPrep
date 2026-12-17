@@ -10,11 +10,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::notify::{
-    deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, NotifyEvents, DISCORD,
-    TELEGRAM,
+    deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, DISCORD, TELEGRAM,
 };
 use crate::runtime::notify_message::{Message, Wording};
-use crate::runtime::notify_routing::Delivery;
+use crate::runtime::notify_routing::{Delivery, NotifyRouting};
 use crate::{ApiError, AppState};
 
 #[derive(Deserialize)]
@@ -56,7 +55,7 @@ struct TestResult {
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/settings/notifications", get(read))
-        .route("/api/settings/notifications/events", put(events))
+        .route("/api/settings/notifications/routing", put(routing))
         .route("/api/settings/notifications/wording", put(wording))
         .route(
             "/api/settings/notifications/discord",
@@ -80,16 +79,16 @@ async fn read(State(state): State<AppState>) -> Result<Json<NotificationSettings
     ))
 }
 
-async fn events(
+async fn routing(
     State(state): State<AppState>,
-    input: Result<Json<NotifyEvents>, JsonRejection>,
+    input: Result<Json<NotifyRouting>, JsonRejection>,
 ) -> Result<Json<NotificationSettings>, ApiError> {
-    let Json(events) = input.map_err(|_| ApiError::bad_request("Choose which events to send"))?;
+    let Json(routing) = input.map_err(|_| ApiError::bad_request("Choose where each event goes"))?;
     Ok(Json(
         state
             .runtime
             .call(move |runtime| {
-                runtime.set_notify_events(events)?;
+                runtime.set_notify_routing(routing)?;
                 runtime.notification_settings()
             })
             .await??,

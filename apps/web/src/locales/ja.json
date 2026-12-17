@@ -928,5 +928,14 @@
   "Live data only: real headlines would not match the synthetic tape.": "ライブデータのみ：実際のニュースは合成データの値動きと一致しません。",
   "Used only by agents on live data.": "ライブデータのエージェントだけが使います。",
   "RSS feeds agents can read on live data. Turn news on per agent. Feeds are third-party text, so add only ones you trust.": "ライブデータのエージェントが読める RSS フィードです。ニュースはエージェントごとに有効にします。第三者の文章なので、信頼できるものだけ追加してください。",
-  "Live prices of each paper account's own exchange, simulated locally. Agents on different exchanges or started at different times are not directly comparable.": "各ペーパー口座の取引所のライブ価格で、ローカルでシミュレーションします。取引所や開始時期の違うエージェント同士は直接比較できません。"
+  "Live prices of each paper account's own exchange, simulated locally. Agents on different exchanges or started at different times are not directly comparable.": "各ペーパー口座の取引所のライブ価格で、ローカルでシミュレーションします。取引所や開始時期の違うエージェント同士は直接比較できません。",
+  "An agent suggests a trade": "エージェントが取引を提案したとき",
+  "An exchange refuses the key's IP address": "取引所がキーの IP アドレスを拒否したとき",
+  "Ping": "通知",
+  "Ping mentions the user ids below in a channel or group. In a private Telegram chat, \"On\" arrives silently and \"Ping\" with sound.": "「通知」はチャンネルやグループで下のユーザー ID をメンションします。Telegram の個人チャットでは「オン」は無音で、「通知」は音付きで届きます。",
+  "Ping these Discord user ids": "通知する Discord ユーザー ID",
+  "Comma separated. Developer Mode → right-click a user → Copy User ID": "カンマ区切り。開発者モード → ユーザーを右クリック → ユーザー ID をコピー",
+  "Ping these Telegram user ids": "通知する Telegram ユーザー ID",
+  "Comma separated. Your numeric user id, not your @name": "カンマ区切り。@名前ではなく数字のユーザー ID",
+  "When an exchange refuses the key's IP without saying which, look up this computer's public IP (asks api.ipify.org)": "取引所がどの IP かを示さずにキーの IP を拒否したとき、このコンピューターの公開 IP を調べる（api.ipify.org に問い合わせます）"
 }

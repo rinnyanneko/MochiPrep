@@ -4041,23 +4041,91 @@ async fn notification_events_can_be_turned_off() {
         Some(json!({ "url": DISCORD_URL })),
     )
     .await;
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["discord"] = json!("off");
     let (status, body) = w
-        .send(
-            "PUT",
-            "/api/settings/notifications/events",
-            Some(json!({
-                "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
-            })),
-        )
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
         .await;
     assert_eq!(status, 200);
-    assert_eq!(body["events"]["positionChanged"], false);
+    assert_eq!(body["routing"]["positionChanged"]["discord"], "off");
     let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
     w.connect("OKX_LIVE").await;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().position = Some(btc_position("1"));
     w.rt.sync_exchanges().await.unwrap();
     assert!(sent.lock().unwrap().is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Every event on, to every destination, unpinged: what an owner with nothing saved gets.
+fn all_on_routing() -> Value {
+    let on = json!({ "desktop": "on", "discord": "on", "telegram": "on" });
+    json!({
+        "agentPaused": on, "syncLost": on, "reconnectFailed": on, "positionChanged": on,
+        "signalNew": on, "ipRefused": on,
+        "pingDiscord": [], "pingTelegram": [], "lookupPublicIp": false,
+    })
+}
+
+#[tokio::test]
+async fn notification_routing_api() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let mut routing = all_on_routing();
+    routing["syncLost"]["discord"] = json!("ping");
+    routing["pingDiscord"] = json!(["111"]);
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    assert_eq!(read["telegramPrivate"], false);
+    let mut no_ids = routing.clone();
+    no_ids["pingDiscord"] = json!([]);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(no_ids))
+        .await;
+    assert_eq!(status, 400);
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(json!({ "nope": 1 })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/events", Some(json!({})))
+        .await;
+    assert_eq!(status, 404);
+    let mut quiet = all_on_routing();
+    quiet["syncLost"]["discord"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(quiet))
+        .await;
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    // The lost sync went nowhere: its Discord delivery is off.
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "{:?}",
+        sent.lock().unwrap()
+    );
     w.rt.shutdown().await;
 }
 
@@ -4079,14 +4147,10 @@ async fn desktop_notifications_need_no_channel() {
     assert_eq!(again, body);
     let (_, none) = w.send("GET", &read(1), None).await;
     assert_eq!(none, json!([]));
-    w.send(
-        "PUT",
-        "/api/settings/notifications/events",
-        Some(json!({
-            "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
-        })),
-    )
-    .await;
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["desktop"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
     w.okx.state().position = None;
     w.rt.sync_exchanges().await.unwrap();
     let (_, none) = w.send("GET", &read(1), None).await;
