@@ -670,6 +670,7 @@ impl RuntimeHandle {
         self.refused(failure.text.clone(), secrets)
             .await
             .with_log_cause(cause)
+            .with_refusal_code(failure.code.clone())
     }
 }
 

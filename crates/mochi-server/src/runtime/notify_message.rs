@@ -57,6 +57,10 @@ struct Words {
     symbol: &'static str,
     action: &'static str,
     expires: &'static str,
+    ip_refused: &'static str,
+    ip: &'static str,
+    ip_hint: &'static str,
+    ip_hint_binance: &'static str,
 }
 
 impl Language {
@@ -82,6 +86,10 @@ impl Language {
                 symbol: "Pair",
                 action: "Action",
                 expires: "Expires",
+                ip_refused: "{} refused the key's IP address",
+                ip: "IP",
+                ip_hint: "Add this IP to the API key's IP allowlist on {}, then reconnect.",
+                ip_hint_binance: "This code also covers a wrong key or a missing permission.",
             },
             Language::ZhHant => Words {
                 account: "帳戶",
@@ -103,6 +111,10 @@ impl Language {
                 symbol: "交易對",
                 action: "動作",
                 expires: "到期",
+                ip_refused: "{} 因 IP 拒絕了金鑰",
+                ip: "IP",
+                ip_hint: "請把這個 IP 加入 {} API 金鑰的 IP 白名單，然後重新連線。",
+                ip_hint_binance: "這個代碼也可能代表金鑰錯誤或缺少權限。",
             },
             Language::ZhHans => Words {
                 account: "账户",
@@ -124,6 +136,10 @@ impl Language {
                 symbol: "交易对",
                 action: "动作",
                 expires: "到期",
+                ip_refused: "{} 因 IP 拒绝了密钥",
+                ip: "IP",
+                ip_hint: "请把这个 IP 加入 {} API 密钥的 IP 白名单，然后重新连接。",
+                ip_hint_binance: "这个代码也可能代表密钥错误或缺少权限。",
             },
             Language::Ja => Words {
                 account: "口座",
@@ -145,6 +161,11 @@ impl Language {
                 symbol: "銘柄",
                 action: "アクション",
                 expires: "期限",
+                ip_refused: "{} がキーの IP アドレスを拒否しました",
+                ip: "IP",
+                ip_hint:
+                    "この IP を {} の API キーの IP 許可リストに追加してから、再接続してください。",
+                ip_hint_binance: "このコードはキーの誤りや権限不足の場合にも返されます。",
             },
         }
     }
@@ -376,6 +397,39 @@ impl Message {
             title: w.no_reconnect.replace("{}", exchange),
             fields: vec![(w.account, account.into())],
             note: Some(reason.into()),
+            at,
+        }
+    }
+
+    /// An exchange refused `account`'s key because of the caller's IP, which `ip` names when the
+    /// exchange said it. Binance's code for it is shared with a wrong key or permission.
+    pub(super) fn ip_refused(
+        words: &Wording,
+        account: &str,
+        exchange: &str,
+        ip: Option<&str>,
+        binance: bool,
+        at: i64,
+    ) -> Self {
+        let w = words.locale.words();
+        let mut fields = vec![
+            (w.account, account.to_string()),
+            (w.exchange, exchange.to_string()),
+        ];
+        if let Some(ip) = ip {
+            fields.push((w.ip, ip.to_string()));
+        }
+        let mut note = w.ip_hint.replace("{}", exchange);
+        if binance {
+            note.push(' ');
+            note.push_str(w.ip_hint_binance);
+        }
+        Message {
+            color: RED,
+            mark: "🚫",
+            title: w.ip_refused.replace("{}", exchange),
+            fields,
+            note: Some(note),
             at,
         }
     }

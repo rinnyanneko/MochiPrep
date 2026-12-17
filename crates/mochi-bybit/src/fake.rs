@@ -205,6 +205,9 @@ pub struct FakeState {
     /// `10029`, as Bybit documents. `None` is a key without one. Whether Bybit also refuses a
     /// signed market-data read is not documented; the fake assumes it does, the cautious case.
     pub symbol_whitelist: Option<Vec<String>>,
+    /// Every signed request is refused with this (retCode, retMsg), as Bybit refuses a key used
+    /// from an IP outside its allowlist (`10010`).
+    pub refuse_signed: Option<(i64, String)>,
     /// Caps the size of an instruments page, so a test can force paging.
     pub instruments_page_size: Option<usize>,
     /// Bybit's clock minus the real one.
@@ -276,6 +279,7 @@ impl FakeState {
             next_write_fault: None,
             next_read_fault: None,
             symbol_whitelist: None,
+            refuse_signed: None,
             instruments_page_size: None,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
@@ -857,6 +861,9 @@ impl FakeState {
     }
 
     fn authenticate(&self, request: &HttpRequest, payload: &str) -> Result<(), Failure> {
+        if let Some((code, msg)) = &self.refuse_signed {
+            return fail(*code, msg);
+        }
         let header = |name: &str| request.header(name).unwrap_or("");
         if header("X-BAPI-API-KEY") != API_KEY {
             return fail(10003, "API key is invalid.");

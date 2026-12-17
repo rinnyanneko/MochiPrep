@@ -2,9 +2,13 @@
 //! are (the plugin's manifest says, by code), and which IP the exchange saw when its text says.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use mochi_domain::ExchangeId;
 
+use super::notify::NotifyKind;
+use super::notify_message::Message;
+use super::plugins::display_name;
 use super::Runtime;
 
 /// A refusal because of the caller's IP, with the IP when the exchange named it.
@@ -22,7 +26,84 @@ pub(super) fn ip_in_text(text: &str) -> Option<IpAddr> {
         .find(|ip| !ip.is_unspecified())
 }
 
+/// Where this computer's public IP is asked, when the owner allows it and the exchange did not
+/// say which IP it refused.
+const PUBLIC_IP_URL: &str = "https://api.ipify.org";
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// An IPv6 address is at most 45 characters: anything much longer is not one.
+const LOOKUP_MAX_BYTES: usize = 64;
+
+/// This computer's public IP, as `api.ipify.org` sees it; `None` when it cannot be asked or its
+/// answer is not one address.
+pub(super) async fn lookup_public_ip(client: &reqwest::Client) -> Option<IpAddr> {
+    let mut response = client
+        .get(PUBLIC_IP_URL)
+        .timeout(LOOKUP_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        body.extend_from_slice(&chunk);
+        if body.len() > LOOKUP_MAX_BYTES {
+            return None;
+        }
+    }
+    std::str::from_utf8(&body).ok()?.trim().parse().ok()
+}
+
 impl Runtime {
+    /// Tells the owner that `exchange` refused `account`'s key because of the caller's IP, when
+    /// `code` says so. Without an IP in `text`, and with the owner's leave, this computer's public
+    /// IP is looked up first; a failed lookup sends the message without one.
+    pub(super) fn notify_ip_refusal(
+        &mut self,
+        account: &str,
+        exchange: &ExchangeId,
+        code: Option<&str>,
+        text: &str,
+    ) {
+        let Some(refusal) = self.ip_refusal(exchange, code, text) else {
+            return;
+        };
+        let name = display_name(exchange);
+        let binance = exchange.as_str() == "binance";
+        let routing = self.notify_routing();
+        if refusal.ip.is_none() && routing.lookup_public_ip && !routing.ip_refused.is_off() {
+            if let Some(handle) = self.handle.clone() {
+                let account = account.to_string();
+                tokio::spawn(async move {
+                    let ip = lookup_public_ip(&super::notify::client()).await;
+                    // Upgraded only now: a lookup under way does not hold the runtime up.
+                    let Some(runtime) = handle.upgrade() else {
+                        return;
+                    };
+                    let _ = runtime
+                        .call(move |r| r.send_ip_refused(&account, &name, ip, binance))
+                        .await;
+                });
+                return;
+            }
+        }
+        self.send_ip_refused(account, &name, refusal.ip, binance);
+    }
+
+    fn send_ip_refused(
+        &mut self,
+        account: &str,
+        exchange: &str,
+        ip: Option<IpAddr>,
+        binance: bool,
+    ) {
+        let ip = ip.map(|ip| self.redact(&ip.to_string()));
+        self.notify(NotifyKind::IpRefused, |words, at| {
+            Message::ip_refused(words, account, exchange, ip.as_deref(), binance, at)
+        });
+    }
+
     /// Whether `code`, from `exchange`, is one its plugin declares as an IP refusal.
     pub(super) fn ip_refusal(
         &self,

@@ -292,6 +292,7 @@ impl RuntimeHandle {
             if let Err(error) = result {
                 let name = account.name.clone();
                 let text = error.message().to_string();
+                let code = error.refusal_code().map(str::to_string);
                 let cause = error
                     .log_cause()
                     .map_or_else(String::new, |cause| format!(": {cause}"));
@@ -319,6 +320,7 @@ impl RuntimeHandle {
                         r.notify(super::notify::NotifyKind::ReconnectFailed, |words, at| {
                             Message::reconnect_failed(words, &name, &exchange, &reason, at)
                         });
+                        r.notify_ip_refusal(&name, &exchange_id, code.as_deref(), &reason);
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -375,7 +377,7 @@ fn record_sync(
     now: tokio::time::Instant,
     grace: Duration,
     notes: &mut Vec<String>,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let exchange = session.exchange.as_str().to_string();
     let failure = match result {
         Ok(()) => {
@@ -387,16 +389,16 @@ fn record_sync(
                 ));
             }
             session.was_healthy = true;
-            return lost;
+            return (lost, false);
         }
         Err(failure) => failure,
     };
     // A new run, or a new cause or code within one, is logged; the same again is not.
-    if session
+    let new_cause = session
         .failing
         .as_ref()
-        .is_none_or(|failing| failing.kind != failure.kind || failing.code != failure.code)
-    {
+        .is_none_or(|failing| failing.kind != failure.kind || failing.code != failure.code);
+    if new_cause {
         notes.push(failure.note(&exchange));
     }
     let since = session
@@ -409,7 +411,7 @@ fn record_sync(
         code: failure.code,
         text: failure.text,
     });
-    overdue(session, now, grace, notes)
+    (overdue(session, now, grace, notes), new_cause)
 }
 
 impl Runtime {
@@ -435,14 +437,30 @@ impl Runtime {
         let mut retry_pause = false;
         let mut synced = false;
         let mut notes = Vec::new();
+        let mut refused = None;
         if let Some(session) = self.exchanges.get_mut(account_id) {
             if Arc::ptr_eq(&session.engine, engine) {
                 synced = result.is_ok();
-                lost = record_sync(session, result, now, grace, &mut notes);
+                let failure = result
+                    .as_ref()
+                    .err()
+                    .map(|failure| (failure.code.clone(), failure.text.clone()));
+                let exchange = session.exchange.clone();
+                let new_cause;
+                (lost, new_cause) = record_sync(session, result, now, grace, &mut notes);
                 retry_pause = self.pause_owed.contains(account_id);
+                // Told at once, not after the grace period: the owner has to fix the allowlist
+                // either way. Once per failing run, or when its cause changes.
+                if new_cause {
+                    refused = failure.map(|(code, text)| (exchange, code, text));
+                }
             }
         }
         self.log_notes(&notes);
+        if let Some((exchange, code, text)) = refused {
+            let account = self.account_name(account_id);
+            self.notify_ip_refusal(&account, &exchange, code.as_deref(), &text);
+        }
         if synced {
             self.settle_synced(account_id, pass);
             self.notify_position_changes(account_id, engine);
@@ -468,18 +486,21 @@ impl Runtime {
             return;
         }
         let exchange = self.exchange_name_of(account_id);
-        let account = self
-            .engine()
-            .store()
-            .get_account(account_id)
-            .ok()
-            .flatten()
-            .map_or_else(|| "Account".to_string(), |a| a.name);
+        let account = self.account_name(account_id);
         for (symbol, change) in &changes {
             self.notify(super::notify::NotifyKind::PositionChanged, |words, at| {
                 Message::position(words, &account, &exchange, symbol, change, at)
             });
         }
+    }
+
+    fn account_name(&self, account_id: &str) -> String {
+        self.engine()
+            .store()
+            .get_account(account_id)
+            .ok()
+            .flatten()
+            .map_or_else(|| "Account".to_string(), |a| a.name)
     }
 
     fn grace_period(&self) -> Duration {

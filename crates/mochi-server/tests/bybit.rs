@@ -1942,3 +1942,53 @@ async fn a_delisted_paper_pair_can_only_be_closed() {
     assert!(w.paper_positions(&id).await.is_empty());
     w.rt.shutdown().await;
 }
+
+/// The launcher's notes saying an exchange refused the key's IP: (title, body).
+async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
+    rt.call(|r| r.desktop_notes(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.contains("refused the key's IP"))
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+#[tokio::test]
+async fn ip_refused_once_per_failing_run() {
+    let w = World::new().await;
+    w.connect_demo().await;
+    let refuse = |w: &World| {
+        w.bybit.state().refuse_signed = Some((
+            10010,
+            "Unmatched IP, please check your API key's bound IP addresses.".into(),
+        ));
+    };
+    refuse(&w);
+    for _ in 0..3 {
+        let _ = w.rt.sync_exchanges().await;
+    }
+    let notes = ip_refusals(&w.rt).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "Bybit refused the key's IP address");
+    assert!(!notes[0].1.contains("IP: "), "{notes:?}");
+    assert!(!notes[0].1.contains("also covers"), "{notes:?}");
+    w.bybit.state().refuse_signed = None;
+    w.rt.sync_exchanges().await.unwrap();
+    refuse(&w);
+    let _ = w.rt.sync_exchanges().await;
+    assert_eq!(ip_refusals(&w.rt).await.len(), 2);
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn other_refusals_are_not_ip() {
+    let w = World::new().await;
+    w.connect_demo().await;
+    w.bybit.state().refuse_signed = Some((10003, "API key is invalid.".into()));
+    for _ in 0..2 {
+        let _ = w.rt.sync_exchanges().await;
+    }
+    assert!(ip_refusals(&w.rt).await.is_empty());
+    w.rt.shutdown().await;
+}

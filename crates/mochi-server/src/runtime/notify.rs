@@ -285,7 +285,7 @@ fn desktop_note(seq: u64, message: &Message) -> DesktopNote {
     DesktopNote { seq, title, body }
 }
 
-fn client() -> reqwest::Client {
+pub(super) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .use_preconfigured_tls((*mochi_market::news::tls_config()).clone())
         .no_proxy()

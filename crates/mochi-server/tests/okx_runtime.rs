@@ -2538,6 +2538,37 @@ async fn a_refused_reconnect_logs_its_code_and_not_its_message() {
 }
 
 #[tokio::test]
+async fn ip_refused_on_reconnect() {
+    let mut w = World::new().await;
+    enable(&w).await;
+    w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.restart().await;
+    w.okx.state().refuse_all = Some(mochi_okx::fake::Refusal::new(
+        "50110",
+        "Your IP 198.51.100.4 is not included in your API key's IP whitelist.",
+    ));
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, ["OKX"]);
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    let titles: Vec<&str> = notes.iter().map(|n| n.title.as_str()).collect();
+    let refused: Vec<_> = notes
+        .iter()
+        .filter(|n| n.title == "OKX refused the key's IP address")
+        .collect();
+    assert_eq!(refused.len(), 1, "{titles:?}");
+    assert!(
+        refused[0].body.contains("198.51.100.4"),
+        "{:?}",
+        refused[0].body
+    );
+    assert!(
+        notes.iter().any(|n| n.title.contains("reconnect")),
+        "{titles:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn unlock_skips_saved_keys_of_accounts_already_connected() {
     let mut w = World::new().await;
     enable(&w).await;
