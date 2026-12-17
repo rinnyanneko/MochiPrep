@@ -91,8 +91,6 @@ impl Exchange for Binance {
     const PROGRAM: &'static str = "mochi-exchange-binance";
     const SESSION_STOPPED: &'static str = "The Binance session stopped";
     const SESSION_FAILED: &'static str = "a Binance session failed and was closed";
-    /// Replay stays on OKX's recorded bars.
-    const NO_HISTORY: Option<&'static str> = Some("Binance does not serve replay history");
 
     fn manifest() -> Manifest {
         manifest()

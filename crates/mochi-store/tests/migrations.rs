@@ -438,3 +438,44 @@ fn account_groups_migration_adds_null_columns() {
         .unwrap();
     assert_eq!((master, label), (None, None));
 }
+
+#[test]
+fn replay_bars_saved_before_belong_to_okx() {
+    let conn = open_in_memory_bare();
+    let replay = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "024_replay_exchange.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..replay]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO replay_bars (symbol,ts,open,high,low,close,volume)
+           VALUES ('BTCUSDT',60000,1,2,0.5,1.5,3), ('BTCUSDT',120000,1.5,2,1,1.75,0);
+         INSERT INTO replay_coverage (symbol,start,end) VALUES ('BTCUSDT',60000,180000);",
+    )
+    .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..=replay]).unwrap();
+
+    let okx = mochi_store::load_replay_bars(&conn, "okx", "BTCUSDT", (0, 600_000)).unwrap();
+    assert_eq!(okx.len(), 2);
+    assert_eq!((okx[1].time, okx[1].close), (120_000, 1.75));
+    assert_eq!(
+        mochi_store::replay_coverage_of(&conn, "okx", "BTCUSDT").unwrap(),
+        [(60_000, 180_000)]
+    );
+    // The same symbol on another exchange is another pair.
+    assert!(mochi_store::replay_coverage_of(&conn, "bybit", "BTCUSDT")
+        .unwrap()
+        .is_empty());
+    let bar = okx[0].clone();
+    mochi_store::save_replay_bars(&conn, "bybit", "BTCUSDT", (60_000, 120_000), &[bar]).unwrap();
+    assert_eq!(
+        mochi_store::load_replay_bars(&conn, "okx", "BTCUSDT", (0, 600_000))
+            .unwrap()
+            .len(),
+        2
+    );
+    let covered = mochi_store::replay_coverage(&conn).unwrap();
+    assert_eq!(covered.len(), 2, "{covered:?}");
+    mochi_store::delete_replay_span(&conn, (0, 600_000)).unwrap();
+    assert!(mochi_store::replay_coverage(&conn).unwrap().is_empty());
+}

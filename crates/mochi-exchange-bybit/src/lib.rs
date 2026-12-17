@@ -90,8 +90,6 @@ impl Exchange for Bybit {
     const PROGRAM: &'static str = "mochi-exchange-bybit";
     const SESSION_STOPPED: &'static str = "The Bybit session stopped";
     const SESSION_FAILED: &'static str = "a Bybit session failed and was closed";
-    /// Replay stays on OKX's recorded bars.
-    const NO_HISTORY: Option<&'static str> = Some("Bybit does not serve replay history");
 
     fn manifest() -> Manifest {
         manifest()

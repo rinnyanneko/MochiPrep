@@ -158,7 +158,7 @@ fn manifest_declares_bybit() {
     let feed = manifest.feed.as_ref().unwrap();
     assert_eq!(
         (feed.provider.as_str(), feed.history_page),
-        (public::PROVIDER, 0)
+        (public::PROVIDER, public::HISTORY_PAGE)
     );
     assert_eq!((manifest.executable_sha256, manifest.target), (None, None));
 }
@@ -409,9 +409,9 @@ async fn candles_answer_oldest_first_through_the_feed() {
     plugin.finish().await;
 }
 
-/// Replay stays on OKX's recorded bars: Bybit serves no history, and says so.
+/// The replay's bars: the in-memory Bybit has one, at the span's first minute.
 #[tokio::test]
-async fn history_bars_is_invalid() {
+async fn history_bars_answers_the_spans_bars() {
     let mut plugin = start();
     let outcome = plugin
         .call(
@@ -423,10 +423,11 @@ async fn history_bars_is_invalid() {
             },
         )
         .await;
-    assert!(
-        matches!(outcome, Outcome::Err(WireError::Invalid { .. })),
-        "{outcome:?}"
-    );
+    let Outcome::Ok(bars) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(bars[0]["time"], 1_767_225_600_000i64);
+    assert_eq!(bars.as_array().unwrap().len(), 1);
     plugin.finish().await;
 }
 
