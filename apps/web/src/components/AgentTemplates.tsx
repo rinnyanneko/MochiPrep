@@ -74,6 +74,15 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
             <span className="block text-[11px] text-ink-3">{newsHint}</span>
           </span>
         </label>
+        <label className="flex items-start gap-2 text-xs text-ink-2 sm:col-span-2">
+          <input type="checkbox" className="mt-0.5 accent-[var(--accent)]" checked={value.learnFromTrades} onChange={(e) => onChange({ learnFromTrades: e.target.checked })} data-testid="learn-from-trades" />
+          <span>
+            {t('Learn from past trades')}
+            <span className="block text-[11px] text-ink-3">
+              {t("Shows the AI what its own last trades in each pair made after fees, and what a trade costs. It does not promise better results. Works on paper and OKX accounts; on Bybit and Binance, and on a pair two agents share, only the costs are shown.")}
+            </span>
+          </span>
+        </label>
         <Field label={t('Strategy instructions')} className="sm:col-span-2" hint={t('Sent to the model as style guidance. It cannot override the risk engine.')}>
           <Textarea value={value.strategy} onChange={(e) => onChange({ strategy: e.target.value })} placeholder={t('Trade pullbacks in the direction of the 1h trend...')} />
         </Field>
@@ -143,6 +152,7 @@ const BLANK: AgentTemplateFields = {
   risk: DEFAULT_RISK_SETTINGS,
   useNews: false,
   allowTrailingStop: false,
+  learnFromTrades: false,
 };
 
 /** Creates a template (no `id`) or saves changes to a user template. */

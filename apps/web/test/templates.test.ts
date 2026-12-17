@@ -14,6 +14,7 @@ const template: AgentTemplate = {
   risk: { ...DEFAULT_RISK_SETTINGS, maxLeverage: 2 },
   useNews: false,
   allowTrailingStop: true,
+  learnFromTrades: true,
   createdAt: null,
   updatedAt: null,
 };
@@ -29,6 +30,7 @@ describe('agent templates', () => {
       risk: template.risk,
       useNews: false,
       allowTrailingStop: true,
+      learnFromTrades: true,
     });
     expect(settings.risk).not.toBe(template.risk);
     expect(settings).not.toHaveProperty('name');
@@ -36,8 +38,13 @@ describe('agent templates', () => {
 
   it('sends only the fields the strict schema accepts', () => {
     expect(Object.keys(templateBody(template)).sort()).toEqual(
-      ['allowTrailingStop', 'description', 'executionMode', 'intervalSec', 'name', 'risk', 'strategy', 'timeframe', 'useNews'],
+      ['allowTrailingStop', 'description', 'executionMode', 'intervalSec', 'learnFromTrades', 'name', 'risk', 'strategy', 'timeframe', 'useNews'],
     );
+  });
+
+  it('reads a template saved before the past-trades switch as off', () => {
+    const { learnFromTrades: _, ...older } = template;
+    expect(settingsFromTemplate(older as AgentTemplate).learnFromTrades).toBe(false);
   });
 
   it('names copies uniquely within the length limit', () => {

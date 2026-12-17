@@ -494,6 +494,28 @@ export interface NewsItem {
   publishedAt: number;
 }
 
+/** Results in USDT, after fees and funding. */
+export interface TradeSummary {
+  trades: number;
+  winRatePct: number;
+  netPnl: string;
+  averageWin: string | null;
+  averageLoss: string | null;
+  medianMinutesHeld: number;
+}
+
+export interface PastTrades {
+  /** Estimates, in percent of the price. */
+  costs: { takerFeePct: number; roundTripFeePct: number; roundTripCostPct: number };
+  /** How many closed positions the rest is about, at most the newest 30. */
+  closedTrades: number;
+  /** Null while there are too few trades to judge by. */
+  summary: TradeSummary | null;
+  long: TradeSummary | null;
+  short: TradeSummary | null;
+  recent: { side: 'LONG' | 'SHORT'; minutesHeld: number; netPnl: string }[];
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -513,6 +535,8 @@ export interface Agent {
   useNews: boolean;
   /** Owner's switch: may this agent set or change a trailing stop. Off for existing agents. */
   allowTrailingStop: boolean;
+  /** Owner's switch: is the model shown this agent's own closed trades and the trading costs. Absent when off. */
+  learnFromTrades?: boolean;
   status: AgentStatus;
   /** True while the schedule is armed. Always false after a backend restart. */
   running: boolean;
@@ -535,6 +559,7 @@ export interface AgentTemplateFields {
   risk: RiskSettings;
   useNews: boolean;
   allowTrailingStop: boolean;
+  learnFromTrades: boolean;
 }
 
 /**
@@ -652,6 +677,8 @@ export interface DecisionRecord {
   fillIds: string[];
   /** What the user told the agent for this decision, when it was sent with a message. */
   ownerMessage?: string;
+  /** What the model was shown of the agent's own past in this pair, when the owner turned it on. */
+  pastTrades?: PastTrades;
   /**
    * Earlier tries of this cycle, oldest first. A reply the risk checks refused, or one that did
    * not parse, is shown to the model with the reasons and asked once more; the record's own

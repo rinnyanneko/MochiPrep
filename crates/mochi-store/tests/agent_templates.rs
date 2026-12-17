@@ -16,6 +16,7 @@ fn fields(name: &str) -> AgentTemplateFields {
         risk: default_risk_settings(),
         use_news: true,
         allow_trailing_stop: false,
+        learn_from_trades: false,
     }
 }
 

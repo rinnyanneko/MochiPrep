@@ -492,6 +492,19 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
         </section>
       )}
 
+      {d.pastTrades && (
+        <section data-testid="decision-past-trades">
+          <h3 className="mb-1 text-xs font-semibold text-ink-2">{t('Past trades the agent was shown')}</h3>
+          <Row label={t('Closed trades in this pair')}>{d.pastTrades.closedTrades}</Row>
+          {d.pastTrades.summary && <Row label={t('Win rate')}>{pct(d.pastTrades.summary.winRatePct, 0)}</Row>}
+          {d.pastTrades.summary && <Row label={t('Result after fees')}>{d.pastTrades.summary.netPnl} USDT</Row>}
+          {d.pastTrades.recent.map((trade, n) => (
+            <Row key={n} label={`${actionLabel(trade.side)} · ${t('{count} min', { count: trade.minutesHeld })}`}>{trade.netPnl} USDT</Row>
+          ))}
+          <Row label={t('Estimated cost of a round trip')}>{pct(d.pastTrades.costs.roundTripCostPct, 2)}</Row>
+        </section>
+      )}
+
       {d.attempts?.map((attempt, n) => (
         <section key={n} data-testid="decision-attempt">
           <h3 className="mb-1 text-xs font-semibold text-ink-2">{t('Refused try {count}: asked again', { count: n + 1 })}</h3>
