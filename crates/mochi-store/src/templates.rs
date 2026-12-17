@@ -30,6 +30,7 @@ pub struct AgentTemplate {
     pub risk: RiskSettings,
     pub use_news: bool,
     pub allow_trailing_stop: bool,
+    pub learn_from_trades: bool,
     /// None for built-ins, which were never written to the database.
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
@@ -48,6 +49,9 @@ pub struct AgentTemplateFields {
     pub risk: RiskSettings,
     pub use_news: bool,
     pub allow_trailing_stop: bool,
+    /// Absent in a template file exported before the switch existed.
+    #[serde(default)]
+    pub learn_from_trades: bool,
 }
 
 struct Preset {
@@ -163,6 +167,7 @@ pub fn builtin_agent_templates() -> Vec<AgentTemplate> {
             risk: p.risk,
             use_news: false,
             allow_trailing_stop: p.allow_trailing_stop,
+            learn_from_trades: false,
             created_at: None,
             updated_at: None,
         })
@@ -186,6 +191,7 @@ fn template_from_row(row: &Row<'_>) -> rusqlite::Result<AgentTemplate> {
         risk,
         use_news: row.get::<_, i64>("use_news")? != 0,
         allow_trailing_stop: row.get::<_, i64>("allow_trailing_stop")? != 0,
+        learn_from_trades: row.get::<_, i64>("learn_from_trades")? != 0,
         created_at: Some(row.get("created_at")?),
         updated_at: Some(row.get("updated_at")?),
     })
@@ -241,8 +247,8 @@ pub fn insert_agent_template(
     let now = unix_ms();
     conn.execute(
         "INSERT INTO agent_templates (id,name,description,strategy,timeframe,interval_sec,\
-         execution_mode,risk,use_news,allow_trailing_stop,created_at,updated_at) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+         execution_mode,risk,use_news,allow_trailing_stop,learn_from_trades,created_at,updated_at) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             id,
             fields.name,
@@ -254,6 +260,7 @@ pub fn insert_agent_template(
             serde_json::to_string(&fields.risk)?,
             i64::from(fields.use_news),
             i64::from(fields.allow_trailing_stop),
+            i64::from(fields.learn_from_trades),
             now,
             now,
         ],
@@ -270,7 +277,7 @@ pub fn update_agent_template(
 ) -> Result<Option<AgentTemplate>, StoreError> {
     let changed = conn.execute(
         "UPDATE agent_templates SET name=?,description=?,strategy=?,timeframe=?,interval_sec=?,\
-         execution_mode=?,risk=?,use_news=?,allow_trailing_stop=?,updated_at=? WHERE id=?",
+         execution_mode=?,risk=?,use_news=?,allow_trailing_stop=?,learn_from_trades=?,updated_at=? WHERE id=?",
         params![
             fields.name,
             fields.description,
@@ -281,6 +288,7 @@ pub fn update_agent_template(
             serde_json::to_string(&fields.risk)?,
             i64::from(fields.use_news),
             i64::from(fields.allow_trailing_stop),
+            i64::from(fields.learn_from_trades),
             unix_ms(),
             id,
         ],

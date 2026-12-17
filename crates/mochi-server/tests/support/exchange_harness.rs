@@ -193,6 +193,7 @@ pub async fn add_agent(rt: &RuntimeHandle, account: &str, symbols: &[&str], mode
                 execution_mode: mode,
                 use_news: false,
                 allow_trailing_stop: false,
+                learn_from_trades: false,
                 status: "IDLE".into(),
                 running: false,
                 next_run_at: None,

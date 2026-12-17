@@ -50,7 +50,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const accounts = useSourceAccounts();
   const sharedSymbols = useSymbols();
   const [form, setForm] = useState<Form>(
-    agent ?? {
+    agent ? { ...agent, learnFromTrades: agent.learnFromTrades === true } : {
       name: '',
       providerId: providers.find((p) => p.kind !== 'MOCK')?.id ?? '',
       model: providers.find((p) => p.kind !== 'MOCK')?.defaultModel ?? '',
@@ -63,6 +63,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       executionMode: 'SIGNAL',
       useNews: source === 'LIVE',
       allowTrailingStop: false,
+      learnFromTrades: false,
     },
   );
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }));
@@ -126,7 +127,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         accountId = created.id;
       }
       const body = { ...form, accountId };
-      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop };
+      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop, learnFromTrades: body.learnFromTrades };
       return agent ? api.put(`/agents/${agent.id}`, fields) : api.post('/agents', fields);
     });
     if (done) {

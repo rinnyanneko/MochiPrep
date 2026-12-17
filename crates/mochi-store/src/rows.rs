@@ -41,6 +41,10 @@ pub struct Agent {
     pub execution_mode: String,
     pub use_news: bool,
     pub allow_trailing_stop: bool,
+    /// The owner's switch: the model is shown this agent's own closed trades and the trading
+    /// costs. Written only when on, so an agent without it reads as it did before the switch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub learn_from_trades: bool,
     pub status: String,
     pub running: bool,
     pub next_run_at: Option<i64>,
@@ -107,6 +111,7 @@ pub(crate) fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         execution_mode: row.get("execution_mode")?,
         use_news: row.get::<_, i64>("use_news")? != 0,
         allow_trailing_stop: row.get::<_, i64>("allow_trailing_stop")? != 0,
+        learn_from_trades: row.get::<_, i64>("learn_from_trades")? != 0,
         status: row.get("status")?,
         running: row.get::<_, i64>("running")? != 0,
         next_run_at: row.get("next_run_at")?,
@@ -276,6 +281,53 @@ pub fn agent_executions(
             at: row.get(1)?,
             side: row.get(2)?,
             reduce_only: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// One closed paper position, its money as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedPaperTrade {
+    pub side: String,
+    pub opened_at: i64,
+    pub closed_at: i64,
+    pub realized_pnl: String,
+    pub fees_paid: String,
+    pub funding_paid: String,
+}
+
+/// The pair's positions in a paper account that closed by `now` and that only this agent's
+/// orders opened or added to, newest first. The ledger says which order did: every fill that
+/// opens exposure locks margin under its position. `now` matters in a replay, where a position
+/// can have closed later on the tape than the moment being decided.
+pub fn agent_closed_paper_trades(
+    conn: &Connection,
+    account_id: &str,
+    agent_id: &str,
+    symbol: &str,
+    now: i64,
+    limit: usize,
+) -> Result<Vec<ClosedPaperTrade>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.side, p.opened_at, p.closed_at, p.realized_pnl, p.fees_paid, p.funding_paid
+         FROM positions p
+         JOIN ledger_events l ON l.position_id = p.id AND l.type = 'MARGIN_LOCK'
+         LEFT JOIN orders o ON o.id = l.order_id
+         WHERE p.account_id=? AND p.symbol=? AND p.status<>'OPEN' AND p.closed_at<=?
+         GROUP BY p.id
+         HAVING SUM(o.agent_id IS NOT ?) = 0
+         ORDER BY p.closed_at DESC, p.opened_at DESC LIMIT ?",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![account_id, symbol, now, agent_id, limit], |row| {
+        Ok(ClosedPaperTrade {
+            side: row.get(0)?,
+            opened_at: row.get(1)?,
+            closed_at: row.get(2)?,
+            realized_pnl: row.get(3)?,
+            fees_paid: row.get(4)?,
+            funding_paid: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

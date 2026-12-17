@@ -9,6 +9,7 @@
 
 mod agent_cycle;
 mod agent_execution;
+pub(crate) mod attribution;
 mod exchange;
 mod exchange_sync;
 mod execution;
@@ -33,6 +34,7 @@ mod removed_pairs;
 pub mod replay_clock;
 mod replay_data;
 mod scheduling;
+mod track_record;
 mod vault;
 pub use vault::{UnlockOutcome, VAULT_RESET_PHRASE};
 

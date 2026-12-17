@@ -30,6 +30,8 @@ export function settingsFromTemplate(template: AgentTemplate): AgentSettings {
     risk: { ...template.risk },
     useNews: template.useNews,
     allowTrailingStop: template.allowTrailingStop,
+    // Absent in a file exported before the switch existed.
+    learnFromTrades: template.learnFromTrades === true,
   };
 }
 
