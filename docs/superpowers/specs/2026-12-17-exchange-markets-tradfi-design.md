@@ -58,8 +58,10 @@ A market is an exchange and a symbol. Nothing matches pairs across exchanges by 
 - Stocks, ETFs and commodities can be added on all three exchanges. The pair pickers group them
   apart from crypto. The kind comes from the exchange's own field: `instCategory` 3 and 4 on OKX,
   `symbolType` on Bybit, `contractType` and `underlyingType` on Binance.
-- Forex is left out. Pre-IPO companies are left out where the exchange marks them: Binance does,
-  but OKX lists Anthropic as an ordinary stock, so there it would show as one.
+- Forex is left out, and so are companies that are not listed yet: OKX marks those contracts
+  `pre_market` and Binance `PREMARKET` (OpenAI, Moonshot and Oura on 2026-12-17). Once a company
+  lists and the exchange marks its contract as an ordinary stock, it can be added. Anthropic
+  (Nasdaq: ANT, since 2026-11-19) is one: `ANTHROPICUSDT` on OKX, `ANTUSDT` on Bybit and Binance.
 - They use the same linear perpetual math. `marketType` keeps its value; the kind is a new field.
 - The model is told the kind of the asset and that its home market can be closed while the
   contract trades. Prompts for crypto pairs do not change.
@@ -83,5 +85,5 @@ orders on real or Demo accounts stay untested until the owner tries them, and th
 
 ## Not included
 
-Forex, pre-IPO contracts where they are marked, spot stock tokens, MT5-style CFDs, signing
+Forex, pre-IPO contracts, spot stock tokens, MT5-style CFDs, signing
 agreements, and blocking entries by market hours.
