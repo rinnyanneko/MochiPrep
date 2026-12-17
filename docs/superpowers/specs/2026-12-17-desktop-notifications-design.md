@@ -16,5 +16,6 @@ number, and the launcher's 3-second poll asks for those after the last number it
   the system refuses the call; a system that hides notifications quietly cannot be detected.
 - `notify-rust` is called directly, not through Tauri's plugin: the plugin drops errors and
   replaces `window.Notification` in every page.
-- Alerts are not stored: those from before a backend restart are gone.
+- Alerts are not stored: those from before a backend restart are gone. A new backend numbers them from
+  1 again, so the launcher forgets its last number whenever the backend changes state.
 - A browser without the launcher gets none.
