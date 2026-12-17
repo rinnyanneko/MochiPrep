@@ -4,8 +4,8 @@
 //! transaction. The methods mirror `packages/core/src/paper/store.ts` one for one.
 
 use mochi_domain::{
-    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangePositionRecord, Fill, LedgerEvent,
-    Order, OrderSide, PaperAccount, Position,
+    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangeId, ExchangePositionRecord, Fill,
+    LedgerEvent, Order, OrderSide, PaperAccount, Position,
 };
 
 /// A storage error. The engine's reaction is the same whatever the cause (roll back and report),
@@ -94,9 +94,11 @@ pub trait PaperStore {
         client_order_id: &str,
     ) -> Result<Option<Order>, StoreFailure>;
     fn list_open_orders(&self, account_id: &str) -> Result<Vec<Order>, StoreFailure>;
+    /// Open orders on `symbol` of the paper accounts trading `market` on `source`.
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Order>, StoreFailure>;
     fn list_orders(&self, account_id: &str, limit: usize) -> Result<Vec<Order>, StoreFailure>;
@@ -156,6 +158,7 @@ pub trait PaperStore {
     fn list_open_positions_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Position>, StoreFailure>;
     fn list_closed_positions(

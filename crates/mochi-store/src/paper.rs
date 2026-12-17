@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use mochi_core::paper::{CloseAmount, CloseSelection, PaperStore, StoreFailure, StoreFailureKind};
 use mochi_domain::{
-    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangePositionRecord, Fill, LedgerEvent,
-    Order, OrderSide, PaperAccount, Position, RiskSettings,
+    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangeId, ExchangePositionRecord, Fill,
+    LedgerEvent, Order, OrderSide, PaperAccount, Position, RiskSettings,
 };
 use rusqlite::{params, Connection, Row};
 use serde::de::DeserializeOwned;
@@ -223,6 +223,7 @@ fn to_account(r: &Row) -> rusqlite::Result<PaperAccount> {
         name: r.get("name")?,
         source: enum_col(r, "source")?,
         venue: enum_col(r, "venue")?,
+        market_exchange: opt_enum_col(r, "market_exchange")?,
         exchange_uid: r.get("exchange_uid")?,
         master_uid: r.get("master_uid")?,
         group_label: r.get("group_label")?,
@@ -390,13 +391,14 @@ impl PaperStore for SqlitePaperStore {
 
     fn insert_account(&self, a: &PaperAccount) -> Result<(), StoreFailure> {
         self.run(
-            "INSERT INTO accounts (id,name,source,venue,exchange_uid,master_uid,group_label,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO accounts (id,name,source,venue,market_exchange,exchange_uid,master_uid,group_label,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 a.id,
                 a.name,
                 enum_text(&a.source),
                 enum_text(&a.venue),
+                a.market_exchange.as_ref().map(ExchangeId::as_str),
                 a.exchange_uid,
                 a.master_uid,
                 a.group_label,
@@ -615,13 +617,15 @@ impl PaperStore for SqlitePaperStore {
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Order>, StoreFailure> {
         // Paper accounts only: an OKX account's OPEN rows are OKX's to settle, never the simulator's.
         self.query(
             "SELECT o.* FROM orders o JOIN accounts a ON a.id=o.account_id
-             WHERE o.status='OPEN' AND o.symbol=? AND a.source=? AND a.venue='PAPER' ORDER BY o.created_at, o.rowid",
-            [symbol, enum_text(&source).as_str()],
+             WHERE o.status='OPEN' AND o.symbol=? AND a.source=? AND a.venue='PAPER'
+               AND COALESCE(a.market_exchange,'okx')=? ORDER BY o.created_at, o.rowid",
+            [symbol, enum_text(&source).as_str(), market.as_str()],
             to_order,
         )
     }
@@ -865,13 +869,15 @@ impl PaperStore for SqlitePaperStore {
     fn list_open_positions_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Position>, StoreFailure> {
         // Paper accounts only, as with orders: the simulator never funds or liquidates an OKX account.
         self.query(
             "SELECT p.* FROM positions p JOIN accounts a ON a.id=p.account_id
-             WHERE p.status='OPEN' AND p.symbol=? AND a.source=? AND a.venue='PAPER'",
-            [symbol, enum_text(&source).as_str()],
+             WHERE p.status='OPEN' AND p.symbol=? AND a.source=? AND a.venue='PAPER'
+               AND COALESCE(a.market_exchange,'okx')=?",
+            [symbol, enum_text(&source).as_str(), market.as_str()],
             to_position,
         )
     }

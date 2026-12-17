@@ -530,7 +530,10 @@ impl Runtime {
                 if c.agent.use_news && c.source == DataSource::Live {
                     let news = self.news.clone();
                     let sources = self.news_sources();
-                    let base = self.news_base_currency(&c.agent.symbol);
+                    let base = self.news_base_currency(
+                        &self.account_market(&c.agent.account_id),
+                        &c.agent.symbol,
+                    );
                     self.agents.pending.push(Box::pin(async move {
                         match sources {
                             Ok(sources) => match std::panic::AssertUnwindSafe(news.for_symbol(
@@ -1307,7 +1310,9 @@ impl Runtime {
         let sources = self.news_sources();
         let mut bases: Vec<String> = Vec::new();
         for i in b.open_legs() {
-            let base = self.news_base_currency(&b.legs[i].agent.symbol);
+            let agent = &b.legs[i].agent;
+            let base =
+                self.news_base_currency(&self.account_market(&agent.account_id), &agent.symbol);
             if !bases.contains(&base) {
                 bases.push(base);
             }

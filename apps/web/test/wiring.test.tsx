@@ -5,8 +5,8 @@ import { StatusRow, connectTargets, postConnect, reconnectTarget, type ConnectTa
 import { PositionsTable } from '../src/components/trading';
 import { AgentForm } from '../src/pages/Agents';
 import { api } from '../src/lib/api';
-import { exchangeNames } from '../src/lib/venue';
-import { useApp, type AccountView } from '../src/store';
+import { exchangeNames, venueSuffix } from '../src/lib/venue';
+import { marketExchangeOf, useApp, type AccountView } from '../src/store';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -164,6 +164,12 @@ describe('Exchange names in texts', () => {
   it('names the exchange, and leaves the OKX text as it was', () => {
     expect(exchangeNames(['PAPER'])).toBe('OKX');
     expect(exchangeNames([])).toBe('OKX');
+    expect(exchangeNames([{ venue: 'PAPER', marketExchange: 'bybit' }, { venue: 'OKX_LIVE' }])).toBe('OKX and Bybit');
+    expect(venueSuffix('PAPER', 'bybit')).toBe(' (Bybit paper)');
+    // Its own exchange's prices: OKX, and paper made on it, use the shared ones.
+    expect(marketExchangeOf({ venue: 'PAPER', marketExchange: 'bybit' })).toBe('bybit');
+    expect(marketExchangeOf({ venue: 'BYBIT_LIVE' })).toBe('bybit');
+    expect([marketExchangeOf({ venue: 'PAPER' }), marketExchangeOf({ venue: 'OKX_LIVE' }), marketExchangeOf(undefined)]).toEqual([undefined, undefined, undefined]);
     expect(exchangeNames(['OKX_LIVE', 'OKX_DEMO'])).toBe('OKX');
     expect(exchangeNames(['BYBIT_DEMO'])).toBe('Bybit');
     expect(exchangeNames(['BYBIT_DEMO', 'OKX_LIVE'])).toBe('OKX and Bybit');

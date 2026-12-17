@@ -351,6 +351,7 @@ impl World {
                     .create_account(CreateAccountArgs {
                         name: "paper".into(),
                         source: DataSource::Live,
+                        market_exchange: None,
                         initial_balance: None,
                         is_demo: None,
                         config: None,
@@ -1216,8 +1217,8 @@ async fn failed_idle_stop_leaves_no_reservation() {
     w.rt.shutdown().await;
 }
 
-/// A pair added after the connect joins the Bybit registry and feed at once, when Bybit lists it;
-/// removed, it leaves them.
+/// A pair added to Bybit's own list joins its registry and feed at once; removed, it leaves them.
+/// OKX's list is another one: adding the same symbol there changes nothing on Bybit.
 #[tokio::test]
 async fn added_pair_reaches_the_bybit_registry_and_feed() {
     let w = World::build(
@@ -1226,22 +1227,229 @@ async fn added_pair_reaches_the_bybit_registry_and_feed() {
     )
     .await;
     w.connect_demo().await;
-    assert!(!w.bybit_registers("AVAXUSDT").await);
-    let (status, body) = w
-        .send(
-            "POST",
-            "/api/instruments",
-            Some(json!({ "symbol": "AVAXUSDT" })),
-        )
-        .await;
+    let avax = || Some(json!({ "symbol": "AVAXUSDT" }));
+    let (status, body) = w.send("POST", "/api/instruments", avax()).await;
     assert_eq!(status, 200, "{body}");
+    assert!(!w.bybit_registers("AVAXUSDT").await);
+    let there = "/api/instruments?exchange=bybit";
+    let (_, left) = w
+        .send("GET", "/api/instruments/available?exchange=bybit", None)
+        .await;
+    assert!(left.to_string().contains("AVAXUSDT"), "{left}");
+    let (status, body) = w.send("POST", there, avax()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.send("POST", there, avax()).await.0, 400);
+    let unknown = Some(json!({ "symbol": "NOPEUSDT" }));
+    assert_eq!(
+        w.send("POST", there, unknown).await,
+        (
+            400,
+            json!({ "error": "NOPEUSDT is not a live USDT perpetual on Bybit" })
+        )
+    );
     assert!(w.bybit_registers("AVAXUSDT").await);
     let quote = w.bybit_quote("AVAXUSDT").await;
     assert_eq!(quote["ask"], "100");
 
     let (status, body) = w.send("DELETE", "/api/instruments/AVAXUSDT", None).await;
     assert_eq!(status, 200, "{body}");
+    assert!(w.bybit_registers("AVAXUSDT").await);
+    let path = "/api/instruments/AVAXUSDT?exchange=bybit";
+    let (status, body) = w.send("DELETE", path, None).await;
+    assert_eq!(status, 200, "{body}");
     assert!(!w.bybit_registers("AVAXUSDT").await);
+    w.rt.shutdown().await;
+}
+
+/// Only Bybit's own accounts keep a pair in Bybit's list, and the last pair stays.
+#[tokio::test]
+async fn a_bybit_pair_is_removed_on_its_own_terms() {
+    let w = World::with_okx().await;
+    let id = w.connect_demo().await;
+    let okx = w.paper_account().await;
+    w.add_agent(&okx, &["SOLUSDT"], "SIGNAL").await;
+    let remove = |symbol: &str| format!("/api/instruments/{symbol}?exchange=bybit");
+    assert_eq!(w.send("DELETE", &remove("SOLUSDT"), None).await.0, 200);
+    let order = json!({
+        "accountId": id, "clientOrderId": "gone", "symbol": "SOLUSDT", "side": "BUY",
+        "type": "MARKET", "quantity": "1", "leverage": 3, "stopLoss": "140",
+    });
+    assert_eq!(
+        w.send("POST", "/api/orders", Some(order)).await,
+        (
+            400,
+            json!({ "error": "SOLUSDT is not in the Bybit pair list. Add it in Settings first." })
+        )
+    );
+    // The same pair is still OKX's.
+    let (_, offered) = w.send("GET", "/api/instruments", None).await;
+    assert!(offered.to_string().contains("SOLUSDT"));
+
+    // BTCUSDT is held, so it stays.
+    let (status, body) = w.order(&id, "held").await;
+    assert_eq!(status, 200, "{body}");
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    let (status, body) = w.send("DELETE", &remove("BTCUSDT"), None).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(w.send("DELETE", &remove("ETHUSDT"), None).await.0, 200);
+    assert_eq!(
+        w.send("DELETE", &remove("BTCUSDT"), None).await.1,
+        json!({ "error": "Keep at least one pair" })
+    );
+    let (_, lists) = w.send("GET", "/api/instruments/lists", None).await;
+    assert_eq!(lists[0]["exchange"], "okx");
+    assert_eq!(
+        lists[1],
+        json!({ "exchange": "bybit", "name": "Bybit", "symbols": ["BTCUSDT"] })
+    );
+    w.rt.shutdown().await;
+}
+
+/// The first start of this version gives an exchange in use the list it offered until then.
+#[tokio::test]
+async fn an_exchange_in_use_keeps_the_pairs_it_offered() {
+    let mut w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        true,
+    )
+    .await;
+    w.connect_demo().await;
+    let body = Some(json!({ "symbol": "AVAXUSDT" }));
+    assert_eq!(w.send("POST", "/api/instruments", body).await.0, 200);
+    assert_eq!(
+        w.send("DELETE", "/api/instruments/ETHUSDT", None).await.0,
+        200
+    );
+    w.rt.call(|r| {
+        r.connection()
+            .execute(
+                "DELETE FROM settings WHERE key='instruments.exchangePairs'",
+                [],
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    w.restart(true).await;
+    let bybit = ExchangeId::new("bybit").unwrap();
+    let list = w.rt.call(move |r| r.pair_list(&bybit)).await.unwrap();
+    assert!(list.contains(&"AVAXUSDT".to_string()), "{list:?}");
+    assert!(!list.contains(&"ETHUSDT".to_string()), "{list:?}");
+    w.rt.shutdown().await;
+}
+
+impl World {
+    async fn bybit_paper(&self) -> String {
+        let body = json!({ "name": "Bybit paper", "source": "LIVE", "exchange": "bybit" });
+        let (status, account) = self.send("POST", "/api/accounts", Some(body)).await;
+        assert_eq!(status, 200, "{account}");
+        assert_eq!(account["marketExchange"], "bybit");
+        assert_eq!(account["venue"], "PAPER");
+        account["id"].as_str().unwrap().to_string()
+    }
+
+    async fn paper_positions(&self, id: &str) -> Vec<Value> {
+        let path = format!("/api/accounts/{id}/positions");
+        let (status, positions) = self.send("GET", &path, None).await;
+        assert_eq!(status, 200, "{positions}");
+        positions.as_array().unwrap().clone()
+    }
+}
+
+/// A paper account made on Bybit trades Bybit's prices and contracts with no key at all, beside an
+/// OKX one on the same symbol. Its plugin stays up for it, and after a restart its position is
+/// shown, valued and closed without anyone connecting.
+#[tokio::test]
+async fn a_bybit_paper_account_trades_bybits_market() {
+    let mut w = World::with_okx().await;
+    w.rt.set_idle_shutdown_for_test(Duration::from_millis(300))
+        .await
+        .unwrap();
+    let here = w.bybit_paper().await;
+    let okx = w.paper_account().await;
+    let order = |account: &str, client: &str| {
+        Some(json!({
+            "accountId": account, "clientOrderId": client, "symbol": "BTCUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "0.01", "leverage": 3,
+        }))
+    };
+    w.bybit_quote("BTCUSDT").await;
+    for account in [&here, &okx] {
+        let (status, body) = w.send("POST", "/api/orders", order(account, "in")).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["order"]["status"], "FILLED", "{body}");
+    }
+    let entry = |p: &Value| p["entryPrice"].as_str().unwrap().parse::<f64>().unwrap();
+    let held = w.paper_positions(&here).await;
+    assert!((entry(&held[0]) - 75000.0).abs() < 50.0, "{held:?}");
+    assert!((entry(&w.paper_positions(&okx).await[0]) - 70000.0).abs() < 50.0);
+    // Its agent reads Bybit's market, and can only use pairs Bybit lists.
+    w.add_agent(&here, &["BTCUSDT"], "SIGNAL").await;
+    let record = w.cycle().await;
+    assert_eq!(record["snapshot"]["ask"], "75000", "{record}");
+    assert!(w.prompts().pop().unwrap().contains(BYBIT_CLOSE));
+    let account = here.clone();
+    let refused =
+        w.rt.call(move |r| r.assert_agent_refs("provider", &account, &["XRPUSDT".into()]))
+            .await
+            .unwrap()
+            .unwrap_err();
+    assert_eq!(refused.message(), "Bybit does not list XRPUSDT");
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(w.plugin_state().await, PluginStatus::Running);
+    assert!(w.bybit.state().requests.is_empty(), "nothing was signed");
+
+    w.restart(true).await;
+    assert_eq!(w.paper_positions(&here).await.len(), 1);
+    w.bybit_quote("BTCUSDT").await;
+    let held = w.paper_positions(&here).await;
+    assert_eq!(held[0]["markPrice"], "75000", "{held:?}");
+    let (status, closed) = w
+        .send(
+            "POST",
+            &format!("/api/positions/{here}/BTCUSDT/close"),
+            Some(json!({ "fraction": 1, "clientOrderId": "out" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{closed}");
+    assert!(w.paper_positions(&here).await.is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Without its plugin a Bybit paper account still shows what it holds, opens nothing, and no new
+/// one can be made.
+#[tokio::test]
+async fn a_bybit_paper_account_without_its_plugin_only_shows() {
+    let mut w = World::new().await;
+    let id = w.bybit_paper().await;
+    w.bybit_quote("BTCUSDT").await;
+    let order = |client: &str| {
+        Some(json!({
+            "accountId": id, "clientOrderId": client, "symbol": "BTCUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "0.01", "leverage": 3,
+        }))
+    };
+    assert_eq!(w.send("POST", "/api/orders", order("in")).await.0, 200);
+    w.restart(false).await;
+    assert_eq!(w.paper_positions(&id).await.len(), 1);
+    let (status, accounts) = w.send("GET", "/api/accounts", None).await;
+    assert_eq!(status, 200, "{accounts}");
+    let (status, body) = w.send("POST", "/api/orders", order("more")).await;
+    assert_eq!(status, 400, "{body}");
+    let (_, plugins) = w.send("GET", "/api/exchange-plugins", None).await;
+    assert_eq!(plugins["needed"][0]["id"], "bybit", "{plugins}");
+
+    let make = |exchange: &str, source: &str| {
+        Some(json!({ "name": "x", "source": source, "exchange": exchange }))
+    };
+    for (exchange, source) in [("bybit", "LIVE"), ("bybit", "REPLAY"), ("Bybit", "LIVE")] {
+        let (status, body) = w
+            .send("POST", "/api/accounts", make(exchange, source))
+            .await;
+        assert_eq!(status, 400, "{body}");
+    }
+    assert_eq!(w.account_count().await, 1);
     w.rt.shutdown().await;
 }
 
@@ -1416,6 +1624,11 @@ async fn bybit_registry_keeps_pairs_when_a_read_fails() {
     );
     rename("agents_away", "agents").await.unwrap();
 
+    let listed = Some(json!({ "symbol": "AVAXUSDT" }));
+    let (status, body) = w
+        .send("POST", "/api/instruments?exchange=bybit", listed)
+        .await;
+    assert_eq!(status, 200, "{body}");
     let input = json!({"name":"Avax","providerId":"provider","model":"m","symbols":["AVAXUSDT"],"timeframe":"15m","strategy":"","accountId":id,"risk":default_risk_settings(),"intervalSec":900});
     let (status, body) = w.send("POST", "/api/agents", Some(input)).await;
     assert_eq!(status, 200, "{body}");

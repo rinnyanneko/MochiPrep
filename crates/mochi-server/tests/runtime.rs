@@ -30,6 +30,7 @@ fn replay_account(name: &str, source: DataSource) -> CreateAccountArgs {
     CreateAccountArgs {
         name: name.into(),
         source,
+        market_exchange: None,
         initial_balance: None,
         is_demo: None,
         config: None,
@@ -628,7 +629,7 @@ async fn replay_processing_failure_is_returned_after_cursor_persistence() {
     let rt = start(open_in_memory().unwrap(), None);
     let original = rt.replay_state().await.unwrap().now.unwrap();
     rt.call(|r| {
-        r.engine_mut().create_account(CreateAccountArgs {
+        r.engine_mut().create_account(CreateAccountArgs { market_exchange: None,
             name: "paper".into(), source: DataSource::Replay, initial_balance: None, is_demo: None, config: None,
         }).unwrap();
         r.connection().execute_batch(

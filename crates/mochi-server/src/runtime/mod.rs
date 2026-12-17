@@ -16,12 +16,14 @@ mod position_watch;
 pub use exchange::{
     Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
 };
+pub use exchange_pairs::PairList;
 pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
 pub mod catalog;
 pub mod events;
+mod exchange_pairs;
 pub mod live_feed;
 pub mod news;
 pub mod notify;
@@ -491,6 +493,7 @@ pub struct Runtime {
     builtin: Vec<&'static str>,
     /// The built-in pairs the owner removed (see [`removed_pairs`]).
     removed_pairs: Vec<&'static str>,
+    exchange_pairs: exchange_pairs::ExchangePairs,
     /// The replay plays recorded OKX history rather than the synthetic tape.
     replay_history: bool,
     replay_download: Option<replay_data::Download>,
@@ -672,14 +675,21 @@ impl Runtime {
     ) -> Result<Self, StartError> {
         let replay = Arc::new(Mutex::new(replay));
         let engine_events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
+        let by_market = live_feed::MarketFeeds::default();
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
             store: SqlitePaperStore::new(db),
             instruments: Instruments::with_builtin(&builtin),
             get_quote: {
-                let (replay, live) = (replay.clone(), live.clone());
-                Box::new(move |source, symbol| match source {
+                let (replay, live, others) = (replay.clone(), live.clone(), by_market.clone());
+                Box::new(move |account, symbol| match account.source {
                     DataSource::Replay => lock(&replay).get_quote(symbol),
-                    DataSource::Live => live.get_quote(symbol),
+                    DataSource::Live => {
+                        let market = account.market();
+                        if market == ExchangeId::okx() {
+                            return live.get_quote(symbol);
+                        }
+                        live_feed::market_feed(&others, &market)?.get_quote(symbol)
+                    }
                 })
             },
             now: {
@@ -710,7 +720,7 @@ impl Runtime {
             replay_idle: Vec::new(),
             signal_raised: false,
             replay,
-            feeds: LiveFeeds::new(live),
+            feeds: LiveFeeds::new(live, by_market),
             news,
             instruments: builtin
                 .iter()
@@ -721,6 +731,7 @@ impl Runtime {
             )),
             builtin,
             removed_pairs: Vec::new(),
+            exchange_pairs: Default::default(),
             replay_history: false,
             replay_download: None,
             replay_error: None,
@@ -779,6 +790,7 @@ impl Runtime {
             runtime.register_instrument(spec);
         }
         runtime.load_removed_pairs()?;
+        runtime.load_exchange_pairs()?;
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
@@ -918,7 +930,7 @@ impl Runtime {
     }
 
     /// [`Self::exchange_specs`] for the exchange `account_id` trades on. An account that cannot
-    /// be read, or a paper one, gets OKX's, as every account did before.
+    /// be read gets OKX's, as every account did before.
     pub(super) fn account_specs(&self, account_id: &str) -> Cow<'_, [InstrumentSpecification]> {
         let (exchange, environment) = self
             .engine
@@ -926,9 +938,15 @@ impl Runtime {
             .get_account(account_id)
             .ok()
             .flatten()
-            .and_then(|account| execution::exchange_of(&account.venue))
-            .unwrap_or_else(|| (ExchangeId::okx(), Environment::Demo));
-        Cow::Owned(self.environment_specs(&exchange, environment))
+            .map(|account| match execution::exchange_of(&account.venue) {
+                Some((exchange, environment)) => (exchange, Some(environment)),
+                None => (account.market(), None),
+            })
+            .unwrap_or_else(|| (ExchangeId::okx(), None));
+        match environment {
+            Some(environment) => Cow::Owned(self.environment_specs(&exchange, environment)),
+            None => self.exchange_specs(&exchange),
+        }
     }
 
     /// [`Self::exchange_specs`] as an account in `environment` sees them. Where a listing is
@@ -1032,7 +1050,12 @@ impl Runtime {
                 plugins::article(&name).to_ascii_lowercase()
             )
         } else {
-            format!("{name} does not list {symbol}")
+            match self.exchange_listings.get(exchange) {
+                Some(listed) if listed.iter().any(|spec| spec.symbol == symbol) => {
+                    exchange_pairs::not_in_list(exchange, symbol)
+                }
+                _ => format!("{name} does not list {symbol}"),
+            }
         })
     }
 
@@ -1059,7 +1082,7 @@ impl Runtime {
         let Some(pending) = self.exchange_pending.get(exchange) else {
             return Vec::new();
         };
-        let mut specs = self.offered(pending.specs().cloned().collect());
+        let mut specs = self.offered_on(exchange, pending.specs().cloned().collect());
         specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         specs
             .into_iter()
@@ -1085,7 +1108,7 @@ impl Runtime {
     }
 
     /// Ruling 7: `exchange`'s registry is the contracts its plugin listed that MochiPrep uses,
-    /// the built-in pairs, the pairs the owner added, and any pair an agent or a position or open
+    /// the exchange's own pair list, and any pair an agent or a position or open
     /// order on one of its accounts uses. A pair the exchange does not list is left out, so
     /// nothing is sized for it and its agents skip it. Its running feed follows: pairs that joined
     /// are tracked, pairs that left are not. Nothing happens before the plugin has listed.
@@ -1097,13 +1120,10 @@ impl Runtime {
         let Some(listed) = self.exchange_listings.get(exchange) else {
             return;
         };
-        let mut wanted: std::collections::HashSet<String> = DEFAULT_SYMBOLS
-            .iter()
-            .map(|symbol| symbol.to_string())
-            .chain(self.instruments.iter().map(|spec| spec.symbol.clone()))
-            .collect();
+        let mut wanted: std::collections::HashSet<String> =
+            self.pair_list(exchange).into_iter().collect();
         let (in_use, complete) = self.symbols_in_use(exchange);
-        wanted.extend(in_use);
+        wanted.extend(in_use.iter().cloned());
         // A store read that failed may have hidden a pair an open position needs to size its
         // close. Exits stay possible: every pair already registered stays until a full read.
         if !complete {
@@ -1142,20 +1162,21 @@ impl Runtime {
             .map(|spec| spec.symbol)
             .collect();
         if let Some(feed) = self.feeds.other(exchange).map(|feed| feed.feed.clone()) {
-            for symbol in &before {
+            // A plugin's feed follows the built-in pairs unless told otherwise.
+            let default = DEFAULT_SYMBOLS.iter().copied();
+            for symbol in before.iter().map(String::as_str).chain(default) {
                 let kept = registry.get(symbol).is_some() || pending.get(symbol).is_some();
-                if !kept && !self.builtin.contains(&symbol.as_str()) {
+                if !kept {
                     feed.untrack(symbol);
                 }
             }
             for spec in registry.specs().chain(pending.specs()) {
-                if !self.builtin.contains(&spec.symbol.as_str()) {
-                    feed.track(&spec.symbol);
-                }
+                feed.track(&spec.symbol);
             }
         }
         *self.exchange_instruments.for_exchange_mut(exchange) = registry;
         self.exchange_pending.insert(exchange.clone(), pending);
+        self.refresh_paper_market(exchange, &in_use, complete);
     }
 
     /// Ruling 7: what a connect read of `exchange`'s per-account brackets, kept as the stricter
@@ -1177,12 +1198,13 @@ impl Runtime {
             };
             known.insert(symbol, merged);
         }
+        self.save_brackets(exchange);
         self.refresh_exchange_registry(exchange);
     }
 
-    /// The stricter of both environments' brackets, which the shared registry (and so the web's
-    /// pair list) is built from.
-    fn merged_brackets(
+    /// The stricter of both environments' brackets, over the ones an earlier session saved, which
+    /// the shared registry (and so the web's pair list and paper accounts) is built from.
+    pub(super) fn merged_brackets(
         &self,
         exchange: &ExchangeId,
     ) -> std::collections::HashMap<String, exchange::Bracket> {
@@ -1199,15 +1221,9 @@ impl Runtime {
                 merged.insert(symbol.clone(), next);
             }
         }
-        merged
-    }
-
-    /// Every other exchange's registry again, after the owner's pairs changed.
-    fn refresh_exchange_registries(&mut self) {
-        let exchanges: Vec<ExchangeId> = self.exchange_listings.keys().cloned().collect();
-        for exchange in exchanges {
-            self.refresh_exchange_registry(&exchange);
-        }
+        let mut all = self.saved_brackets(exchange);
+        all.extend(merged);
+        all
     }
 
     /// The pairs the agents, positions and open orders of `exchange`'s accounts use, and whether
@@ -1232,9 +1248,7 @@ impl Runtime {
             }
         }
         .into_iter()
-        .filter(|account| {
-            execution::exchange_of(&account.venue).is_some_and(|(x, _)| x == *exchange)
-        })
+        .filter(|account| account.market() == *exchange)
         .collect();
         match rows::list_agents(self.connection()) {
             Ok(agents) => {
@@ -1291,7 +1305,7 @@ impl Runtime {
             }
         }
         self.stop_exchange_feed(exchange);
-        // Its quotes go to the web app with their exchange, never to the paper engine.
+        // Its quotes go to the web app and the paper engine with their exchange.
         let (senders, (mut quotes, _statuses)) = FeedSenders::new();
         let Some(feed) = plugin_feed::PluginFeed::new(supervisor.clone(), &manifest, &senders)
         else {
@@ -1311,13 +1325,15 @@ impl Runtime {
         });
         let feed: Arc<dyn LiveFeed> = Arc::new(feed);
         // With the pairs waiting for their brackets, as `refresh_exchange_registry` tracks them.
-        for spec in self.known_specs(exchange) {
-            if !self.builtin.contains(&spec.symbol.as_str()) {
-                feed.track(&spec.symbol);
-            }
+        let known = self.known_specs(exchange);
+        for spec in &known {
+            feed.track(&spec.symbol);
         }
-        for symbol in &self.removed_pairs {
-            feed.untrack(symbol);
+        for symbol in DEFAULT_SYMBOLS {
+            let follows = known.iter().any(|spec| spec.symbol == symbol);
+            if !follows && !self.offers_on(exchange, symbol) {
+                feed.untrack(symbol);
+            }
         }
         feed.start();
         self.feeds.insert(
@@ -1387,14 +1403,12 @@ impl Runtime {
     }
 
     /// The second half of Node's `addInstrument`, once the spec has come fresh from OKX: saved,
-    /// registered, tracked live. Another exchange that listed the pair registers and tracks it
-    /// now too, with its own spec, so its accounts need no new connect for it.
+    /// registered, tracked live. For OKX only: every other exchange has its own list.
     pub fn add_instrument(&mut self, spec: InstrumentSpecification) -> Result<(), ApiError> {
         save_instrument(self.connection(), &spec).map_err(|e| self.api_error(e))?;
         let symbol = spec.symbol.clone();
         self.register_instrument(spec);
         self.feeds.okx.track(&symbol);
-        self.refresh_exchange_registries();
         self.invalidate(&[Topic::Instruments]);
         Ok(())
     }
@@ -1410,15 +1424,37 @@ impl Runtime {
         if self.instruments.len() - self.removed_pairs.len() <= 1 {
             return Err(ApiError::bad_request("Keep at least one pair"));
         }
+        self.assert_unused_on(&ExchangeId::okx(), symbol)?;
+        if self.builtin.contains(&symbol) {
+            return self.remove_builtin(symbol);
+        }
+        delete_instrument(self.connection(), symbol).map_err(|e| self.api_error(e))?;
+        self.feeds.okx.untrack(symbol);
+        self.unregister_instrument(symbol);
+        self.invalidate(&[Topic::Instruments]);
+        Ok(())
+    }
+
+    /// Refuses when an agent, a position or an open order on one of `exchange`'s accounts uses
+    /// `symbol`. The same symbol on another exchange is another pair.
+    fn assert_unused_on(&self, exchange: &ExchangeId, symbol: &str) -> Result<(), ApiError> {
         let agents = rows::list_agents(self.connection()).map_err(|e| self.api_error(e))?;
+        let store = self.engine.store();
+        let accounts = store.list_accounts().map_err(|e| self.api_error(e))?;
+        let elsewhere = |id: &str| {
+            let account = accounts.iter().find(|account| account.id == id);
+            account.is_some_and(|account| account.market() != *exchange)
+        };
         if agents
             .iter()
-            .any(|agent| agent.symbols.iter().any(|s| s == symbol))
+            .any(|agent| !elsewhere(&agent.account_id) && agent.symbols.iter().any(|s| s == symbol))
         {
             return Err(ApiError::bad_request("Agents still use this pair"));
         }
-        let store = self.engine.store();
-        for account in store.list_accounts().map_err(|e| self.api_error(e))? {
+        for account in &accounts {
+            if account.market() != *exchange {
+                continue;
+            }
             let held = if account.venue == AccountVenue::Paper {
                 store
                     .list_open_positions(&account.id)
@@ -1450,14 +1486,6 @@ impl Runtime {
                 )));
             }
         }
-        if self.builtin.contains(&symbol) {
-            return self.remove_builtin(symbol);
-        }
-        delete_instrument(self.connection(), symbol).map_err(|e| self.api_error(e))?;
-        self.feeds.okx.untrack(symbol);
-        self.unregister_instrument(symbol);
-        self.refresh_exchange_registries();
-        self.invalidate(&[Topic::Instruments]);
         Ok(())
     }
 
@@ -1562,23 +1590,33 @@ impl Runtime {
         Ok(())
     }
 
-    /// [`Self::assert_listed_on`], and the owner has not removed the pair.
+    /// [`Self::assert_listed_on`], and the owner keeps the pair on that exchange.
     pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
-        self.assert_not_removed(symbol)?;
-        self.assert_listed_on(account, symbol)
+        let exchange = account.market();
+        if exchange == ExchangeId::okx() {
+            self.assert_not_removed(symbol)?;
+        }
+        self.assert_listed_on(account, symbol)?;
+        self.assert_offered_on(&exchange, symbol)
     }
 
     /// [`Self::assert_tradable`] for a pair on `account`, checked against the account's own
     /// exchange (ruling 7). A pair another exchange lists is tradable there even when it is not
     /// an added OKX pair, and one it does not list is not. Before that exchange's registry is
-    /// known, the added OKX pairs are the rule, as before.
+    /// known, its pair list is the rule; a paper account waits for the contracts instead.
     fn assert_listed_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return self.assert_tradable(symbol, account.source);
         }
         if self.contract_registry(&exchange).is_none() {
-            return self.assert_tradable(symbol, account.source);
+            if account.venue == AccountVenue::Paper {
+                return Err(ApiError::bad_request(format!(
+                    "{}'s contracts are not loaded yet. Try again in a moment.",
+                    plugins::display_name(&exchange)
+                )));
+            }
+            return self.assert_offered_on(&exchange, symbol);
         }
         let environment =
             execution::exchange_of(&account.venue).map(|(_, environment)| environment);
@@ -1592,10 +1630,8 @@ impl Runtime {
     /// one waiting for its brackets, can still be exited: exits stay possible, and need no
     /// leverage or margin rate.
     pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
-        if let Some((exchange, environment)) = execution::exchange_of(&account.venue) {
-            if self.awaits_brackets_in(&exchange, environment, symbol) {
-                return Ok(());
-            }
+        if self.awaits_brackets_for(account, symbol) || self.holds_paper(account, symbol) {
+            return Ok(());
         }
         self.assert_listed_on(account, symbol)
     }
@@ -1619,7 +1655,7 @@ impl Runtime {
         let Some(feed) = self.feeds.get(exchange) else {
             return Vec::new();
         };
-        self.offered(self.contract_specs(exchange))
+        self.offered_on(exchange, self.contract_specs(exchange))
             .iter()
             .filter_map(|spec| feed.get_quote(&spec.symbol))
             .collect()
@@ -1928,7 +1964,7 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
                 Box::new(move |runtime| runtime.emit(ServerEvent::Feed { status }))
             }
             Wake::ExchangeQuote(exchange, quote) => {
-                Box::new(move |runtime| runtime.events.emit_exchange_quote(exchange, quote))
+                Box::new(move |runtime| runtime.on_exchange_quote(exchange, quote))
             }
             Wake::LiveTick => Box::new(Runtime::live_tick),
             Wake::Agent(completion) => Box::new(move |r| r.complete_cycle(*completion)),

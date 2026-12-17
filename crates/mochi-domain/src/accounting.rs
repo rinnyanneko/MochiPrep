@@ -554,6 +554,10 @@ pub struct PaperAccount {
     pub name: String,
     pub source: DataSource,
     pub venue: AccountVenue,
+    /// The exchange whose prices and contracts a paper account trades; `None` is OKX. Read it
+    /// through [`PaperAccount::market`], which knows an exchange account's is its venue's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_exchange: Option<ExchangeId>,
     pub exchange_uid: Option<String>,
     /// The main account this sub-account belongs to. Grouping only, never authorization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,6 +577,16 @@ pub struct PaperAccount {
     pub funding_paid: String,
     pub config: PaperAccountConfig,
     pub created_at: i64,
+}
+
+impl PaperAccount {
+    /// The exchange whose pairs, prices and contract specs this account uses.
+    pub fn market(&self) -> ExchangeId {
+        match &self.venue {
+            AccountVenue::Exchange { exchange, .. } => exchange.clone(),
+            AccountVenue::Paper => self.market_exchange.clone().unwrap_or_else(ExchangeId::okx),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -739,6 +753,7 @@ mod group_tests {
             name: "A".into(),
             source: DataSource::Live,
             venue: AccountVenue::okx_live(),
+            market_exchange: None,
             exchange_uid: None,
             master_uid: master_uid.map(String::from),
             group_label: group_label.map(String::from),
@@ -766,5 +781,23 @@ mod group_tests {
         assert_eq!(grouped["groupLabel"], "Desk A");
         let back: PaperAccount = serde_json::from_value(grouped).unwrap();
         assert_eq!(back.master_uid.as_deref(), Some("900"));
+    }
+
+    #[test]
+    fn a_market_is_the_venues_then_the_chosen_one_then_okx() {
+        let bybit = ExchangeId::new("bybit").unwrap();
+        let mut account = account(None, None);
+        account.market_exchange = Some(bybit.clone());
+        assert_eq!(account.market(), ExchangeId::okx());
+        account.venue = AccountVenue::Paper;
+        assert_eq!(account.market(), bybit);
+        assert_eq!(
+            serde_json::to_value(&account).unwrap()["marketExchange"],
+            "bybit"
+        );
+        account.market_exchange = None;
+        assert_eq!(account.market(), ExchangeId::okx());
+        let plain = serde_json::to_value(&account).unwrap();
+        assert!(plain.get("marketExchange").is_none());
     }
 }

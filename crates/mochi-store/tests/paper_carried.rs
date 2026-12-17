@@ -15,8 +15,8 @@ use mochi_core::paper::{
 };
 use mochi_domain::registry::Instruments;
 use mochi_domain::{
-    DataSource, EquityPoint, ExchangeExecutionCursor, Fill, LedgerEvent, Order, OrderRequest,
-    OrderSide, OrderStatus, PaperAccount, Position, Protection, Quote,
+    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangeId, Fill, LedgerEvent, Order,
+    OrderRequest, OrderSide, OrderStatus, PaperAccount, Position, Protection, Quote,
 };
 use mochi_store::{open_database, open_in_memory, SqlitePaperStore};
 use serde_json::json;
@@ -49,12 +49,12 @@ impl<S: PaperStore> Harness<S> {
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
             store,
             instruments: Instruments::with_defaults(),
-            get_quote: Box::new(move |source, symbol| {
+            get_quote: Box::new(move |account, symbol| {
                 q.lock()
                     .unwrap()
                     .iter()
                     .rev()
-                    .find(|quote| quote.source == source && quote.symbol == symbol)
+                    .find(|quote| quote.source == account.source && quote.symbol == symbol)
                     .cloned()
             }),
             now: Box::new(move |_| *c.lock().unwrap()),
@@ -80,6 +80,7 @@ impl<S: PaperStore> Harness<S> {
             .create_account(CreateAccountArgs {
                 name: name.into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: Some("10000".into()),
                 is_demo: None,
                 config: Default::default(),
@@ -292,9 +293,11 @@ impl PaperStore for AuditedStore {
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Order>, StoreFailure> {
-        self.inner.list_open_orders_for_market(source, symbol)
+        self.inner
+            .list_open_orders_for_market(source, market, symbol)
     }
     fn list_orders(&self, account_id: &str, limit: usize) -> Result<Vec<Order>, StoreFailure> {
         self.inner.list_orders(account_id, limit)
@@ -378,9 +381,11 @@ impl PaperStore for AuditedStore {
     fn list_open_positions_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Position>, StoreFailure> {
-        self.inner.list_open_positions_for_market(source, symbol)
+        self.inner
+            .list_open_positions_for_market(source, market, symbol)
     }
     fn list_closed_positions(
         &self,

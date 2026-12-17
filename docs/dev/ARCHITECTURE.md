@@ -23,7 +23,7 @@ Rust doc comments that name `packages/...` or `apps/server/...` refer to the Nod
 
 ## Instruments
 
-The instrument registry (`mochi-domain`) holds the three built-in pairs plus any the user adds, stored in the `instruments` table and registered at startup. An added pair's specs come from OKX at the moment of adding, and connecting an exchange account rechecks every registered pair. Replay has only the built-in pairs, so `assert_tradable` keeps added pairs on live data.
+The instrument registry (`mochi-domain`) holds the three built-in pairs plus any the user adds, stored in the `instruments` table and registered at startup. An added pair's specs come from OKX at the moment of adding, and connecting an exchange account rechecks every registered pair. That is OKX's list. Every other exchange's is a list of symbols in the `instruments.exchangePairs` setting (`runtime/exchange_pairs.rs`), and its specs always come from its plugin. An account's `market()` names the exchange it uses: the venue's own, or the one a paper account was made on (`accounts.market_exchange`, empty for OKX). The paper engine keeps one registry per market, and a quote only reaches the accounts on its market.
 
 `parse_okx_instrument` decides what is tradable. Its crypto filter uses `instCategory: 1`, a meaning inferred from OKX's data rather than documentation: 3 holds stocks and 4 holds commodities.
 

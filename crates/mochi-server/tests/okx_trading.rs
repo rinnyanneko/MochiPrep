@@ -110,6 +110,7 @@ fn okx_account() -> PaperAccount {
         name: "OKX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -853,6 +854,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
                 .create_account(CreateAccountArgs {
                     name: "paper".into(),
                     source: DataSource::Live,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,

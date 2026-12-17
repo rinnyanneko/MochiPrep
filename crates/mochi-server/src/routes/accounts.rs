@@ -10,7 +10,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use mochi_core::ledger::audit_ledger;
 use mochi_core::paper::{CreateAccountArgs, PaperStore, StoreFailure};
-use mochi_domain::{AccountVenue, DataSource, Topic};
+use mochi_domain::{AccountVenue, DataSource, ExchangeId, Topic};
 use mochi_exchange::engine::{holds_back_targets, stop_row_awaited};
 use serde_json::{json, Value};
 
@@ -62,6 +62,24 @@ async fn create(
     // Untrusted text reaches `Dec` here: the schema has already held `initialBalance` to
     // `^\d+(\.\d+)?$`, so the engine's parse sees no sign, exponent, hex, Infinity or NaN.
     let input: CreateAccountInput = validate::parse_input(Schema::CreateAccount, body.as_ref())?;
+    let exchange = input
+        .exchange
+        .as_deref()
+        .map(super::market::exchange_named)
+        .transpose()?;
+    if let Some(exchange) = exchange
+        .clone()
+        .filter(|exchange| *exchange != ExchangeId::okx())
+    {
+        let (wanted, source) = (exchange.clone(), input.source);
+        state
+            .runtime
+            .call(move |runtime| runtime.assert_paper_market(&wanted, source))
+            .await??;
+        // Its contracts and prices, so the account can trade at once, and is not made where the
+        // exchange cannot be reached.
+        state.runtime.list_exchange(&exchange, false).await?;
+    }
     let view = state
         .runtime
         .call(move |runtime| {
@@ -74,6 +92,7 @@ async fn create(
                 .create_account(CreateAccountArgs {
                     name: input.name,
                     source: input.source,
+                    market_exchange: exchange,
                     initial_balance: Some(input.initial_balance),
                     is_demo: None,
                     config: None,

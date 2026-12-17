@@ -11,11 +11,11 @@ import { api, isNotDispatched } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useMedia } from '@/lib/media';
 import { isInteger, isString, oneOf, useRemembered } from '@/lib/remembered';
-import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
+import { exchangeName, isLiveVenue, marketOf } from '@/lib/venue';
 import { closingEffect, sideLabel } from '@/lib/effect';
 import { directionTerm } from '@/lib/terms';
 import { UNKNOWN_TICK, money, pnlClass, price, qty, signedMoney } from '@/lib/format';
-import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useExchangeInstruments, usePageTab, usePairLists, usePendingInstruments, useQuery, useQuote, useSymbols, type AccountView } from '@/store';
 import { msg, t, tc } from '@/lib/i18n';
 
 function CreateAccount() {
@@ -23,8 +23,15 @@ function CreateAccount() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [balance, setBalance] = useState('10000');
+  const [picked, setExchange] = useState('okx');
+  const [busy, setBusy] = useState(false);
+  const lists = usePairLists() ?? [];
+  // The replay plays OKX's history only.
+  const exchange = source === 'LIVE' && lists.some((l) => l.exchange === picked) ? picked : 'okx';
   const create = async () => {
-    const account = await attempt(() => api.post<AccountView>('/accounts', { name, source, initialBalance: balance }));
+    setBusy(true);
+    const account = await attempt(() => api.post<AccountView>('/accounts', { name, source, initialBalance: balance, ...(exchange === 'okx' ? {} : { exchange }) }));
+    setBusy(false);
     if (account) {
       await useApp.getState().refresh(['accounts']);
       useApp.getState().setAccountId(account.id);
@@ -35,14 +42,21 @@ function CreateAccount() {
   return (
     <>
       <Button onClick={() => setOpen(true)}><Plus /> {t('New account')}</Button>
-      <Dialog open={open} onOpenChange={setOpen} title={t('New paper account')} description={source === 'REPLAY' ? t('Trades against the synthetic replay tape.') : t('Trades against live OKX prices, simulated locally.')}>
+      <Dialog open={open} onOpenChange={setOpen} title={t('New paper account')} description={source === 'REPLAY' ? t('Trades against the synthetic replay tape.') : t('Trades against live {name} prices, simulated locally.', { name: exchangeName(exchange) })}>
         <div className="space-y-3">
           <Field label={t('Name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('My paper account')} /></Field>
+          {source === 'LIVE' && lists.length > 1 && (
+            <Field label={t('Exchange')} hint={t('Prices, pairs and contract rules come from this exchange. It cannot be changed later.')}>
+              <Select value={exchange} onChange={(e) => setExchange(e.target.value)}>
+                {lists.map((l) => <option key={l.exchange} value={l.exchange}>{l.name}</option>)}
+              </Select>
+            </Field>
+          )}
           <Field label={t('Starting balance (USDT)')}><Input inputMode="decimal" value={balance} onChange={(e) => setBalance(e.target.value)} /></Field>
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
-          <Button variant="primary" disabled={!name.trim()} onClick={create}>{t('Create')}</Button>
+          <Button variant="primary" disabled={busy || !name.trim()} onClick={create}>{t('Create')}</Button>
         </div>
       </Dialog>
     </>
@@ -239,7 +253,7 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
   if (waiting) {
     return <OrderTicket key={account.id} account={account} symbol={symbol} positions={positions} instrument={waiting} specs={{ ...(specs ?? {}), [symbol]: waiting }} notTradable={waiting.notTradable} />;
   }
-  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  const venueName = exchangeName(marketOf(account));
   if (!specs && specsError) {
     return (
       <Card className="p-4" data-testid="order-ticket-unlisted">
@@ -255,7 +269,7 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
       <p role="status" className="text-sm text-ink-2">
         {known
           ? t('{symbol} is not listed on {venueName}. Pick another pair to trade.', { symbol, venueName })
-          : t("{venueName}'s contract specifications are not known yet: still loading, or empty until the account has connected. There is no ticket until they are.", { venueName })}
+          : t("{venueName}'s contract specifications are not known yet: still loading, or empty until {venueName} has answered. There is no ticket until they are.", { venueName })}
       </p>
     </Card>
   );
@@ -263,8 +277,8 @@ export function TradeTicket({ account, symbol, positions, specs, specsError, onR
 
 /** `notTradable` makes the ticket exit-only: the pair cannot open a position, so only a reduce-only order is offered, with that text. */
 function OrderTicket({ account, symbol, positions, instrument, specs, notTradable }: Readonly<{ account: AccountView; symbol: SymbolId; positions: PositionView[]; instrument: InstrumentSpecification; specs: Specifications; notTradable?: string }>) {
-  const quote = useQuote(account.source, symbol, marketExchangeOf(account.venue));
-  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  const quote = useQuote(account.source, symbol, marketExchangeOf(account));
+  const venueName = exchangeName(marketOf(account));
   const [side, setSide] = useRemembered<'BUY' | 'SELL'>(`ticket.${account.id}.side`, 'BUY', oneOf(['BUY', 'SELL'] as const));
   const [type, setType] = useRemembered<'MARKET' | 'LIMIT'>(`ticket.${account.id}.type`, 'MARKET', oneOf(['MARKET', 'LIMIT'] as const));
   const [mode, setMode] = useRemembered<'QTY' | 'MARGIN'>(`ticket.${account.id}.mode`, 'MARGIN', oneOf(['QTY', 'MARGIN'] as const));
@@ -685,7 +699,7 @@ export function PaperPage() {
   }, []);
   // A sheet left open while the window widened must not come back by itself when it narrows.
   if (wide && ticketOpen) setTicketOpen(false);
-  const marketExchange = marketExchangeOf(account?.venue);
+  const marketExchange = marketExchangeOf(account);
   // A Bybit account offers only what Bybit lists, sized with Bybit's own specifications.
   const { specs: exchangeSpecs, error: specsError, reload: reloadSpecs } = useExchangeInstruments(marketExchange);
   // Pairs waiting for their brackets are listed too, so a position held on one can be exited.
@@ -725,7 +739,7 @@ export function PaperPage() {
             detail={t('Use New account above. A paper account starts with simulated USDT; nothing reaches an exchange.')}
           />
           {chart}
-          {source === 'LIVE' && <Card><NewsPanel symbol={symbol} /></Card>}
+          {source === 'LIVE' && <Card><NewsPanel symbol={symbol} exchange={marketExchange} /></Card>}
         </div>
       </>
     );
@@ -733,7 +747,7 @@ export function PaperPage() {
 
   const b = account.balance;
   const exchange = account.venue !== 'PAPER';
-  const venueName = exchangeName(exchangeIdOf(account.venue) ?? 'okx');
+  const venueName = exchangeName(marketOf(account));
   // The replay has no news: today's headlines do not belong to its dates.
   const tab = source !== 'LIVE' && tabInView === 'news' ? 'positions' : tabInView;
   // A closed ticket would hide an exit whose outcome is unknown, so the button says so instead.
@@ -752,7 +766,7 @@ export function PaperPage() {
   return (
     <>
       <PageTitle
-        title={exchange ? t('{venueName} Trading', { venueName }) : t('Paper Trading')}
+        title={exchange ? t('{venueName} Trading', { venueName }) : marketExchange ? t('Paper Trading on {venueName} prices', { venueName }) : t('Paper Trading')}
         description={exchange ? t('Orders on this account go to {venueName}. Balances and positions come from the exchange.', { venueName }) : t('Everything here is simulated locally. No order on this account reaches an exchange.')}
         action={actions}
       />
@@ -787,7 +801,7 @@ export function PaperPage() {
         >
           {tab === 'positions' && <PositionsTable positions={positions ?? []} editable={!exchange} />}
           {tab === 'orders' && <OrdersTable orders={open} exchange={exchange} cancellable emptyText={t('No pending orders.')} />}
-          {tab === 'news' && <NewsPanel symbol={symbol} />}
+          {tab === 'news' && <NewsPanel symbol={symbol} exchange={marketExchange} />}
         </Tabs>
       </Card>
       {!wide && (

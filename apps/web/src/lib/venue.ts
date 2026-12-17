@@ -13,13 +13,20 @@ export const isLiveVenue = (venue: AccountVenue | undefined): boolean => venue?.
 const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit', binance: 'Binance' };
 export const exchangeName = (id: string): string => EXCHANGE_NAMES[id] ?? id;
 
+/** What says which exchange's market an account uses. */
+export type MarketAccount = { venue: AccountVenue; marketExchange?: string };
+
+/** The lowercase id of the exchange whose prices and contracts an account uses: its own, the one a paper account was made on, or OKX. */
+export const marketOf = (account: MarketAccount): string => exchangeIdOf(account.venue) ?? account.marketExchange ?? 'okx';
+
 /**
- * The names of the exchanges these venues belong to, OKX first, as "OKX and Bybit". Paper has
- * none; with none (or `withOkx`, for text about OKX's public data too) OKX is named, as the texts
+ * The names of the exchanges these accounts use, OKX first, as "OKX and Bybit". Paper made on OKX
+ * has none; with none (or `withOkx`, for text about OKX's public data too) OKX is named, as the texts
  * always did.
  */
-export function exchangeNames(venues: readonly AccountVenue[], withOkx = false): string {
-  const ids = new Set(venues.map(exchangeIdOf).filter((id): id is string => id !== null));
+export function exchangeNames(accounts: readonly (AccountVenue | MarketAccount)[], withOkx = false): string {
+  const own = (a: AccountVenue | MarketAccount) => (typeof a === 'string' ? exchangeIdOf(a) : (exchangeIdOf(a.venue) ?? a.marketExchange));
+  const ids = new Set(accounts.map(own).filter((id): id is string => !!id));
   if (withOkx || ids.size === 0) ids.add('okx');
   const sorted = [...ids].sort((a, b) => Number(b === 'okx') - Number(a === 'okx') || a.localeCompare(b));
   return joinList(sorted.map(exchangeName));
@@ -67,4 +74,4 @@ export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginLi
 }
 
 /** What follows an account's name in a picker. */
-export const venueSuffix = (venue: AccountVenue): string => (venue === 'PAPER' ? '' : isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`);
+export const venueSuffix = (venue: AccountVenue, marketExchange?: string): string => (venue === 'PAPER' ? (marketExchange ? ` (${t('{name} paper', { name: exchangeName(marketExchange) })})` : '') : isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`);

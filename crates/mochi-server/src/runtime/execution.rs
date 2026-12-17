@@ -303,10 +303,12 @@ impl Runtime {
         let mut failure = None;
         {
             let specs = self.account_specs(account_id);
+            let account = self.engine().store().get_account(account_id)?;
+            let exchange = account.map_or_else(ExchangeId::okx, |account| account.market());
             let rows = Rows {
                 store: self.engine().store(),
                 instruments: &specs,
-                removed: &self.removed_pairs,
+                removed: &self.closed_pairs(&exchange),
             };
             let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
@@ -477,7 +479,7 @@ impl StoreAccess for ActorStore {
                         work(&Rows {
                             store: runtime.engine().store(),
                             instruments: &specs,
-                            removed: &runtime.removed_pairs,
+                            removed: &runtime.closed_pairs(&exchange),
                         })
                     })
                     .await;
@@ -507,7 +509,8 @@ impl ExecutionEngine for PaperExecution {
                     // Again after the caller's check, in the step that places it: the owner can
                     // remove the pair in between.
                     if request.reduce_only != Some(true) {
-                        r.assert_not_removed(&request.symbol)?;
+                        let account = r.require_account(&request.account_id)?;
+                        r.assert_offered_on(&account.market(), &request.symbol)?;
                     }
                     r.engine_mut()
                         .place_order(request)

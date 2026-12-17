@@ -37,7 +37,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         }
         let mut unrealized = zero();
         for position in self.store.list_open_positions(account_id)? {
-            if let Some(quote) = (self.get_quote)(account.source, &position.symbol) {
+            if let Some(quote) = (self.get_quote)(&account, &position.symbol) {
                 let pnl = perp::pnl(
                     position.side,
                     &dec(&position.entry_price)?,
@@ -71,7 +71,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         let orders = self.store.list_open_orders(account_id)?;
         let mut views = Vec::new();
         for position in self.store.list_open_positions(account_id)? {
-            let quote = (self.get_quote)(account.source, &position.symbol);
+            let quote = (self.get_quote)(&account, &position.symbol);
             let protection = |order_type| {
                 orders
                     .iter()
@@ -101,7 +101,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                     let trigger_price = match &extreme {
                         None => None,
                         Some(extreme) => {
-                            let tick = dec(&self.instrument(&position.symbol)?.price_tick)?;
+                            let tick = dec(&self
+                                .instrument(&account.market(), &position.symbol)?
+                                .price_tick)?;
                             let trigger =
                                 trailing_trigger(position.side, &spec, &dec(extreme)?, &tick)
                                     .map_err(|e| math_error("the trailing trigger", e))?;

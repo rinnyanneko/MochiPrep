@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use mochi_core::paper::{CreateAccountArgs, PaperEngineDeps, PaperExecutionEngine};
 use mochi_domain::registry::Instruments;
-use mochi_domain::{DataSource, OrderRequest, OrderStatus, Quote};
+use mochi_domain::{DataSource, ExchangeId, OrderRequest, OrderStatus, PaperAccount, Quote};
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::json;
 
@@ -34,11 +34,11 @@ fn trades_an_instrument_registered_after_construction() {
     let mut engine = PaperExecutionEngine::new(PaperEngineDeps {
         store: SqlitePaperStore::new(open_in_memory().unwrap()),
         instruments: Instruments::with_defaults(),
-        get_quote: Box::new(move |source, symbol| {
+        get_quote: Box::new(move |account, symbol| {
             q.lock()
                 .unwrap()
                 .iter()
-                .find(|quote| quote.source == source && quote.symbol == symbol)
+                .find(|quote| quote.source == account.source && quote.symbol == symbol)
                 .cloned()
         }),
         now: Box::new(|_| 3_600_000),
@@ -51,6 +51,7 @@ fn trades_an_instrument_registered_after_construction() {
         .create_account(CreateAccountArgs {
             name: "registry".into(),
             source: DataSource::Replay,
+            market_exchange: None,
             initial_balance: Some("10000".into()),
             is_demo: None,
             config: Default::default(),
@@ -80,6 +81,93 @@ fn trades_an_instrument_registered_after_construction() {
     assert_eq!(positions[0].position.symbol, "ADAUSDT");
 }
 
+// The same symbol on two exchanges is two markets: neither's quote may touch the other's account,
+// and each account is sized and priced by its own contract.
+#[test]
+fn each_market_moves_only_its_own_accounts() {
+    let bybit = ExchangeId::new("bybit").unwrap();
+    let quotes: Arc<Mutex<Vec<(ExchangeId, Quote)>>> = Arc::default();
+    let ids = AtomicU64::new(0);
+    let q = quotes.clone();
+    let mut engine = PaperExecutionEngine::new(PaperEngineDeps {
+        store: SqlitePaperStore::new(open_in_memory().unwrap()),
+        instruments: Instruments::with_defaults(),
+        get_quote: Box::new(move |account, symbol| {
+            q.lock()
+                .unwrap()
+                .iter()
+                .find(|(market, quote)| *market == account.market() && quote.symbol == symbol)
+                .map(|(_, quote)| quote.clone())
+        }),
+        now: Box::new(|_| 3_600_000),
+        new_id: Box::new(move |prefix| {
+            format!("{prefix}_{}", ids.fetch_add(1, Ordering::Relaxed) + 1)
+        }),
+        on_event: Box::new(|_| {}),
+    });
+    let mut registry = Instruments::empty();
+    let mut sol = engine.instruments().get("SOLUSDT").unwrap().clone();
+    sol.max_leverage = 7;
+    registry.register(sol);
+    engine.set_market_instruments(&bybit, registry);
+    let mut open = |market: Option<ExchangeId>| {
+        engine
+            .create_account(CreateAccountArgs {
+                name: "market".into(),
+                source: DataSource::Live,
+                market_exchange: market,
+                initial_balance: Some("10000".into()),
+                is_demo: None,
+                config: Default::default(),
+            })
+            .unwrap()
+    };
+    let here = open(None);
+    let there = open(Some(bybit.clone()));
+    assert_eq!(there.market(), bybit);
+    let live = |price: &str| Quote {
+        source: DataSource::Live,
+        ..quote("SOLUSDT", price)
+    };
+    *quotes.lock().unwrap() = vec![
+        (ExchangeId::okx(), live("100")),
+        (bybit.clone(), live("50")),
+    ];
+    let order = |account: &PaperAccount, leverage: u32| -> OrderRequest {
+        serde_json::from_value(json!({
+            "accountId": account.id, "symbol": "SOLUSDT", "side": "BUY", "type": "MARKET",
+            "quantity": "1", "leverage": leverage, "clientOrderId": format!("o{leverage}"),
+        }))
+        .unwrap()
+    };
+    let refused = engine.place_order(order(&there, 8)).unwrap().order;
+    assert_eq!(
+        refused.reject_reason.as_deref(),
+        Some("INVALID_LEVERAGE: 8x outside 1-7x")
+    );
+    engine.place_order(order(&there, 5)).unwrap();
+    engine.place_order(order(&here, 5)).unwrap();
+    let held = |engine: &PaperExecutionEngine<SqlitePaperStore>, account: &PaperAccount| {
+        engine.position_views(&account.id).unwrap()
+    };
+    assert!(held(&engine, &there)[0]
+        .position
+        .entry_price
+        .starts_with("50"));
+    assert!(held(&engine, &here)[0]
+        .position
+        .entry_price
+        .starts_with("100"));
+
+    // 45 is far past the OKX position's liquidation price, and is Bybit's price only.
+    engine.on_market_quote(&bybit, &live("45")).unwrap();
+    assert_eq!(held(&engine, &here).len(), 1);
+    assert_eq!(held(&engine, &there).len(), 1);
+    engine.on_quote(&live("45")).unwrap();
+    assert!(held(&engine, &here).is_empty());
+    assert_eq!(held(&engine, &there).len(), 1);
+}
+
 // A zero interval never advances the funding clock; the engine must refuse it, not spin.
 #[test]
 fn refuses_a_zero_funding_interval_instead_of_looping() {
@@ -91,11 +179,11 @@ fn refuses_a_zero_funding_interval_instead_of_looping() {
         let mut engine = PaperExecutionEngine::new(PaperEngineDeps {
             store: SqlitePaperStore::new(open_in_memory().unwrap()),
             instruments: Instruments::with_defaults(),
-            get_quote: Box::new(move |source, symbol| {
+            get_quote: Box::new(move |account, symbol| {
                 q.lock()
                     .unwrap()
                     .iter()
-                    .find(|quote| quote.source == source && quote.symbol == symbol)
+                    .find(|quote| quote.source == account.source && quote.symbol == symbol)
                     .cloned()
             }),
             now: Box::new(|_| 3_600_000),
@@ -108,6 +196,7 @@ fn refuses_a_zero_funding_interval_instead_of_looping() {
             .create_account(CreateAccountArgs {
                 name: "funding".into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: Some("10000".into()),
                 is_demo: None,
                 config: Default::default(),
@@ -138,6 +227,7 @@ fn refuses_a_zero_funding_interval_instead_of_looping() {
             .create_account(CreateAccountArgs {
                 name: "fresh".into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: Some("10000".into()),
                 is_demo: None,
                 config: Default::default(),
@@ -181,6 +271,7 @@ fn never_touches_the_open_orders_of_an_okx_account_on_a_live_quote() {
             name: "OKX".into(),
             source: DataSource::Live,
             venue: AccountVenue::okx_live(),
+            market_exchange: None,
             exchange_uid: Some("42".into()),
             master_uid: None,
             group_label: None,

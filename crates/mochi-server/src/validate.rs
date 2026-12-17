@@ -133,6 +133,8 @@ pub struct PlaceOrderInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAccountInput {
+    /// The exchange whose market a paper account trades; absent is OKX.
+    pub exchange: Option<String>,
     pub name: String,
     pub source: DataSource,
     pub initial_balance: String,
@@ -348,6 +350,7 @@ fn create_account(input: Input) -> Checked {
     fields.required("name", |v| check_string(v, &StringRule::trimmed(60)));
     fields.required("source", |v| check_enum(v, SOURCES));
     fields.defaulted("initialBalance", json!("10000"), decimal);
+    fields.optional("exchange", |v| check_string(v, &StringRule::PLAIN));
     fields.strict()
 }
 

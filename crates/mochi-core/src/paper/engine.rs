@@ -10,11 +10,12 @@ use std::cell::RefCell;
 
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_round};
-use mochi_domain::registry::Instruments;
+use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
-    default_account_config, AccountVenue, EntryOrderType, EquityPoint, InstrumentSpecification,
-    LedgerEventType, Liquidity, Order, OrderRequest, OrderResult, OrderSide, OrderStatus,
-    OrderType, PaperAccount, PaperAccountConfig, PositionSide, Protection, TrailingStopSpec,
+    default_account_config, AccountVenue, EntryOrderType, EquityPoint, ExchangeId,
+    InstrumentSpecification, LedgerEventType, Liquidity, Order, OrderRequest, OrderResult,
+    OrderSide, OrderStatus, OrderType, PaperAccount, PaperAccountConfig, PositionSide, Protection,
+    TrailingStopSpec,
 };
 
 use super::store::PaperStore;
@@ -30,7 +31,8 @@ use crate::{fill_model, perp};
 /// A self-contained perpetuals simulator. See docs/PAPER_ENGINE.md for the exact rules.
 pub struct PaperExecutionEngine<S: PaperStore> {
     pub(super) store: S,
-    pub(super) instruments: Instruments,
+    /// One registry per market: the same symbol can be another contract on another exchange.
+    pub(super) instruments: ExchangeInstruments,
     pub(super) get_quote: QuoteLookup,
     pub(super) now: Clock,
     // Interior mutability because ids and events are produced inside `store.transaction`
@@ -44,7 +46,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
     pub fn new(deps: PaperEngineDeps<S>) -> Self {
         PaperExecutionEngine {
             store: deps.store,
-            instruments: deps.instruments,
+            instruments: ExchangeInstruments::with_okx(deps.instruments),
             get_quote: deps.get_quote,
             now: deps.now,
             new_id: RefCell::new(deps.new_id),
@@ -57,14 +59,25 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         &self.store
     }
 
+    /// OKX's contracts.
     pub fn instruments(&self) -> &Instruments {
-        &self.instruments
+        self.instruments.okx()
     }
 
     /// TypeScript registers OKX instruments into a global the engine reads live, so pairs added
     /// after startup must reach the engine's own registry through here.
     pub fn instruments_mut(&mut self) -> &mut Instruments {
-        &mut self.instruments
+        self.instruments.for_exchange_mut(&ExchangeId::okx())
+    }
+
+    /// The contracts accounts on `market` trade, if any are known.
+    pub fn market_instruments(&self, market: &ExchangeId) -> Option<&Instruments> {
+        self.instruments.for_exchange(market)
+    }
+
+    /// The contracts accounts on `market` trade, replaced as a whole when its exchange lists them.
+    pub fn set_market_instruments(&mut self, market: &ExchangeId, registry: Instruments) {
+        *self.instruments.for_exchange_mut(market) = registry;
     }
 
     pub(super) fn next_id(&self, prefix: &str) -> String {
@@ -94,9 +107,14 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         self.drop_queued();
     }
 
-    pub(super) fn instrument(&self, symbol: &str) -> Result<&InstrumentSpecification, EngineError> {
+    pub(super) fn instrument(
+        &self,
+        market: &ExchangeId,
+        symbol: &str,
+    ) -> Result<&InstrumentSpecification, EngineError> {
         self.instruments
-            .get(symbol)
+            .for_exchange(market)
+            .and_then(|registry| registry.get(symbol))
             .ok_or_else(|| EngineError::Invalid(format!("Unknown instrument {symbol}")))
     }
 
@@ -140,6 +158,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             name: args.name,
             source: args.source,
             venue: AccountVenue::Paper,
+            market_exchange: args.market_exchange.filter(|x| *x != ExchangeId::okx()),
             exchange_uid: None,
             master_uid: None,
             group_label: None,
@@ -279,7 +298,8 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .store
             .get_open_position(account_id, symbol)?
             .ok_or_else(|| EngineError::Invalid(format!("No open {symbol} position")))?;
-        let instrument = self.instrument(symbol)?;
+        let market = self.require_account(account_id)?.market();
+        let instrument = self.instrument(&market, symbol)?;
         let held = dec(&position.quantity)?;
         let quantity = if fraction >= 1.0 {
             held
@@ -325,10 +345,13 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .store
             .get_open_position(account_id, symbol)?
             .ok_or_else(|| EngineError::Invalid(format!("No open {symbol} position")))?;
-        let quote = (self.get_quote)(account.source, symbol)
+        let quote = (self.get_quote)(&account, symbol)
             .ok_or_else(|| EngineError::Invalid("No market data".to_string()))?;
         let before = self.protection_of(account_id, symbol)?;
-        let tick = self.instrument(symbol)?.price_tick.clone();
+        let tick = self
+            .instrument(&account.market(), symbol)?
+            .price_tick
+            .clone();
         self.validate_protection(
             position.side,
             &dec(&quote.last)?,
@@ -431,9 +454,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         request: &OrderRequest,
         now: i64,
     ) -> Result<OrderResult, Attempt> {
-        let instrument = self.instrument(&request.symbol)?;
+        let instrument = self.instrument(&account.market(), &request.symbol)?;
         let mut order = self.build_order(request, now);
-        let Some(quote) = (self.get_quote)(account.source, &request.symbol) else {
+        let Some(quote) = (self.get_quote)(account, &request.symbol) else {
             return Err(reject(
                 "NO_MARKET_DATA",
                 format!("no quote for {}", request.symbol),

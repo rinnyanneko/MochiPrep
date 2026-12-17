@@ -1,6 +1,6 @@
 # Each exchange's own markets, replay sources and TradFi pairs
 
-Status: waiting for the owner's approval.
+Status: approved by the owner on 2026-12-17.
 
 ## Why
 

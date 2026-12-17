@@ -346,6 +346,8 @@ export interface PaperAccount {
   name: string;
   source: DataSource;
   venue: AccountVenue;
+  /** The exchange whose prices and contracts a paper account trades, by its lowercase id. Absent: OKX, or the venue's own. */
+  marketExchange?: string;
   exchangeUid: string | null;
   /** The main account's uid, only for a sub-account whose exchange reports it (OKX, Bybit; Binance cannot). Never the account's own uid. */
   masterUid?: string;
