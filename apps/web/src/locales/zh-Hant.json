@@ -462,6 +462,7 @@
   "Your message": "你的訊息",
   "Past trades the agent was shown": "Agent 看到的過去交易",
   "Closed trades in this pair": "此交易對的已平倉交易",
+  "{count} min": "{count} 分鐘",
   "Result after fees": "扣費後結果",
   "Estimated cost of a round trip": "來回一次的估計成本",
   "Refused try {count}: asked again": "第 {count} 次嘗試被拒：已重新詢問",

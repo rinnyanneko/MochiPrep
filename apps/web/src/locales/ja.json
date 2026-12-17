@@ -462,6 +462,7 @@
   "Your message": "あなたのメッセージ",
   "Past trades the agent was shown": "エージェントに見せた過去の取引",
   "Closed trades in this pair": "このペアの決済済み取引",
+  "{count} min": "{count} 分",
   "Result after fees": "手数料控除後の結果",
   "Estimated cost of a round trip": "往復の推定コスト",
   "Refused try {count}: asked again": "{count} 回目は却下：再度質問しました",

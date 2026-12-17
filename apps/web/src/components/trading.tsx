@@ -498,6 +498,9 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
           <Row label={t('Closed trades in this pair')}>{d.pastTrades.closedTrades}</Row>
           {d.pastTrades.summary && <Row label={t('Win rate')}>{pct(d.pastTrades.summary.winRatePct, 0)}</Row>}
           {d.pastTrades.summary && <Row label={t('Result after fees')}>{d.pastTrades.summary.netPnl} USDT</Row>}
+          {d.pastTrades.recent.map((trade, n) => (
+            <Row key={n} label={`${actionLabel(trade.side)} · ${t('{count} min', { count: trade.minutesHeld })}`}>{trade.netPnl} USDT</Row>
+          ))}
           <Row label={t('Estimated cost of a round trip')}>{pct(d.pastTrades.costs.roundTripCostPct, 2)}</Row>
         </section>
       )}

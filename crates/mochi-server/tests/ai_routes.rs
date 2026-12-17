@@ -1013,6 +1013,23 @@ async fn the_past_trades_switch_is_saved_and_covers_every_pair_of_one_call() {
     assert_eq!(prompt.matches("takerFeePct").count(), 2, "{prompt}");
     assert!(prompt.contains("win back a loss"));
 
+    // One pair's trades are never shown as the other's.
+    for (action, stop) in [("LONG", Some(60000.0)), ("CLOSE", None), ("HOLD", None)] {
+        *t.gateway.text.lock().unwrap() = json!({"decisions":[
+            decision("BTCUSDT", action, stop),
+            decision("ETHUSDT", "HOLD", None),
+        ]})
+        .to_string();
+        t.ok("POST", &format!("{path}/run"), None).await;
+    }
+    let decisions = t
+        .ok("GET", &format!("/api/decisions?agentId={id}&limit=2"), None)
+        .await;
+    for record in decisions.as_array().unwrap() {
+        let expected = u64::from(record["symbol"] == "BTCUSDT");
+        assert_eq!(record["pastTrades"]["closedTrades"], expected, "{record}");
+    }
+
     agent["learnFromTrades"] = json!("yes");
     assert_eq!(t.send("PUT", &path, Some(agent)).await.0, 400);
 }

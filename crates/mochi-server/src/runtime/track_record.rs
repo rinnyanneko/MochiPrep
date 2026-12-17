@@ -120,7 +120,11 @@ fn past_trades(costs: TradingCosts, closed: Vec<ClosedTrade>) -> PastTrades {
     }
 }
 
+/// `None` for no trades, as for the shorts of an agent that only ever bought.
 fn summary(trades: &[&ClosedTrade]) -> Option<TradeSummary> {
+    if trades.is_empty() {
+        return None;
+    }
     let net: Vec<f64> = trades.iter().map(|trade| to_number(&trade.net)).collect();
     let mut held: Vec<f64> = trades.iter().map(|trade| minutes(trade)).collect();
     held.sort_by(f64::total_cmp);
@@ -190,6 +194,13 @@ mod tests {
         assert!(past.summary.is_none() && past.long.is_none() && past.short.is_none());
         assert_eq!(past.recent.len(), RECENT);
         assert_eq!(past.recent[0].net_pnl, "-1");
+    }
+
+    #[test]
+    fn a_side_never_traded_has_no_summary() {
+        let past = past_trades(costs(), (0..10).map(|_| trade(true, 3, "-1")).collect());
+        assert_eq!(past.long, past.summary);
+        assert!(past.long.is_some() && past.short.is_none());
     }
 
     #[test]
