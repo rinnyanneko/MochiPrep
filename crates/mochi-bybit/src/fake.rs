@@ -208,6 +208,9 @@ pub struct FakeState {
     /// Every signed request is refused with this (retCode, retMsg), as Bybit refuses a key used
     /// from an IP outside its allowlist (`10010`).
     pub refuse_signed: Option<(i64, String)>,
+    /// Limits `refuse_signed` to signed requests to this path, so a test can let the key check
+    /// pass and refuse a later read.
+    pub refuse_signed_path: Option<String>,
     /// Caps the size of an instruments page, so a test can force paging.
     pub instruments_page_size: Option<usize>,
     /// Bybit's clock minus the real one.
@@ -280,6 +283,7 @@ impl FakeState {
             next_read_fault: None,
             symbol_whitelist: None,
             refuse_signed: None,
+            refuse_signed_path: None,
             instruments_page_size: None,
             clock_skew_ms: 0,
             wallet_balance: dec("10000"),
@@ -787,6 +791,15 @@ impl FakeState {
                 _ => fail(10001, "Unknown path or method"),
             };
         }
+        if let Some((code, msg)) = &self.refuse_signed {
+            if self
+                .refuse_signed_path
+                .as_deref()
+                .is_none_or(|refused| refused == path)
+            {
+                return fail(*code, msg);
+            }
+        }
         self.authenticate(request, payload)?;
         self.check_whitelist(&params, &body)?;
         let write = request.method == "POST";
@@ -861,9 +874,6 @@ impl FakeState {
     }
 
     fn authenticate(&self, request: &HttpRequest, payload: &str) -> Result<(), Failure> {
-        if let Some((code, msg)) = &self.refuse_signed {
-            return fail(*code, msg);
-        }
         let header = |name: &str| request.header(name).unwrap_or("");
         if header("X-BAPI-API-KEY") != API_KEY {
             return fail(10003, "API key is invalid.");

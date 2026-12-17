@@ -4180,17 +4180,73 @@ async fn notification_routing_api() {
     w.send("PUT", "/api/settings/notifications/routing", Some(quiet))
         .await;
     let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    // No grace: the failed sync below is lost at once, so the routing is really asked.
+    w.set_grace(0).await;
     w.connect("OKX_LIVE").await;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().down = true;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().down = false;
-    // The lost sync went nowhere: its Discord delivery is off.
+    // The lost sync reached the desktop and not Discord, whose delivery is off.
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    assert!(
+        notes.iter().any(|n| n.title.starts_with("Lost sync with")),
+        "{notes:?}"
+    );
     assert!(
         sent.lock().unwrap().is_empty(),
         "{:?}",
         sent.lock().unwrap()
     );
+    w.rt.shutdown().await;
+}
+
+/// A Telegram ping saved for a private chat needs no ids. Removing Telegram afterwards must not
+/// make every later routing save fail; a group chat still needs ids.
+#[tokio::test]
+async fn removing_telegram_does_not_block_routing_saves() {
+    let w = World::new().await;
+    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
+    let telegram = |chat: &str| json!({ "token": token, "chatId": chat });
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/telegram",
+            Some(telegram("123456")),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let mut routing = all_on_routing();
+    routing["syncLost"]["telegram"] = json!("ping");
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.send("DELETE", "/api/settings/notifications/telegram", None)
+        .await;
+    routing["lookupPublicIp"] = json!(true);
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.send(
+        "PUT",
+        "/api/settings/notifications/telegram",
+        Some(telegram("-100123")),
+    )
+    .await;
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
+    assert_eq!(status, 400);
     w.rt.shutdown().await;
 }
 

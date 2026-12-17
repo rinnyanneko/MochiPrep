@@ -566,7 +566,11 @@ impl Runtime {
     }
 
     pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
-        let routing = routing.validate(self.telegram_chat_private())?;
+        // Ids are needed only to ping a Telegram group. Without a Telegram chat a ping there goes
+        // nowhere, and must not block saving the rest.
+        let telegram_group =
+            self.notifier.channels.contains_key(TELEGRAM) && !self.telegram_chat_private();
+        let routing = routing.validate(!telegram_group)?;
         set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &routing)
             .map_err(|e| self.api_error(e))
     }

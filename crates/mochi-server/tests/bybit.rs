@@ -1992,3 +1992,28 @@ async fn other_refusals_are_not_ip() {
     assert!(ip_refusals(&w.rt).await.is_empty());
     w.rt.shutdown().await;
 }
+
+/// The key check passes but the contract read is refused for the IP: the reconnect still tells
+/// the owner which refusal it was.
+#[tokio::test]
+async fn ip_refused_on_a_contract_read_during_reconnect() {
+    let mut w = World::new().await;
+    w.rt.enable_vault(PASSWORD.into()).await.unwrap();
+    let (status, account) = w.connect("BYBIT_LIVE", true).await;
+    assert_eq!(status, 200, "{account}");
+    let id = account["id"].as_str().unwrap().to_string();
+    w.add_agent(&id, &["BTCUSDT"], "SIGNAL").await;
+    w.restart(true).await;
+    {
+        let mut state = w.bybit.state();
+        state.refuse_signed = Some((
+            10010,
+            "Unmatched IP, please check your API key's bound IP addresses.".into(),
+        ));
+        state.refuse_signed_path = Some("/v5/market/instruments-info".into());
+    }
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed.len(), 1, "{:?}", outcome.failed);
+    assert_eq!(ip_refusals(&w.rt).await.len(), 1);
+    w.rt.shutdown().await;
+}

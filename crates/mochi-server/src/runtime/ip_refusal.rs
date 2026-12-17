@@ -7,7 +7,7 @@ use std::time::Duration;
 use mochi_domain::ExchangeId;
 
 use super::notify::NotifyKind;
-use super::notify_message::Message;
+use super::notify_message::{IpSeen, Message};
 use super::plugins::display_name;
 use super::Runtime;
 
@@ -89,13 +89,13 @@ impl Runtime {
                         return;
                     };
                     let _ = runtime
-                        .call(move |r| r.send_ip_refused(&account, &name, ip, binance))
+                        .call(move |r| r.send_ip_refused(&account, &name, ip, true, binance))
                         .await;
                 });
                 return;
             }
         }
-        self.send_ip_refused(account, &name, refusal.ip, binance);
+        self.send_ip_refused(account, &name, refusal.ip, false, binance);
     }
 
     fn send_ip_refused(
@@ -103,11 +103,19 @@ impl Runtime {
         account: &str,
         exchange: &str,
         ip: Option<IpAddr>,
+        looked_up: bool,
         binance: bool,
     ) {
         let ip = ip.map(|ip| self.redact(&ip.to_string()));
+        let seen = ip.as_deref().map(|ip| {
+            if looked_up {
+                IpSeen::LookedUp(ip)
+            } else {
+                IpSeen::Exchange(ip)
+            }
+        });
         self.notify(NotifyKind::IpRefused, |words, at| {
-            Message::ip_refused(words, account, exchange, ip.as_deref(), binance, at)
+            Message::ip_refused(words, account, exchange, seen, binance, at)
         });
     }
 

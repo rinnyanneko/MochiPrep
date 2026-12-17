@@ -169,9 +169,10 @@ impl NotifyRouting {
         ]
     }
 
-    /// Refuses a routing that could not be carried out. `telegram_private`: the saved Telegram
-    /// chat is a private one, where a ping rings rather than mentions, so needs no ids.
-    pub fn validate(self, telegram_private: bool) -> Result<NotifyRouting, ApiError> {
+    /// Refuses a routing that could not be carried out. `telegram_ping_without_ids`: a Telegram
+    /// ping needs no ids, because the chat is private (where a ping rings rather than mentions)
+    /// or there is no Telegram chat to ping in.
+    pub fn validate(self, telegram_ping_without_ids: bool) -> Result<NotifyRouting, ApiError> {
         check_ids("Discord", &self.ping_discord)?;
         check_ids("Telegram", &self.ping_telegram)?;
         let routes = self.routes();
@@ -183,7 +184,7 @@ impl NotifyRouting {
         if self.ping_discord.is_empty() && routes.iter().any(|r| r.discord == Delivery::Ping) {
             return Err(ApiError::bad_request("Add a Discord user id to ping first"));
         }
-        if !telegram_private
+        if !telegram_ping_without_ids
             && self.ping_telegram.is_empty()
             && routes.iter().any(|r| r.telegram == Delivery::Ping)
         {

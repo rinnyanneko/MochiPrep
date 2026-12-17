@@ -61,6 +61,8 @@ struct Words {
     ip: &'static str,
     ip_hint: &'static str,
     ip_hint_binance: &'static str,
+    ip_looked_up: &'static str,
+    ip_hint_looked_up: &'static str,
 }
 
 impl Language {
@@ -90,6 +92,8 @@ impl Language {
                 ip: "IP",
                 ip_hint: "Add this IP to the API key's IP allowlist on {}, then reconnect.",
                 ip_hint_binance: "This code also covers a wrong key or a missing permission.",
+                ip_looked_up: "This computer's public IP (looked up)",
+                ip_hint_looked_up: "{} did not say which IP it refused. Check that the IP looked up here is the one it saw, add it to the API key's IP allowlist on {}, then reconnect.",
             },
             Language::ZhHant => Words {
                 account: "帳戶",
@@ -115,6 +119,8 @@ impl Language {
                 ip: "IP",
                 ip_hint: "請把這個 IP 加入 {} API 金鑰的 IP 白名單，然後重新連線。",
                 ip_hint_binance: "這個代碼也可能代表金鑰錯誤或缺少權限。",
+                ip_looked_up: "這台電腦的公網 IP（查詢所得）",
+                ip_hint_looked_up: "{} 沒有說明拒絕的是哪個 IP。請先確認這裡查到的 IP 就是它看到的位址，再加入 {} API 金鑰的 IP 白名單，然後重新連線。",
             },
             Language::ZhHans => Words {
                 account: "账户",
@@ -140,6 +146,8 @@ impl Language {
                 ip: "IP",
                 ip_hint: "请把这个 IP 加入 {} API 密钥的 IP 白名单，然后重新连接。",
                 ip_hint_binance: "这个代码也可能代表密钥错误或缺少权限。",
+                ip_looked_up: "这台电脑的公网 IP（查询所得）",
+                ip_hint_looked_up: "{} 没有说明拒绝的是哪个 IP。请先确认这里查到的 IP 就是它看到的地址，再加入 {} API 密钥的 IP 白名单，然后重新连接。",
             },
             Language::Ja => Words {
                 account: "口座",
@@ -166,6 +174,8 @@ impl Language {
                 ip_hint:
                     "この IP を {} の API キーの IP 許可リストに追加してから、再接続してください。",
                 ip_hint_binance: "このコードはキーの誤りや権限不足の場合にも返されます。",
+                ip_looked_up: "このコンピューターの公開 IP（照会結果）",
+                ip_hint_looked_up: "{} は拒否した IP を示していません。ここで照会した IP が取引所から見えたアドレスであることを確認してから、{} の API キーの IP 許可リストに追加し、再接続してください。",
             },
         }
     }
@@ -286,6 +296,14 @@ pub struct Message {
     at: i64,
 }
 
+/// Where an IP in a refusal card came from. Only the exchange's is known to be the one refused:
+/// one looked up here may have taken another route, or been asked after the address changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IpSeen<'a> {
+    Exchange(&'a str),
+    LookedUp(&'a str),
+}
+
 impl Message {
     pub(super) fn position(
         words: &Wording,
@@ -402,12 +420,12 @@ impl Message {
     }
 
     /// An exchange refused `account`'s key because of the caller's IP, which `ip` names when the
-    /// exchange said it. Binance's code for it is shared with a wrong key or permission.
+    /// exchange said it or this computer's public IP was looked up. Binance's code for it is shared with a wrong key or permission.
     pub(super) fn ip_refused(
         words: &Wording,
         account: &str,
         exchange: &str,
-        ip: Option<&str>,
+        ip: Option<IpSeen<'_>>,
         binance: bool,
         at: i64,
     ) -> Self {
@@ -416,10 +434,15 @@ impl Message {
             (w.account, account.to_string()),
             (w.exchange, exchange.to_string()),
         ];
-        if let Some(ip) = ip {
-            fields.push((w.ip, ip.to_string()));
-        }
         let mut note = w.ip_hint.replace("{}", exchange);
+        match ip {
+            Some(IpSeen::Exchange(ip)) => fields.push((w.ip, ip.to_string())),
+            Some(IpSeen::LookedUp(ip)) => {
+                fields.push((w.ip_looked_up, ip.to_string()));
+                note = w.ip_hint_looked_up.replace("{}", exchange);
+            }
+            None => {}
+        }
         if binance {
             note.push(' ');
             note.push_str(w.ip_hint_binance);
@@ -631,6 +654,48 @@ fn grouped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An IP the exchange named is the one to allow; one looked up here may not be, and the card
+    /// says so instead of presenting it the same way.
+    #[test]
+    fn ip_refused_says_where_the_ip_came_from() {
+        let words = Wording::default();
+        let named = Message::ip_refused(
+            &words,
+            "Main",
+            "OKX",
+            Some(IpSeen::Exchange("198.51.100.4")),
+            false,
+            0,
+        );
+        let (_, body) = named.desktop();
+        assert!(body.contains("· IP: 198.51.100.4"), "{body}");
+        assert!(
+            body.contains("Add this IP to the API key's IP allowlist on OKX"),
+            "{body}"
+        );
+        let looked_up = Message::ip_refused(
+            &words,
+            "Main",
+            "Bybit",
+            Some(IpSeen::LookedUp("203.0.113.9")),
+            false,
+            0,
+        );
+        let (_, body) = looked_up.desktop();
+        assert!(
+            body.contains("This computer's public IP (looked up): 203.0.113.9"),
+            "{body}"
+        );
+        assert!(!body.contains("· IP: "), "{body}");
+        assert!(body.contains("did not say which IP"), "{body}");
+        assert!(!body.contains("Add this IP to"), "{body}");
+        let (_, body) = Message::ip_refused(&words, "Main", "Bybit", None, false, 0).desktop();
+        assert!(
+            !body.contains("IP: ") && !body.contains("looked up"),
+            "{body}"
+        );
+    }
 
     fn seen(side: PositionSide, quantity: &str) -> PositionSeen {
         PositionSeen {
