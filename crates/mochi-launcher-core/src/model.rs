@@ -1,6 +1,7 @@
 //! What the tray shows and when quitting needs a confirmation. Pure functions so the rules are
 //! testable without a window.
 
+use crate::client::DesktopNote;
 use crate::update::{update_label, UpdateOffer};
 
 pub const CONFIRM_TITLE: &str = "Stop MochiPrep's backend?";
@@ -53,6 +54,30 @@ impl SnapshotSlot {
         }
         self.snapshot = snapshot;
         true
+    }
+}
+
+/// The last alert read from the backend, tagged with the backend state it was read under. A new
+/// backend counts its alerts from 1 again, so under another state everything is unseen.
+#[derive(Debug, Default)]
+pub struct SeenNotes {
+    generation: u64,
+    last: u64,
+}
+
+impl SeenNotes {
+    pub fn after(&self, generation: u64) -> u64 {
+        if self.generation == generation {
+            self.last
+        } else {
+            0
+        }
+    }
+
+    pub fn saw(&mut self, generation: u64, notes: &[DesktopNote]) {
+        let newest = notes.iter().map(|note| note.seq).max().unwrap_or(0);
+        self.last = self.after(generation).max(newest);
+        self.generation = generation;
     }
 }
 
@@ -120,6 +145,24 @@ mod tests {
             agents_running: agents,
             armed_live_accounts: armed.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_new_backend_starts_its_alerts_over() {
+        let note = |seq| DesktopNote {
+            seq,
+            title: String::new(),
+            body: String::new(),
+        };
+        let mut seen = SeenNotes::default();
+        assert_eq!(seen.after(1), 0);
+        seen.saw(1, &[note(1), note(2)]);
+        assert_eq!(seen.after(1), 2);
+        seen.saw(1, &[]);
+        assert_eq!(seen.after(1), 2);
+        assert_eq!(seen.after(2), 0);
+        seen.saw(2, &[]);
+        assert_eq!(seen.after(2), 0);
     }
 
     #[test]

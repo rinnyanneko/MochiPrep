@@ -1,6 +1,7 @@
 //! Outside notifications: a Discord webhook or a Telegram bot the owner sets up, told when agents
 //! pause, a sync is lost, a reconnect fails, or an exchange position opens, changes or closes. The
-//! in-app toasts only reach someone looking at the page; these reach a phone.
+//! in-app toasts only reach someone looking at the page; these reach a phone. The same messages are
+//! kept a while for the desktop launcher, which shows them as the system's own notifications.
 //!
 //! A channel's config holds a secret (the webhook URL, the bot token), so it is stored as an AI
 //! key is: plaintext while no master password is set, only sealed once one is, and in memory only
@@ -8,7 +9,7 @@
 //! never carries a channel's own config. Each channel sends from its own task and queue, so nothing holds up the
 //! runtime and a slow or failing channel only delays or loses its own messages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +33,8 @@ pub const TELEGRAM: &str = "telegram";
 /// Messages waiting to be sent, per channel. Past this, that channel's new ones are dropped: a
 /// channel that cannot keep up must not grow memory without bound.
 const QUEUE: usize = 64;
+/// Desktop notifications kept for the launcher, which asks every few seconds.
+const DESKTOP_KEPT: usize = 64;
 /// Discord asks clients to identify themselves, and its edge may refuse a request without a
 /// User-Agent; reqwest sends none of its own.
 const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
@@ -206,8 +209,19 @@ struct Outgoing {
 /// Replaces the HTTP sender, for tests: records `(channel, text)` instead of posting.
 pub type TestSink = Arc<Mutex<Vec<(String, String)>>>;
 
+/// A notification for the launcher to show, in the owner's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DesktopNote {
+    /// Counts from 1 since this backend started.
+    pub seq: u64,
+    pub title: String,
+    pub body: String,
+}
+
 #[derive(Default)]
 pub(super) struct Notifier {
+    desktop: VecDeque<DesktopNote>,
+    desktop_seq: u64,
     channels: BTreeMap<&'static str, ChannelConfig>,
     /// One sending task per channel, started on its first message.
     senders: BTreeMap<&'static str, mpsc::Sender<Outgoing>>,
@@ -215,7 +229,17 @@ pub(super) struct Notifier {
 }
 
 impl Notifier {
+    fn keep_for_desktop(&mut self, message: &Message) {
+        self.desktop_seq += 1;
+        if self.desktop.len() == DESKTOP_KEPT {
+            self.desktop.pop_front();
+        }
+        self.desktop
+            .push_back(desktop_note(self.desktop_seq, message));
+    }
+
     fn queue(&mut self, message: Message) {
+        self.keep_for_desktop(&message);
         if self.channels.is_empty() {
             return;
         }
@@ -242,6 +266,11 @@ impl Notifier {
             }
         }
     }
+}
+
+fn desktop_note(seq: u64, message: &Message) -> DesktopNote {
+    let (title, body) = message.desktop();
+    DesktopNote { seq, title, body }
 }
 
 fn client() -> reqwest::Client {
@@ -417,7 +446,7 @@ fn parse_config(channel: &str, text: &str) -> Option<ChannelConfig> {
 }
 
 impl Runtime {
-    /// Sends a message to every configured channel if the owner wants `kind`. `build` gets the
+    /// Keeps a message for the desktop and sends it to every configured channel if the owner wants `kind`. `build` gets the
     /// words to write it in, and the time.
     pub(super) fn notify(
         &mut self,
@@ -667,6 +696,22 @@ impl Runtime {
         Ok(())
     }
 
+    /// The kept desktop notifications after `after`, oldest first. Reading removes none, so a
+    /// reader that missed an answer can ask again.
+    pub fn desktop_notes(&self, after: u64) -> Vec<DesktopNote> {
+        self.notifier
+            .desktop
+            .iter()
+            .filter(|note| note.seq > after)
+            .cloned()
+            .collect()
+    }
+
+    /// The test notification, for the launcher to show at once. It is not kept.
+    pub fn desktop_test_note(&self) -> DesktopNote {
+        desktop_note(0, &Message::test(&self.notify_wording(), unix_ms()))
+    }
+
     /// The configured channels, for a test message sent by the route.
     pub fn notification_channels(&self) -> Vec<ChannelConfig> {
         self.notifier.channels.values().cloned().collect()
@@ -733,6 +778,21 @@ mod tests {
             String::from_utf8_lossy(&seen).to_string()
         });
         (url, server)
+    }
+
+    #[test]
+    fn the_desktop_keeps_only_the_latest_notes() {
+        let mut notifier = Notifier::default();
+        for n in 0..DESKTOP_KEPT + 3 {
+            let name = format!("agent {n}");
+            notifier.queue(Message::agent_paused(&Wording::default(), &name, "", 0));
+        }
+        assert_eq!(notifier.desktop.len(), DESKTOP_KEPT);
+        assert_eq!(notifier.desktop.front().unwrap().seq, 4);
+        assert_eq!(
+            notifier.desktop.back().unwrap().seq,
+            DESKTOP_KEPT as u64 + 3
+        );
     }
 
     #[tokio::test]

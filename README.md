@@ -151,6 +151,8 @@ The same card sets your words for direction (LONG / SHORT, BUY / SELL, the local
 
 In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. Choose which of these are sent, and use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
 
+The desktop app also shows the same events as system notifications, with no setup and with its window closed. Turn this off, or send a test, in **Settings > General > Desktop**. If the test does not appear, check that your system allows notifications from MochiPrep. A browser without the desktop app shows none.
+
 ## News
 
 On Live OKX, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.

@@ -13,6 +13,8 @@ use super::notify::PositionSeen;
 const TITLE_MAX: usize = 256;
 const VALUE_MAX: usize = 256;
 const NOTE_MAX: usize = 1500;
+/// A desktop notification shows a few lines at most: this bounds each of its two.
+const DESKTOP_NOTE_MAX: usize = 200;
 /// A custom term has at most 12 characters; the longest phrase around two of them fits easily.
 const WORD_MAX: usize = 60;
 
@@ -431,6 +433,24 @@ impl Message {
         lines.join("\n")
     }
 
+    /// The title and text of a desktop notification, which has room for a few short lines: the
+    /// fields share one, then the reason.
+    pub(super) fn desktop(&self) -> (String, String) {
+        let fields: Vec<_> = self
+            .filled()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        let mut lines = Vec::new();
+        if !fields.is_empty() {
+            lines.push(truncate(&fields.join(" · "), DESKTOP_NOTE_MAX));
+        }
+        lines.extend(self.note().map(|note| truncate(&note, DESKTOP_NOTE_MAX)));
+        (
+            printable(&truncate(&self.title, TITLE_MAX)),
+            printable(&lines.join("\n")),
+        )
+    }
+
     /// Everything it says, unformatted, for tests.
     pub(super) fn plain(&self) -> String {
         let mut lines = vec![self.title.clone()];
@@ -450,6 +470,14 @@ pub(super) fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max - 1).collect();
     out.push('…');
     out
+}
+
+/// Without control characters but the line break: Windows takes a notification as XML, where one
+/// of them would make the whole notification invalid.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
 }
 
 /// So a name like `grid_bot_1` shows as typed, and a typed link stays text.
@@ -510,6 +538,25 @@ mod tests {
             mark_price: Some("64215".into()),
             leverage: 10,
         }
+    }
+
+    #[test]
+    fn a_desktop_notification_is_short_and_printable() {
+        let change = PositionChange::Opened(seen(PositionSide::Long, "0.50"));
+        let message = Message::position(&Wording::default(), "Main", "OKX", "BTCUSDT", &change, 0);
+        assert_eq!(
+            message.desktop(),
+            (
+                "OPEN LONG BTCUSDT".into(),
+                "Account: Main · Exchange: OKX · Size: 0.5 · Entry price: 64,200.5 · Mark price: 64,215 · Leverage: 10x".into()
+            )
+        );
+        let reason = format!("bad\u{7} {}", "x".repeat(400));
+        let (_, body) = Message::agent_paused(&Wording::default(), "Scout", &reason, 0).desktop();
+        let (fields, note) = body.split_once('\n').unwrap();
+        assert_eq!(fields, "Agent: Scout");
+        assert!(note.starts_with("bad x") && note.ends_with('…'), "{note}");
+        assert!(note.chars().count() <= DESKTOP_NOTE_MAX);
     }
 
     fn chinese() -> Wording {

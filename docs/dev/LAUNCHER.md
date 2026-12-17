@@ -102,6 +102,8 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 34 | Choose Install and restart while a paper agent is running | `Stop MochiPrep's backend?` asks; Cancel leaves the ready update available and the agent running. During download, Quit and Restart still work. |
 | 35 | Untick `Check for updates automatically`, Save, restart the launcher | No updater request goes to the configured feed (Forgejo for current builds, GitHub for legacy Stable builds) and no update item appears. |
 | 35a | With the import window still open, click the update item and confirm the stop; then click Skip in the import window | The old backend does not start during the install; if the install fails, the backend starts again. |
+| 36 | Installed build: Settings → General → Desktop, **Test desktop notification**, on each system | A notification from MochiPrep appears, in the interface's language. |
+| 37 | Close the interface, then open a position on a connected exchange account | One notification appears a few seconds after the sync. With **Show desktop notifications** off, none appears, and turning it on later shows no old ones. |
 
 ## Owner's pre-release checks
 
