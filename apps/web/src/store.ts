@@ -526,13 +526,14 @@ export const useExchangeInstruments = (
   exchange: string | undefined,
 ): { specs: Readonly<Record<SymbolId, InstrumentSpecification>> | null; error: string | null; reload(): void } => {
   const { data, error, reload } = useQuery(
-    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`) : Promise.resolve(null)),
+    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`).then((list) => ({ exchange, list })) : Promise.resolve(null)),
     [exchange],
     ['instruments', 'exchange'],
   );
+  // Each result carries its exchange, as for the pending pairs below: `useQuery` keeps the last one.
   // An empty list is not "the exchange lists nothing": the registry is empty until the exchange's
   // plugin has listed its contracts (after a restart with the vault locked, say). Not known yet.
-  const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
+  const specs = useMemo(() => (data && data.exchange === exchange && data.list.length > 0 ? Object.fromEntries(data.list.map((spec) => [spec.symbol, spec])) : null), [data, exchange]);
   return { specs, error, reload };
 };
 

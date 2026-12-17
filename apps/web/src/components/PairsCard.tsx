@@ -32,11 +32,13 @@ export function PairsCard() {
   const available = loaded?.exchange === exchange ? loaded.found : undefined;
 
   const add = async () => {
+    const typed = text;
     setBusy(true);
     const spec = await attempt(() => api.post<InstrumentSpecification>(`/instruments${on}`, { symbol: normalize(text) }));
     setBusy(false);
     if (spec) {
-      setText('');
+      // Another exchange may have been picked and a pair typed there meanwhile.
+      setText((now) => (now === typed ? '' : now));
       useApp.getState().toast('info', spec.maxLeverage > 0
         ? t('{symbol} added, up to {maxLeverage}x on {name}.', { symbol: spec.symbol, maxLeverage: spec.maxLeverage, name })
         : t('{symbol} added on {name}.', { symbol: spec.symbol, name }));

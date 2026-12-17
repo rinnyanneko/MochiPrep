@@ -296,6 +296,12 @@ impl Runtime {
     }
 
     pub(super) fn restore_retired_order(&mut self, account_id: &str) -> Result<(), EngineError> {
+        if !self.retired_unsent_orders.contains_key(account_id) {
+            return Ok(());
+        }
+        // Read first: a failed read must leave the orders queued for the next try.
+        let account = self.engine().store().get_account(account_id)?;
+        let exchange = account.map_or_else(ExchangeId::okx, |account| account.market());
         let Some(mut orders) = self.retired_unsent_orders.remove(account_id) else {
             return Ok(());
         };
@@ -303,8 +309,6 @@ impl Runtime {
         let mut failure = None;
         {
             let specs = self.account_specs(account_id);
-            let account = self.engine().store().get_account(account_id)?;
-            let exchange = account.map_or_else(ExchangeId::okx, |account| account.market());
             let rows = Rows {
                 store: self.engine().store(),
                 instruments: &specs,
