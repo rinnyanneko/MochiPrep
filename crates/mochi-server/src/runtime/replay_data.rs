@@ -589,37 +589,8 @@ impl Runtime {
             let tapes = self.assemble(window, &pairs)?;
             return self.install_replay(window, tapes);
         }
-        // Each exchange's feed, its plugin kept from an idle stop until the download ends.
-        let mut feeds: HashMap<ExchangeId, Arc<dyn LiveFeed>> = HashMap::new();
-        for (pair, _) in &missing {
-            if feeds.contains_key(&pair.exchange) {
-                continue;
-            }
-            self.history_page(&pair.exchange)?;
-            if self.plugins_stopping.contains_key(&pair.exchange) {
-                return Err(ApiError::conflict(format!(
-                    "The {} plugin is stopping. Try again in a moment.",
-                    display_name(&pair.exchange)
-                )));
-            }
-            feeds.insert(pair.exchange.clone(), self.exchange_feed(&pair.exchange));
-        }
-        // Every other exchange of the replay, its bars saved or not, with a pair that has no
-        // spec yet, neither listed nor kept: the download waits for its listing, so the bars
-        // are assembled with their specs. One whose kept specs cover its pairs is listed
-        // alongside, and the load never fails for that listing.
-        let mut unlisted: Vec<ExchangeId> = Vec::new();
-        for pair in &pairs {
-            let exchange = &pair.exchange;
-            if *exchange != ExchangeId::okx()
-                && !self.exchange_listings.contains_key(exchange)
-                && self.plugins.manifest(exchange).is_some()
-                && !unlisted.contains(exchange)
-                && self.replay_spec(pair).is_none()
-            {
-                unlisted.push(exchange.clone());
-            }
-        }
+        let feeds = self.download_feeds(&missing)?;
+        let unlisted = self.awaited_listings(&pairs);
         let covered: Vec<ReplayPair> = pairs
             .iter()
             .filter(|p| !unlisted.contains(&p.exchange))
@@ -689,6 +660,49 @@ impl Runtime {
             }) as Command
         }));
         Ok(())
+    }
+
+    /// Each exchange's feed that `missing` downloads from. The plugin is started here; the
+    /// caller keeps it from an idle stop until the download ends.
+    fn download_feeds(
+        &mut self,
+        missing: &[(ReplayPair, Span)],
+    ) -> Result<HashMap<ExchangeId, Arc<dyn LiveFeed>>, ApiError> {
+        let mut feeds: HashMap<ExchangeId, Arc<dyn LiveFeed>> = HashMap::new();
+        for (pair, _) in missing {
+            if feeds.contains_key(&pair.exchange) {
+                continue;
+            }
+            self.history_page(&pair.exchange)?;
+            if self.plugins_stopping.contains_key(&pair.exchange) {
+                return Err(ApiError::conflict(format!(
+                    "The {} plugin is stopping. Try again in a moment.",
+                    display_name(&pair.exchange)
+                )));
+            }
+            feeds.insert(pair.exchange.clone(), self.exchange_feed(&pair.exchange));
+        }
+        Ok(feeds)
+    }
+
+    /// Every other exchange of the replay, its bars saved or not, with a pair that has no spec
+    /// yet, neither listed nor kept: the download waits for its listing, so the bars are
+    /// assembled with their specs. One whose kept specs cover its pairs is listed alongside,
+    /// and the load never fails for that listing.
+    fn awaited_listings(&self, pairs: &[ReplayPair]) -> Vec<ExchangeId> {
+        let mut unlisted: Vec<ExchangeId> = Vec::new();
+        for pair in pairs {
+            let exchange = &pair.exchange;
+            if *exchange != ExchangeId::okx()
+                && !self.exchange_listings.contains_key(exchange)
+                && self.plugins.manifest(exchange).is_some()
+                && !unlisted.contains(exchange)
+                && self.replay_spec(pair).is_none()
+            {
+                unlisted.push(exchange.clone());
+            }
+        }
+        unlisted
     }
 
     /// Saves the tape cursor with the window it counts into (`None` for the bundled tape).
