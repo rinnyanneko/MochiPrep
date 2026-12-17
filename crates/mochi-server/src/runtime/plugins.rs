@@ -464,6 +464,19 @@ impl ExchangePlugins {
             .collect()
     }
 
+    /// The exchanges other than OKX whose plugin can run, by id.
+    pub(super) fn installed_others(&self) -> Vec<ExchangeId> {
+        let mut exchanges: Vec<ExchangeId> = self
+            .plugins
+            .iter()
+            .filter(|(_, slot)| matches!(slot, Slot::Ready(_)))
+            .map(|(exchange, _)| exchange.clone())
+            .filter(|exchange| *exchange != ExchangeId::okx())
+            .collect();
+        exchanges.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        exchanges
+    }
+
     /// The manifest of `exchange`'s plugin, when one can run.
     pub fn manifest(&self, exchange: &ExchangeId) -> Option<&Manifest> {
         match self.plugins.get(exchange)? {
@@ -525,12 +538,17 @@ pub(super) fn okx_feed(
 
 impl Runtime {
     /// Whether anything uses `exchange`'s plugin now: a session of one of its accounts, whose
-    /// engine trades through it and checks orders against its quotes, or a connect under way.
+    /// engine trades through it and checks orders against its quotes, a live paper account, whose
+    /// prices are its quotes, or a connect under way.
     fn plugin_in_use(&self, exchange: &ExchangeId) -> bool {
         self.exchanges
             .values()
             .any(|session| session.exchange == *exchange)
             || self.connecting.get(exchange).is_some_and(|n| *n > 0)
+            // An unreadable account list is no proof that no paper account needs it.
+            || self
+                .paper_markets()
+                .map_or(true, |markets| markets.contains(exchange))
     }
 
     /// A connect to `exchange` began (`true`) or ended. While one is under way its plugin is in
@@ -1005,8 +1023,10 @@ impl Runtime {
             .map_err(|e| self.api_error(e))?;
         let needed: BTreeSet<String> = accounts
             .iter()
-            .filter_map(|account| exchange_of(&account.venue))
-            .map(|(exchange, _)| exchange)
+            .filter_map(|account| match exchange_of(&account.venue) {
+                Some((exchange, _)) => Some(exchange),
+                None => account.market_exchange.clone(),
+            })
             .filter(|exchange| {
                 self.plugins.state(exchange) == PluginStatus::NotInstalled
                     && !records.iter().any(|record| record.id == exchange.as_str())

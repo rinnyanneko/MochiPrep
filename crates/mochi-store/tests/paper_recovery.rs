@@ -50,10 +50,10 @@ fn open_engine(
     PaperExecutionEngine::new(PaperEngineDeps {
         store: SqlitePaperStore::new(open_database(path).unwrap()),
         instruments: Instruments::with_defaults(),
-        get_quote: Box::new(move |source, symbol| {
+        get_quote: Box::new(move |account, symbol| {
             q.lock()
                 .unwrap()
-                .get(&format!("{source:?}:{symbol}"))
+                .get(&format!("{:?}:{symbol}", account.source))
                 .cloned()
         }),
         now: Box::new(|_| 3_600_000),
@@ -101,6 +101,7 @@ fn reopened_database_restores_engine_state() {
             .create_account(CreateAccountArgs {
                 name: "persistent".into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: Some("10000".into()),
                 is_demo: None,
                 config: serde_json::from_value(json!({
@@ -229,6 +230,7 @@ fn trailing_extreme_survives_reopen() {
             .create_account(CreateAccountArgs {
                 name: "trail".into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: None,
                 is_demo: None,
                 config: serde_json::from_value(json!({

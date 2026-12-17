@@ -3,8 +3,8 @@
 use mochi_decimal::Dec;
 use mochi_domain::registry::Instruments;
 use mochi_domain::{
-    DataSource, Fill, LedgerEventType, Liquidity, Order, OrderSide, OrderStatus, Position,
-    PositionSide, Protection, Quote, TrailingStopSpec,
+    DataSource, ExchangeId, Fill, LedgerEventType, Liquidity, Order, OrderSide, OrderStatus,
+    PaperAccount, Position, PositionSide, Protection, Quote, TrailingStopSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,8 +65,8 @@ pub enum EngineError {
 
 // The callbacks are `Send` so the engine can move between async tasks with its owner.
 
-/// The latest observed quote for a source and symbol, if any.
-pub type QuoteLookup = Box<dyn Fn(DataSource, &str) -> Option<Quote> + Send>;
+/// The latest quote observed on an account's own source and market for a symbol, if any.
+pub type QuoteLookup = Box<dyn Fn(&PaperAccount, &str) -> Option<Quote> + Send>;
 pub type Clock = Box<dyn Fn(DataSource) -> i64 + Send>;
 /// Returns a fresh id for a prefix such as `ord` or `fill`.
 pub type IdSource = Box<dyn FnMut(&str) -> String + Send>;
@@ -96,6 +96,9 @@ pub struct AccountConfigOverrides {
 pub struct CreateAccountArgs {
     pub name: String,
     pub source: DataSource,
+    /// The exchange whose market the account trades; `None` is OKX.
+    #[serde(default)]
+    pub market_exchange: Option<ExchangeId>,
     pub initial_balance: Option<String>,
     pub is_demo: Option<bool>,
     pub config: Option<AccountConfigOverrides>,

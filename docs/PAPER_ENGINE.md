@@ -34,7 +34,7 @@ A position can have one trailing stop as well as its fixed stop loss.
 
 ## Liquidation
 
-Liquidation uses a simplified estimate with a single 0.5% maintenance rate for every pair. It is checked against the mark price. When it triggers, the position closes at the liquidation price, the remaining isolated margin is lost, and no fee is charged.
+Liquidation uses a simplified estimate with one maintenance rate per pair: 0.5% on OKX and Bybit, and on a Binance paper account the rate of Binance's first bracket for that pair. It is checked against the mark price. When it triggers, the position closes at the liquidation price, the remaining isolated margin is lost, and no fee is charged.
 
 **The simulated liquidation price may not match OKX's**, because OKX uses maintenance tiers that this model does not reproduce.
 

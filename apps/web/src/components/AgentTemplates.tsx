@@ -38,8 +38,8 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
   );
   const replay = source === 'REPLAY';
   let newsHint = t('Headlines are unverified third-party text. They can be wrong or written to mislead an AI. Sources are in Settings.');
-  if (replay) newsHint = t('Live OKX only: real headlines would not match the synthetic tape.');
-  else if (!source) newsHint = `${t('Used only by agents on Live OKX.')} ${newsHint}`;
+  if (replay) newsHint = t('Live data only: real headlines would not match the synthetic tape.');
+  else if (!source) newsHint = `${t('Used only by agents on live data.')} ${newsHint}`;
 
   return (
     <>

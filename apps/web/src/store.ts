@@ -3,7 +3,6 @@ import { create } from 'zustand';
 import { DEFAULT_SYMBOLS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
 import type {
   AccountBalance,
-  AccountVenue,
   Agent,
   ArenaRow,
   DataSource,
@@ -30,7 +29,7 @@ import { notificationWording } from './lib/notification-wording';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
 import { oneOf, useRemembered } from './lib/remembered';
 import { PAGE_TABS, parseRoute, type Page } from './lib/route';
-import { exchangeIdOf } from './lib/venue';
+import { marketOf, type MarketAccount } from './lib/venue';
 
 import { applyDirectionColors, parseDirectionColors, type DirectionColors } from './lib/direction-colors';
 
@@ -527,13 +526,14 @@ export const useExchangeInstruments = (
   exchange: string | undefined,
 ): { specs: Readonly<Record<SymbolId, InstrumentSpecification>> | null; error: string | null; reload(): void } => {
   const { data, error, reload } = useQuery(
-    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`) : Promise.resolve(null)),
+    () => (exchange ? api.get<InstrumentSpecification[]>(`/instruments?exchange=${exchange}`).then((list) => ({ exchange, list })) : Promise.resolve(null)),
     [exchange],
     ['instruments', 'exchange'],
   );
+  // Each result carries its exchange, as for the pending pairs below: `useQuery` keeps the last one.
   // An empty list is not "the exchange lists nothing": the registry is empty until the exchange's
-  // account has connected (after a restart with the vault locked, say). Treat it as not known yet.
-  const specs = useMemo(() => (data && data.length > 0 ? Object.fromEntries(data.map((spec) => [spec.symbol, spec])) : null), [data]);
+  // plugin has listed its contracts (after a restart with the vault locked, say). Not known yet.
+  const specs = useMemo(() => (data && data.exchange === exchange && data.list.length > 0 ? Object.fromEntries(data.list.map((spec) => [spec.symbol, spec])) : null), [data, exchange]);
   return { specs, error, reload };
 };
 
@@ -571,12 +571,12 @@ export const useExchangeSymbols = (exchange: string | undefined): SymbolId[] | n
 
 /**
  * The price tick to show a pair at on an account: its own exchange's when that is not OKX, since a
- * pair can price far finer there; undefined for paper and OKX, which then use `INSTRUMENTS` as
+ * pair can price far finer there; undefined for OKX and paper made on it, which then use `INSTRUMENTS` as
  * before. Until that exchange's specifications load, or if they cannot, `UNKNOWN_TICK`.
  */
 export const usePriceTicks = (): ((accountId: string | undefined, symbol: SymbolId) => string | undefined) => {
   const accounts = useApp((s) => s.accounts);
-  const key = [...new Set(accounts.map((a) => marketExchangeOf(a.venue)).filter((e): e is string => !!e))].sort((a, b) => a.localeCompare(b)).join(',');
+  const key = [...new Set(accounts.map(marketExchangeOf).filter((e): e is string => !!e))].sort((a, b) => a.localeCompare(b)).join(',');
   const { data } = useQuery(
     () =>
       Promise.all(
@@ -596,21 +596,30 @@ export const usePriceTicks = (): ((accountId: string | undefined, symbol: Symbol
 
 /** `usePriceTicks`' answer from the accounts and each non-OKX exchange's ticks by pair. */
 export const accountPriceTick = (
-  accounts: readonly Pick<AccountView, 'id' | 'venue'>[],
+  accounts: readonly Pick<AccountView, 'id' | 'venue' | 'marketExchange'>[],
   ticks: Readonly<Record<string, Readonly<Record<SymbolId, string>>>> | null,
   accountId: string | undefined,
   symbol: SymbolId,
 ): string | undefined => {
-  const exchange = marketExchangeOf(accounts.find((a) => a.id === accountId)?.venue);
+  const exchange = marketExchangeOf(accounts.find((a) => a.id === accountId));
   // Another exchange's tick, or UNKNOWN_TICK: never OKX's tick for a pair on a different exchange.
   return exchange ? (ticks?.[exchange]?.[symbol] ?? UNKNOWN_TICK) : undefined;
 };
 
-/** The lowercase exchange id whose own market data an account uses: undefined for paper and OKX. */
-export const marketExchangeOf = (venue: AccountVenue | undefined): string | undefined => {
-  const id = venue ? exchangeIdOf(venue) : null;
+/** The lowercase exchange id whose own market data an account uses: undefined for OKX, and for paper made on it. */
+export const marketExchangeOf = (account: MarketAccount | undefined): string | undefined => {
+  const id = account && marketOf(account);
   return id && id !== 'okx' ? id : undefined;
 };
+
+/** One exchange's own pair list. */
+export interface PairList { exchange: string; name: string; symbols: SymbolId[] }
+
+/** OKX's pair list and every other installed exchange's. Null until loaded. */
+export const usePairLists = (): PairList[] | null => usePairListsQuery().data;
+
+/** [`usePairLists`] with why it could not be read, and a retry. */
+export const usePairListsQuery = () => useQuery(() => api.get<PairList[]>('/instruments/lists'), [], ['instruments', 'exchange']);
 
 /** Pending suggestions on the data source in view. */
 export const useSourceSignals = () => {

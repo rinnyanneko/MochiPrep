@@ -78,7 +78,7 @@ async fn setup_with(
     let rt = RuntimeHandle::start(options).unwrap();
     let mode = mode.to_owned();
     let account=rt.call(move |r|{
- let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,initial_balance:None,is_demo:None,config:None}).unwrap();
+ let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,market_exchange:None,initial_balance:None,is_demo:None,config:None}).unwrap();
  rows::insert_provider(r.connection(),&serde_json::from_value(json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1})).unwrap()).unwrap();
  r.set_key("provider","custom-secret-agent-key").unwrap();
  rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,learn_from_trades:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
@@ -533,6 +533,7 @@ async fn suggestion_expires_after_account_or_source_changes() {
                 .create_account(CreateAccountArgs {
                     name: "replacement".into(),
                     source: DataSource::Replay,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,
@@ -1884,7 +1885,7 @@ async fn moving_an_agent_to_another_account_is_no_position_change() {
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
 
     rt.call(|r| {
-        let other = r.engine_mut().create_account(CreateAccountArgs{name:"other".into(),source:DataSource::Replay,initial_balance:None,is_demo:None,config:None}).unwrap();
+        let other = r.engine_mut().create_account(CreateAccountArgs{name:"other".into(),source:DataSource::Replay,market_exchange:None,initial_balance:None,is_demo:None,config:None}).unwrap();
         r.engine_mut().place_order(serde_json::from_value(json!({"accountId":other.id,"clientOrderId":"other-open","symbol":"BTCUSDT","side":"BUY","type":"MARKET","quantity":"0.01","leverage":3})).unwrap()).unwrap();
         let input = serde_json::from_value(json!({"name":"agent","providerId":"provider","model":"test","symbols":["BTCUSDT"],"timeframe":"15m","strategy":"test","accountId":other.id,"risk":default_risk_settings(),"intervalSec":3600,"executionMode":"AUTO","useNews":false,"allowTrailingStop":false})).unwrap();
         r.update_agent("agent", input).unwrap();

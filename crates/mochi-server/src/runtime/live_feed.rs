@@ -192,17 +192,32 @@ pub(super) struct ExchangeFeed {
 /// Each exchange's live feed, by exchange. OKX's is the one the paper engine and the replay
 /// downloads use, exactly as before there was another exchange; it is always there, though it
 /// may only say why it has no data. Every other exchange's exists while its plugin runs for its
-/// accounts, and its quotes never reach the paper engine.
+/// accounts, paper ones included.
 pub(super) struct LiveFeeds {
     pub okx: Arc<dyn LiveFeed>,
     others: HashMap<ExchangeId, ExchangeFeed>,
+    by_market: MarketFeeds,
+}
+
+/// The other exchanges' running feeds, shared with the paper engine, whose quote lookup cannot
+/// borrow the runtime that owns it.
+pub(super) type MarketFeeds = Arc<RwLock<HashMap<ExchangeId, Arc<dyn LiveFeed>>>>;
+
+/// `market`'s running feed, if any.
+pub(super) fn market_feed(feeds: &MarketFeeds, market: &ExchangeId) -> Option<Arc<dyn LiveFeed>> {
+    feeds
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(market)
+        .cloned()
 }
 
 impl LiveFeeds {
-    pub fn new(okx: Arc<dyn LiveFeed>) -> Self {
+    pub fn new(okx: Arc<dyn LiveFeed>, by_market: MarketFeeds) -> Self {
         LiveFeeds {
             okx,
             others: HashMap::new(),
+            by_market,
         }
     }
 
@@ -214,26 +229,33 @@ impl LiveFeeds {
         self.others.get(exchange).map(|feed| feed.feed.clone())
     }
 
-    /// Every running feed, OKX's first. Includes one whose exchange has not listed its pairs yet.
-    pub fn all(&self) -> impl Iterator<Item = &Arc<dyn LiveFeed>> {
-        std::iter::once(&self.okx).chain(self.others.values().map(|feed| &feed.feed))
-    }
-
     /// Another exchange's running feed, with its plugin.
     pub fn other(&self, exchange: &ExchangeId) -> Option<&ExchangeFeed> {
         self.others.get(exchange)
     }
 
     pub fn insert(&mut self, exchange: ExchangeId, feed: ExchangeFeed) {
+        self.by_market
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(exchange.clone(), feed.feed.clone());
         self.others.insert(exchange, feed);
     }
 
     pub fn remove(&mut self, exchange: &ExchangeId) -> Option<ExchangeFeed> {
+        self.by_market
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(exchange);
         self.others.remove(exchange)
     }
 
     /// Takes every other exchange's feed out.
     pub fn drain_others(&mut self) -> Vec<ExchangeFeed> {
+        self.by_market
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.others.drain().map(|(_, feed)| feed).collect()
     }
 }

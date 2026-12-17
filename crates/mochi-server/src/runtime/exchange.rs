@@ -301,7 +301,7 @@ pub struct Connected {
 
 /// What one account's contract reported beyond its size: the highest leverage and the
 /// maintenance margin rate, each only when reported (and positive).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Bracket {
     pub max_leverage: Option<u32>,
     pub maintenance_margin_rate: Option<Dec>,
@@ -420,17 +420,22 @@ impl RuntimeHandle {
         if exchange == ExchangeId::okx() {
             return self.connect_steps(input, expected_account_id, epoch).await;
         }
+        let _connecting = self.use_plugin(&exchange).await?;
+        self.connect_steps(input, expected_account_id, epoch).await
+    }
+
+    /// Keeps `exchange`'s plugin from being stopped as idle while the guard lives.
+    pub(super) async fn use_plugin(&self, exchange: &ExchangeId) -> Result<Connecting, ApiError> {
         // Counted in the step that finds no idle stop of the plugin under way: a connect that
         // arrives while one is waits for it, then starts the plugin anew.
         let id = exchange.clone();
-        self.after_idle_stop(&exchange, move |r| r.note_connecting(&id, true))
+        self.after_idle_stop(exchange, move |r| r.note_connecting(&id, true))
             .await?;
         // Ended however the connect ends, a dropped request's included.
-        let _connecting = Connecting {
+        Ok(Connecting {
             runtime: self.downgrade(),
-            exchange,
-        };
-        self.connect_steps(input, expected_account_id, epoch).await
+            exchange: exchange.clone(),
+        })
     }
 
     async fn connect_steps(
@@ -668,8 +673,9 @@ impl RuntimeHandle {
     }
 }
 
-/// A connect to another exchange under way: while it lives, that exchange's plugin is in use.
-struct Connecting {
+/// A connect to another exchange, or a read of its contracts, under way: while it lives, that
+/// exchange's plugin is in use.
+pub(super) struct Connecting {
     runtime: WeakRuntimeHandle,
     exchange: ExchangeId,
 }
@@ -734,6 +740,7 @@ impl Runtime {
                     name,
                     source: mochi_domain::DataSource::Live,
                     venue: environment,
+                    market_exchange: None,
                     exchange_uid: Some(uid),
                     master_uid,
                     group_label: None,

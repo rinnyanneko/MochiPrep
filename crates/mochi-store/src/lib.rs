@@ -126,6 +126,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "022_learn_from_trades.sql",
         include_str!("../migrations/022_learn_from_trades.sql"),
     ),
+    (
+        "023_account_market.sql",
+        include_str!("../migrations/023_account_market.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

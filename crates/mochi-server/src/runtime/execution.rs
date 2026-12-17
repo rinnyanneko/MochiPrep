@@ -296,6 +296,12 @@ impl Runtime {
     }
 
     pub(super) fn restore_retired_order(&mut self, account_id: &str) -> Result<(), EngineError> {
+        if !self.retired_unsent_orders.contains_key(account_id) {
+            return Ok(());
+        }
+        // Read first: a failed read must leave the orders queued for the next try.
+        let account = self.engine().store().get_account(account_id)?;
+        let exchange = account.map_or_else(ExchangeId::okx, |account| account.market());
         let Some(mut orders) = self.retired_unsent_orders.remove(account_id) else {
             return Ok(());
         };
@@ -306,7 +312,7 @@ impl Runtime {
             let rows = Rows {
                 store: self.engine().store(),
                 instruments: &specs,
-                removed: &self.removed_pairs,
+                removed: &self.closed_pairs(&exchange),
             };
             let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
@@ -477,7 +483,7 @@ impl StoreAccess for ActorStore {
                         work(&Rows {
                             store: runtime.engine().store(),
                             instruments: &specs,
-                            removed: &runtime.removed_pairs,
+                            removed: &runtime.closed_pairs(&exchange),
                         })
                     })
                     .await;
@@ -507,7 +513,12 @@ impl ExecutionEngine for PaperExecution {
                     // Again after the caller's check, in the step that places it: the owner can
                     // remove the pair in between.
                     if request.reduce_only != Some(true) {
-                        r.assert_not_removed(&request.symbol)?;
+                        let account = r.require_account(&request.account_id)?;
+                        r.assert_offered_on(&account.market(), &request.symbol)?;
+                        // A pair another exchange stopped listing keeps quotes for its exits only.
+                        if account.market() != ExchangeId::okx() {
+                            r.assert_listed_on(&account, &request.symbol)?;
+                        }
                     }
                     r.engine_mut()
                         .place_order(request)

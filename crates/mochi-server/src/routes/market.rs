@@ -29,10 +29,15 @@ pub(crate) fn other_exchange(query: Option<&str>) -> Result<Option<ExchangeId>, 
     else {
         return Ok(None);
     };
-    let exchange = ExchangeId::new(&value)
-        .filter(|exchange| exchange.as_str() == value)
-        .ok_or_else(|| ApiError::bad_request(format!("No exchange is called {value:?}")))?;
+    let exchange = exchange_named(&value)?;
     Ok((exchange != ExchangeId::okx()).then_some(exchange))
+}
+
+/// The exchange a request names by its lowercase id.
+pub(crate) fn exchange_named(value: &str) -> Result<ExchangeId, ApiError> {
+    ExchangeId::new(value)
+        .filter(|exchange| exchange.as_str() == value)
+        .ok_or_else(|| ApiError::bad_request(format!("No exchange is called {value:?}")))
 }
 
 /// Oldest first. The pair must be tradable on that source, as for an order. Live candles come
@@ -63,7 +68,7 @@ async fn candles(
                     }
                     runtime.live_feed_of(&exchange).ok_or_else(|| {
                         ApiError::bad_request(format!(
-                            "Live {name} market data runs only while a {name} account is connected"
+                            "Live {name} market data runs only while a {name} account is connected or a paper account trades there"
                         ))
                     })
                 })

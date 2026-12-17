@@ -167,13 +167,13 @@ pub trait LiveRows {
 pub struct Rows<'a, S: PaperStore> {
     pub store: &'a S,
     pub instruments: &'a [InstrumentSpecification],
-    /// The pairs the owner removed.
-    pub removed: &'a [&'static str],
+    /// The pairs the owner removed from this exchange's list.
+    pub removed: &'a [String],
 }
 
 impl<S: PaperStore> LiveRows for Rows<'_, S> {
     fn closed_to_entries(&self, symbol: &str) -> bool {
-        self.removed.contains(&symbol)
+        self.removed.iter().any(|removed| removed == symbol)
     }
     fn transaction(
         &self,

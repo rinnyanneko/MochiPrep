@@ -1,7 +1,9 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use mochi_core::paper::{PaperStore, StoreFailure};
-use mochi_domain::{DataSource, EquityPoint, Fill, LedgerEvent, Order, PaperAccount, Position};
+use mochi_domain::{
+    DataSource, EquityPoint, ExchangeId, Fill, LedgerEvent, Order, PaperAccount, Position,
+};
 use mochi_store::{open_in_memory, SqlitePaperStore};
 use rusqlite::types::Value as SqlValue;
 use serde::de::DeserializeOwned;
@@ -83,7 +85,9 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                     continue;
                 }
                 // Grouping columns added after the Node fixtures were frozen.
-                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                if table == "accounts"
+                    && ["master_uid", "group_label", "market_exchange"].contains(&name.as_str())
+                {
                     continue;
                 }
                 let v = match r.get::<_, SqlValue>(i)? {
@@ -144,6 +148,7 @@ fn reads_back_what_node_reads() {
     fill_store(&store, &g["inputs"]);
     let live = DataSource::Live;
     let replay = DataSource::Replay;
+    let okx = ExchangeId::okx();
     let a = "acc-1";
     let actual = [
         ("getAccount", js(&store.get_account(a).unwrap())),
@@ -157,12 +162,14 @@ fn reads_back_what_node_reads() {
         ("listOpenOrders", js(&store.list_open_orders(a).unwrap())),
         (
             "listOpenOrdersForMarketLive",
-            js(&store.list_open_orders_for_market(live, "BTCUSDT").unwrap()),
+            js(&store
+                .list_open_orders_for_market(live, &okx, "BTCUSDT")
+                .unwrap()),
         ),
         (
             "listOpenOrdersForMarketReplay",
             js(&store
-                .list_open_orders_for_market(replay, "BTCUSDT")
+                .list_open_orders_for_market(replay, &okx, "BTCUSDT")
                 .unwrap()),
         ),
         ("listOrdersLimit3", js(&store.list_orders(a, 3).unwrap())),
@@ -184,13 +191,13 @@ fn reads_back_what_node_reads() {
         (
             "listOpenPositionsForMarketLive",
             js(&store
-                .list_open_positions_for_market(live, "ETHUSDT")
+                .list_open_positions_for_market(live, &okx, "ETHUSDT")
                 .unwrap()),
         ),
         (
             "listOpenPositionsForMarketReplay",
             js(&store
-                .list_open_positions_for_market(replay, "ETHUSDT")
+                .list_open_positions_for_market(replay, &okx, "ETHUSDT")
                 .unwrap()),
         ),
         (

@@ -15,7 +15,7 @@ import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, usePairLists, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -81,8 +81,15 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const provider = providers.find((p) => p.id === form.providerId);
   const selectedAccount = accounts.find((a) => a.id === form.accountId);
   // A Bybit account trades only what Bybit lists, from its own instruments route.
-  const accountExchange = marketExchangeOf(selectedAccount?.venue);
+  // `NEW:bybit` makes the new paper account on Bybit; plain `NEW` on OKX.
+  const newOn = form.accountId.startsWith('NEW:') ? form.accountId.slice(4) : undefined;
+  const pairLists = usePairLists();
+  const accountExchange = newOn ?? marketExchangeOf(selectedAccount);
+  const paper = !selectedAccount || selectedAccount.venue === 'PAPER';
+  // Reading its contracts starts the exchange's market data, so its pairs can be picked before the account exists.
+  const { error: newOnError } = useQuery(() => (newOn ? api.get(`/instruments/available?exchange=${newOn}`) : Promise.resolve(null)), [newOn]);
   const exchangeSymbols = useExchangeSymbols(accountExchange);
+  const { pending } = usePendingInstruments(accountExchange);
   // Until the exchange's list is known the picked pairs stay as they are, so they can still be seen and removed.
   const symbols = accountExchange ? (exchangeSymbols ?? form.symbols) : sharedSymbols;
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
@@ -119,11 +126,15 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
   }, [canTrail]);
 
+  // A new account on another exchange is made before the agent: only once its pairs are known and
+  // picked, so a refused agent never leaves an account behind.
+  const newAccountReady = !newOn || (!!exchangeSymbols && form.symbols.every((s) => exchangeSymbols.includes(s)));
+
   const save = async () => {
     const done = await attempt(async () => {
       let accountId = form.accountId;
-      if (accountId === 'NEW') {
-        const created = await api.post<AccountView>('/accounts', { name: `${form.name} account`, source, initialBalance: '10000' });
+      if (accountId.startsWith('NEW')) {
+        const created = await api.post<AccountView>('/accounts', { name: `${form.name} account`, source, initialBalance: '10000', ...(newOn ? { exchange: newOn } : {}) });
         accountId = created.id;
       }
       const body = { ...form, accountId };
@@ -170,6 +181,9 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         <Field label={t('Paper account')}>
           <Select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })}>
             {!agent && <option value="NEW">{t('Create a new 10,000 USDT account')}</option>}
+            {!agent && source === 'LIVE' && pairLists?.filter((l) => l.exchange !== 'okx').map((l) => (
+              <option key={l.exchange} value={`NEW:${l.exchange}`}>{t('Create a new 10,000 USDT account on {name}', { name: l.name })}</option>
+            ))}
             <GroupedAccountOptions accounts={accounts} />
           </Select>
         </Field>
@@ -178,10 +192,17 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
           <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
           <span className="mt-1 block text-[11px] text-ink-3">
             {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
-            {accountExchange && t('Only pairs {accountExchange} lists can be picked.', { accountExchange: exchangeName(accountExchange) })}
+            {source === 'LIVE' && t('This agent trades on {name}: its pairs, prices and contract rules.', { name: exchangeName(accountExchange ?? 'okx') })}{' '}
+            {accountExchange && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
             {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
-          {accountExchange && !exchangeSymbols && (
+          {accountExchange && paper && !exchangeSymbols && Object.keys(pending).length > 0 && (
+            <output className="mt-1 block text-[11px] text-warn" data-testid="pairs-need-brackets">
+              {t('{name} tells its leverage limits only to a connected account. Connect a {name} account once in Settings to trade its pairs on paper.', { name: exchangeName(accountExchange) })}
+            </output>
+          )}
+          {newOnError && <span className="mt-1 block text-[11px] text-down" role="alert">{newOnError}</span>}
+          {accountExchange && !paper && !exchangeSymbols && (
             <span className="mt-1 block text-[11px] text-ink-3" role="status" data-testid="pairs-unknown">
               {t("{accountExchange}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.", { accountExchange: exchangeName(accountExchange) })}
             </span>
@@ -204,7 +225,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       )}
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>{t('Cancel')}</Button>
-        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
+        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0 || !newAccountReady} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
       </div>
     </>
   );
@@ -311,7 +332,7 @@ export function AgentsPage() {
         title={t('AI Agents')}
         description={source === 'REPLAY'
           ? t('Agents on the replay tape. They run in the backend and stop when it stops.')
-          : t('Agents on live {venues} data. They run in the backend and stop when it stops.', { venues: exchangeNames(accounts.map((x) => x.venue), true) })}
+          : t('Agents on live {venues} data. They run in the backend and stop when it stops.', { venues: exchangeNames(accounts, true) })}
         action={
           <span className="flex gap-2">
             <Button onClick={() => setManagingTemplates(true)}><LayoutTemplate /> {t('Templates')}</Button>

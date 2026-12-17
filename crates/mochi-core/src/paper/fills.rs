@@ -31,7 +31,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         last: &str,
         ts: i64,
     ) -> Result<Fill, Attempt> {
-        let instrument = self.instrument(&order.symbol)?;
+        let instrument = self.instrument(&account.market(), &order.symbol)?;
         let fee_rate = match liquidity {
             Liquidity::Maker => account.config.maker_fee_rate.clone(),
             Liquidity::Taker => account.config.taker_fee_rate.clone(),

@@ -190,7 +190,8 @@ fn request(state: &AppState, normaliser: &Normaliser, step: &Value) -> Request<B
 
 /// The response without the keys Rust added after the switch-over, which the recorded Node
 /// session cannot hold: an agent's `symbols`, and the arena's `attribution`, `pnl` and
-/// `pnlCurve`, so OKX rows can leave deposits out, and the `effect` of an order or fill.
+/// `pnlCurve`, so OKX rows can leave deposits out, its `marketExchange`, and the `effect` of an
+/// order or fill.
 /// Every other byte must still match.
 fn without_post_node_fields(path: &str, text: String) -> String {
     // Every agent's list of pairs, which follows its first pair.
@@ -213,6 +214,8 @@ fn without_post_node_fields(path: &str, text: String) -> String {
     let added = regex::Regex::new(r#""attribution":"[A-Z]+","pnl":(?:null|"[^"]*"),"#).unwrap();
     let text = added.replace_all(&text, "");
     let text = pairs.replace_all(&text, "");
+    // Node had OKX's market only.
+    let text = text.replace(r#","marketExchange":"okx""#, "");
     // A paper row's empty P&L curve: only exchange rows have one.
     text.replace(r#","pnlCurve":[]"#, "")
 }

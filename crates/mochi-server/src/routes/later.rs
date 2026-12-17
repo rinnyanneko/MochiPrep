@@ -73,6 +73,9 @@ struct ArenaRow {
     account_id: String,
     source: DataSource,
     venue: AccountVenue,
+    /// The exchange whose prices and contracts produced the result: the one a paper account was
+    /// made on, or an exchange account's own.
+    market_exchange: ExchangeId,
     is_mock: bool,
     provider_name: String,
     model: String,
@@ -168,11 +171,13 @@ fn arena_rows(runtime: &Runtime) -> Result<Vec<ArenaRow>, ApiError> {
         let stats = rows::decision_stats(conn, &agent.id).map_err(|e| runtime.api_error(e))?;
         let provider = providers.iter().find(|p| p.id == agent.provider_id);
 
+        let market = account.market();
         out.push(ArenaRow {
             agent_id: agent.id.clone(),
             agent_name: agent.name.clone(),
             account_id: account.id,
             source: account.source,
+            market_exchange: market,
             venue: account.venue,
             // Only an agent left on the removed mock AI's provider row: it cannot run any more.
             is_mock: provider.is_some_and(|p| p.kind == "MOCK"),

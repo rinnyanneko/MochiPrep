@@ -5,8 +5,9 @@ use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use mochi_ai::{
     AiProvider, ProviderConfig, ProviderError, ProviderErrorCode, ProviderKind, RemoteProvider,
 };
+use mochi_core::paper::PaperStore;
 use mochi_domain::registry::Instruments;
-use mochi_domain::{DataSource, Environment, ExchangeId, PaperAccount, Topic, VaultStatus};
+use mochi_domain::{DataSource, ExchangeId, PaperAccount, Topic, VaultStatus};
 use mochi_store::rows;
 use mochi_vault::{provider_context, seal};
 use serde::{Deserialize, Serialize};
@@ -301,10 +302,15 @@ impl Runtime {
         }
     }
     /// The exchange whose market data an account's agents read on live data: the one it trades
-    /// on, or OKX for a paper account, whose engine fills against OKX's quotes.
+    /// on, or the one a paper account was made on, whose quotes its engine fills against.
     pub(super) fn market_exchange(account: &PaperAccount) -> ExchangeId {
-        super::execution::exchange_of(&account.venue)
-            .map_or_else(ExchangeId::okx, |(exchange, _)| exchange)
+        account.market()
+    }
+
+    /// [`Self::market_exchange`] by account id; OKX for an account that cannot be read.
+    pub(super) fn account_market(&self, account_id: &str) -> ExchangeId {
+        self.require_account(account_id)
+            .map_or_else(|_| ExchangeId::okx(), |account| account.market())
     }
 
     /// The live feed an account's agents read quotes and candles from: its exchange's, never
@@ -336,16 +342,16 @@ impl Runtime {
         if exchange == ExchangeId::okx() {
             return None;
         }
-        let environment = super::execution::exchange_of(&account.venue)
-            .map_or(Environment::Demo, |(_, environment)| environment);
-        let waits = self.awaits_brackets_in(&exchange, environment, symbol);
+        let waits = self.awaits_brackets_for(account, symbol);
         // A pair only the other environment's read completed is not listed for this account.
         let listed = !waits
             && self
                 .contract_registry(&exchange)
                 .is_some_and(|registry| registry.get(symbol).is_some());
         let name = super::plugins::display_name(&exchange);
-        if !listed && waits && self.holds(account, symbol) {
+        // A paper position is closed by its own specs, whatever the exchange lists now.
+        if !listed && ((waits && self.holds(account, symbol)) || self.holds_paper(account, symbol))
+        {
             return None;
         }
         (!listed).then(|| {
@@ -357,6 +363,15 @@ impl Runtime {
                 format!("{name} does not list {symbol}, so this agent skips it")
             }
         })
+    }
+
+    /// Whether the paper account `account` has an open position on `symbol`.
+    pub(super) fn holds_paper(&self, account: &PaperAccount, symbol: &str) -> bool {
+        account.venue == mochi_domain::AccountVenue::Paper
+            && matches!(
+                self.engine.store().get_open_position(&account.id, symbol),
+                Ok(Some(_))
+            )
     }
 
     /// Whether `account`'s exchange session holds a position on `symbol`.
@@ -373,11 +388,18 @@ impl Runtime {
     /// The contract specs an agent on `account` is risk-checked and sized by: its exchange's own,
     /// with the pairs waiting for their brackets, which only a held position's exit or
     /// protection reaches (entries on them are refused before sizing, see [`Self::assess`]).
-    /// Paper and OKX accounts keep the paper engine's registry, which is OKX's.
+    /// Paper accounts are sized by the paper engine's registry of their market, OKX accounts by
+    /// its OKX one.
     pub(super) fn risk_instruments(&self, account: &PaperAccount) -> Cow<'_, Instruments> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return Cow::Borrowed(self.engine.instruments());
+        }
+        if account.venue == mochi_domain::AccountVenue::Paper {
+            return match self.engine.market_instruments(&exchange) {
+                Some(registry) => Cow::Borrowed(registry),
+                None => Cow::Owned(Instruments::empty()),
+            };
         }
         let Some(tradable) = self.contract_registry(&exchange) else {
             return Cow::Owned(Instruments::empty());

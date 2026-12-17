@@ -870,6 +870,7 @@ const NO_BYBIT: &str = "Needs the Bybit plugin. Install it in Settings > Exchang
 /// An account row on an exchange this build has no support for, written straight to the store.
 async fn insert_bybit_account(w: &World) -> PaperAccount {
     let account = PaperAccount {
+        market_exchange: None,
         id: "acct_bybit".into(),
         name: "Bybit".into(),
         source: DataSource::Live,
@@ -1250,6 +1251,7 @@ async fn still_trades_automatically_on_a_paper_account() {
                 .create_account(CreateAccountArgs {
                     name: "paper".into(),
                     source: DataSource::Live,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,
@@ -3479,6 +3481,7 @@ async fn okx_accounts_list_without_plugin() {
         name: "Main".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,

@@ -111,7 +111,7 @@ export function DashboardPage() {
     <>
       <PageTitle
         title={t('Dashboard')}
-        description={`${source === 'REPLAY' ? tn('{n} replay account.', '{n} replay accounts.', scope.length) : tn('{n} live-data account.', '{n} live-data accounts.', scope.length)} ${t('Paper numbers come from the local ledger, exchange numbers from {venues}.', { venues: exchangeNames(scope.map((a) => a.venue)) })}`}
+        description={`${source === 'REPLAY' ? tn('{n} replay account.', '{n} replay accounts.', scope.length) : tn('{n} live-data account.', '{n} live-data accounts.', scope.length)} ${t('Paper numbers come from the local ledger, exchange numbers from {venues}.', { venues: exchangeNames(scope) })}`}
         action={<AccountPicker allowAll />}
       />
       {scope.length === 0 ? (

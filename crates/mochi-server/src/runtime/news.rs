@@ -82,10 +82,9 @@ impl Runtime {
     }
 
     /// `INSTRUMENTS[symbol]?.baseCurrency ?? symbol.replace(/USDT$/, '')`.
-    pub fn news_base_currency(&self, symbol: &str) -> String {
-        self.instruments()
-            .iter()
-            .find(|spec| spec.symbol == symbol)
+    pub fn news_base_currency(&self, market: &mochi_domain::ExchangeId, symbol: &str) -> String {
+        self.contract_registry(market)
+            .and_then(|registry| registry.get(symbol))
             .map(|spec| spec.base_currency.clone())
             .unwrap_or_else(|| symbol.strip_suffix("USDT").unwrap_or(symbol).to_string())
     }

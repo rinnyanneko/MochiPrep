@@ -127,15 +127,15 @@ Changing or deleting a template does not change agents already created from it.
 
 ## Paper trading and live prices
 
-Switch the top bar to **Live OKX** to paper trade against OKX public market data. No exchange key is needed. Paper orders are simulated locally. See [How paper trading works](docs/PAPER_ENGINE.md) for the rules.
+Switch the top bar to **Live OKX** to paper trade against OKX public market data. No exchange key is needed. Paper orders are simulated locally. With the Bybit or Binance plugin installed, **New account** also asks which exchange the paper account trades on. Its prices, pairs and contract rules then come from that exchange, again without a key, and it cannot be changed later. Its positions are valued and closed at that exchange's quotes: while its plugin is removed or cannot run, they are only shown, without a price, and closing waits until quotes come again. If the exchange stops listing a pair you hold, the position can still be closed, but nothing new can be opened there. Binance reports leverage limits only to a connected account, so a Binance paper account opens no position on a pair until you have connected a Binance account (Demo or real) once. See [How paper trading works](docs/PAPER_ENGINE.md) for the rules.
 
 The chart on **Trading** shows the selected account's trades: markers that say what each fill did (such as `OPEN LONG` or `CLOSE LONG`), the entry line with live PnL, and the stop, take-profit, trailing stop, liquidation and limit levels. Hover a marker to see the fill's size, price and fee.
 
 ## Trading pairs
 
-Ten pairs are built in: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, add it in **Settings > Exchanges**. Any live USDT crypto perpetual listed on OKX can be added, and its contract specifications are read from OKX. To replay a pair you added, tick it in the replay data.
+Each exchange has its own pair list, and the same symbol on two exchanges is two pairs. Every list starts with ten pairs: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, pick the exchange in **Settings > Exchanges** and add it there; only pairs that exchange lists can be added. Any live USDT crypto perpetual listed on OKX can be added, and its contract specifications are read from OKX. To replay a pair you added, tick it in the replay data.
 
-You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order uses it. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
+You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order on that exchange uses it. One pair always stays. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
 
 ## Trading Arena
 
@@ -155,7 +155,7 @@ The desktop app also shows the same events as system notifications, with no setu
 
 ## News
 
-On Live OKX, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
+On live data, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
 
 ## Learning from past trades
 
@@ -180,16 +180,16 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - **Notification channels** (a Discord webhook URL or a Telegram bot token) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
-- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, the replay history and paper trading), to the news feeds you turned on, and to Discord or Telegram when you set up notifications.
+- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, the replay history and OKX paper accounts; a paper account on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, and to Discord or Telegram when you set up notifications.
 
 ## Current limits
 
 - OKX, Bybit and Binance are the supported exchanges. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
 - OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every unverified point. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
-- Paper trading uses one 0.5% maintenance rate for every pair, while OKX uses tiers. Simulated liquidation is less accurate on small coins.
+- Paper trading uses one maintenance rate per pair, while exchanges use tiers: 0.5% on OKX and Bybit, and on Binance the rate of its first bracket. Simulated liquidation is less accurate on small coins and large positions.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
-- Bybit has no trailing stops, and its closed positions are not counted in the Arena. Replay and paper trading use OKX prices.
+- Bybit has no trailing stops, and its closed positions are not counted in the Arena. The replay uses OKX prices.
 - Binance trails by ratio only, places each fill's stop after the fill, and its closed positions are not counted in the Arena.
 - Other exchanges are planned but not available.
 

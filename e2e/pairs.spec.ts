@@ -77,3 +77,83 @@ test('the replay downloads only the ticked pairs', async ({ page }) => {
   await page.getByRole('button', { name: 'Download and load' }).click();
   await expect.poll(() => loads.at(-1)?.pairs).toEqual(['ETHUSDT', 'SOLUSDT']);
 });
+
+// The e2e backend has no Bybit plugin, so its answers are stubbed.
+test('each exchange has its own pair list, and a paper account is made on one', async ({ page }) => {
+  const spec = (symbol: string) => ({
+    symbol, baseCurrency: symbol.replace('USDT', ''), quoteCurrency: 'USDT', marketType: 'CRYPTO_PERP', contractType: 'LINEAR', contractValue: '1', venueInstId: symbol, venueContractValue: '1',
+    venueLotSize: '0.001', priceTick: '0.1', quantityStep: '0.001', minQuantity: '0.001', maxLeverage: 50, maintenanceMarginRate: '0.005', fundingIntervalHours: 8,
+  });
+  const bybit = ['BTCUSDT', 'ETHUSDT'];
+  const sent: { method: string; url: string; body: unknown }[] = [];
+  await page.route('**/api/instruments/lists', (route) => route.fulfill({
+    json: [{ exchange: 'okx', name: 'OKX', symbols: ['BTCUSDT', 'SOLUSDT'] }, { exchange: 'bybit', name: 'Bybit', symbols: bybit }],
+  }));
+  await page.route(/\/api\/instruments(\/[A-Za-z]+)?\?exchange=bybit/, (route) => {
+    const request = route.request();
+    if (request.method() !== 'GET') {
+      sent.push({ method: request.method(), url: new URL(request.url()).pathname, body: request.postDataJSON() });
+      return route.fulfill({ json: request.method() === 'POST' ? spec('SUIUSDT') : { ok: true } });
+    }
+    if (request.url().includes('/available')) return route.fulfill({ json: [spec('SUIUSDT')] });
+    return route.fulfill({ json: request.url().includes('/pending') ? [] : bybit.map(spec) });
+  });
+  await page.route('**/api/accounts', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    sent.push({ method: 'POST', url: '/api/accounts', body: route.request().postDataJSON() });
+    return route.fulfill({ status: 400, json: { error: 'stubbed' } });
+  });
+
+  await page.goto('/#settings');
+  await page.getByRole('tab', { name: 'Exchanges' }).click();
+  const list = page.getByTestId('pair-list');
+  await expect(list).toContainText('SOLUSDT');
+  await page.getByRole('group', { name: 'Exchange', exact: true }).getByRole('button', { name: 'Bybit' }).click();
+  await expect(list).not.toContainText('SOLUSDT');
+  await expect(list).toContainText('ETHUSDT');
+  await page.getByLabel('Pair to add').fill('sui');
+  await page.getByRole('button', { name: 'Add pair' }).click();
+  await expect(page.getByText('SUIUSDT added, up to 50x on Bybit.')).toBeVisible();
+  await list.getByRole('button', { name: 'Remove ETHUSDT' }).click();
+  await expect.poll(() => sent).toEqual([
+    { method: 'POST', url: '/api/instruments', body: { symbol: 'SUIUSDT' } },
+    { method: 'DELETE', url: '/api/instruments/ETHUSDT', body: null },
+  ]);
+
+  await page.getByRole('group', { name: 'Data source' }).getByRole('button', { name: 'Live OKX' }).click();
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  await page.getByRole('button', { name: 'New account' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Exchange').selectOption('bybit');
+  await expect(dialog).toContainText('Trades against live Bybit prices');
+  await dialog.getByPlaceholder('My paper account').fill('On Bybit');
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect.poll(() => sent.at(-1)?.body).toEqual({ name: 'On Bybit', source: 'LIVE', initialBalance: '10000', exchange: 'bybit' });
+});
+
+// The same symbol can name another coin on another exchange, so one account's headlines must never
+// stay in view under another's while those load or fail. Both accounts are stubbed.
+test('news never shows another exchange\'s headlines', async ({ page, request }) => {
+  await seed(request);
+  await page.route('**/api/accounts', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const real = (await (await route.fetch()).json()) as Record<string, unknown>[];
+    const paper = (id: string, name: string, marketExchange?: string) => ({ ...real[0], id, name, source: 'LIVE', venue: 'PAPER', marketExchange });
+    return route.fulfill({ json: [...real, paper('news-okx', 'News OKX'), paper('news-bybit', 'News Bybit', 'bybit')] });
+  });
+  await page.route('**/api/accounts/news-*/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/news?**', (route) => {
+    if (route.request().url().includes('exchange=bybit')) return route.fulfill({ status: 400, json: { error: 'Bybit news failed' } });
+    return route.fulfill({ json: { items: [{ id: 'n1', source: 'Wire', title: 'OKX coin headline', url: '', publishedAt: Date.now() }], error: null } });
+  });
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Data source' }).getByRole('button', { name: 'Live OKX' }).click();
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  const news = page.getByTestId('news-panel');
+  await page.getByLabel('Paper account').selectOption({ label: 'News OKX' });
+  await page.getByRole('tab', { name: 'News' }).click();
+  await expect(news).toContainText('OKX coin headline');
+  await page.getByLabel('Paper account').selectOption({ label: 'News Bybit (Bybit paper)' });
+  await expect(news).toContainText('Bybit news failed');
+  await expect(news).not.toContainText('OKX coin headline');
+});

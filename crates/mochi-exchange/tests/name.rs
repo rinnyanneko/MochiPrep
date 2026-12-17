@@ -123,6 +123,7 @@ fn account() -> PaperAccount {
         name: "stub account".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("1".into()),
         master_uid: None,
         group_label: None,

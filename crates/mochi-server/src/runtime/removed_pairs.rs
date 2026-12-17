@@ -1,11 +1,12 @@
-//! The built-in pairs the owner removed. Their contract specs stay registered, so a position on
+//! The built-in pairs the owner removed from OKX's list. Other exchanges' lists are in
+//! `exchange_pairs`. Their contract specs stay registered, so a position on
 //! one can always be shown, sized and closed; only what offers, opens or follows a pair leaves
 //! them out.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use mochi_core::paper::{PaperStore, StoreFailure};
-use mochi_domain::{InstrumentSpecification, ServerEvent, ToastLevel, Topic};
+use mochi_domain::{ExchangeId, InstrumentSpecification, ServerEvent, ToastLevel, Topic};
 use mochi_store::{get_setting, set_setting, StoreError};
 
 use super::Runtime;
@@ -64,9 +65,7 @@ impl Runtime {
         let mut removed = self.removed_pairs.clone();
         removed.extend(self.builtin.iter().copied().filter(|s| *s == symbol));
         self.save_removed(removed)?;
-        for feed in self.feeds.all() {
-            feed.untrack(symbol);
-        }
+        self.feeds.okx.untrack(symbol);
         self.invalidate(&[Topic::Instruments]);
         Ok(())
     }
@@ -82,10 +81,7 @@ impl Runtime {
         let mut removed = self.removed_pairs.clone();
         removed.retain(|s| *s != symbol);
         self.save_removed(removed)?;
-        // Listed there or not: a plugin's feed follows every built-in pair unless told otherwise.
-        for feed in self.feeds.all() {
-            feed.track(symbol);
-        }
+        self.feeds.okx.track(symbol);
         self.invalidate(&[Topic::Instruments]);
         Ok(self
             .instruments
@@ -106,18 +102,20 @@ impl Runtime {
     /// fills, since the venue adapters list positions and not plain orders. Without quotes its exits and protection could not work. Runs every live tick, so a
     /// failed read is tried again a second later.
     pub(super) fn restore_held_pairs(&mut self) {
-        if self.removed_pairs.is_empty() {
+        if self.removed_pairs.is_empty() && self.exchange_listings.is_empty() {
             return;
         }
-        let held = match self.held_symbols() {
+        let mut held = match self.held_symbols() {
             Ok(held) => held,
             Err(error) => {
                 tracing::warn!("could not read what the accounts hold: {error}");
                 return;
             }
         };
+        let okx = held.remove(&ExchangeId::okx()).unwrap_or_default();
+        self.restore_held_exchange_pairs(&held);
         for symbol in self.removed_pairs.clone() {
-            if !held.contains(symbol) {
+            if !okx.contains(symbol) {
                 continue;
             }
             match self.restore_builtin(symbol) {
@@ -134,10 +132,12 @@ impl Runtime {
         }
     }
 
-    fn held_symbols(&self) -> Result<HashSet<String>, StoreFailure> {
+    /// By exchange: the same symbol on two exchanges is two pairs.
+    fn held_symbols(&self) -> Result<HashMap<ExchangeId, HashSet<String>>, StoreFailure> {
         let store = self.engine.store();
-        let mut held = HashSet::new();
+        let mut by_exchange: HashMap<ExchangeId, HashSet<String>> = HashMap::new();
         for account in store.list_accounts()? {
+            let held = by_exchange.entry(account.market()).or_default();
             if let Some(session) = self.exchange_session(&account.id) {
                 let positions = session.engine.positions();
                 held.extend(positions.into_iter().map(|p| p.position.symbol));
@@ -147,7 +147,7 @@ impl Runtime {
             let orders = store.list_open_orders(&account.id)?;
             held.extend(orders.into_iter().map(|o| o.symbol));
         }
-        Ok(held)
+        Ok(by_exchange)
     }
 }
 
@@ -209,14 +209,16 @@ mod tests {
                 let exchange = ExchangeId::new("bybit").unwrap();
                 assert!(!r.exchange_listings.contains_key(&exchange));
                 r.feeds.insert(
-                    exchange,
+                    exchange.clone(),
                     ExchangeFeed {
                         feed: inserted,
                         serving,
                     },
                 );
-                r.remove_instrument("BTCUSDT").unwrap();
-                r.restore_builtin("BTCUSDT").unwrap().unwrap();
+                // OKX's list is its own.
+                r.remove_instrument("ETHUSDT").unwrap();
+                r.remove_exchange_pair(&exchange, "BTCUSDT").unwrap();
+                r.add_exchange_pair(&exchange, "BTCUSDT").unwrap();
             })
             .await
             .unwrap();
