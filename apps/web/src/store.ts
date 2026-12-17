@@ -26,6 +26,7 @@ import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
 import { UNKNOWN_TICK } from './lib/format';
 import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
+import { notificationWording } from './lib/notification-wording';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
 import { oneOf, useRemembered } from './lib/remembered';
 import { PAGE_TABS, parseRoute, type Page } from './lib/route';
@@ -181,9 +182,13 @@ export const useApp = create<State>((set, get) => ({
     remember('mochi.directionColors', JSON.stringify(directionColors));
     applyDirectionColors(directionColors, get().theme);
     set({ directionColors });
+    wordingChosen();
   },
   async setLocale(locale) {
-    if (await showLocale(locale)) remember('mochi.locale', locale);
+    if (!(await showLocale(locale))) return;
+    languageShown = true;
+    remember('mochi.locale', locale);
+    wordingChosen();
   },
   setTerms(terms) {
     // Through the parser, so what is shown now is exactly what a reload would show.
@@ -191,6 +196,7 @@ export const useApp = create<State>((set, get) => ({
     remember('mochi.terms', JSON.stringify(checked));
     activateTerms(checked);
     set({ terms: checked });
+    wordingChosen();
   },
   toast(level, message) {
     const id = ++toastId;
@@ -255,6 +261,36 @@ export const useApp = create<State>((set, get) => ({
   },
 }));
 
+let wordingSent: Promise<unknown> = Promise.resolve();
+/** The remembered language is on screen. Before that the words are still English ones. */
+let languageShown = false;
+/** A choice the backend has not stored yet. */
+let wordingOwed = false;
+
+/**
+ * Gives the backend the words and colours for Discord and Telegram messages, one at a time so the
+ * last choice is the one kept. Without a choice to store it only fills in for a backend that has
+ * none: merely opening a page in another language changes nothing.
+ */
+function sendWording() {
+  if (!languageShown) return;
+  wordingSent = wordingSent.then(async () => {
+    const onlyIfUnset = !wordingOwed;
+    wordingOwed = false;
+    try {
+      await api.put('/settings/notifications/wording', { wording: notificationWording(useApp.getState().directionColors), onlyIfUnset });
+    } catch {
+      // Kept for the next connect. Only the look of messages waits for it, so nothing is shown.
+      if (!onlyIfUnset) wordingOwed = true;
+    }
+  });
+}
+
+function wordingChosen() {
+  wordingOwed = true;
+  sendWording();
+}
+
 let localeRequest = 0;
 
 /** Loads and shows a language. False when a later choice overtook this one; throws when it cannot load. */
@@ -293,7 +329,10 @@ export async function restoreLanguage() {
   activateTerms(terms);
   useApp.setState({ terms });
   // English needs no download, so a catalog that cannot load leaves a working interface.
-  await showLocale(detectLocale(recall('mochi.locale'), navigator.languages)).catch(() => undefined);
+  // False too when a choice made meanwhile overtook it, which then shows and sends its own.
+  const shown = await showLocale(detectLocale(recall('mochi.locale'), navigator.languages)).catch(() => false);
+  if (shown) languageShown = true;
+  sendWording();
 }
 
 function applyQuote(quote: Quote) {
@@ -365,6 +404,7 @@ async function openStream() {
     // On every connect: an update restarts the backend under a page that stays open.
     void app.refreshVersion();
     void app.refresh(ALL_TOPICS);
+    sendWording();
   };
   source.onmessage = (message) => {
     lastEventAt = Date.now();

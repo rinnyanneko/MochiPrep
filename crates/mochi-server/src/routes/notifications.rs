@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::notify::{
     deliver, send_client, ChannelConfig, NotificationSettings, NotifyEvents, DISCORD, TELEGRAM,
 };
+use crate::runtime::notify_message::{Message, Wording};
 use crate::{ApiError, AppState};
 
 #[derive(Deserialize)]
@@ -24,6 +25,14 @@ struct Telegram {
     chat_id: String,
 }
 
+/// The app's words and colours, and whether they only fill in for none kept yet.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SaveWording {
+    wording: Wording,
+    only_if_unset: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TestResult {
@@ -37,6 +46,7 @@ pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/settings/notifications", get(read))
         .route("/api/settings/notifications/events", put(events))
+        .route("/api/settings/notifications/wording", put(wording))
         .route(
             "/api/settings/notifications/discord",
             put(discord).delete(|state| remove(state, DISCORD)),
@@ -71,6 +81,22 @@ async fn events(
             })
             .await??,
     ))
+}
+
+async fn wording(
+    State(state): State<AppState>,
+    input: Result<Json<SaveWording>, JsonRejection>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let Json(SaveWording {
+        wording,
+        only_if_unset,
+    }) = input
+        .map_err(|_| ApiError::bad_request("The notification words or colours are not usable"))?;
+    state
+        .runtime
+        .call(move |runtime| runtime.set_notify_wording(wording, only_if_unset))
+        .await??;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 async fn save(
@@ -123,9 +149,12 @@ async fn remove(
 
 /// Sends a test message to every configured channel now and says which arrived.
 async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, ApiError> {
-    let channels = state
+    let (channels, message) = state
         .runtime
-        .call(|runtime| runtime.notification_channels())
+        .call(|runtime| {
+            let message = Message::test(&runtime.notify_wording(), crate::runtime::unix_ms());
+            (runtime.notification_channels(), message)
+        })
         .await?;
     if channels.is_empty() {
         return Err(ApiError::bad_request("Set up Discord or Telegram first"));
@@ -133,7 +162,7 @@ async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, Ap
     let client = send_client();
     let mut results = Vec::new();
     for channel in &channels {
-        let outcome = deliver(&client, channel, "MochiPrep: test notification").await;
+        let outcome = deliver(&client, channel, &message).await;
         results.push(TestResult {
             channel: channel.channel(),
             ok: outcome.is_ok(),

@@ -25,6 +25,7 @@ pub mod events;
 pub mod live_feed;
 pub mod news;
 pub mod notify;
+pub mod notify_message;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
@@ -644,7 +645,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn unix_ms() -> i64 {
+pub(crate) fn unix_ms() -> i64 {
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before 1970");

@@ -19,6 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::exchange::{saved_name, ExchangeConnect};
 use super::execution::{exchange_of, ExchangeSession, SyncFailing, WeakRuntimeHandle};
+use super::notify_message::Message;
 use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
@@ -312,11 +313,12 @@ impl RuntimeHandle {
                             "exchange reconnect failed ({}){cause}",
                             exchange_id.as_str()
                         )]);
-                        let message = format!(
-                            "{name}: could not reconnect to {exchange}. {}",
-                            r.redact(&text)
-                        );
-                        r.notify(super::notify::NotifyKind::ReconnectFailed, &message);
+                        let reason = r.redact(&text);
+                        let message =
+                            format!("{name}: could not reconnect to {exchange}. {reason}");
+                        r.notify(super::notify::NotifyKind::ReconnectFailed, |words, at| {
+                            Message::reconnect_failed(words, &name, &exchange, &reason, at)
+                        });
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -461,7 +463,8 @@ impl Runtime {
         let Some(before) = session.positions_seen.replace(current.clone()) else {
             return;
         };
-        if before == current {
+        let changes = super::notify::position_changes(&before, &current);
+        if changes.is_empty() {
             return;
         }
         let exchange = self.exchange_name_of(account_id);
@@ -472,8 +475,10 @@ impl Runtime {
             .ok()
             .flatten()
             .map_or_else(|| "Account".to_string(), |a| a.name);
-        for line in super::notify::position_changes(&before, &current, &account, &exchange) {
-            self.notify(super::notify::NotifyKind::PositionChanged, &line);
+        for (symbol, change) in &changes {
+            self.notify(super::notify::NotifyKind::PositionChanged, |words, at| {
+                Message::position(words, &account, &exchange, symbol, change, at)
+            });
         }
     }
 
@@ -544,11 +549,11 @@ impl Runtime {
                 .flatten()
                 .map(|a| a.name)
                 .unwrap_or_else(|| "undefined".to_string());
-            let message = format!(
-                "{name}: lost sync with {exchange}. Agents paused. {}",
-                self.redact(&text)
-            );
-            self.notify(super::notify::NotifyKind::SyncLost, &message);
+            let reason = self.redact(&text);
+            let message = format!("{name}: lost sync with {exchange}. Agents paused. {reason}");
+            self.notify(super::notify::NotifyKind::SyncLost, |words, at| {
+                Message::sync_lost(words, &name, &exchange, &reason, at)
+            });
             self.emit(ServerEvent::Toast {
                 level: ToastLevel::Error,
                 message,

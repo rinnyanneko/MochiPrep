@@ -4,8 +4,8 @@
 //!
 //! A channel's config holds a secret (the webhook URL, the bot token), so it is stored as an AI
 //! key is: plaintext while no master password is set, only sealed once one is, and in memory only
-//! after an unlock. Messages carry the toast texts, which are already redacted, and never a
-//! channel's own config. Each channel sends from its own task and queue, so nothing holds up the
+//! after an unlock. The reasons in a message are redacted by its caller, as the toasts are, and it
+//! never carries a channel's own config. Each channel sends from its own task and queue, so nothing holds up the
 //! runtime and a slow or failing channel only delays or loses its own messages.
 
 use std::collections::BTreeMap;
@@ -19,11 +19,14 @@ use mochi_vault::{open, seal, DataKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use super::notify_message::{Message, PositionChange, Wording};
 use super::{unix_ms, Runtime};
 use crate::error::ApiError;
 
 /// Which events the owner wants sent (all of them until changed).
 pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
+/// The app's language, position words and colours, for the messages (English until it sends them).
+pub const NOTIFY_WORDING_SETTING: &str = "notifications.wording";
 pub const DISCORD: &str = "discord";
 pub const TELEGRAM: &str = "telegram";
 /// Messages waiting to be sent, per channel. Past this, that channel's new ones are dropped: a
@@ -34,9 +37,6 @@ const QUEUE: usize = 64;
 const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Discord refuses longer content; Telegram allows 4096.
-const DISCORD_MAX: usize = 2000;
-const TELEGRAM_MAX: usize = 4096;
 const TELEGRAM_API: &str = "https://api.telegram.org";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +200,7 @@ pub struct NotificationSettings {
 /// A message on its way to one channel, as configured when it was queued.
 struct Outgoing {
     channel: ChannelConfig,
-    text: String,
+    message: Message,
 }
 
 /// Replaces the HTTP sender, for tests: records `(channel, text)` instead of posting.
@@ -215,7 +215,7 @@ pub(super) struct Notifier {
 }
 
 impl Notifier {
-    fn queue(&mut self, text: String) {
+    fn queue(&mut self, message: Message) {
         if self.channels.is_empty() {
             return;
         }
@@ -223,7 +223,7 @@ impl Notifier {
         if let Some(sink) = &self.test_sink {
             let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
             for channel in &channels {
-                sink.push((channel.channel().to_string(), text.clone()));
+                sink.push((channel.channel().to_string(), message.plain()));
             }
             return;
         }
@@ -232,7 +232,7 @@ impl Notifier {
             let sender = self.senders.entry(name).or_insert_with(spawn_sender);
             let outgoing = Outgoing {
                 channel,
-                text: text.clone(),
+                message: message.clone(),
             };
             if sender.try_send(outgoing).is_err() {
                 tracing::warn!(
@@ -261,9 +261,8 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
     let (sender, mut receiver) = mpsc::channel::<Outgoing>(QUEUE);
     tokio::spawn(async move {
         let client = client();
-        while let Some(message) = receiver.recv().await {
-            let channel = &message.channel;
-            if let Err(reason) = deliver(&client, channel, &message.text).await {
+        while let Some(Outgoing { channel, message }) = receiver.recv().await {
+            if let Err(reason) = deliver(&client, &channel, &message).await {
                 tracing::warn!(channel = channel.channel(), %reason, "could not send a notification");
             }
         }
@@ -276,28 +275,22 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
 pub async fn deliver(
     client: &reqwest::Client,
     channel: &ChannelConfig,
-    text: &str,
+    message: &Message,
 ) -> Result<(), String> {
-    let (url, body) = request_for(channel, text);
+    let (url, body) = request_for(channel, message);
     post(client, url, &body).await
 }
 
 /// Where a message to `channel` goes, and what is posted.
-fn request_for(channel: &ChannelConfig, text: &str) -> (String, serde_json::Value) {
+fn request_for(channel: &ChannelConfig, message: &Message) -> (String, serde_json::Value) {
     match channel {
-        ChannelConfig::Discord { url } => (
-            url.clone(),
-            serde_json::json!({
-                "content": truncate(text, DISCORD_MAX),
-                // Agent and account names are typed by people: no @everyone pings from them.
-                "allowed_mentions": { "parse": [] },
-            }),
-        ),
+        ChannelConfig::Discord { url } => (url.clone(), message.discord()),
         ChannelConfig::Telegram { token, chat_id } => (
             format!("{TELEGRAM_API}/bot{token}/sendMessage"),
             serde_json::json!({
                 "chat_id": chat_id,
-                "text": truncate(text, TELEGRAM_MAX),
+                "text": message.telegram_html(),
+                "parse_mode": "HTML",
                 "disable_web_page_preview": true,
             }),
         ),
@@ -339,17 +332,18 @@ pub fn send_client() -> reqwest::Client {
     client()
 }
 
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max - 1).collect();
-    out.push('…');
-    out
+/// An open position as last synced, with what a message shows of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PositionSeen {
+    pub(super) side: PositionSide,
+    pub(super) quantity: String,
+    pub(super) entry_price: String,
+    pub(super) mark_price: Option<String>,
+    pub(super) leverage: u32,
 }
 
-/// An exchange account's open positions by symbol: side and size.
-pub(super) type PositionsSeen = BTreeMap<String, (PositionSide, String)>;
+/// An exchange account's open positions by symbol.
+pub(super) type PositionsSeen = BTreeMap<String, PositionSeen>;
 
 pub(super) fn positions_seen(positions: &[PositionView]) -> PositionsSeen {
     positions
@@ -358,17 +352,16 @@ pub(super) fn positions_seen(positions: &[PositionView]) -> PositionsSeen {
         .map(|p| {
             (
                 p.position.symbol.clone(),
-                (p.position.side, p.position.quantity.clone()),
+                PositionSeen {
+                    side: p.position.side,
+                    quantity: p.position.quantity.clone(),
+                    entry_price: p.position.entry_price.clone(),
+                    mark_price: p.mark_price.clone(),
+                    leverage: p.position.leverage,
+                },
             )
         })
         .collect()
-}
-
-fn side_text(side: PositionSide) -> &'static str {
-    match side {
-        PositionSide::Long => "LONG",
-        PositionSide::Short => "SHORT",
-    }
 }
 
 fn same_size(a: &str, b: &str) -> bool {
@@ -378,42 +371,35 @@ fn same_size(a: &str, b: &str) -> bool {
     }
 }
 
-/// What changed between two syncs, one line each, in symbol order. It cannot tell an agent's
+/// What changed between two syncs, one per symbol, in symbol order. It cannot tell an agent's
 /// fill from a stop, a take-profit, a liquidation or a trade made by hand, so it says only what
-/// happened to the position.
+/// happened to the position. A price that moved is no change.
 pub(super) fn position_changes(
     before: &PositionsSeen,
     after: &PositionsSeen,
-    account: &str,
-    exchange: &str,
-) -> Vec<String> {
-    let mut lines = Vec::new();
+) -> Vec<(String, PositionChange)> {
     let symbols: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    for symbol in symbols {
-        match (before.get(symbol), after.get(symbol)) {
-            (None, Some((side, size))) => lines.push(format!(
-                "{account} ({exchange}): opened {} {symbol}, size {size}",
-                side_text(*side)
-            )),
-            (Some((side, _)), None) => lines.push(format!(
-                "{account} ({exchange}): {} {symbol} closed",
-                side_text(*side)
-            )),
-            (Some((was, _)), Some((side, size))) if was != side => lines.push(format!(
-                "{account} ({exchange}): {} {symbol} closed, opened {} {symbol}, size {size}",
-                side_text(*was),
-                side_text(*side)
-            )),
-            (Some((_, was)), Some((side, size))) if !same_size(was, size) => {
-                lines.push(format!(
-                    "{account} ({exchange}): {} {symbol} size {was} → {size}",
-                    side_text(*side)
-                ));
-            }
-            _ => {}
-        }
-    }
-    lines
+    symbols
+        .into_iter()
+        .filter_map(|symbol| {
+            let change = match (before.get(symbol), after.get(symbol)) {
+                (None, Some(now)) => PositionChange::Opened(now.clone()),
+                (Some(was), None) => PositionChange::Closed(was.clone()),
+                (Some(was), Some(now)) if was.side != now.side => PositionChange::Flipped {
+                    was: was.side,
+                    now: now.clone(),
+                },
+                (Some(was), Some(now)) if !same_size(&was.quantity, &now.quantity) => {
+                    PositionChange::Resized {
+                        was: was.quantity.clone(),
+                        now: now.clone(),
+                    }
+                }
+                _ => return None,
+            };
+            Some((symbol.clone(), change))
+        })
+        .collect()
 }
 
 fn notification_context(channel: &str) -> String {
@@ -431,13 +417,50 @@ fn parse_config(channel: &str, text: &str) -> Option<ChannelConfig> {
 }
 
 impl Runtime {
-    /// Sends `text` to every configured channel if the owner wants `kind`. Texts are prefixed so
-    /// a shared chat shows where they came from.
-    pub(super) fn notify(&mut self, kind: NotifyKind, text: &str) {
+    /// Sends a message to every configured channel if the owner wants `kind`. `build` gets the
+    /// words to write it in, and the time.
+    pub(super) fn notify(
+        &mut self,
+        kind: NotifyKind,
+        build: impl FnOnce(&Wording, i64) -> Message,
+    ) {
         if !self.notify_events().wants(kind) {
             return;
         }
-        self.notifier.queue(format!("MochiPrep: {text}"));
+        let message = build(&self.notify_wording(), unix_ms());
+        self.notifier.queue(message);
+    }
+
+    /// The stored words, checked as when they were saved, or English.
+    pub fn notify_wording(&self) -> Wording {
+        self.saved_wording().unwrap_or_default()
+    }
+
+    fn saved_wording(&self) -> Option<Wording> {
+        get_setting::<Wording>(self.connection(), NOTIFY_WORDING_SETTING)
+            .ok()
+            .flatten()
+            .filter(Wording::is_valid)
+    }
+
+    /// Keeps the words and colours the app shows. With `only_if_unset` (a page that just opened,
+    /// rather than a choice just made), words already kept stay: a second browser in another
+    /// language must not change them by being opened.
+    pub fn set_notify_wording(
+        &mut self,
+        wording: Wording,
+        only_if_unset: bool,
+    ) -> Result<(), ApiError> {
+        if !wording.is_valid() {
+            return Err(ApiError::bad_request(
+                "The notification words or colours are not usable",
+            ));
+        }
+        if only_if_unset && self.saved_wording().is_some() {
+            return Ok(());
+        }
+        set_setting(self.connection(), NOTIFY_WORDING_SETTING, &wording)
+            .map_err(|e| self.api_error(e))
     }
 
     fn notify_events(&self) -> NotifyEvents {
@@ -718,7 +741,8 @@ mod tests {
         let channel = ChannelConfig::Discord {
             url: "https://discord.com/api/webhooks/1/abc".into(),
         };
-        let (_, body) = request_for(&channel, "MochiPrep: agent paused");
+        let message = Message::agent_paused(&Wording::default(), "Scout", "no key", 0);
+        let (_, body) = request_for(&channel, &message);
         assert_eq!(post(&client(), url, &body).await, Ok(()));
         let request = server.await.unwrap();
         let lower = request.to_ascii_lowercase();
@@ -726,7 +750,7 @@ mod tests {
         assert!(lower.contains("content-type: application/json"));
         let json = &request[request.find(HEAD_END).unwrap() + HEAD_END.len()..];
         let json: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(json["content"], "MochiPrep: agent paused");
+        assert_eq!(json["embeds"][0]["title"], "Agent paused");
         assert_eq!(json["allowed_mentions"]["parse"], serde_json::json!([]));
     }
 
@@ -760,12 +784,13 @@ mod tests {
             token: "123:secret-token".into(),
             chat_id: "-100".into(),
         };
-        let (url, body) = request_for(&channel, "hi");
+        let (url, body) = request_for(&channel, &Message::test(&Wording::default(), 0));
         assert_eq!(
             url,
             "https://api.telegram.org/bot123:secret-token/sendMessage"
         );
         assert_eq!(body["chat_id"], "-100");
+        assert_eq!(body["parse_mode"], "HTML");
         assert_eq!(format!("{channel:?}"), "ChannelConfig(telegram)");
         let discord = ChannelConfig::Discord {
             url: "https://discord.com/api/webhooks/1/abc".into(),
@@ -782,35 +807,62 @@ mod tests {
         assert!(parse_config(DISCORD, good).is_some());
     }
 
-    fn seen(entries: &[(&str, PositionSide, &str)]) -> PositionsSeen {
-        entries
-            .iter()
-            .map(|(s, side, q)| (s.to_string(), (*side, q.to_string())))
-            .collect()
+    fn position(side: PositionSide, quantity: &str, mark: &str) -> PositionSeen {
+        PositionSeen {
+            side,
+            quantity: quantity.into(),
+            entry_price: "100".into(),
+            mark_price: Some(mark.into()),
+            leverage: 5,
+        }
     }
 
     #[test]
     fn position_changes_name_opens_closes_flips_and_resizes() {
-        let before = seen(&[
-            ("BTCUSDT", PositionSide::Long, "0.5"),
-            ("ETHUSDT", PositionSide::Short, "2"),
-            ("SOLUSDT", PositionSide::Long, "10"),
-            ("XRPUSDT", PositionSide::Long, "100"),
+        use PositionSide::{Long, Short};
+        let seen = |entries: Vec<(&str, PositionSeen)>| -> PositionsSeen {
+            entries.into_iter().map(|(s, p)| (s.into(), p)).collect()
+        };
+        let before = seen(vec![
+            ("BTCUSDT", position(Long, "0.5", "100")),
+            ("ETHUSDT", position(Short, "2", "100")),
+            ("SOLUSDT", position(Long, "10", "100")),
+            ("XRPUSDT", position(Long, "100", "100")),
         ]);
-        let after = seen(&[
-            ("BTCUSDT", PositionSide::Long, "0.50"),
-            ("DOGEUSDT", PositionSide::Short, "300"),
-            ("SOLUSDT", PositionSide::Short, "4"),
-            ("XRPUSDT", PositionSide::Long, "60"),
+        let after = seen(vec![
+            // The same size written differently, at another price: no change.
+            ("BTCUSDT", position(Long, "0.50", "101")),
+            ("DOGEUSDT", position(Short, "300", "100")),
+            ("SOLUSDT", position(Short, "4", "100")),
+            ("XRPUSDT", position(Long, "60", "100")),
         ]);
+        let expected = [
+            (
+                "DOGEUSDT",
+                PositionChange::Opened(position(Short, "300", "100")),
+            ),
+            (
+                "ETHUSDT",
+                PositionChange::Closed(position(Short, "2", "100")),
+            ),
+            (
+                "SOLUSDT",
+                PositionChange::Flipped {
+                    was: Long,
+                    now: position(Short, "4", "100"),
+                },
+            ),
+            (
+                "XRPUSDT",
+                PositionChange::Resized {
+                    was: "100".into(),
+                    now: position(Long, "60", "100"),
+                },
+            ),
+        ];
         assert_eq!(
-            position_changes(&before, &after, "Main", "OKX"),
-            vec![
-                "Main (OKX): opened SHORT DOGEUSDT, size 300",
-                "Main (OKX): SHORT ETHUSDT closed",
-                "Main (OKX): LONG SOLUSDT closed, opened SHORT SOLUSDT, size 4",
-                "Main (OKX): LONG XRPUSDT size 100 → 60",
-            ]
+            position_changes(&before, &after),
+            expected.map(|(symbol, change)| (symbol.to_string(), change))
         );
     }
 
@@ -866,14 +918,5 @@ mod tests {
             r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#
         );
         assert_eq!(parse_config(TELEGRAM, &text), Some(telegram));
-    }
-
-    #[test]
-    fn long_messages_are_cut_to_the_service_limit() {
-        let text = "a".repeat(DISCORD_MAX + 5);
-        let cut = truncate(&text, DISCORD_MAX);
-        assert_eq!(cut.chars().count(), DISCORD_MAX);
-        assert!(cut.ends_with('…'));
-        assert_eq!(truncate("short", DISCORD_MAX), "short");
     }
 }
