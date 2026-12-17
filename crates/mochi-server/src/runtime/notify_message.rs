@@ -53,6 +53,10 @@ struct Words {
     no_reconnect: &'static str,
     test: &'static str,
     test_note: &'static str,
+    signal_new: &'static str,
+    symbol: &'static str,
+    action: &'static str,
+    expires: &'static str,
 }
 
 impl Language {
@@ -74,6 +78,10 @@ impl Language {
                 no_reconnect: "Could not reconnect to {}",
                 test: "Test notification",
                 test_note: "MochiPrep's notifications will arrive here.",
+                signal_new: "New suggestion",
+                symbol: "Pair",
+                action: "Action",
+                expires: "Expires",
             },
             Language::ZhHant => Words {
                 account: "帳戶",
@@ -91,6 +99,10 @@ impl Language {
                 no_reconnect: "無法重新連線到 {}",
                 test: "測試通知",
                 test_note: "MochiPrep 的通知會送到這裡。",
+                signal_new: "新建議",
+                symbol: "交易對",
+                action: "動作",
+                expires: "到期",
             },
             Language::ZhHans => Words {
                 account: "账户",
@@ -108,6 +120,10 @@ impl Language {
                 no_reconnect: "无法重新连接到 {}",
                 test: "测试通知",
                 test_note: "MochiPrep 的通知会发送到这里。",
+                signal_new: "新建议",
+                symbol: "交易对",
+                action: "动作",
+                expires: "到期",
             },
             Language::Ja => Words {
                 account: "口座",
@@ -125,6 +141,10 @@ impl Language {
                 no_reconnect: "{} に再接続できませんでした",
                 test: "テスト通知",
                 test_note: "MochiPrep の通知はここに届きます。",
+                signal_new: "新しい提案",
+                symbol: "銘柄",
+                action: "アクション",
+                expires: "期限",
             },
         }
     }
@@ -356,6 +376,34 @@ impl Message {
             title: w.no_reconnect.replace("{}", exchange),
             fields: vec![(w.account, account.into())],
             note: Some(reason.into()),
+            at,
+        }
+    }
+
+    /// An agent's suggestion waiting for the owner. `expires_at` in unix ms, when it has one.
+    pub(super) fn signal_new(
+        words: &Wording,
+        agent: &str,
+        symbol: &str,
+        action: &str,
+        expires_at: Option<i64>,
+        at: i64,
+    ) -> Self {
+        let w = words.locale.words();
+        let mut fields = vec![
+            (w.agent, agent.to_string()),
+            (w.symbol, symbol.to_string()),
+            (w.action, action.to_string()),
+        ];
+        if let Some(expires_at) = expires_at {
+            fields.push((w.expires, iso_string(expires_at)));
+        }
+        Message {
+            color: BLUE,
+            mark: "💡",
+            title: w.signal_new.into(),
+            fields,
+            note: None,
             at,
         }
     }

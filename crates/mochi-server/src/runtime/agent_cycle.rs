@@ -1078,6 +1078,17 @@ impl Runtime {
                 if source == DataSource::Replay {
                     self.signal_raised = true;
                     self.set_playing(false);
+                } else {
+                    // A replay suggestion is practice on recorded history: only a live one is
+                    // worth reaching the owner's phone.
+                    let symbol = record["symbol"].as_str().unwrap_or_default();
+                    let action = record["decision"]["action"].as_str().unwrap_or_default();
+                    let expires_at = record["signalExpiresAt"].as_i64();
+                    self.notify(super::notify::NotifyKind::SignalNew, |words, at| {
+                        super::notify_message::Message::signal_new(
+                            words, &a.name, symbol, action, expires_at, at,
+                        )
+                    });
                 }
                 self.emit(ServerEvent::Toast {
                     level: ToastLevel::Info,

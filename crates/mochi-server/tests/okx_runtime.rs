@@ -1285,6 +1285,40 @@ async fn a_suggestion_can_run_unarmed_because_it_places_nothing() {
 }
 
 #[tokio::test]
+async fn live_signal_is_notified() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let account = w.connect("OKX_LIVE").await;
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    w.can_run(&agent).await.unwrap();
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    assert_eq!(record["outcome"], "SIGNAL", "{record}");
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("New suggestion\n"), "{texts:?}");
+    assert!(
+        texts[0].contains(record["symbol"].as_str().unwrap()),
+        "{texts:?}"
+    );
+    assert!(
+        texts[0].contains(record["agentName"].as_str().unwrap_or("Agent: ")),
+        "{texts:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_old_close_suggestion_expires_after_the_position_flips() {
     let w = World::new().await;
     let account = w.connect("OKX_LIVE").await;
