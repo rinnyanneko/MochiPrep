@@ -604,8 +604,10 @@ impl Runtime {
             }
             feeds.insert(pair.exchange.clone(), self.exchange_feed(&pair.exchange));
         }
-        // Every other exchange of the replay that has not listed its contracts yet, its bars
-        // saved or not: the download waits for them, so the bars are assembled with their specs.
+        // Every other exchange of the replay, its bars saved or not, with a pair that has no
+        // spec yet, neither listed nor kept: the download waits for its listing, so the bars
+        // are assembled with their specs. One whose kept specs cover its pairs is listed
+        // alongside, and the load never fails for that listing.
         let mut unlisted: Vec<ExchangeId> = Vec::new();
         for pair in &pairs {
             let exchange = &pair.exchange;
@@ -613,10 +615,17 @@ impl Runtime {
                 && !self.exchange_listings.contains_key(exchange)
                 && self.plugins.manifest(exchange).is_some()
                 && !unlisted.contains(exchange)
+                && self.replay_spec(pair).is_none()
             {
                 unlisted.push(exchange.clone());
             }
         }
+        let covered: Vec<ReplayPair> = pairs
+            .iter()
+            .filter(|p| !unlisted.contains(&p.exchange))
+            .cloned()
+            .collect();
+        self.list_replay_exchanges(&covered);
         let mut using: Vec<ExchangeId> = feeds.keys().cloned().collect();
         using.extend(unlisted.iter().filter(|e| !feeds.contains_key(*e)).cloned());
         for exchange in &using {
