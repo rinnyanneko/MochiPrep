@@ -23,7 +23,7 @@ function CreateAccount() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [balance, setBalance] = useState('10000');
-  const [picked, setExchange] = useState('okx');
+  const [picked, setPicked] = useState('okx');
   const [busy, setBusy] = useState(false);
   const lists = usePairLists() ?? [];
   // The replay plays OKX's history only.
@@ -47,7 +47,7 @@ function CreateAccount() {
           <Field label={t('Name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('My paper account')} /></Field>
           {source === 'LIVE' && lists.length > 1 && (
             <Field label={t('Exchange')} hint={t('Prices, pairs and contract rules come from this exchange. It cannot be changed later.')}>
-              <Select value={exchange} onChange={(e) => setExchange(e.target.value)}>
+              <Select value={exchange} onChange={(e) => setPicked(e.target.value)}>
                 {lists.map((l) => <option key={l.exchange} value={l.exchange}>{l.name}</option>)}
               </Select>
             </Field>
@@ -763,10 +763,13 @@ export function PaperPage() {
       <TradeTicket account={account} symbol={symbol} positions={positions ?? []} specs={specs} specsError={marketExchange ? specsError : null} onRetrySpecs={() => { reloadSpecs(); reloadPending(); }} pending={pending} />
     </div>
   );
+  let title = t('Paper Trading');
+  if (exchange) title = t('{venueName} Trading', { venueName });
+  else if (marketExchange) title = t('Paper Trading on {venueName} prices', { venueName });
   return (
     <>
       <PageTitle
-        title={exchange ? t('{venueName} Trading', { venueName }) : marketExchange ? t('Paper Trading on {venueName} prices', { venueName }) : t('Paper Trading')}
+        title={title}
         description={exchange ? t('Orders on this account go to {venueName}. Balances and positions come from the exchange.', { venueName }) : t('Everything here is simulated locally. No order on this account reaches an exchange.')}
         action={actions}
       />

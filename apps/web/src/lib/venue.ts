@@ -74,4 +74,7 @@ export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginLi
 }
 
 /** What follows an account's name in a picker. */
-export const venueSuffix = (venue: AccountVenue, marketExchange?: string): string => (venue === 'PAPER' ? (marketExchange ? ` (${t('{name} paper', { name: exchangeName(marketExchange) })})` : '') : isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`);
+export const venueSuffix = (venue: AccountVenue, marketExchange?: string): string => {
+  if (venue === 'PAPER') return marketExchange ? ` (${t('{name} paper', { name: exchangeName(marketExchange) })})` : '';
+  return isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`;
+};

@@ -20,7 +20,7 @@ export function dayChangePct(candles: Candle[], last: string | undefined, timefr
 }
 
 /** What the prices in view are: never let a replayed or made-up price read as a live one. */
-function SourceBadge({ venue, exchange }: { venue: AccountVenue | undefined; exchange: string }) {
+function SourceBadge({ venue, exchange }: Readonly<{ venue: AccountVenue | undefined; exchange: string }>) {
   const source = useApp((s) => s.source);
   const recorded = useRecordedReplay();
   if (source === 'REPLAY') {

@@ -8,9 +8,10 @@ import { Badge, Button, Card, CardHeader, Input } from './ui';
 import { t } from '@/lib/i18n';
 
 /** `exchange` is the one the pair is on, when not OKX: the same symbol can name another coin there. */
-export function NewsPanel({ symbol, exchange }: { symbol: SymbolId; exchange?: string }) {
+export function NewsPanel({ symbol, exchange }: Readonly<{ symbol: SymbolId; exchange?: string }>) {
   const dateTime = useDateTime();
-  const { data, error } = useQuery(() => api.get<{ items: NewsItem[]; error: string | null }>(`/news?symbol=${symbol}${exchange ? `&exchange=${exchange}` : ''}`), [symbol, exchange], ['news']);
+  const on = exchange ? '&exchange=' + exchange : '';
+  const { data, error } = useQuery(() => api.get<{ items: NewsItem[]; error: string | null }>(`/news?symbol=${symbol}${on}`), [symbol, exchange], ['news']);
   return (
     <div data-testid="news-panel">
       <p className="px-5 py-3 text-xs text-ink-3">{t('Latest headlines, this coin first. Third-party text, unverified. DYOR.')}</p>

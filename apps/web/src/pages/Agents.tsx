@@ -193,9 +193,9 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
             {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
           {accountExchange && paper && !exchangeSymbols && Object.keys(pending).length > 0 && (
-            <span className="mt-1 block text-[11px] text-warn" role="status" data-testid="pairs-need-brackets">
+            <output className="mt-1 block text-[11px] text-warn" data-testid="pairs-need-brackets">
               {t('{name} tells its leverage limits only to a connected account. Connect a {name} account once in Settings to trade its pairs on paper.', { name: exchangeName(accountExchange) })}
-            </span>
+            </output>
           )}
           {newOnError && <span className="mt-1 block text-[11px] text-down" role="alert">{newOnError}</span>}
           {accountExchange && !paper && !exchangeSymbols && (
