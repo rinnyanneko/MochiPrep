@@ -37,6 +37,8 @@ mod exchange_harness;
 use exchange_harness::{decision, okx_quote, wall_clock, Model, FIFTEEN_MINUTES, OKX_PRICE};
 
 const REST: &str = "https://bybit.test";
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 86_400_000;
 const WS: &str = "wss://bybit.test/v5/public/linear";
 const PASSWORD: &str = "mochi-master-password";
 const FAST: KdfParams = KdfParams {
@@ -94,12 +96,46 @@ fn bybit_klines() -> Value {
     json!({ "category": "linear", "list": rows })
 }
 
+/// The query value `key` of `url`.
+fn query_value(url: &str, key: &str) -> Option<i64> {
+    let (_, query) = url.split_once('?')?;
+    let value = query
+        .split('&')
+        .find_map(|p| p.strip_prefix(&format!("{key}=")))?;
+    value.parse().ok()
+}
+
+/// A replayed minute's close: `base` plus the minute within its hour, so each exchange's bars are
+/// told apart by their price.
+fn replayed_close(base: i64, time: i64) -> i64 {
+    base + time / MINUTE % 60
+}
+
+/// Bybit's one-minute history from `start` to `end` (inclusive), newest first, a page at most.
+fn bybit_history(url: &str) -> Value {
+    let (start, end) = (
+        query_value(url, "start").unwrap(),
+        query_value(url, "end").unwrap(),
+    );
+    let limit = query_value(url, "limit").unwrap();
+    let mut rows = Vec::new();
+    let mut t = end / MINUTE * MINUTE;
+    while t >= start && (rows.len() as i64) < limit {
+        let close = replayed_close(75_000, t).to_string();
+        rows.push(json!([t.to_string(), close, close, close, close, "1", "1"]));
+        t -= MINUTE;
+    }
+    json!({ "category": "linear", "list": rows })
+}
+
 impl public::Transport for PublicBybit {
     fn get(&self, url: String) -> BoxFuture<'static, Result<public::HttpReply, String>> {
         self.urls.lock().unwrap().push(url.clone());
         let result = if url.contains("/v5/market/instruments-info") {
             let list = self.bybit.state().instruments.clone();
             json!({ "category": "linear", "list": list, "nextPageCursor": "" })
+        } else if url.contains("/v5/market/kline") && url.contains("&start=") {
+            bybit_history(&url)
         } else if url.contains("/v5/market/kline") {
             bybit_klines()
         } else if let Some((_, symbol)) = url.split_once("symbol=") {
@@ -204,6 +240,35 @@ impl LiveFeed for OkxFeed {
         spec.base_currency = "AVAX".into();
         Box::pin(async move { Ok(vec![spec]) })
     }
+    /// OKX's one-minute history: a bar every minute, priced apart from Bybit's.
+    fn history_bars<'a>(
+        &'a self,
+        _symbol: &'a str,
+        start: i64,
+        minutes: usize,
+        progress: &'a (dyn Fn(usize) + Send + Sync),
+    ) -> FeedResult<'a, Vec<Candle>> {
+        let bars = (0..minutes as i64)
+            .map(|i| {
+                let time = start + i * MINUTE;
+                let close = replayed_close(70_000, time) as f64;
+                Candle {
+                    time,
+                    open: close,
+                    high: close,
+                    low: close,
+                    close,
+                    volume: 1.0,
+                    closed: true,
+                }
+            })
+            .collect();
+        progress(minutes);
+        Box::pin(async move { Ok(bars) })
+    }
+    fn history_page(&self) -> Option<usize> {
+        Some(100)
+    }
 }
 
 /// What the OKX side of a world is: none at all (no OKX plugin, as most tests here), or the
@@ -233,8 +298,21 @@ fn boot(
     model: &Arc<Model>,
     okx_feed: bool,
 ) -> (RuntimeHandle, Option<Okx>) {
+    boot_with(path, plugin_source, with_plugin, model, okx_feed, false)
+}
+
+/// [`boot`], replaying recorded history when `replay_history`, as online.
+fn boot_with(
+    path: &Path,
+    plugin_source: PluginSource,
+    with_plugin: bool,
+    model: &Arc<Model>,
+    okx_feed: bool,
+    replay_history: bool,
+) -> (RuntimeHandle, Option<Okx>) {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
+    options.replay_history = replay_history;
     options.kdf = FAST;
     let mut okx = None;
     if okx_feed {
@@ -273,7 +351,20 @@ impl World {
         Self::build(|_| {}, true).await
     }
 
+    /// A world with OKX market data that replays recorded history, as online.
+    async fn replaying() -> Self {
+        Self::build_with(|_| {}, true, true).await
+    }
+
     async fn build(patch: impl FnOnce(&mut mochi_bybit::fake::FakeState), okx_feed: bool) -> Self {
+        Self::build_with(patch, okx_feed, false).await
+    }
+
+    async fn build_with(
+        patch: impl FnOnce(&mut mochi_bybit::fake::FakeState),
+        okx_feed: bool,
+        replay_history: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         let bybit = FakeBybit::new();
@@ -289,7 +380,8 @@ impl World {
             urls: Mutex::new(Vec::new()),
         });
         let model = Arc::new(Model::answering(hold()));
-        let (rt, okx) = boot(&path, plugin(&trading, &public), true, &model, okx_feed);
+        let source = plugin(&trading, &public);
+        let (rt, okx) = boot_with(&path, source, true, &model, okx_feed, replay_history);
         let state = AppState::new(Arc::new(config()), rt.clone());
         World {
             _dir: dir,
@@ -1940,5 +2032,104 @@ async fn a_delisted_paper_pair_can_only_be_closed() {
         .await;
     assert_eq!(status, 200, "{closed}");
     assert!(w.paper_positions(&id).await.is_empty());
+    w.rt.shutdown().await;
+}
+
+/// One replay plays OKX's and Bybit's bars of the same pair on one clock. Each is downloaded from
+/// its own exchange at that exchange's page size, and a replay account made on Bybit fills at
+/// Bybit's replayed price while one on OKX fills at OKX's.
+#[tokio::test]
+async fn a_replay_mixes_okx_and_bybit_bars() {
+    let w = World::replaying().await;
+    let to = wall_clock() / DAY * DAY - 2 * DAY;
+    let pairs = json!([
+        { "exchange": "okx", "symbol": "BTCUSDT" },
+        { "exchange": "bybit", "symbol": "BTCUSDT" },
+    ]);
+    let body = json!({ "from": to - DAY, "to": to, "pairs": pairs });
+    let (status, plan) = w
+        .send("POST", "/api/replay/estimate", Some(body.clone()))
+        .await;
+    assert_eq!(status, 200, "{plan}");
+    assert_eq!(plan["exchanges"], json!(["okx", "bybit"]), "{plan}");
+    // Five days with the warm-up, and the hour before: 7,260 minutes a pair, in pages of 100 on
+    // OKX and of 1,000 on Bybit.
+    assert_eq!(plan["requests"], 73 + 8, "{plan}");
+    let (status, state) = w.send("POST", "/api/replay/load", Some(body)).await;
+    assert_eq!(status, 200, "{state}");
+    let mut state = state;
+    for _ in 0..400 {
+        if state["loaded"] == true || state.get("loadError").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        state = serde_json::to_value(w.rt.replay_state().await.unwrap()).unwrap();
+    }
+    assert_eq!(state["loaded"], true, "{state}");
+    assert_eq!(state["pairs"], pairs, "{state}");
+
+    let account = |name: &str, exchange: Option<&str>| {
+        let mut body = json!({ "name": name, "source": "REPLAY" });
+        if let Some(exchange) = exchange {
+            body["exchange"] = json!(exchange);
+        }
+        body
+    };
+    let (status, on_bybit) = w
+        .send("POST", "/api/accounts", Some(account("B", Some("bybit"))))
+        .await;
+    assert_eq!(status, 200, "{on_bybit}");
+    assert_eq!(on_bybit["marketExchange"], "bybit");
+    let (_, on_okx) = w
+        .send("POST", "/api/accounts", Some(account("O", None)))
+        .await;
+    let mut entries = Vec::new();
+    for id in [&on_bybit["id"], &on_okx["id"]] {
+        let order = json!({
+            "accountId": id, "clientOrderId": "in", "symbol": "BTCUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "0.01", "leverage": 3,
+        });
+        let (status, placed) = w.send("POST", "/api/orders", Some(order)).await;
+        assert_eq!(status, 200, "{placed}");
+        assert_eq!(placed["order"]["status"], "FILLED", "{placed}");
+        let held = w.paper_positions(id.as_str().unwrap()).await;
+        entries.push(
+            held[0]["entryPrice"]
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap(),
+        );
+    }
+    assert!((75_000.0..75_100.0).contains(&entries[0]), "{entries:?}");
+    assert!((70_000.0..70_100.0).contains(&entries[1]), "{entries:?}");
+
+    // Bybit's replayed quotes and candles are asked for by exchange, and never are OKX's.
+    let (_, quotes) = w
+        .send(
+            "GET",
+            "/api/market/quotes?source=REPLAY&exchange=bybit",
+            None,
+        )
+        .await;
+    let last: f64 = quotes[0]["last"].as_str().unwrap().parse().unwrap();
+    assert!((75_000.0..75_100.0).contains(&last), "{quotes}");
+    let path = "/api/market/candles?source=REPLAY&symbol=BTCUSDT&timeframe=1m&limit=3";
+    let (status, candles) = w.send("GET", &format!("{path}&exchange=bybit"), None).await;
+    assert_eq!(status, 200, "{candles}");
+    assert!(
+        candles[2]["close"].as_f64().unwrap() >= 75_000.0,
+        "{candles}"
+    );
+    let (_, candles) = w.send("GET", path, None).await;
+    assert!(
+        candles[2]["close"].as_f64().unwrap() < 71_000.0,
+        "{candles}"
+    );
+
+    // Stepping fills both markets from their own bars.
+    w.rt.step_replay(2).await.unwrap();
+    let (_, data) = w.send("GET", "/api/replay/data", None).await;
+    assert_eq!(data["saved"][0]["pairs"], pairs, "{data}");
     w.rt.shutdown().await;
 }

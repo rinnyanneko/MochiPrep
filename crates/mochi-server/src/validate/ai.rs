@@ -285,6 +285,18 @@ fn agent_symbols(input: Input) -> Checked {
 }
 /// One to `max` pairs, each once.
 pub(super) fn pair_list(input: Input, max: usize, too_many: &str) -> Checked {
+    pair_list_of(input, max, too_many, |item| {
+        check_string(Some(item), &SYMBOL)
+    })
+}
+
+/// One to `max` items, each checked by `pair` and none twice once checked.
+pub(super) fn pair_list_of(
+    input: Input,
+    max: usize,
+    too_many: &str,
+    pair: impl Fn(&Value) -> Checked,
+) -> Checked {
     let Some(Value::Array(items)) = input else {
         return Err(vec![Issue::new(msg::invalid_type(
             "array",
@@ -300,7 +312,7 @@ pub(super) fn pair_list(input: Input, max: usize, too_many: &str) -> Checked {
     let mut issues = Vec::new();
     let mut output = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        match check_string(Some(item), &SYMBOL) {
+        match pair(item) {
             Ok(value) if output.contains(&value) => {
                 let mut issue = Issue::new("each pair can be chosen once");
                 issue.path.push(i.to_string());

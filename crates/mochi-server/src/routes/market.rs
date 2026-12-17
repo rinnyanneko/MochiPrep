@@ -54,14 +54,22 @@ async fn candles(
     let symbol = query.symbol.clone();
     let source = query.source;
     let live = match exchange {
+        // Another exchange's replay bars are the loaded replay's, whatever it lists today.
+        Some(exchange) if source == DataSource::Replay => {
+            let (timeframe, limit) = (query.timeframe, query.limit);
+            let candles = state
+                .runtime
+                .call(move |runtime| {
+                    runtime.replay_candles_on(&exchange, &symbol, timeframe, limit)
+                })
+                .await??;
+            return Ok(Json(candles));
+        }
         Some(exchange) => {
             state
                 .runtime
                 .call(move |runtime| {
                     let name = display_name(&exchange);
-                    if source == DataSource::Replay {
-                        return Err(ApiError::bad_request(format!("{name} has no replay data")));
-                    }
                     // A pair waiting for its brackets is not listed yet (ruling 2).
                     if let Some(text) = runtime.not_tradable_on(&exchange, &symbol) {
                         return Err(ApiError::bad_request(text));
@@ -121,8 +129,7 @@ async fn quotes(
         .runtime
         .call(move |runtime| match exchange {
             Some(exchange) if query.source == DataSource::Live => runtime.live_quotes_on(&exchange),
-            // The replay is OKX's history only.
-            Some(_) => Vec::new(),
+            Some(exchange) => runtime.replay_quotes_on(&exchange),
             None => runtime.quotes(query.source),
         })
         .await?;

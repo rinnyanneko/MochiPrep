@@ -24,6 +24,6 @@ pub use instruments::{
 };
 pub use market::{Candle, DataSource, Quote, Timeframe};
 pub use server::{
-    FeedState, FeedStatus, NewsItem, NewsSource, ReplayState, ServerEvent, ToastLevel, Topic,
-    VaultStatus,
+    FeedState, FeedStatus, NewsItem, NewsSource, ReplayPair, ReplayState, ServerEvent, ToastLevel,
+    Topic, VaultStatus,
 };

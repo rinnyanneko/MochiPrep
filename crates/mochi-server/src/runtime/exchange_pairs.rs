@@ -385,6 +385,47 @@ impl Runtime {
         }
     }
 
+    /// Adds the replay's pairs of other exchanges to the paper engine's registries, and keeps them
+    /// for the next start, as [`Self::refresh_paper_market`] does with a listing. A spec the
+    /// registry already holds stays as it is.
+    pub(super) fn keep_paper_specs(&mut self, specs: Vec<(ExchangeId, InstrumentSpecification)>) {
+        let mut by_exchange: BTreeMap<String, Vec<InstrumentSpecification>> = BTreeMap::new();
+        for (exchange, spec) in specs {
+            let known = self.engine.market_instruments(&exchange);
+            if known.is_some_and(|registry| registry.get(&spec.symbol).is_some()) {
+                continue;
+            }
+            by_exchange
+                .entry(exchange.as_str().to_string())
+                .or_default()
+                .push(spec);
+        }
+        for (id, added) in by_exchange {
+            let Some(exchange) = ExchangeId::new(&id) else {
+                continue;
+            };
+            let mut registry = Instruments::empty();
+            let known = self.engine.market_instruments(&exchange);
+            for spec in known.into_iter().flat_map(Instruments::specs) {
+                registry.register(spec.clone());
+            }
+            for spec in added {
+                registry.register(spec);
+            }
+            let next: Vec<InstrumentSpecification> = registry.specs().cloned().collect();
+            self.engine.set_market_instruments(&exchange, registry);
+            let saved = get_setting::<SavedSpecs>(self.connection(), SPECS_KEY).and_then(|saved| {
+                let mut saved = saved.unwrap_or_default();
+                saved.insert(id.clone(), next);
+                set_setting(self.connection(), SPECS_KEY, &saved)
+            });
+            if let Err(error) = saved {
+                self.exchange_pairs.unsaved.insert(exchange);
+                tracing::warn!("could not save {id}'s contracts: {error}");
+            }
+        }
+    }
+
     /// A live quote of another exchange: to the paper accounts on it, then to the web app.
     pub(super) fn on_exchange_quote(&mut self, exchange: ExchangeId, quote: Quote) {
         let known = self
@@ -423,14 +464,18 @@ impl Runtime {
         if *exchange == ExchangeId::okx() {
             return Ok(());
         }
-        if source == DataSource::Replay {
+        let Some(manifest) = self.plugins.manifest(exchange) else {
+            return Err(ApiError::bad_request(needs_plugin(exchange)));
+        };
+        let history = manifest
+            .feed
+            .as_ref()
+            .is_some_and(|feed| feed.history_page > 0);
+        if source == DataSource::Replay && !history {
             return Err(ApiError::bad_request(format!(
-                "{} has no replay data. The replay plays OKX's history only.",
+                "{} has no replay data. Update its plugin.",
                 display_name(exchange)
             )));
-        }
-        if self.plugins.manifest(exchange).is_none() {
-            return Err(ApiError::bad_request(needs_plugin(exchange)));
         }
         Ok(())
     }
@@ -501,7 +546,9 @@ impl Runtime {
     /// its position there may only be closed.
     pub(super) fn delisted_paper(&self, account: &PaperAccount, symbol: &str) -> bool {
         let exchange = account.market();
-        account.venue == AccountVenue::Paper
+        // A replay trades the bars of when its exchange listed the pair.
+        account.source == DataSource::Live
+            && account.venue == AccountVenue::Paper
             && exchange != ExchangeId::okx()
             && !self.awaits_brackets(&exchange, symbol)
             && self

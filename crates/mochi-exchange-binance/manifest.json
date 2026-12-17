@@ -36,5 +36,5 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "Binance public", "history_page": 0, "instruments_partial": true }
+  "feed": { "provider": "Binance public", "history_page": 1500, "instruments_partial": true }
 }

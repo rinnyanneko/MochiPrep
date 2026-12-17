@@ -58,10 +58,27 @@ pub struct ReplayState {
     /// Why the last load failed; absent unless it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_error: Option<String>,
-    /// The pairs the loaded OKX history covers; absent on the synthetic tape, which has the
-    /// built-in ones, and until loaded.
+    /// The pairs the loaded history covers, each on its exchange; absent on the synthetic tape,
+    /// which has OKX's built-in ones, and until loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pairs: Option<Vec<String>>,
+    pub pairs: Option<Vec<ReplayPair>>,
+}
+
+/// One pair of a replay: a symbol on an exchange. The same symbol can be another asset on
+/// another exchange, so it is never matched across them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReplayPair {
+    pub exchange: ExchangeId,
+    pub symbol: String,
+}
+
+impl ReplayPair {
+    pub fn new(exchange: ExchangeId, symbol: impl Into<String>) -> Self {
+        ReplayPair {
+            exchange,
+            symbol: symbol.into(),
+        }
+    }
 }
 
 /// What an `invalidate` event asks the web app to refetch.

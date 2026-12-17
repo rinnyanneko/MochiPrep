@@ -9,7 +9,7 @@ The backend is Rust, in the `crates/` workspace. `mochi-server` is a single bina
 - `packages/shared` defines the TypeScript domain types, Zod schemas, instruments and indicators the web UI uses. It is the UI's API contract.
 - `mochi-decimal` and `mochi-domain` hold decimal arithmetic and the domain types and instrument registry.
 - `mochi-core` owns perpetual math, fill and risk models, the paper engine, and ledger audit.
-- `mochi-market` exposes the deterministic replay tape and feed, and news. Recorded OKX history for the replay comes through the OKX plugin.
+- `mochi-market` exposes the deterministic replay tape and feed, and news. Recorded history for the replay comes through each exchange's plugin, and the replay keeps each pair's exchange.
 - `mochi-ai` adapts model APIs, builds prompts and indicators, and redacts secrets.
 - `mochi-exchange` holds the exchange-neutral `VenueAdapter` trait and `ExchangeEngine`, the live trading engine that calls it.
 - `mochi-okx` holds the signed OKX client, `OkxAdapter`, the OKX public feed and an in-process fake OKX behind the `fake` feature. See [Exchanges](../EXCHANGES.md).

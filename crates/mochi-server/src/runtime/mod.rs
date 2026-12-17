@@ -53,8 +53,8 @@ use mochi_core::paper::{
 use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
     default_instrument, AccountBalance, AccountVenue, Candle, DataSource, Environment, ExchangeId,
-    FeedState, FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
-    ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
+    FeedState, FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayPair,
+    ReplayState, ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
 use mochi_exchange::engine::Now;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
@@ -684,7 +684,7 @@ impl Runtime {
             get_quote: {
                 let (replay, live, others) = (replay.clone(), live.clone(), by_market.clone());
                 Box::new(move |account, symbol| match account.source {
-                    DataSource::Replay => lock(&replay).get_quote(symbol),
+                    DataSource::Replay => lock(&replay).get_quote_on(&account.market(), symbol),
                     DataSource::Live => {
                         let market = account.market();
                         if market == ExchangeId::okx() {
@@ -1320,6 +1320,10 @@ impl Runtime {
                 Err(error) => read("open orders", &error),
             }
         }
+        // The loaded replay's pairs on this exchange: its accounts are filled by these specs.
+        let replayed = lock(&self.replay).markets().into_iter();
+        let replayed = replayed.filter(|(market, _)| market == exchange);
+        symbols.extend(replayed.map(|(_, symbol)| symbol));
         (symbols, complete)
     }
 
@@ -1641,7 +1645,26 @@ impl Runtime {
             self.assert_not_removed(symbol)?;
         }
         self.assert_listed_on(account, symbol)?;
+        // The replay's pairs were picked from the list when it was loaded.
+        if account.source == DataSource::Replay && exchange != ExchangeId::okx() {
+            return Ok(());
+        }
         self.assert_offered_on(&exchange, symbol)
+    }
+
+    /// A replay account on another exchange trades the loaded replay's pairs of that exchange,
+    /// whatever the exchange lists today: the bars are from when it listed them.
+    fn assert_replayed_on(&self, exchange: &ExchangeId, symbol: &str) -> Result<(), ApiError> {
+        self.assert_replay_loaded()?;
+        let replayed = lock(&self.replay).has_on(exchange, symbol);
+        let known = self.engine.market_instruments(exchange);
+        if replayed && known.is_some_and(|registry| registry.get(symbol).is_some()) {
+            return Ok(());
+        }
+        Err(ApiError::bad_request(format!(
+            "The loaded replay has no {} {symbol}. Open the replay data and choose it.",
+            plugins::display_name(exchange)
+        )))
     }
 
     /// [`Self::assert_tradable`] for a pair on `account`, checked against the account's own
@@ -1652,6 +1675,9 @@ impl Runtime {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return self.assert_tradable(symbol, account.source);
+        }
+        if account.source == DataSource::Replay {
+            return self.assert_replayed_on(&exchange, symbol);
         }
         if self.contract_registry(&exchange).is_none() {
             if account.venue == AccountVenue::Paper {
@@ -1710,6 +1736,34 @@ impl Runtime {
         lock(&self.replay).get_candles(symbol, timeframe, limit)
     }
 
+    /// [`Self::replay_candles`] of another exchange's pair on the loaded replay.
+    pub fn replay_candles_on(
+        &self,
+        exchange: &ExchangeId,
+        symbol: &str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ApiError> {
+        self.assert_replay_loaded()?;
+        let replay = lock(&self.replay);
+        if !replay.has_on(exchange, symbol) {
+            return Err(ApiError::bad_request(format!(
+                "The loaded replay has no {} {symbol}. Open the replay data and choose it.",
+                plugins::display_name(exchange)
+            )));
+        }
+        Ok(replay.get_candles_on(exchange, symbol, timeframe, limit))
+    }
+
+    /// The replay's latest quote of each of another exchange's pairs it plays.
+    pub fn replay_quotes_on(&self, exchange: &ExchangeId) -> Vec<Quote> {
+        let replay = lock(&self.replay);
+        let markets = replay.markets().into_iter();
+        let ours = markets.filter(|(market, _)| market == exchange);
+        ours.filter_map(|(market, symbol)| replay.get_quote_on(&market, &symbol))
+            .collect()
+    }
+
     // ---- read models ----------------------------------------------------------------------
 
     /// Expose the replay cursor and controls using the feed's current bounds.
@@ -1736,7 +1790,12 @@ impl Runtime {
             },
             downloading: self.replay_download.as_ref().map(|d| d.fraction()),
             load_error: self.replay_error.clone(),
-            pairs: (loaded && self.replay_history).then(|| replay.symbols()),
+            pairs: (loaded && self.replay_history).then(|| {
+                let markets = replay.markets().into_iter();
+                markets
+                    .map(|(exchange, symbol)| ReplayPair::new(exchange, symbol))
+                    .collect()
+            }),
         }
     }
 

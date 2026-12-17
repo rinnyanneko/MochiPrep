@@ -453,10 +453,32 @@ fn replay_control(input: Input) -> Checked {
 fn replay_choice(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
     replay_dates(&mut fields);
-    fields.optional("pairs", |v| {
-        let too_many = format!("the replay holds at most {MAX_REPLAY_PAIRS} pairs");
-        ai::pair_list(v, MAX_REPLAY_PAIRS, &too_many)
+    fields.optional("pairs", replay_pairs);
+    fields.strict()
+}
+
+/// One to [`MAX_REPLAY_PAIRS`] pairs over every exchange, each `{exchange, symbol}` once. A bare
+/// symbol is OKX's, as the pairs were before a replay could mix exchanges.
+fn replay_pairs(input: Input) -> Checked {
+    let too_many = format!("the replay holds at most {MAX_REPLAY_PAIRS} pairs");
+    ai::pair_list_of(input, MAX_REPLAY_PAIRS, &too_many, |item| match item {
+        Value::String(_) => check_string(Some(item), &SYMBOL)
+            .map(|symbol| json!({ "exchange": "okx", "symbol": symbol })),
+        _ => replay_pair(Some(item)),
+    })
+}
+
+fn replay_pair(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("exchange", |v| {
+        let id = check_string(v, &StringRule::PLAIN)?;
+        let text = id.as_str().unwrap_or_default();
+        match mochi_domain::ExchangeId::new(text) {
+            Some(exchange) if exchange.as_str() == text => Ok(id),
+            _ => Err(vec![Issue::new(format!("No exchange is called {text:?}"))]),
+        }
     });
+    fields.required("symbol", |v| check_string(v, &SYMBOL));
     fields.strict()
 }
 

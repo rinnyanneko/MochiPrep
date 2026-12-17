@@ -14,7 +14,7 @@ pub use paper::SqlitePaperStore;
 pub use plugins::{delete_plugin, key_line, plugins, upsert_plugin, PluginRecord};
 pub use replay_bars::{
     count_replay_bars, count_replay_bars_of, delete_replay_span, load_replay_bars,
-    replay_bar_before, replay_coverage, replay_coverage_of, save_replay_bars, Span,
+    replay_bar_before, replay_coverage, replay_coverage_of, save_replay_bars, Covered, Span,
 };
 pub use settings::{
     delete_instrument, delete_setting, get_setting, has_vault, list_instruments, save_instrument,
@@ -129,6 +129,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "023_account_market.sql",
         include_str!("../migrations/023_account_market.sql"),
+    ),
+    (
+        "024_replay_exchange.sql",
+        include_str!("../migrations/024_replay_exchange.sql"),
     ),
 ];
 
