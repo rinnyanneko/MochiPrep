@@ -248,9 +248,13 @@ plus:
 - `ip_refused`: an exchange refused the key because of the caller's IP. Each exchange plugin maps
   its own error code to a new `reject_kind` value `ip_not_allowed` (OKX 50110, Bybit 10010 and
   Binance -2015 are believed to be these codes; -2015 also covers a bad key or permission, so the
-  Binance text says so). The card names the exchange and account and says the key's IP whitelist
-  must be updated; when the owner turned on "show my public IP" it also gives the current public
-  IP, fetched from one fixed https service at that moment. Off by default.
+  Binance text says so). The card names the exchange and account, says the key's IP whitelist
+  must be updated, and gives the IP the exchange saw when its error carries one. The plugin
+  extracts it into an optional field and the core keeps it only if it parses as an IP address:
+  Binance -2015 ends "request ip: <ip>", and OKX 50110 reads "Your IP <ip> is not included in
+  your API key's IP whitelist" (from a third-party error list; UNCONFIRMED against OKX). Bybit
+  10010 carries none. Only when no IP came with the error, and the owner turned on "look up my
+  public IP" (off by default), the core fetches it from one fixed https service at that moment.
   Compatibility: `RejectKind` is a closed enum, so a new variant from a new exchange plugin would
   be unreadable to a released core and could turn a clean refusal into an unknown outcome. The
   mark is therefore an optional field on the rejection (absent means no), which older cores
@@ -296,7 +300,7 @@ hold anything.
 - Tiers and which command sits in which, and `mode` as the only setting.
 - 60 s confirmations, 20 commands a minute.
 - Charts rendered by the core, digits only.
-- The public IP lookup as an opt-in.
+- The IP taken from the exchange's error first; the public IP lookup only as an opt-in fallback.
 - A separate `integration_plugins` table.
 - Built-in webhook and Telegram channels kept, as routing destinations.
 - A separate catalog file for integrations, and the IP mark as an optional field, so released
