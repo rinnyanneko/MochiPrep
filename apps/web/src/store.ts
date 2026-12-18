@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { DEFAULT_SYMBOLS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
+import { DEFAULT_SYMBOLS, INSTRUMENTS, isDefaultSymbol, registerInstrument } from '@mochiprep/shared';
 import type {
+  AssetKind,
   AccountBalance,
   Agent,
   ArenaRow,
@@ -24,6 +25,7 @@ import type {
 import { api, forgetToken, getToken } from './lib/api';
 import { formatDateTime, parseTimeZone, type TimeZonePref } from './lib/display';
 import { UNKNOWN_TICK } from './lib/format';
+import { assetKindOf } from './lib/assets';
 import { activate, detectLocale, loadCatalog, type Locale } from './lib/i18n';
 import { notificationWording } from './lib/notification-wording';
 import { activateTerms, DEFAULT_TERMS, parseTerms, type Terms } from './lib/terms';
@@ -50,7 +52,8 @@ interface State {
   feeds: Partial<Record<DataSource, FeedStatus>>;
   quotes: Record<DataSource, Partial<Record<SymbolId, Quote>>>;
   /** Live quotes of the exchanges other than OKX, by lowercase exchange id. They never mix with `quotes`. */
-  exchangeQuotes: Record<string, Partial<Record<SymbolId, Quote>>>;
+  /** Other exchanges' quotes, by data source and exchange: a replayed Bybit price is never a live one. */
+  exchangeQuotes: Record<DataSource, Record<string, Partial<Record<SymbolId, Quote>>>>;
   accounts: AccountView[];
   agents: Agent[];
   providers: ProviderView[];
@@ -126,7 +129,7 @@ export const useApp = create<State>((set, get) => ({
   replay: null,
   feeds: {},
   quotes: { REPLAY: {}, LIVE: {} },
-  exchangeQuotes: {},
+  exchangeQuotes: { LIVE: {}, REPLAY: {} },
   accounts: [],
   agents: [],
   providers: [],
@@ -340,10 +343,39 @@ function applyQuote(quote: Quote) {
   }));
 }
 
+/**
+ * How many streamed quotes each source's exchange pair has had. A snapshot read while one
+ * arrived is older than it, and a replay can move backward, so times cannot tell which is newer.
+ */
+const quoteRevisions = new Map<string, number>();
+const revisionKey = (source: DataSource, exchange: string, symbol: SymbolId) => `${source}/${exchange}/${symbol}`;
+const quoteRevision = (key: string) => quoteRevisions.get(key) ?? 0;
+
 function applyExchangeQuote(exchange: string, quote: Quote) {
-  useApp.setState((s) => ({
-    exchangeQuotes: { ...s.exchangeQuotes, [exchange]: { ...s.exchangeQuotes[exchange], [quote.symbol]: quote } },
-  }));
+  useApp.setState((s) => {
+    const source = s.exchangeQuotes[quote.source];
+    const own = { ...source[exchange], [quote.symbol]: quote };
+    return { exchangeQuotes: { ...s.exchangeQuotes, [quote.source]: { ...source, [exchange]: own } } };
+  });
+}
+
+/** A streamed quote of another exchange than OKX: always the newest. */
+export function streamExchangeQuote(exchange: string, quote: Quote) {
+  const key = revisionKey(quote.source, exchange, quote.symbol);
+  quoteRevisions.set(key, quoteRevision(key) + 1);
+  applyExchangeQuote(exchange, quote);
+}
+
+/** Notes what the stream had delivered as a snapshot of the exchange's quotes is asked for, then applies the snapshot's answer. */
+export function quoteSnapshot(source: DataSource, exchange: string): (quotes: Quote[]) => void {
+  const asked = new Map([...quoteRevisions].filter(([key]) => key.startsWith(`${source}/${exchange}/`)));
+  return (quotes) => {
+    for (const quote of quotes) {
+      // A pair streamed since the snapshot was asked for keeps its newer quote.
+      const key = revisionKey(source, exchange, quote.symbol);
+      if (quoteRevision(key) === (asked.get(key) ?? 0)) applyExchangeQuote(exchange, quote);
+    }
+  };
 }
 
 function onEvent(event: ServerEvent) {
@@ -352,7 +384,7 @@ function onEvent(event: ServerEvent) {
     case 'heartbeat':
       break;
     case 'quote':
-      if (event.exchange && event.exchange !== 'okx') applyExchangeQuote(event.exchange, event.quote);
+      if (event.exchange && event.exchange !== 'okx') streamExchangeQuote(event.exchange, event.quote);
       else applyQuote(event.quote);
       break;
     case 'feed':
@@ -492,8 +524,25 @@ export const useSymbols = (): SymbolId[] => {
   const replayed = useApp((s) => s.replay?.pairs);
   return useMemo(() => {
     if (source !== 'REPLAY') return symbols;
-    return symbols.filter(replayed ? (symbol) => replayed.includes(symbol) : isDefaultSymbol);
+    const okx = replayed?.filter((p) => p.exchange === 'okx').map((p) => p.symbol);
+    return symbols.filter(okx ? (symbol) => okx.includes(symbol) : isDefaultSymbol);
   }, [source, symbols, replayed]);
+};
+
+/** The loaded replay's pairs on `exchange`, in its order; null without one, or off the replay. */
+export const useReplayedSymbols = (exchange: string | undefined): SymbolId[] | null => {
+  const source = useApp((s) => s.source);
+  const replayed = useApp((s) => s.replay?.pairs);
+  return useMemo(() => {
+    if (source !== 'REPLAY' || !exchange || !replayed) return null;
+    return replayed.filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  }, [source, exchange, replayed]);
+};
+
+/** The other exchanges the loaded replay plays, in its order. */
+export const useReplayedExchanges = (): string[] => {
+  const replayed = useApp((s) => s.replay?.pairs);
+  return useMemo(() => [...new Set((replayed ?? []).map((p) => p.exchange).filter((e) => e !== 'okx'))], [replayed]);
 };
 
 /**
@@ -502,17 +551,16 @@ export const useSymbols = (): SymbolId[] => {
  * stream only sends changes.
  */
 export const useQuote = (source: DataSource, symbol: SymbolId, exchange?: string): Quote | undefined => {
-  const own = useApp((s) => (exchange ? s.exchangeQuotes[exchange]?.[symbol] : undefined));
+  const own = useApp((s) => (exchange ? s.exchangeQuotes[source][exchange]?.[symbol] : undefined));
   const shared = useApp((s) => s.quotes[source][symbol]);
   useEffect(() => {
     if (!exchange) return;
+    const apply = quoteSnapshot(source, exchange);
     void api
-      .get<Quote[]>(`/market/quotes?source=LIVE&exchange=${exchange}`)
-      .then((quotes) => {
-        for (const quote of quotes) applyExchangeQuote(exchange, quote);
-      })
+      .get<Quote[]>(`/market/quotes?source=${source}&exchange=${exchange}`)
+      .then(apply)
       .catch(() => undefined);
-  }, [exchange]);
+  }, [source, exchange]);
   return exchange ? own : shared;
 };
 
@@ -610,6 +658,18 @@ export const accountPriceTick = (
 export const marketExchangeOf = (account: MarketAccount | undefined): string | undefined => {
   const id = account && marketOf(account);
   return id && id !== 'okx' ? id : undefined;
+};
+
+/**
+ * What each pair on `exchange` follows: OKX's registered specs, or that exchange's own. A pair
+ * not known yet reads as crypto, as every pair did before stocks.
+ */
+export const useAssetKinds = (exchange: string | undefined): ((symbol: SymbolId) => AssetKind) => {
+  const own = exchange && exchange !== 'okx' ? exchange : undefined;
+  const { specs } = useExchangeInstruments(own);
+  // OKX's specs are registered as the list loads, so they change with it.
+  const symbols = useApp((s) => s.symbols);
+  return useCallback((symbol: SymbolId) => assetKindOf(own ? specs?.[symbol] : INSTRUMENTS[symbol]), [own, specs, symbols]);
 };
 
 /** One exchange's own pair list. */

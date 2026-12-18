@@ -2,7 +2,7 @@
 //! Neither pending futures nor idle waiters retain a RuntimeHandle.
 use super::{lock, Runtime, RuntimeHandle};
 use crate::error::ApiError;
-use mochi_domain::{DataSource, Quote, ServerEvent, Topic};
+use mochi_domain::{DataSource, ExchangeId, Quote, ServerEvent, Topic};
 use mochi_store::rows;
 use tokio::sync::oneshot;
 
@@ -12,7 +12,8 @@ pub(super) struct ReplayRequest {
 }
 pub(super) struct ReplayBatch {
     request: ReplayRequest,
-    quotes: Vec<Quote>,
+    /// The step's quotes, each with its market.
+    quotes: Vec<(ExchangeId, Quote)>,
     waiting: bool,
 }
 impl RuntimeHandle {
@@ -101,19 +102,23 @@ impl Runtime {
                 if batch.request.steps == 0 || self.signal_raised {
                     return Ok(false);
                 }
-                let next = lock(&self.replay).step();
+                let next = lock(&self.replay).step_markets();
                 if next.is_empty() {
                     return Ok(false);
                 }
                 batch.quotes = next;
                 // A pair removed since the bars were loaded: the engine knows no spec for it, and
                 // would stop the whole replay over a quote nobody needs.
-                batch
-                    .quotes
-                    .retain(|quote| self.has_instrument(&quote.symbol));
+                batch.quotes.retain(|(market, quote)| {
+                    if *market == ExchangeId::okx() {
+                        return self.has_instrument(&quote.symbol);
+                    }
+                    let registry = self.engine.market_instruments(market);
+                    registry.is_some_and(|registry| registry.get(&quote.symbol).is_some())
+                });
                 batch.request.steps -= 1;
-                for quote in &batch.quotes {
-                    let result = self.engine.on_quote(quote);
+                for (market, quote) in &batch.quotes {
+                    let result = self.engine.on_market_quote(market, quote);
                     self.handle_engine_events();
                     result.map_err(|e| self.api_error(e))?;
                 }
@@ -137,11 +142,11 @@ impl Runtime {
             if let Err(e) = &persisted {
                 self.stop_replay_with(e.message());
             }
-            for quote in batch.quotes {
-                self.emit(ServerEvent::Quote {
-                    quote,
-                    exchange: None,
-                });
+            // Another exchange's replay quote goes with its exchange, so the web app never takes
+            // it for OKX's.
+            for (market, quote) in batch.quotes {
+                let exchange = (market != ExchangeId::okx()).then_some(market);
+                self.emit(ServerEvent::Quote { quote, exchange });
             }
             if lock(&self.replay).at_end() {
                 self.set_playing(false);

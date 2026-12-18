@@ -24,7 +24,12 @@ export interface InstrumentSpecification {
   venueContractValue: string;
   /** Smallest contract increment on OKX. */
   venueLotSize: string;
+  /** What the price follows, from the exchange's own field. Absent means crypto. */
+  assetKind?: AssetKind;
 }
+
+/** Stocks and ETFs are one kind: OKX and Binance do not tell them apart. */
+export type AssetKind = 'CRYPTO' | 'EQUITY' | 'COMMODITY';
 
 /**
  * Always available, and the only pairs on the replay tape: the ten largest coins by market cap
@@ -879,12 +884,18 @@ export interface ReplayState {
   endTime: number | null;
   atEnd: boolean;
   progress: number;
-  /** 0..1 through downloading the replay's bars from OKX; absent unless downloading. */
+  /** 0..1 through downloading the replay's bars; absent unless downloading. */
   downloading?: number;
   /** Why the last load failed; absent unless it did. */
   loadError?: string;
-  /** The pairs the loaded OKX history covers; absent on the synthetic tape and until loaded. */
-  pairs?: SymbolId[];
+  /** The pairs the loaded history covers, each on its exchange; absent on the synthetic tape and until loaded. */
+  pairs?: ReplayPair[];
+}
+
+/** One pair of a replay: a symbol on an exchange (`okx`, `bybit`). The same symbol on two exchanges is two pairs. */
+export interface ReplayPair {
+  exchange: string;
+  symbol: SymbolId;
 }
 
 /** Whole UTC days: `from` included, `to` excluded. */
@@ -900,10 +911,12 @@ export interface ReplayPlan {
   span: DateRange;
   /** How many of the pairs have anything to download. */
   pairs: number;
+  /** The exchanges those pairs download from, OKX first. */
+  exchanges: string[];
   /** Minutes still to download, summed over the pairs. */
   missingMinutes: number;
   requests: number;
-  /** A guess from the measured pace at OKX's rate limit. */
+  /** A guess from each exchange's measured pace at its rate limit. */
   seconds: number;
   downloadBytes: number;
   /** Saved bars in the span that are reused. */
@@ -914,7 +927,7 @@ export interface SavedReplayRange {
   start: number;
   end: number;
   /** The pairs with any bars in the stretch. */
-  pairs: SymbolId[];
+  pairs: ReplayPair[];
   /** Each of `pairs` is saved over the whole stretch. */
   complete: boolean;
   bytes: number;
@@ -928,9 +941,9 @@ export interface ReplayDataView {
   loaded: DateRange | null;
   chosen: DateRange | null;
   /** The pairs chosen last, or the built-in ones until then. */
-  pairs: SymbolId[];
+  pairs: ReplayPair[];
   /** Those of `pairs` that replay accounts use, which cannot be left out. */
-  requiredPairs: SymbolId[];
+  requiredPairs: ReplayPair[];
   maxPairs: number;
   /** Every minute of `chosen` is saved, so it loads with no download. */
   chosenReady: boolean;
@@ -944,7 +957,7 @@ export interface ReplayDataView {
 
 export type ServerEvent =
   | { type: 'heartbeat' }
-  /** `exchange` is set only for another exchange than OKX (`bybit`); OKX and replay quotes leave it out. */
+  /** `exchange` is set only for another exchange than OKX (`bybit`), live or replayed; OKX's quotes leave it out. */
   | { type: 'quote'; quote: Quote; exchange?: string }
   | { type: 'feed'; status: FeedStatus }
   | { type: 'replay'; state: ReplayState }

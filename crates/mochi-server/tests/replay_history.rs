@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mochi_domain::{Candle, FeedStatus, Quote};
+use mochi_domain::{Candle, FeedStatus, Quote, ReplayPair};
 use mochi_server::runtime::live_feed::FeedResult;
 use mochi_server::runtime::{LiveFeed, NeedsPluginFeed, OfflineFeed, ReplayRange, NOT_LOADED};
 use mochi_server::{RuntimeHandle, RuntimeOptions};
@@ -504,7 +504,7 @@ async fn bad_dates_are_refused_and_a_failed_download_can_be_retried() {
     assert!(!state.loaded);
     assert_eq!(
         state.load_error.as_deref(),
-        Some("Could not download the BTCUSDT replay data: offline")
+        Some("Could not download OKX's BTCUSDT replay data: offline")
     );
     rt.shutdown().await;
 
@@ -637,8 +637,10 @@ fn ada() -> mochi_domain::InstrumentSpecification {
     ada
 }
 
-fn named(pairs: &[&str]) -> Vec<String> {
-    pairs.iter().map(ToString::to_string).collect()
+/// OKX's `pairs`.
+fn named(pairs: &[&str]) -> Vec<ReplayPair> {
+    let okx = mochi_domain::ExchangeId::okx;
+    pairs.iter().map(|s| ReplayPair::new(okx(), *s)).collect()
 }
 
 /// Only the chosen pairs are downloaded, an added one included. Choosing others over the same
@@ -663,7 +665,7 @@ async fn the_owner_chooses_which_pairs_to_replay() {
         })
         .await
         .unwrap();
-    assert_eq!(view.pairs, PAIRS, "the built-in pairs until chosen");
+    assert_eq!(view.pairs, named(&PAIRS), "the built-in pairs until chosen");
     assert!(view.required_pairs.is_empty());
 
     let ada_only = named(&["ADAUSDT"]);
@@ -732,7 +734,7 @@ async fn the_owner_chooses_which_pairs_to_replay() {
     rt.step_replay(5).await.unwrap();
     assert_ne!(rt.replay_state().await.unwrap().now, at);
     let view = rt.call(|x| x.replay_data()).await.unwrap().unwrap();
-    assert_eq!(view.pairs, ["BTCUSDT"]);
+    assert_eq!(view.pairs, named(&["BTCUSDT"]));
     rt.shutdown().await;
 }
 
@@ -767,7 +769,7 @@ async fn a_held_pair_is_always_replayed() {
     let loaded = settle(&rt).await;
     assert_eq!(loaded.pairs, Some(named(&["BTCUSDT", "ETHUSDT"])));
     let view = rt.call(|x| x.replay_data()).await.unwrap().unwrap();
-    assert_eq!(view.required_pairs, ["ETHUSDT"]);
+    assert_eq!(view.required_pairs, named(&["ETHUSDT"]));
 
     for (pairs, text) in [
         (vec![], "choose at least one pair"),

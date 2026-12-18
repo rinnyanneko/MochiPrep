@@ -327,7 +327,7 @@ impl Runtime {
         symbol: &str,
     ) -> Option<mochi_domain::Quote> {
         match account.source {
-            DataSource::Replay => super::lock(&self.replay).get_quote(symbol),
+            DataSource::Replay => super::lock(&self.replay).get_quote_on(&account.market(), symbol),
             DataSource::Live => self.market_feed(account)?.get_quote(symbol),
         }
     }
@@ -341,6 +341,13 @@ impl Runtime {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return None;
+        }
+        if account.source == DataSource::Replay {
+            let replayed = super::lock(&self.replay).has_on(&exchange, symbol);
+            let name = super::plugins::display_name(&exchange);
+            return (!replayed).then(|| {
+                format!("The loaded replay has no {name} {symbol}, so this agent skips it")
+            });
         }
         let waits = self.awaits_brackets_for(account, symbol);
         // A pair only the other environment's read completed is not listed for this account.

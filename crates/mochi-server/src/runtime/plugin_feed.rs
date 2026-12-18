@@ -451,10 +451,15 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_without_history_has_no_history_page() {
+    fn the_history_page_comes_from_the_manifest() {
         let starts = Arc::new(AtomicUsize::new(0));
-        let bybit = feed(&mochi_exchange_bybit::manifest(), starts.clone());
-        assert_eq!(bybit.history_page(), None);
+        let mut manifest = mochi_exchange_bybit::manifest();
+        let bybit = feed(&manifest, starts.clone());
+        assert_eq!(bybit.history_page(), Some(1000));
+        // A plugin from before Bybit had history declares a page of none.
+        manifest.feed.as_mut().unwrap().history_page = 0;
+        let older = feed(&manifest, starts.clone());
+        assert_eq!(older.history_page(), None);
         let okx = feed(&mochi_exchange_okx::manifest(), starts);
         assert_eq!(okx.history_page(), Some(100));
     }

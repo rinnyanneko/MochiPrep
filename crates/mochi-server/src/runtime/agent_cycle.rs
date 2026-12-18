@@ -745,6 +745,13 @@ impl Runtime {
         if let Some(past) = &past_trades {
             c.record["pastTrades"] = json!(past);
         }
+        // From the specs the account trades by: a pair its exchange does not name is crypto.
+        let asset_kind = self
+            .account_specs(&c.agent.account_id)
+            .iter()
+            .find(|spec| spec.symbol == c.agent.symbol)
+            .map(|spec| spec.asset_kind)
+            .unwrap_or_default();
         let context = MarketContext {
             symbol: c.agent.symbol.clone(),
             timeframe: c.timeframe,
@@ -760,6 +767,7 @@ impl Runtime {
             news: None,
             unprotected_fill,
             past_trades,
+            asset_kind,
         };
         Ok(Some(context))
     }

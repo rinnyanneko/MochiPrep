@@ -6,10 +6,11 @@ import { useCandles } from '@/components/useCandles';
 import { useTradeOverlay } from '@/components/useTradeOverlay';
 import { Badge, Card, Segmented, Select } from '@/components/ui';
 import { pct, pnlClass, price } from '@/lib/format';
+import { assetKindLabel, groupByKind } from '@/lib/assets';
 import { exchangeName } from '@/lib/venue';
 import { t } from '@/lib/i18n';
 import { isBoolean, oneOf, useRemembered } from '@/lib/remembered';
-import { useApp, useDateTime, useRecordedReplay } from '@/store';
+import { useApp, useAssetKinds, useDateTime, useRecordedReplay } from '@/store';
 
 const DAY_MS = 86_400_000;
 
@@ -25,7 +26,7 @@ function SourceBadge({ venue, exchange }: Readonly<{ venue: AccountVenue | undef
   const recorded = useRecordedReplay();
   if (source === 'REPLAY') {
     return recorded
-      ? <Badge tone="info" title={t('Recorded OKX one-minute bars, played back. These prices are past, not live.')}>{t('Past prices')}</Badge>
+      ? <Badge tone="info" title={t('Recorded {name} one-minute bars, played back. These prices are past, not live.', { name: exchangeName(exchange) })}>{t('Past prices')}</Badge>
       : <Badge tone="info" title={t('Synthetic replay tape. These prices are not real.')}>{t('Synthetic')}</Badge>;
   }
   if (venue && venue !== 'PAPER') return <VenueBadge venue={venue} />;
@@ -83,6 +84,7 @@ export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId
   const [indicators, setIndicators] = useRemembered('trading.indicators', false, isBoolean);
   const [showTrades, setShowTrades] = useRemembered('trading.showTrades', true, isBoolean);
   const { data: candles, error } = useCandles(symbol, timeframe, 400, marketExchange);
+  const groups = groupByKind(symbols, useAssetKinds(marketExchange));
   const overlay = useTradeOverlay(showTrades ? accountId : undefined, symbol, timeframe, quote);
   const change = dayChangePct(candles ?? [], quote?.last, timeframe);
   const check = (label: string, checked: boolean, set: (value: boolean) => void) => (
@@ -94,7 +96,9 @@ export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId
     <Card className="p-3">
       <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-2 px-2">
         <Select aria-label={t('Trading symbol')} className="w-36" value={symbol} onChange={(e) => onSymbol(e.target.value)}>
-          {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+          {groups.length > 1
+            ? groups.map((g) => <optgroup key={g.kind} label={assetKindLabel(g.kind)}>{g.symbols.map((s) => <option key={s} value={s}>{s}</option>)}</optgroup>)
+            : symbols.map((s) => <option key={s} value={s}>{s}</option>)}
         </Select>
         <span className="num text-lg font-semibold" data-testid="ticker-last">{price(quote?.last, symbol, tick)}</span>
         {change !== null && <span className={`num text-xs ${pnlClass(change)}`}>{pct(change)} 24h</span>}

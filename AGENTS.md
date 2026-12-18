@@ -1,6 +1,6 @@
 # MochiPrep agent guide
 
-Local-first, BYOK AI trading terminal for USDT-margined crypto perpetuals. Agents trade paper accounts,
+Local-first, BYOK AI trading terminal for USDT-margined perpetuals: crypto, stocks and ETFs, and commodities. Agents trade paper accounts,
 OKX, Bybit or Binance Demo Trading, or real OKX, Bybit and Binance accounts. OKX, Bybit and Binance are the exchanges; every other venue is a roadmap milestone.
 
 ## Layout
@@ -13,7 +13,7 @@ The backend is Rust. Node is only for the web UI and the scripts.
 - `crates/mochi-core`: perp math, fill model, risk engine, paper engine, ledger audit.
 - `crates/mochi-store`: SQLite store and migrations (`crates/mochi-store/migrations/`).
 - `crates/mochi-vault`: master-password crypto.
-- `crates/mochi-market`: the replay (recorded OKX history, or the deterministic synthetic tape for tests and offline runs), news.
+- `crates/mochi-market`: the replay (recorded OKX, Bybit and Binance history, or the deterministic synthetic tape for tests and offline runs), news.
 - `crates/mochi-ai`: mock and remote providers, prompts, indicators, secret redaction.
 - `crates/mochi-exchange`: the exchange-neutral `VenueAdapter` trait and `ExchangeEngine`, the live trading engine that calls it.
 - `crates/mochi-okx`: signed OKX client and `OkxAdapter`, the OKX public feed (`public`), plus a fake OKX for tests behind the `fake` feature; the engine's tests live here. Real money: see docs/EXCHANGES.md.
@@ -51,7 +51,7 @@ Needs Node >= 22.13 and a Rust toolchain. Workspace packages export TypeScript s
 - OKX's tests run only against the in-process fake OKX. The owner tried OKX on a real account on 2026-12-06 and found no problems; which UNCONFIRMED items that trial exercised is not recorded. The UNCONFIRMED list in the OKX appendix of `docs/EXCHANGES.md` is the owner's recommended check before trusting real money (the owner decided on 2026-11-16 that it is not a release condition).
 - Interface text goes through `t`, `tc`, `tn`, `rich` or `msg` in `apps/web/src/lib/i18n.ts`. The English text is the key, and `apps/web/src/locales/*.json` hold the rest; `test/catalog.test.ts` fails on a missing, unused or unwrapped text. Write `{long}`, `{short}` and `{pnl}` for the terms the user can change, and name an order's side with `sideLabel`, so an exit never reads as an entry. Text from the backend stays English.
 - `MOCHIPREP_OFFLINE=1`: no OKX public feed and no news fetching. The replay still runs, on the synthetic tape. The e2e config sets it, and its agents call the fake model in `e2e/fake-ai.mjs`.
-- Online, the replay plays recorded OKX one-minute bars of the pairs and dates the owner picks (`crates/mochi-server/src/runtime/replay_data.rs`). Bars live in `replay_bars`, and `replay_coverage` records which minutes of each pair were downloaded, so overlapping ranges only fetch what is missing. Estimates use the measured pace and size in that file.
+- Online, the replay plays recorded one-minute bars of the pairs and dates the owner picks (`crates/mochi-server/src/runtime/replay_data.rs`). A replay pair is an exchange and a symbol (`ReplayPair`), and one replay may mix exchanges; a replay account trades only its own exchange's bars. Bars live in `replay_bars`, and `replay_coverage` records which minutes of each pair on each exchange were downloaded, so overlapping ranges only fetch what is missing. Estimates use each exchange's measured pace and the size in that file.
 - A market is an exchange and a symbol: each exchange has its own pair list (`crates/mochi-server/src/runtime/exchange_pairs.rs`), and a paper account belongs to one exchange. Use `PaperAccount::market()`, and never match a symbol across exchanges. A missing exchange means OKX.
 - An agent trades up to ten pairs (`symbols`). With more than one, one model call answers `{"decisions": [...]}`, parsed by `parse_decisions`; each pair keeps its own record, risk check and execution.
 - Releases: a `vX.Y.Z` tag matching `[workspace.package].version` runs `.github/workflows/release.yml`, which creates a DRAFT release, uploads every leg's bundles to it by id, then writes `latest.json` once with `scripts/updater-manifest.mjs`; the owner publishes. Builds are not OS code-signed; updater artifacts are signed.

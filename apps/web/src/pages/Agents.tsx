@@ -15,7 +15,7 @@ import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, usePairLists, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -84,11 +84,17 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // `NEW:bybit` makes the new paper account on Bybit; plain `NEW` on OKX.
   const newOn = form.accountId.startsWith('NEW:') ? form.accountId.slice(4) : undefined;
   const pairLists = usePairLists();
+  // On the replay, new accounts go to the exchanges whose pairs it plays now.
+  const replayedExchanges = useReplayedExchanges();
   const accountExchange = newOn ?? marketExchangeOf(selectedAccount);
   const paper = !selectedAccount || selectedAccount.venue === 'PAPER';
   // Reading its contracts starts the exchange's market data, so its pairs can be picked before the account exists.
   const { error: newOnError } = useQuery(() => (newOn ? api.get(`/instruments/available?exchange=${newOn}`) : Promise.resolve(null)), [newOn]);
-  const exchangeSymbols = useExchangeSymbols(accountExchange);
+  const listedSymbols = useExchangeSymbols(accountExchange);
+  // On the replay, an account on another exchange has the pairs the replay plays there.
+  const replayedSymbols = useReplayedSymbols(accountExchange);
+  const exchangeSymbols = replayedSymbols ?? listedSymbols;
+  const kindOf = useAssetKinds(accountExchange);
   const { pending } = usePendingInstruments(accountExchange);
   // Until the exchange's list is known the picked pairs stay as they are, so they can still be seen and removed.
   const symbols = accountExchange ? (exchangeSymbols ?? form.symbols) : sharedSymbols;
@@ -181,7 +187,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         <Field label={t('Paper account')}>
           <Select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })}>
             {!agent && <option value="NEW">{t('Create a new 10,000 USDT account')}</option>}
-            {!agent && source === 'LIVE' && pairLists?.filter((l) => l.exchange !== 'okx').map((l) => (
+            {!agent && pairLists?.filter((l) => l.exchange !== 'okx' && (source === 'LIVE' || replayedExchanges.includes(l.exchange))).map((l) => (
               <option key={l.exchange} value={`NEW:${l.exchange}`}>{t('Create a new 10,000 USDT account on {name}', { name: l.name })}</option>
             ))}
             <GroupedAccountOptions accounts={accounts} />
@@ -189,11 +195,12 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         </Field>
         <div className="sm:col-span-2">
           <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: form.symbols.length, max: MAX_AGENT_PAIRS })}</span>
-          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
+          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} kindOf={kindOf} />
           <span className="mt-1 block text-[11px] text-ink-3">
             {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
             {source === 'LIVE' && t('This agent trades on {name}: its pairs, prices and contract rules.', { name: exchangeName(accountExchange ?? 'okx') })}{' '}
-            {accountExchange && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
+            {source === 'REPLAY' && accountExchange && t('These are the replay\'s {name} pairs. Choose others in its replay data.', { name: exchangeName(accountExchange) })}
+            {source === 'LIVE' && accountExchange && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
             {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
           {accountExchange && paper && !exchangeSymbols && Object.keys(pending).length > 0 && (

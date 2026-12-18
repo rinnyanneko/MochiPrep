@@ -1699,3 +1699,27 @@ async fn the_fake_lets_a_client_algo_id_return_after_its_algo_ended() {
         .unwrap();
     assert_eq!(old.algo_status, "CANCELED");
 }
+
+/// Binance's refusal for an unsigned TradFi agreement says where to sign it: MochiPrep never does.
+#[tokio::test]
+async fn an_unsigned_tradfi_agreement_says_to_sign_it_on_binance() {
+    let (client, _) = canned_client(vec![code_reply(400, -4411, "Agreement not signed.")]);
+    let error = client.new_order(&buy("mp-abc")).await.unwrap_err();
+    match VenueError::from(error) {
+        VenueError::Rejection {
+            code,
+            message,
+            display,
+            ..
+        } => {
+            assert_eq!(code, "-4411");
+            assert_eq!(message, "Agreement not signed.");
+            assert!(
+                display.starts_with("Binance -4411: Agreement not signed. Binance trades stock"),
+                "{display}"
+            );
+            assert!(display.contains("sign it on Binance yourself"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

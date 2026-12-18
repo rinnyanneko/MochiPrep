@@ -50,19 +50,23 @@ test('a built-in pair can be removed and restored', async ({ page }) => {
 });
 
 // The e2e backend is offline and plays the synthetic tape, so the recorded history is stubbed.
-test('the replay downloads only the ticked pairs', async ({ page }) => {
+test('the replay downloads only the ticked pairs, each from its own exchange', async ({ page }) => {
   const day = 86_400_000;
   const latest = Math.floor(Date.now() / day) * day;
+  const okx = (symbol: string) => ({ exchange: 'okx', symbol });
+  await page.route('**/api/instruments/lists', (route) => route.fulfill({
+    json: [{ exchange: 'okx', name: 'OKX', symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] }, { exchange: 'bybit', name: 'Bybit', symbols: ['BTCUSDT', 'SUIUSDT'] }],
+  }));
   await page.route('**/api/replay/data', (route) => route.fulfill({
     json: {
       history: true, loaded: null, chosen: null, chosenReady: false, latest, maxDays: 90, warmupDays: 4, bytesPerBar: 57,
-      pairs: ['BTCUSDT', 'ETHUSDT'], requiredPairs: ['ETHUSDT'], maxPairs: 20,
-      saved: [{ start: latest - 9 * day, end: latest - 2 * day, pairs: ['BTCUSDT'], complete: true, bytes: 900_000, inUse: false }],
+      pairs: [okx('BTCUSDT'), okx('ETHUSDT')], requiredPairs: [okx('ETHUSDT')], maxPairs: 20,
+      saved: [{ start: latest - 9 * day, end: latest - 2 * day, pairs: [okx('BTCUSDT'), { exchange: 'bybit', symbol: 'BTCUSDT' }], complete: true, bytes: 900_000, inUse: false }],
     },
   }));
-  const plan = { span: {}, range: {}, pairs: 1, missingMinutes: 1440, requests: 15, seconds: 4, downloadBytes: 82_080, savedBytes: 0 };
+  const plan = { span: {}, range: {}, pairs: 1, exchanges: ['okx'], missingMinutes: 1440, requests: 15, seconds: 4, downloadBytes: 82_080, savedBytes: 0 };
   await page.route('**/api/replay/estimate', (route) => route.fulfill({ json: plan }));
-  const loads: { pairs: string[] }[] = [];
+  const loads: { pairs: { exchange: string; symbol: string }[] }[] = [];
   await page.route('**/api/replay/load', (route) => {
     loads.push(route.request().postDataJSON());
     return route.fulfill({ json: {} });
@@ -73,9 +77,15 @@ test('the replay downloads only the ticked pairs', async ({ page }) => {
   await expect(pairs.getByRole('button', { name: 'ETH', exact: true })).toBeDisabled();
   await pairs.getByRole('button', { name: 'BTC', exact: true }).click();
   await pairs.getByRole('button', { name: 'SOL', exact: true }).click();
-  await expect(page.getByTestId('replay-estimate')).toContainText('for one pair');
+  await expect(page.getByTestId('replay-estimate')).toContainText('for one pair from OKX');
+  await expect(page.getByTestId('saved-range')).toContainText('OKX: BTC · Bybit: BTC');
+  // Bybit's list replaces OKX's in the picker; OKX's picks stay, named below it.
+  await page.getByLabel('Replay exchange').selectOption('bybit');
+  await expect(pairs.getByRole('button', { name: 'SOL', exact: true })).toHaveCount(0);
+  await pairs.getByRole('button', { name: 'SUI', exact: true }).click();
+  await expect(page.getByTestId('replay-pairs-elsewhere')).toHaveText('Also replays ETH, SOL.');
   await page.getByRole('button', { name: 'Download and load' }).click();
-  await expect.poll(() => loads.at(-1)?.pairs).toEqual(['ETHUSDT', 'SOLUSDT']);
+  await expect.poll(() => loads.at(-1)?.pairs).toEqual([okx('ETHUSDT'), okx('SOLUSDT'), { exchange: 'bybit', symbol: 'SUIUSDT' }]);
 });
 
 // The e2e backend has no Bybit plugin, so its answers are stubbed.
@@ -83,8 +93,9 @@ test('each exchange has its own pair list, and a paper account is made on one', 
   const spec = (symbol: string) => ({
     symbol, baseCurrency: symbol.replace('USDT', ''), quoteCurrency: 'USDT', marketType: 'CRYPTO_PERP', contractType: 'LINEAR', contractValue: '1', venueInstId: symbol, venueContractValue: '1',
     venueLotSize: '0.001', priceTick: '0.1', quantityStep: '0.001', minQuantity: '0.001', maxLeverage: 50, maintenanceMarginRate: '0.005', fundingIntervalHours: 8,
+    ...(symbol === 'TSLAUSDT' ? { assetKind: 'EQUITY' } : {}),
   });
-  const bybit = ['BTCUSDT', 'ETHUSDT'];
+  const bybit = ['BTCUSDT', 'ETHUSDT', 'TSLAUSDT'];
   const sent: { method: string; url: string; body: unknown }[] = [];
   await page.route('**/api/instruments/lists', (route) => route.fulfill({
     json: [{ exchange: 'okx', name: 'OKX', symbols: ['BTCUSDT', 'SOLUSDT'] }, { exchange: 'bybit', name: 'Bybit', symbols: bybit }],
@@ -111,6 +122,9 @@ test('each exchange has its own pair list, and a paper account is made on one', 
   await page.getByRole('group', { name: 'Exchange', exact: true }).getByRole('button', { name: 'Bybit' }).click();
   await expect(list).not.toContainText('SOLUSDT');
   await expect(list).toContainText('ETHUSDT');
+  // A stock is listed apart from the crypto pairs.
+  await expect(list.getByRole('group', { name: 'Stocks and ETFs' })).toHaveText(/TSLAUSDT/);
+  await expect(list.getByRole('group', { name: 'Crypto' })).not.toContainText('TSLAUSDT');
   await page.getByLabel('Pair to add').fill('sui');
   await page.getByRole('button', { name: 'Add pair' }).click();
   await expect(page.getByText('SUIUSDT added, up to 50x on Bybit.')).toBeVisible();

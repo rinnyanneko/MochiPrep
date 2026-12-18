@@ -20,10 +20,10 @@ pub use accounting::{
     CANCEL_PENDING_PREFIX, TRAILING_LIMITS,
 };
 pub use instruments::{
-    default_instrument, default_instruments, InstrumentSpecification, DEFAULT_SYMBOLS,
+    default_instrument, default_instruments, AssetKind, InstrumentSpecification, DEFAULT_SYMBOLS,
 };
 pub use market::{Candle, DataSource, Quote, Timeframe};
 pub use server::{
-    FeedState, FeedStatus, NewsItem, NewsSource, ReplayState, ServerEvent, ToastLevel, Topic,
-    VaultStatus,
+    FeedState, FeedStatus, NewsItem, NewsSource, ReplayPair, ReplayState, ServerEvent, ToastLevel,
+    Topic, VaultStatus,
 };

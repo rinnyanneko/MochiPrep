@@ -14,7 +14,7 @@ use mochi_exchange::venue::{
     VenueAccountConfig, VenueAdapter, VenueMarginMode, VenueOrderType, VenuePlaceOrder,
 };
 use mochi_exchange_binance::{manifest, serve, BinancePluginOptions};
-use mochi_plugin_protocol::messages::{Outcome, Request, VenueCall, WireError};
+use mochi_plugin_protocol::messages::{Outcome, Request, VenueCall};
 use mochi_plugin_protocol::PROTOCOL_VERSION;
 use mochi_plugin_sdk::test_support::{
     accept_feed, assert_manifest_matches, assert_no_secret_written, dial_pipe, json_reply, venue,
@@ -30,8 +30,8 @@ const REST: &str = "https://binance.test";
 const WS: &str = "ws://binance.test";
 const BTC: &str = "BTCUSDT";
 
-/// Binance's public side: REST answers one kline row and nothing else, and each WebSocket dial
-/// hands its server end to the test.
+/// Binance's public side: REST answers one kline row (none to a `startTime` after it) and
+/// nothing else, and each WebSocket dial hands its server end to the test.
 struct PublicBinance {
     sockets: mpsc::UnboundedSender<DuplexStream>,
     dialled: Arc<Mutex<Vec<String>>>,
@@ -39,7 +39,13 @@ struct PublicBinance {
 
 impl public::Transport for PublicBinance {
     fn get(&self, url: String) -> BoxFuture<'static, Result<HttpReply, String>> {
-        if url.contains("/fapi/v1/klines") {
+        let after_the_bar = url
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("startTime="))
+            .is_some_and(|from| from.parse::<i64>().unwrap() > 1767225600000);
+        if after_the_bar {
+            json_reply("[]".into())
+        } else if url.contains("/fapi/v1/klines") {
             json_reply(
                 json!([[
                     1767225600000i64,
@@ -159,7 +165,7 @@ fn manifest_declares_binance() {
             feed.history_page,
             feed.instruments_partial
         ),
-        (public::PROVIDER, 0, true)
+        (public::PROVIDER, public::HISTORY_PAGE, true)
     );
     assert_eq!((manifest.executable_sha256, manifest.target), (None, None));
 }
@@ -335,9 +341,9 @@ async fn candles_answer_oldest_first_through_the_feed() {
     plugin.finish().await;
 }
 
-/// Replay stays on OKX's recorded bars: Binance serves no history, and says so.
+/// The replay's bars: the in-memory Binance has one, at the span's first minute.
 #[tokio::test]
-async fn history_bars_is_invalid() {
+async fn history_bars_answers_the_spans_bars() {
     let (mut plugin, _) = start();
     let outcome = plugin
         .call(
@@ -349,10 +355,11 @@ async fn history_bars_is_invalid() {
             },
         )
         .await;
-    assert!(
-        matches!(outcome, Outcome::Err(WireError::Invalid { .. })),
-        "{outcome:?}"
-    );
+    let Outcome::Ok(bars) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(bars[0]["time"], 1_767_225_600_000i64);
+    assert_eq!(bars.as_array().unwrap().len(), 1);
     plugin.finish().await;
 }
 

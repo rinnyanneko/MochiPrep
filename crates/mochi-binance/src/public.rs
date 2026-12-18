@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{Candle, InstrumentSpecification, Quote, Timeframe};
+use mochi_domain::{AssetKind, Candle, InstrumentSpecification, Quote, Timeframe};
 use mochi_plugin_sdk::feed::{
     js_number, timeframe_name, unix_ms, whole_ms, FeedProtocol, Merge, Rest,
 };
@@ -34,6 +34,12 @@ pub const WS_URL: &str = PUBLIC_WS;
 pub const PROVIDER: &str = "Binance public";
 /// The most candles one call returns, as on OKX and Bybit; Binance itself allows 1500.
 pub const MAX_CANDLES: usize = 300;
+/// The most one-minute bars one `/fapi/v1/klines` request returns.
+pub const HISTORY_PAGE: usize = 1500;
+/// Between history requests: a page of 1500 costs 10 of the 2400 request weight Binance allows an
+/// IP each minute, so one request every 250 ms stays at the limit's edge. Measured on 2026-12-17
+/// with this pause: 30 requests took 0.34 s each.
+const HISTORY_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 /// The socket with `bookTicker`, and the one with `markPrice` and `ticker`.
 const SOCKET_PUBLIC: usize = 0;
 const SOCKET_MARKET: usize = 1;
@@ -201,14 +207,33 @@ fn filter_field(row: &Value, kind: &str, key: &str) -> Option<String> {
 /// no public source, so they are `0` and empty here, which the server never treats as tradable
 /// until the signed bracket read fills them in. `funding_hours` is the adjusted interval of
 /// each symbol Binance lists in `fundingInfo`; the rest are 8 h.
+/// Binance's `contractType` and `underlyingType`: a `PERPETUAL` is crypto (coins and crypto
+/// indexes); a `TRADIFI_PERPETUAL` on an equity of any market (`EQUITY`, `HK_EQUITY`, ...) is an
+/// equity, on a `COMMODITY` a commodity. Forex, `PREMARKET` (a company not listed yet) and any
+/// type not known here are left out.
+fn asset_kind(contract: Option<&str>, underlying: Option<&str>) -> Option<AssetKind> {
+    match (contract?, underlying.unwrap_or_default()) {
+        ("PERPETUAL", _) => Some(AssetKind::Crypto),
+        ("TRADIFI_PERPETUAL", "COMMODITY") => Some(AssetKind::Commodity),
+        ("TRADIFI_PERPETUAL", u) if u == "EQUITY" || u.ends_with("_EQUITY") => {
+            Some(AssetKind::Equity)
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_instrument(
     row: &Value,
     funding_hours: &HashMap<String, Option<u32>>,
 ) -> Option<InstrumentSpecification> {
     let is = |key: &str, want: &str| text_field(row, key).as_deref() == Some(want);
-    if !(is("status", "TRADING") && is("contractType", "PERPETUAL") && is("quoteAsset", "USDT")) {
+    if !(is("status", "TRADING") && is("quoteAsset", "USDT")) {
         return None;
     }
+    let asset_kind = asset_kind(
+        text_field(row, "contractType").as_deref(),
+        text_field(row, "underlyingType").as_deref(),
+    )?;
     let symbol = text_field(row, "symbol")?;
     let base = symbol.strip_suffix("USDT")?.to_string();
     if base.is_empty()
@@ -241,6 +266,7 @@ pub fn parse_instrument(
         funding_interval_hours,
         venue_contract_value: "1".to_string(),
         venue_lot_size: step,
+        asset_kind,
     })
 }
 
@@ -382,6 +408,45 @@ impl FeedProtocol for BinanceFeed {
         );
         let rows = array_of(rest.get_json(&path, "Binance").await?, "candles")?;
         parse_candles(&rows, timeframe.ms(), unix_ms())
+    }
+
+    /// Binance answers at most [`HISTORY_PAGE`] bars a request, oldest first from `startTime`, so
+    /// this pages forward. Only closed bars inside the span are kept.
+    async fn history_bars(
+        &self,
+        rest: &Rest,
+        symbol: &str,
+        start: i64,
+        minutes: usize,
+        progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<Vec<Candle>, String> {
+        let end = start + minutes as i64 * 60_000;
+        let mut bars = std::collections::BTreeMap::new();
+        let mut from = start;
+        while from < end {
+            let path = format!(
+                "/fapi/v1/klines?symbol={symbol}&interval=1m&startTime={from}&endTime={}&limit={HISTORY_PAGE}",
+                end - 1
+            );
+            let rows = array_of(rest.get_json(&path, "Binance").await?, "candles")?;
+            let page = parse_candles(&rows, 60_000, unix_ms())?;
+            let Some(newest) = page.last().map(|c| c.time) else {
+                break;
+            };
+            if newest < from {
+                return Err("Binance sent history out of order".into());
+            }
+            for candle in page {
+                if candle.time >= start && candle.time < end && candle.closed {
+                    bars.insert(candle.time, candle);
+                }
+            }
+            from = newest + 60_000;
+            progress((((from.min(end) - start) / 60_000) as usize).min(minutes));
+            tokio::time::sleep(HISTORY_PAUSE).await;
+        }
+        progress(minutes);
+        Ok(bars.into_values().collect())
     }
 
     /// Sorted by symbol. A failed `fundingInfo` fails the list: guessing 8 h for a symbol
