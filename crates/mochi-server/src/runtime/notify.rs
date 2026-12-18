@@ -21,10 +21,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::notify_message::{Message, PositionChange, Wording};
+use super::notify_routing::{Delivery, EventRoute, NotifyRouting, NOTIFY_ROUTING_SETTING};
 use super::{unix_ms, Runtime};
 use crate::error::ApiError;
 
-/// Which events the owner wants sent (all of them until changed).
+/// Which events the owner wanted sent, before routing replaced these switches. Read only: it is
+/// what an owner who never saved a routing gets (see `notify_routing`).
 pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
 /// The app's language, position words and colours, for the messages (English until it sends them).
 pub const NOTIFY_WORDING_SETTING: &str = "notifications.wording";
@@ -48,6 +50,8 @@ pub enum NotifyKind {
     SyncLost,
     ReconnectFailed,
     PositionChanged,
+    SignalNew,
+    IpRefused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,17 +70,6 @@ impl Default for NotifyEvents {
             sync_lost: true,
             reconnect_failed: true,
             position_changed: true,
-        }
-    }
-}
-
-impl NotifyEvents {
-    fn wants(&self, kind: NotifyKind) -> bool {
-        match kind {
-            NotifyKind::AgentPaused => self.agent_paused,
-            NotifyKind::SyncLost => self.sync_lost,
-            NotifyKind::ReconnectFailed => self.reconnect_failed,
-            NotifyKind::PositionChanged => self.position_changed,
         }
     }
 }
@@ -191,7 +184,9 @@ pub struct NotificationSettings {
     pub telegram: bool,
     /// The Telegram chat id, which is not a secret, so the owner can see where alerts go.
     pub telegram_chat_id: Option<String>,
-    pub events: NotifyEvents,
+    /// The saved Telegram chat is a private one: a ping there rings instead of mentioning.
+    pub telegram_private: bool,
+    pub routing: NotifyRouting,
     /// A master password is set and not unlocked: saved channels cannot be read, so nothing is
     /// sent and none can be saved until it is.
     pub locked: bool,
@@ -204,6 +199,9 @@ pub struct NotificationSettings {
 struct Outgoing {
     channel: ChannelConfig,
     message: Message,
+    delivery: Delivery,
+    /// The user ids a ping mentions, for this channel's platform.
+    pings: Vec<String>,
 }
 
 /// Replaces the HTTP sender, for tests: records `(channel, text)` instead of posting.
@@ -238,25 +236,39 @@ impl Notifier {
             .push_back(desktop_note(self.desktop_seq, message));
     }
 
-    fn queue(&mut self, message: Message) {
-        self.keep_for_desktop(&message);
-        if self.channels.is_empty() {
+    fn queue(&mut self, message: Message, route: EventRoute, routing: &NotifyRouting) {
+        if route.desktop == Delivery::On {
+            self.keep_for_desktop(&message);
+        }
+        let channels: Vec<_> = self
+            .channels
+            .values()
+            .filter_map(|channel| {
+                let (delivery, pings) = match channel {
+                    ChannelConfig::Discord { .. } => (route.discord, &routing.ping_discord),
+                    ChannelConfig::Telegram { .. } => (route.telegram, &routing.ping_telegram),
+                };
+                (delivery != Delivery::Off).then(|| (channel.clone(), delivery, pings.clone()))
+            })
+            .collect();
+        if channels.is_empty() {
             return;
         }
-        let channels: Vec<_> = self.channels.values().cloned().collect();
         if let Some(sink) = &self.test_sink {
             let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
-            for channel in &channels {
+            for (channel, _, _) in &channels {
                 sink.push((channel.channel().to_string(), message.plain()));
             }
             return;
         }
-        for channel in channels {
+        for (channel, delivery, pings) in channels {
             let name = channel.channel();
             let sender = self.senders.entry(name).or_insert_with(spawn_sender);
             let outgoing = Outgoing {
                 channel,
                 message: message.clone(),
+                delivery,
+                pings,
             };
             if sender.try_send(outgoing).is_err() {
                 tracing::warn!(
@@ -273,7 +285,7 @@ fn desktop_note(seq: u64, message: &Message) -> DesktopNote {
     DesktopNote { seq, title, body }
 }
 
-fn client() -> reqwest::Client {
+pub(super) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .use_preconfigured_tls((*mochi_market::news::tls_config()).clone())
         .no_proxy()
@@ -290,8 +302,14 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
     let (sender, mut receiver) = mpsc::channel::<Outgoing>(QUEUE);
     tokio::spawn(async move {
         let client = client();
-        while let Some(Outgoing { channel, message }) = receiver.recv().await {
-            if let Err(reason) = deliver(&client, &channel, &message).await {
+        while let Some(Outgoing {
+            channel,
+            message,
+            delivery,
+            pings,
+        }) = receiver.recv().await
+        {
+            if let Err(reason) = deliver(&client, &channel, &message, delivery, &pings).await {
                 tracing::warn!(channel = channel.channel(), %reason, "could not send a notification");
             }
         }
@@ -305,24 +323,54 @@ pub async fn deliver(
     client: &reqwest::Client,
     channel: &ChannelConfig,
     message: &Message,
+    delivery: Delivery,
+    pings: &[String],
 ) -> Result<(), String> {
-    let (url, body) = request_for(channel, message);
+    let (url, body) = request_for(channel, message, delivery, pings);
     post(client, url, &body).await
 }
 
-/// Where a message to `channel` goes, and what is posted.
-fn request_for(channel: &ChannelConfig, message: &Message) -> (String, serde_json::Value) {
+/// Where a message to `channel` goes, and what is posted. A ping mentions exactly `pings`, or,
+/// in a private Telegram chat, rings where an ordinary message arrives silently.
+fn request_for(
+    channel: &ChannelConfig,
+    message: &Message,
+    delivery: Delivery,
+    pings: &[String],
+) -> (String, serde_json::Value) {
+    let ping = delivery == Delivery::Ping;
     match channel {
-        ChannelConfig::Discord { url } => (url.clone(), message.discord()),
-        ChannelConfig::Telegram { token, chat_id } => (
-            format!("{TELEGRAM_API}/bot{token}/sendMessage"),
-            serde_json::json!({
+        ChannelConfig::Discord { url } => {
+            let mut body = message.discord();
+            if ping && !pings.is_empty() {
+                let mentions: Vec<String> = pings.iter().map(|id| format!("<@{id}>")).collect();
+                body["content"] = mentions.join(" ").into();
+                // Names in the card stay unable to ping: only the listed users are allowed.
+                body["allowed_mentions"] = serde_json::json!({ "parse": [], "users": pings });
+            }
+            (url.clone(), body)
+        }
+        ChannelConfig::Telegram { token, chat_id } => {
+            let mut text = message.telegram_html();
+            let private = telegram_private(chat_id);
+            if ping && !private && !pings.is_empty() {
+                let mentions: Vec<String> = pings
+                    .iter()
+                    .map(|id| format!("<a href=\"tg://user?id={id}\">🔔</a>"))
+                    .collect();
+                text = format!("{}\n{text}", mentions.join(" "));
+            }
+            let mut body = serde_json::json!({
                 "chat_id": chat_id,
-                "text": message.telegram_html(),
+                "text": text,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": true,
-            }),
-        ),
+            });
+            if private {
+                body["disable_notification"] = (!ping).into();
+            }
+            (format!("{TELEGRAM_API}/bot{token}/sendMessage"), body)
+        }
     }
 }
 
@@ -431,6 +479,12 @@ pub(super) fn position_changes(
         .collect()
 }
 
+/// A private chat's id is the person's own id, a positive number; groups and channels have
+/// negative ids, and `@name` is a public channel.
+pub(super) fn telegram_private(chat_id: &str) -> bool {
+    chat_id.parse::<i64>().is_ok_and(|id| id > 0)
+}
+
 fn notification_context(channel: &str) -> String {
     format!("notification-channel:{channel}")
 }
@@ -453,11 +507,13 @@ impl Runtime {
         kind: NotifyKind,
         build: impl FnOnce(&Wording, i64) -> Message,
     ) {
-        if !self.notify_events().wants(kind) {
+        let route = self.notify_routing().route(kind);
+        if route.is_off() {
             return;
         }
         let message = build(&self.notify_wording(), unix_ms());
-        self.notifier.queue(message);
+        let routing = self.notify_routing();
+        self.notifier.queue(message, route, &routing);
     }
 
     /// The stored words, checked as when they were saved, or English.
@@ -492,11 +548,39 @@ impl Runtime {
             .map_err(|e| self.api_error(e))
     }
 
-    fn notify_events(&self) -> NotifyEvents {
-        get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
+    /// The saved routing, or what the old event switches stand for. A stored routing is checked
+    /// again (the database file is not trusted to hold only what this code wrote), but never
+    /// against the Telegram chat: changing or locking the chat must not reset the owner's choices
+    /// (see [`NotifyRouting::from_stored`]).
+    pub fn notify_routing(&self) -> NotifyRouting {
+        get_setting::<serde_json::Value>(self.connection(), NOTIFY_ROUTING_SETTING)
             .ok()
             .flatten()
-            .unwrap_or_default()
+            .and_then(NotifyRouting::from_stored)
+            .unwrap_or_else(|| {
+                let legacy = get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
+                    .ok()
+                    .flatten();
+                NotifyRouting::from_legacy_for(legacy, self.telegram_chat_private())
+            })
+    }
+
+    pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
+        // Ids are needed only to ping a Telegram group. Without a Telegram chat a ping there goes
+        // nowhere, and must not block saving the rest.
+        let telegram_group =
+            self.notifier.channels.contains_key(TELEGRAM) && !self.telegram_chat_private();
+        let routing = routing.validate(!telegram_group)?;
+        set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &routing)
+            .map_err(|e| self.api_error(e))
+    }
+
+    /// Whether the saved Telegram chat is a private chat with one person.
+    fn telegram_chat_private(&self) -> bool {
+        match self.notifier.channels.get(TELEGRAM) {
+            Some(ChannelConfig::Telegram { chat_id, .. }) => telegram_private(chat_id),
+            _ => false,
+        }
     }
 
     /// The configured channels' secrets, for redaction.
@@ -634,15 +718,11 @@ impl Runtime {
             discord,
             telegram,
             telegram_chat_id,
-            events: self.notify_events(),
+            telegram_private: self.telegram_chat_private(),
+            routing: self.notify_routing(),
             locked,
             unreadable,
         })
-    }
-
-    pub fn set_notify_events(&mut self, events: NotifyEvents) -> Result<(), ApiError> {
-        set_setting(self.connection(), NOTIFY_EVENTS_SETTING, &events)
-            .map_err(|e| self.api_error(e))
     }
 
     /// Saves a channel, sealed if a master password is set. Refused while it is locked, since the
@@ -785,7 +865,12 @@ mod tests {
         let mut notifier = Notifier::default();
         for n in 0..DESKTOP_KEPT + 3 {
             let name = format!("agent {n}");
-            notifier.queue(Message::agent_paused(&Wording::default(), &name, "", 0));
+            let routing = NotifyRouting::from_legacy(None);
+            notifier.queue(
+                Message::agent_paused(&Wording::default(), &name, "", 0),
+                routing.agent_paused,
+                &routing,
+            );
         }
         assert_eq!(notifier.desktop.len(), DESKTOP_KEPT);
         assert_eq!(notifier.desktop.front().unwrap().seq, 4);
@@ -802,7 +887,7 @@ mod tests {
             url: "https://discord.com/api/webhooks/1/abc".into(),
         };
         let message = Message::agent_paused(&Wording::default(), "Scout", "no key", 0);
-        let (_, body) = request_for(&channel, &message);
+        let (_, body) = request_for(&channel, &message, Delivery::On, &[]);
         assert_eq!(post(&client(), url, &body).await, Ok(()));
         let request = server.await.unwrap();
         let lower = request.to_ascii_lowercase();
@@ -844,7 +929,12 @@ mod tests {
             token: "123:secret-token".into(),
             chat_id: "-100".into(),
         };
-        let (url, body) = request_for(&channel, &Message::test(&Wording::default(), 0));
+        let (url, body) = request_for(
+            &channel,
+            &Message::test(&Wording::default(), 0),
+            Delivery::On,
+            &[],
+        );
         assert_eq!(
             url,
             "https://api.telegram.org/bot123:secret-token/sendMessage"
@@ -978,5 +1068,65 @@ mod tests {
             r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#
         );
         assert_eq!(parse_config(TELEGRAM, &text), Some(telegram));
+    }
+
+    const TOKEN: &str = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
+
+    #[test]
+    fn discord_ping_keeps_parse_empty() {
+        let ch = ChannelConfig::Discord {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+        };
+        let msg = Message::agent_paused(&Wording::default(), "@everyone <@999>", "x", 0);
+        let (_, body) = request_for(&ch, &msg, Delivery::Ping, &["111".into(), "222".into()]);
+        assert_eq!(body["content"], "<@111> <@222>");
+        assert_eq!(
+            body["allowed_mentions"],
+            serde_json::json!({ "parse": [], "users": ["111", "222"] })
+        );
+        let (_, plain) = request_for(&ch, &msg, Delivery::On, &["111".into()]);
+        assert!(plain.get("content").is_none());
+        assert_eq!(
+            plain["allowed_mentions"],
+            serde_json::json!({ "parse": [] })
+        );
+    }
+
+    #[test]
+    fn telegram_private_chat_on_is_silent_and_ping_rings() {
+        let ch = ChannelConfig::Telegram {
+            token: TOKEN.into(),
+            chat_id: "123456".into(),
+        };
+        let msg = Message::test(&Wording::default(), 0);
+        let (_, on) = request_for(&ch, &msg, Delivery::On, &[]);
+        assert_eq!(on["disable_notification"], true);
+        let (_, ping) = request_for(&ch, &msg, Delivery::Ping, &[]);
+        assert_eq!(ping["disable_notification"], false);
+    }
+
+    #[test]
+    fn telegram_group_ping_mentions_by_id() {
+        let ch = ChannelConfig::Telegram {
+            token: TOKEN.into(),
+            chat_id: "-1001234".into(),
+        };
+        let msg = Message::test(&Wording::default(), 0);
+        let (_, ping) = request_for(&ch, &msg, Delivery::Ping, &["42".into()]);
+        assert!(ping["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<a href=\"tg://user?id=42\">🔔</a>"));
+        let (_, on) = request_for(&ch, &msg, Delivery::On, &["42".into()]);
+        assert!(!on["text"].as_str().unwrap().contains("tg://user"));
+        assert!(on.get("disable_notification").is_none());
+    }
+
+    #[test]
+    fn telegram_group_ids_are_not_private() {
+        for id in ["-5", "-1001234", "@my_channel", "0"] {
+            assert!(!telegram_private(id), "{id}");
+        }
+        assert!(telegram_private("123456"));
     }
 }

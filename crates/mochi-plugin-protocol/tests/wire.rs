@@ -261,6 +261,23 @@ fn okx_capabilities_are_written_as_before() {
     assert!(!read.attached_algo_ids);
 }
 
+/// A manifest without `ip_refusal_codes` reads as none and is written without it; one with
+/// codes keeps them.
+#[test]
+fn manifest_ip_refusal_codes_are_optional() {
+    let mut manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert!(manifest.ip_refusal_codes.is_empty());
+    assert!(serde_json::to_value(&manifest)
+        .unwrap()
+        .get("ip_refusal_codes")
+        .is_none());
+    manifest.ip_refusal_codes = vec!["50110".into()];
+    let written = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(written["ip_refusal_codes"], serde_json::json!(["50110"]));
+    let read: Manifest = serde_json::from_value(written).unwrap();
+    assert_eq!(read.ip_refusal_codes, vec!["50110".to_string()]);
+}
+
 #[test]
 fn okx_requests_unchanged() {
     let call = VenueCall::GetAlgo {

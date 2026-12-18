@@ -1285,6 +1285,38 @@ async fn a_suggestion_can_run_unarmed_because_it_places_nothing() {
 }
 
 #[tokio::test]
+async fn live_signal_is_notified() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let account = w.connect("OKX_LIVE").await;
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    w.can_run(&agent).await.unwrap();
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    assert_eq!(record["outcome"], "SIGNAL", "{record}");
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("New suggestion\n"), "{texts:?}");
+    assert!(
+        texts[0].contains(record["symbol"].as_str().unwrap()),
+        "{texts:?}"
+    );
+    // `agent_on` names every agent "auto".
+    assert!(texts[0].contains("\nAgent: auto\n"), "{texts:?}");
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_old_close_suggestion_expires_after_the_position_flips() {
     let w = World::new().await;
     let account = w.connect("OKX_LIVE").await;
@@ -2500,6 +2532,37 @@ async fn a_refused_reconnect_logs_its_code_and_not_its_message() {
         ToastLevel::Error,
         "OKX: could not reconnect to OKX. OKX 50110: IP 203.0.113.7 is not whitelisted".to_string()
     )));
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn ip_refused_on_reconnect() {
+    let mut w = World::new().await;
+    enable(&w).await;
+    w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.restart().await;
+    w.okx.state().refuse_all = Some(mochi_okx::fake::Refusal::new(
+        "50110",
+        "Your IP 198.51.100.4 is not included in your API key's IP whitelist.",
+    ));
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, ["OKX"]);
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    let titles: Vec<&str> = notes.iter().map(|n| n.title.as_str()).collect();
+    let refused: Vec<_> = notes
+        .iter()
+        .filter(|n| n.title == "OKX refused the key's IP address")
+        .collect();
+    assert_eq!(refused.len(), 1, "{titles:?}");
+    assert!(
+        refused[0].body.contains("198.51.100.4"),
+        "{:?}",
+        refused[0].body
+    );
+    assert!(
+        notes.iter().any(|n| n.title.contains("reconnect")),
+        "{titles:?}"
+    );
     w.rt.shutdown().await;
 }
 
@@ -4041,23 +4104,147 @@ async fn notification_events_can_be_turned_off() {
         Some(json!({ "url": DISCORD_URL })),
     )
     .await;
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["discord"] = json!("off");
     let (status, body) = w
-        .send(
-            "PUT",
-            "/api/settings/notifications/events",
-            Some(json!({
-                "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
-            })),
-        )
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
         .await;
     assert_eq!(status, 200);
-    assert_eq!(body["events"]["positionChanged"], false);
+    assert_eq!(body["routing"]["positionChanged"]["discord"], "off");
     let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
     w.connect("OKX_LIVE").await;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().position = Some(btc_position("1"));
     w.rt.sync_exchanges().await.unwrap();
     assert!(sent.lock().unwrap().is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Every event on, to every destination, unpinged: what an owner with nothing saved gets.
+fn all_on_routing() -> Value {
+    let on = json!({ "desktop": "on", "discord": "on", "telegram": "on" });
+    json!({
+        "agentPaused": on, "syncLost": on, "reconnectFailed": on, "positionChanged": on,
+        "signalNew": on, "ipRefused": on,
+        "pingDiscord": [], "pingTelegram": [], "lookupPublicIp": false,
+    })
+}
+
+#[tokio::test]
+async fn notification_routing_api() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let mut routing = all_on_routing();
+    routing["syncLost"]["discord"] = json!("ping");
+    routing["pingDiscord"] = json!(["111"]);
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    assert_eq!(read["telegramPrivate"], false);
+    let mut no_ids = routing.clone();
+    no_ids["pingDiscord"] = json!([]);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(no_ids))
+        .await;
+    assert_eq!(status, 400);
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(json!({ "nope": 1 })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/events", Some(json!({})))
+        .await;
+    assert_eq!(status, 404);
+    let mut quiet = all_on_routing();
+    quiet["syncLost"]["discord"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(quiet))
+        .await;
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    // No grace: the failed sync below is lost at once, so the routing is really asked.
+    w.set_grace(0).await;
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    // The lost sync reached the desktop and not Discord, whose delivery is off.
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    assert!(
+        notes.iter().any(|n| n.title.starts_with("Lost sync with")),
+        "{notes:?}"
+    );
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "{:?}",
+        sent.lock().unwrap()
+    );
+    w.rt.shutdown().await;
+}
+
+/// A Telegram ping saved for a private chat needs no ids. Removing Telegram afterwards must not
+/// make every later routing save fail; a group chat still needs ids.
+#[tokio::test]
+async fn removing_telegram_does_not_block_routing_saves() {
+    let w = World::new().await;
+    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
+    let telegram = |chat: &str| json!({ "token": token, "chatId": chat });
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/telegram",
+            Some(telegram("123456")),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let mut routing = all_on_routing();
+    routing["syncLost"]["telegram"] = json!("ping");
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.send("DELETE", "/api/settings/notifications/telegram", None)
+        .await;
+    routing["lookupPublicIp"] = json!(true);
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    w.send(
+        "PUT",
+        "/api/settings/notifications/telegram",
+        Some(telegram("-100123")),
+    )
+    .await;
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
+    assert_eq!(status, 400);
     w.rt.shutdown().await;
 }
 
@@ -4079,14 +4266,10 @@ async fn desktop_notifications_need_no_channel() {
     assert_eq!(again, body);
     let (_, none) = w.send("GET", &read(1), None).await;
     assert_eq!(none, json!([]));
-    w.send(
-        "PUT",
-        "/api/settings/notifications/events",
-        Some(json!({
-            "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
-        })),
-    )
-    .await;
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["desktop"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
     w.okx.state().position = None;
     w.rt.sync_exchanges().await.unwrap();
     let (_, none) = w.send("GET", &read(1), None).await;

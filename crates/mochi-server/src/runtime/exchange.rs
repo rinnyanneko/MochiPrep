@@ -327,6 +327,13 @@ impl Bracket {
     }
 }
 
+/// Why the contract check refused: the exchange refused a read, or what it answered no longer
+/// matches the specs orders are sized from.
+enum ContractRefusal {
+    Exchange(SyncFailure),
+    Mismatch(String),
+}
+
 /// Step 6: every registered pair, added ones included, since sizing reads these values on every
 /// order. One lookup per pair, in order, stopping at the first failure. Passed, it gives the
 /// leverage and maintenance margin each contract reported, which only an exchange whose public
@@ -334,23 +341,23 @@ impl Bracket {
 async fn contract_refusal(
     venue: &dyn VenueAdapter,
     specs: &[InstrumentSpecification],
-) -> Result<Vec<(String, Bracket)>, String> {
+) -> Result<Vec<(String, Bracket)>, ContractRefusal> {
     let mut brackets = Vec::new();
     for spec in specs {
-        let contract = venue
-            .contract(&spec.symbol)
-            .await
-            .map_err(|e| e.to_string())?;
+        let contract = venue.contract(&spec.symbol).await.map_err(|error| {
+            // The exchange refused the read: kept as its failure, so its code survives.
+            ContractRefusal::Exchange(SyncFailure::new(&error.into()))
+        })?;
         // `Number(a) !== Number(b)`: NaN never matches, so a missing field refuses too.
         if js_string_to_number(&contract.contract_value)
             != js_string_to_number(&spec.venue_contract_value)
             || js_string_to_number(&contract.lot_size) != js_string_to_number(&spec.venue_lot_size)
         {
-            return Err(format!(
+            return Err(ContractRefusal::Mismatch(format!(
                 "{} contract specs for {} changed. Refusing to size orders from stale values.",
                 venue.name(),
                 spec.symbol
-            ));
+            )));
         }
         let bracket = Bracket {
             max_leverage: contract.max_leverage.filter(|&leverage| leverage > 0),
@@ -542,7 +549,10 @@ impl RuntimeHandle {
         }
         let brackets = match contract_refusal(&*adapter, &specs).await {
             Ok(brackets) => brackets,
-            Err(text) => return Err(self.refused(text, &secrets).await),
+            Err(ContractRefusal::Exchange(failure)) => {
+                return Err(self.refused_for(&failure, &secrets).await)
+            }
+            Err(ContractRefusal::Mismatch(text)) => return Err(self.refused(text, &secrets).await),
         };
         // Ruling 7: leverage and maintenance margin that only this account's contracts report.
         // Kept even if this connect is refused later: they are still the exchange's limits for
@@ -670,6 +680,7 @@ impl RuntimeHandle {
         self.refused(failure.text.clone(), secrets)
             .await
             .with_log_cause(cause)
+            .with_refusal_code(failure.code.clone())
     }
 }
 

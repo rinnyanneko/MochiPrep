@@ -2036,3 +2036,27 @@ async fn a_track_record_holds_only_trades_that_are_the_agents_own_and_past() {
     assert!(last_request(&m).user.contains("\"roundTripCostPct\":0.12"));
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn replay_signal_is_not_notified() {
+    let (rt, m, _) = setup("SIGNAL").await;
+    rt.call(|r| {
+        r.save_notification_channel(mochi_server::runtime::notify::ChannelConfig::Discord {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let sent = rt.call(|r| r.capture_notifications()).await.unwrap();
+    *m.response.lock().unwrap() = Ok(decision("LONG").to_string());
+    let s = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(s["outcome"], "SIGNAL");
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "{:?}",
+        sent.lock().unwrap()
+    );
+    assert!(rt.call(|r| r.desktop_notes(0)).await.unwrap().is_empty());
+    rt.shutdown().await;
+}

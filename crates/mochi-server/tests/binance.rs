@@ -1682,3 +1682,36 @@ async fn okx_and_bybit_routes_unchanged() {
     assert!(w.requests("POST", ORDER).is_empty());
     w.rt.shutdown().await;
 }
+
+/// The launcher's notes saying an exchange refused the key's IP: (title, body).
+async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
+    rt.call(|r| r.desktop_notes(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.contains("refused the key's IP"))
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+#[tokio::test]
+async fn ip_refused_names_the_ip() {
+    let w = World::new().await;
+    w.connect_demo().await;
+    w.binance.state().refuse_signed = Some((
+        -2015,
+        "Invalid API-key, IP, or permissions for action, request ip: 203.0.113.7".into(),
+    ));
+    let _ = w.rt.sync_exchanges().await;
+    let notes = ip_refusals(&w.rt).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "Binance refused the key's IP address");
+    assert!(notes[0].1.contains("203.0.113.7"), "{notes:?}");
+    assert!(
+        notes[0]
+            .1
+            .contains("This code also covers a wrong key or a missing permission."),
+        "{notes:?}"
+    );
+    w.rt.shutdown().await;
+}
