@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { cancellable } from '@/lib/cancellable';
 import { formatBytes, formatDuration } from '@/lib/estimates';
 import { exchangeName } from '@/lib/venue';
-import { attempt, useApp, usePairLists } from '@/store';
+import { attempt, useApp, useAssetKinds, usePairLists } from '@/store';
 import { joinList, rich, t } from '@/lib/i18n';
 
 const DAY = 86_400_000;
@@ -75,6 +75,7 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
   const elsewhere = pairs.filter((p) => p.exchange !== exchange);
   const options = exchange === 'okx' ? symbols : (lists.find((l) => l.exchange === exchange)?.symbols ?? []);
   const locked = (view?.requiredPairs ?? []).filter((p) => p.exchange === exchange).map((p) => p.symbol);
+  const kindOf = useAssetKinds(exchange);
   const pickHere = (next: SymbolId[]) => setPicked([...elsewhere, ...next.map((symbol) => ({ exchange, symbol }))]);
   const [plan, setPlan] = useState<ReplayPlan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
@@ -159,7 +160,7 @@ export function ReplayDataDialog({ onClose }: Readonly<{ onClose(): void }>) {
               )}
               <div data-testid="replay-pairs">
                 <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: pairs.length, max: view.maxPairs })}</span>
-                <PairPicker options={options} value={here} onChange={pickHere} max={view.maxPairs - elsewhere.length} locked={locked} />
+                <PairPicker options={options} value={here} onChange={pickHere} max={view.maxPairs - elsewhere.length} locked={locked} kindOf={kindOf} />
                 {elsewhere.length > 0 && (
                   <span className="mt-1 block text-[11px] text-ink-2" data-testid="replay-pairs-elsewhere">{t('Also replays {pairs}.', { pairs: pairNames(elsewhere) })}</span>
                 )}

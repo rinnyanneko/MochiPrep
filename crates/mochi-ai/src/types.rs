@@ -1,6 +1,7 @@
 use indexmap::IndexMap;
 use mochi_domain::{
-    AccountBalance, Candle, NewsItem, PositionSide, PositionView, Quote, RiskSettings, Timeframe,
+    AccountBalance, AssetKind, Candle, NewsItem, PositionSide, PositionView, Quote, RiskSettings,
+    Timeframe,
 };
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};
@@ -63,6 +64,10 @@ pub struct MarketContext {
     /// whose owner turned it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub past_trades: Option<PastTrades>,
+    /// What the pair's price follows, from its exchange. Left out for crypto, whose prompt is
+    /// as it was before stock and commodity pairs.
+    #[serde(default, skip_serializing_if = "AssetKind::is_crypto")]
+    pub asset_kind: AssetKind,
 }
 
 /// What an agent is shown of its own past in one pair. Computed from stored results: numbers and

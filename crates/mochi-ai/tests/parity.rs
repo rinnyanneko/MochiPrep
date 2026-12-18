@@ -115,3 +115,24 @@ async fn mock_rejects_precision_beyond_javascript_range_without_panicking() {
         "Mock quote precision exceeds 100 fractional digits"
     );
 }
+
+/// A stock or commodity pair is told what it is and that its home market can be closed; a crypto
+/// pair's prompt is the one above, byte for byte.
+#[test]
+fn a_stock_or_commodity_pair_is_told_its_kind() {
+    let case = &fixture()["prompts"][0];
+    let mut context: MarketContext = serde_json::from_value(case["context"].clone()).unwrap();
+    let crypto = build_user_prompt(&context, false);
+    assert!(!crypto.contains("\"asset\""));
+    context.asset_kind = mochi_domain::AssetKind::Equity;
+    let stock = build_user_prompt(&context, false);
+    assert!(stock.contains(r#""asset":{"kind":"stock or ETF","note":"This is a perpetual contract on a stock or an ETF"#), "{stock}");
+    assert!(stock.contains("can jump when that exchange opens"));
+    context.asset_kind = mochi_domain::AssetKind::Commodity;
+    let gold = build_user_prompt(&context, false);
+    assert!(gold.contains(r#""asset":{"kind":"commodity""#), "{gold}");
+    // Everything else in the payload is the crypto prompt's.
+    let start = gold.find(",\"asset\"").unwrap();
+    let end = start + gold[start..].find("\"}").unwrap() + 2;
+    assert_eq!(format!("{}{}", &gold[..start], &gold[end..]), crypto);
+}

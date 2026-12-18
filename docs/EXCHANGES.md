@@ -162,6 +162,8 @@ Pairs you add in **Settings** trade on OKX like the built-in ones. Orders are se
 
 Specifications are read from OKX when you add a pair, and checked again every time you connect. If they have changed, connecting stops. Prices are rounded to the pair's tick size before they are sent. Check the first order on any new pair on OKX, and remember that small coins move faster and have thinner order books than BTC.
 
+Stock, ETF and commodity contracts (OKX `instCategory` 3 and 4) can be added too. Their orders have run only against the fake OKX: check the first one on OKX itself. While a stock's home exchange is closed, the contract's price is set by OKX's own trading and can jump when that exchange opens.
+
 ### Restarts
 
 By default, OKX keys are held only in memory. After a restart, the account stays listed but is disconnected and disarmed, and its agents are paused. Your positions and stop losses remain on OKX. Reconnect in **Settings**, then arm again.
@@ -228,6 +230,10 @@ A key that can withdraw is always refused. A key that is read-only, or that lack
 - Looking up an attached stop leg reads the pair's order history (up to 7 days) page by page, from the newest, up to 20 pages. On a very busy pair the leg can lie past that, and its lookup then answers "unknown" until it is listed again. Nothing is cancelled or resent while it is unknown, but the account's sync reports an error and its agents pause. The lookup is not bounded by the entry's time, because the core does not send that time to the plugin.
 - Bybit keeps a cancelled or rejected order that never filled for only 24 hours. A lookup of an older one reads "does not exist". That is safe, because such an order never filled, but the record cannot then be told apart from an order that was never sent.
 - Closing and reducing positions, protection changes, restarts and saved keys behave as in the OKX appendix, apart from the differences above.
+
+### Stock and commodity pairs
+
+Bybit's `symbolType` names stock, ETF and commodity contracts, which can be added; forex is left out. If Bybit asks for an agreement before trading them, sign it on Bybit yourself: MochiPrep never does. These orders have never run against Bybit Demo Trading or a real account.
 
 ### Not yet confirmed against Bybit
 
@@ -338,6 +344,10 @@ MochiPrep never resends a stop after an unknown outcome here either: the stop is
 - Binance allows 200 conditional orders across all pairs of an account.
 - Binance reports no position identity. A position closed and reopened on the same side between two syncs (5 seconds apart, or about one with the stream), or while MochiPrep is not running, looks like the same position, and a late stop or a crossed stop's exit can then apply to the new one. Both are reduce-only, so they can only reduce it.
 - Closing and reducing positions, protection changes, restarts and saved keys behave as in the OKX appendix, apart from the differences above.
+
+### Stock and commodity pairs
+
+Binance lists stock and commodity contracts as `TRADIFI_PERPETUAL`. It refuses their orders (`-4411`) until you have signed its TradFi agreement on Binance. MochiPrep never signs it: the refusal says to sign it there. Pre-market contracts (`PREMARKET`, such as Binance's `ANTHROPICUSDT` on 2026-12-17) and forex are left out. These orders have never run against Binance Demo Trading or a real account.
 
 ### Not yet confirmed against Binance
 

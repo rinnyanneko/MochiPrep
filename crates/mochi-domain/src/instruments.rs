@@ -7,6 +7,25 @@ pub const DEFAULT_SYMBOLS: [&str; 10] = [
     "DOGEUSDT", "LINKUSDT",
 ];
 
+/// What a contract's price follows, as its exchange names it. OKX and Binance do not tell an ETF
+/// from a stock, so both are `Equity`. Display and prompt only: the perpetual math is the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AssetKind {
+    #[default]
+    Crypto,
+    /// A stock or an ETF, traded on its home exchange's hours.
+    Equity,
+    /// Gold, oil and the like.
+    Commodity,
+}
+
+impl AssetKind {
+    pub fn is_crypto(&self) -> bool {
+        *self == AssetKind::Crypto
+    }
+}
+
 /// Decimal fields stay strings, as in the TypeScript contract, so no precision is lost in transit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +47,10 @@ pub struct InstrumentSpecification {
     pub venue_contract_value: String,
     /// Smallest contract increment on OKX.
     pub venue_lot_size: String,
+    /// Left out for crypto, so a crypto spec reads as it did before TradFi pairs, and a spec
+    /// without it (an older plugin's, a saved one) is crypto.
+    #[serde(default, skip_serializing_if = "AssetKind::is_crypto")]
+    pub asset_kind: AssetKind,
 }
 
 /// `quantity_step` is OKX's ctVal x lotSz, the same product `parse_okx_instrument` computes.
@@ -54,6 +77,7 @@ fn perp(
         funding_interval_hours: 8,
         venue_contract_value: venue_contract_value.to_string(),
         venue_lot_size: venue_lot_size.to_string(),
+        asset_kind: AssetKind::Crypto,
     }
 }
 

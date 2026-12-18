@@ -2,7 +2,7 @@
 
 *Your cute little AI trading companion.*
 
-MochiPrep is a local AI trading terminal for USDT-margined crypto perpetuals. You bring your own AI key, and AI agents trade for you on a simulated paper account, on OKX, Bybit or Binance Demo Trading, or on a real OKX, Bybit or Binance account. Everything runs on your own computer.
+MochiPrep is a local AI trading terminal for USDT-margined perpetuals: crypto, and the stock, ETF and commodity contracts the exchanges list. You bring your own AI key, and AI agents trade for you on a simulated paper account, on OKX, Bybit or Binance Demo Trading, or on a real OKX, Bybit or Binance account. Everything runs on your own computer.
 
 > **DYOR: do your own research.** MochiPrep is not financial advice. AI output can be wrong, and you are responsible for your own trades. Simulated results are not predictions of future performance.
 
@@ -133,7 +133,7 @@ The chart on **Trading** shows the selected account's trades: markers that say w
 
 ## Trading pairs
 
-Each exchange has its own pair list, and the same symbol on two exchanges is two pairs. Every list starts with ten pairs: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, pick the exchange in **Settings > Exchanges** and add it there; only pairs that exchange lists can be added. Any live USDT crypto perpetual listed on OKX can be added, and its contract specifications are read from OKX. To replay a pair you added, tick it in the replay data.
+Each exchange has its own pair list, and the same symbol on two exchanges is two pairs. Every list starts with ten pairs: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, pick the exchange in **Settings > Exchanges** and add it there; only pairs that exchange lists can be added. Any live USDT perpetual the exchange lists on crypto, a stock or ETF, or a commodity can be added, and its contract specifications are read from that exchange. The pair lists and pickers show stocks and ETFs, and commodities, apart from crypto. An agent on a stock or commodity pair is told what the pair is and that its home market can be closed while the contract trades; MochiPrep does not know trading hours or holidays, and agents may trade at any hour the exchange does. Forex and pre-market contracts (companies not listed yet) cannot be added. Binance trades stock and commodity contracts only once you have signed its TradFi agreement on Binance; MochiPrep never signs it for you. To replay a pair you added, tick it in the replay data.
 
 You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order on that exchange uses it. One pair always stays. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
 
@@ -184,7 +184,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 ## Current limits
 
-- OKX, Bybit and Binance are the supported exchanges. Only linear USDT crypto perpetuals with isolated margin and one-way position mode are supported. OKX's stock, commodity and pre-market contracts are excluded.
+- OKX, Bybit and Binance are the supported exchanges. Only linear USDT perpetuals with isolated margin and one-way position mode are supported: crypto, stocks and ETFs, and commodities. Forex and pre-market contracts are excluded. Stock and commodity orders have run only against the simulated exchanges, never on Demo Trading or a real account.
 - OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every unverified point. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one maintenance rate per pair, while exchanges use tiers: 0.5% on OKX and Bybit, and on Binance the rate of its first bracket. Simulated liquidation is less accurate on small coins and large positions.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.

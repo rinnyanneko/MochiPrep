@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{Candle, InstrumentSpecification, Quote, Timeframe};
+use mochi_domain::{AssetKind, Candle, InstrumentSpecification, Quote, Timeframe};
 use mochi_plugin_sdk::feed::{js_number, unix_ms, whole_ms, FeedProtocol, Merge, Rest};
 use serde_json::Value;
 
@@ -110,6 +110,17 @@ fn topic(symbol: &str) -> String {
 /// An `instruments-info` row to the spec MochiPrep trades under, or `None` for a contract it
 /// must not trade: only trading, linear-perpetual, USDT-settled `<BASE>USDT` contracts qualify.
 /// Bybit's linear `qty` is in the base coin, so a contract is one base unit (ruling 6).
+/// Bybit's `symbolType`: empty (or absent) and `innovation` are crypto, `stock` and `ETF`
+/// equities, `commodity` commodities. Forex and any type not known here are left out.
+fn asset_kind(symbol_type: Option<&str>) -> Option<AssetKind> {
+    match symbol_type.unwrap_or_default() {
+        "" | "innovation" => Some(AssetKind::Crypto),
+        "stock" | "ETF" => Some(AssetKind::Equity),
+        "commodity" => Some(AssetKind::Commodity),
+        _ => None,
+    }
+}
+
 pub fn parse_instrument(row: &Value) -> Option<InstrumentSpecification> {
     let field = |value: &Value, key: &str| text_field(value, key);
     let is = |key: &str, want: &str| field(row, key).as_deref() == Some(want);
@@ -120,6 +131,7 @@ pub fn parse_instrument(row: &Value) -> Option<InstrumentSpecification> {
     {
         return None;
     }
+    let asset_kind = asset_kind(field(row, "symbolType").as_deref())?;
     let symbol = field(row, "symbol")?;
     let base = symbol.strip_suffix("USDT")?.to_string();
     if base.is_empty()
@@ -164,6 +176,7 @@ pub fn parse_instrument(row: &Value) -> Option<InstrumentSpecification> {
         funding_interval_hours,
         venue_contract_value: "1".to_string(),
         venue_lot_size: qty_step,
+        asset_kind,
     })
 }
 

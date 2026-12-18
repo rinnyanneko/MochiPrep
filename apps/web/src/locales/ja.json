@@ -933,5 +933,9 @@
   "Also replays {pairs}.": "ほかに {pairs} もリプレイします。",
   "{dates}, every pair on every exchange. Loading these dates again downloads them again.": "{dates}、全取引所の全ペア。この期間を再び読み込むときは再ダウンロードになります。",
   "These are the replay's {name} pairs. Choose others in its replay data.": "リプレイに含まれる {name} のペアです。他のペアはリプレイデータで選べます。",
-  "Trades against the replay's recorded {name} bars, simulated locally.": "リプレイの {name} の足の記録で取引し、ローカルでシミュレートします。"
+  "Trades against the replay's recorded {name} bars, simulated locally.": "リプレイの {name} の足の記録で取引し、ローカルでシミュレートします。",
+  "Binance trades stock and commodity pairs only once you have signed its TradFi agreement on Binance. MochiPrep never signs it for you.": "Binance で株式とコモディティのペアを取引するには、先に Binance 上で TradFi 契約に同意する必要があります。MochiPrep が代わりに同意することはありません。",
+  "Stocks and ETFs": "株式・ETF",
+  "Commodities": "コモディティ",
+  "Crypto": "暗号資産"
 }

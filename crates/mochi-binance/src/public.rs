@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{Candle, InstrumentSpecification, Quote, Timeframe};
+use mochi_domain::{AssetKind, Candle, InstrumentSpecification, Quote, Timeframe};
 use mochi_plugin_sdk::feed::{
     js_number, timeframe_name, unix_ms, whole_ms, FeedProtocol, Merge, Rest,
 };
@@ -207,14 +207,33 @@ fn filter_field(row: &Value, kind: &str, key: &str) -> Option<String> {
 /// no public source, so they are `0` and empty here, which the server never treats as tradable
 /// until the signed bracket read fills them in. `funding_hours` is the adjusted interval of
 /// each symbol Binance lists in `fundingInfo`; the rest are 8 h.
+/// Binance's `contractType` and `underlyingType`: a `PERPETUAL` is crypto (coins and crypto
+/// indexes); a `TRADIFI_PERPETUAL` on an equity of any market (`EQUITY`, `HK_EQUITY`, ...) is an
+/// equity, on a `COMMODITY` a commodity. Forex, `PREMARKET` (a company not listed yet) and any
+/// type not known here are left out.
+fn asset_kind(contract: Option<&str>, underlying: Option<&str>) -> Option<AssetKind> {
+    match (contract?, underlying.unwrap_or_default()) {
+        ("PERPETUAL", _) => Some(AssetKind::Crypto),
+        ("TRADIFI_PERPETUAL", "COMMODITY") => Some(AssetKind::Commodity),
+        ("TRADIFI_PERPETUAL", u) if u == "EQUITY" || u.ends_with("_EQUITY") => {
+            Some(AssetKind::Equity)
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_instrument(
     row: &Value,
     funding_hours: &HashMap<String, Option<u32>>,
 ) -> Option<InstrumentSpecification> {
     let is = |key: &str, want: &str| text_field(row, key).as_deref() == Some(want);
-    if !(is("status", "TRADING") && is("contractType", "PERPETUAL") && is("quoteAsset", "USDT")) {
+    if !(is("status", "TRADING") && is("quoteAsset", "USDT")) {
         return None;
     }
+    let asset_kind = asset_kind(
+        text_field(row, "contractType").as_deref(),
+        text_field(row, "underlyingType").as_deref(),
+    )?;
     let symbol = text_field(row, "symbol")?;
     let base = symbol.strip_suffix("USDT")?.to_string();
     if base.is_empty()
@@ -247,6 +266,7 @@ pub fn parse_instrument(
         funding_interval_hours,
         venue_contract_value: "1".to_string(),
         venue_lot_size: step,
+        asset_kind,
     })
 }
 

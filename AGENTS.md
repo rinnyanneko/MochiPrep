@@ -1,6 +1,6 @@
 # MochiPrep agent guide
 
-Local-first, BYOK AI trading terminal for USDT-margined crypto perpetuals. Agents trade paper accounts,
+Local-first, BYOK AI trading terminal for USDT-margined perpetuals: crypto, stocks and ETFs, and commodities. Agents trade paper accounts,
 OKX, Bybit or Binance Demo Trading, or real OKX, Bybit and Binance accounts. OKX, Bybit and Binance are the exchanges; every other venue is a roadmap milestone.
 
 ## Layout
