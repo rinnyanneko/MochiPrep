@@ -692,13 +692,24 @@ mod tests {
         assert!(!body.contains("Add this IP to"), "{body}");
         // The longest card, a Binance refusal with a looked-up IP, keeps its whole note on the
         // desktop in every language.
-        for locale in [Language::En, Language::ZhHant, Language::ZhHans, Language::Ja] {
+        for locale in [
+            Language::En,
+            Language::ZhHant,
+            Language::ZhHans,
+            Language::Ja,
+        ] {
             let words = Wording {
                 locale,
                 ..Wording::default()
             };
-            let message =
-                Message::ip_refused(&words, "Main", "Binance", Some(IpSeen::LookedUp("203.0.113.9")), true, 0);
+            let message = Message::ip_refused(
+                &words,
+                "Main",
+                "Binance",
+                Some(IpSeen::LookedUp("203.0.113.9")),
+                true,
+                0,
+            );
             let note = message.note().unwrap();
             let (_, body) = message.desktop();
             assert!(body.ends_with(&note), "{locale:?}: {body}");
