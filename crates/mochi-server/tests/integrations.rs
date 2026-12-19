@@ -1315,3 +1315,40 @@ async fn cards_not_yet_sent_wait_for_the_restart() {
         w.shutdown().await;
     }
 }
+
+/// Someone the owner removed is not pinged by a card that was already waiting.
+#[tokio::test]
+async fn a_waiting_card_does_not_ping_someone_removed_since() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "ping" })).await.0, 200);
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    w.agent_paused().await;
+    w.agent_paused().await;
+    assert_eq!(w.cards(1).await[0].2, ["42"]);
+    let access = json!({ "users": [{ "id": "43", "label": "Friend", "ping": true }], "chats": [] });
+    w.ok("PUT", "/api/integrations/acme/access", Some(access))
+        .await;
+    w.plugin.hung.store(false, Ordering::SeqCst);
+    w.plugin.crash.notify_one();
+    assert_eq!(w.cards(2).await[1].2, Vec::<String>::new());
+    w.shutdown().await;
+}
+
+/// A status from the connection its earlier settings made does not hide that the new ones were
+/// refused.
+#[tokio::test]
+async fn refused_settings_outlast_an_earlier_connections_status() {
+    let w = world();
+    w.running().await;
+    *w.plugin.refuse.lock().unwrap() = Some("No such bot".into());
+    let values = json!({ "values": { "room": "lobby" } });
+    w.ok("PUT", "/api/integrations/acme/config", Some(values))
+        .await;
+    let refused = json!({ "state": "refused", "reason": "No such bot" });
+    w.connection_is(refused.clone()).await;
+    w.plugin.say(ConnectionState::Connected, None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.view().await["connection"], refused);
+    w.shutdown().await;
+}

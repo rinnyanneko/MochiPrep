@@ -228,14 +228,20 @@ impl Task {
                     busy = false;
                     self.delivered(link, done, outcome);
                 }
-                Some(job) = self.jobs.recv(), if !busy => match &refusal {
+                Some(mut job) = self.jobs.recv(), if !busy => match &refusal {
                     Some(text) => self.tell(job.done, Err(text.clone())),
                     None => {
+                        // The owner may have removed someone while it waited.
+                        let allowed = self.settings.borrow().users.clone();
+                        job.users.retain(|user| allowed.contains(user));
                         busy = true;
                         delivering = Some(deliver(link.clone(), job).boxed()).into();
                     }
                 },
                 event = events.recv() => match event {
+                    // From a connection the earlier settings made: these were refused.
+                    Ok(IntegrationEvent::Status { state, .. })
+                        if refusal.is_some() && state != ConnectionState::Refused => {}
                     Ok(IntegrationEvent::Status { state, reason }) => {
                         // A new connection may reach other places.
                         ask_again |= state == ConnectionState::Connected;

@@ -112,7 +112,7 @@ where
         let (out, integration) = (out.clone(), integration.clone());
         async move {
             while let Some((id, settings)) = configures.recv().await {
-                let done = integration.configure(settings, status.clone());
+                let done = async { integration.configure(settings, status.clone()).await };
                 answer::<I, _>(&out, id, done).await;
             }
         }
@@ -162,9 +162,10 @@ where
             }
             IntegrationRequest::Destinations => {
                 let (out, integration) = (out.clone(), integration.clone());
-                tasks.spawn(
-                    async move { answer::<I, _>(&out, id, integration.destinations()).await },
-                );
+                tasks.spawn(async move {
+                    let places = async { integration.destinations().await };
+                    answer::<I, _>(&out, id, places).await;
+                });
             }
             IntegrationRequest::Deliver {
                 destination,
@@ -174,7 +175,11 @@ where
             } => {
                 let (out, integration) = (out.clone(), integration.clone());
                 tasks.spawn(async move {
-                    let sent = integration.deliver(destination, delivery, users, card);
+                    let sent = async {
+                        integration
+                            .deliver(destination, delivery, users, card)
+                            .await
+                    };
                     answer::<I, _>(&out, id, sent).await;
                 });
             }
@@ -194,7 +199,8 @@ where
 }
 
 /// Answers request `id` with what `call` gives. A panic in it is answered as unknown, so the
-/// core does not wait out its limit, and the plugin goes on.
+/// core does not wait out its limit, and the plugin goes on. `call` must make the plugin's
+/// future itself, as a method may panic before it returns one.
 async fn answer<I: Integration, T: Serialize>(
     out: &Output,
     id: u64,
@@ -428,6 +434,54 @@ mod tests {
             "{outcome:?}"
         );
         pipe.ok(2, deliver("fast")).await;
+    }
+
+    /// A method may work before it returns its future; a bug there is answered too, and the
+    /// next settings still get through.
+    #[tokio::test]
+    async fn a_panic_before_the_future_is_answered() {
+        struct Eager;
+        impl Integration for Eager {
+            const PROGRAM: &'static str = "mochi-integration-test";
+
+            fn manifest() -> IntegrationManifest {
+                Recorder::manifest()
+            }
+
+            #[allow(clippy::manual_async_fn)]
+            fn configure(
+                &self,
+                settings: Settings,
+                _status: StatusSender,
+            ) -> impl Future<Output = Result<(), IntegrationError>> + Send {
+                assert_ne!(settings.config["token"].as_str(), "broken");
+                async { Ok(()) }
+            }
+
+            async fn destinations(&self) -> Result<Vec<Destination>, IntegrationError> {
+                Ok(Vec::new())
+            }
+
+            async fn deliver(
+                &self,
+                _destination: String,
+                _delivery: CardDelivery,
+                _users: Vec<String>,
+                _card: Card,
+            ) -> Result<(), IntegrationError> {
+                Ok(())
+            }
+
+            async fn shutdown(&self) {}
+        }
+        let mut pipe =
+            IntegrationPipe::start(|input, output| serve_integration(input, output, Eager));
+        let outcome = pipe.call(1, configure("broken")).await;
+        assert!(
+            matches!(&outcome, Outcome::Err(IntegrationError::Unknown { .. })),
+            "{outcome:?}"
+        );
+        pipe.ok(2, configure("good")).await;
     }
 
     #[tokio::test]

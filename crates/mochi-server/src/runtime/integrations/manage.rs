@@ -98,6 +98,12 @@ fn check_access(access: &IntegrationAccess) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// What the owner granted the installed plugin, if it was this package's very key they approved.
+fn granted(record: IntegrationRecord, verified: &VerifiedIntegration) -> Option<Vec<String>> {
+    (record.approved_at.is_some() && same_key(&record.publisher_key, verified.trusted_key()))
+        .then_some(record.scopes)
+}
+
 impl Runtime {
     /// Whether an integration holds `id`, or is being installed under it. The exchange plugins'
     /// installer asks, since both kinds share one namespace.
@@ -134,13 +140,7 @@ impl Runtime {
             &manifest.name,
         )?;
         let scopes = scope_names(&manifest.scopes);
-        // Only an approval of this very key counts.
-        let granted = record
-            .filter(|record| {
-                record.approved_at.is_some()
-                    && same_key(&record.publisher_key, verified.trusted_key())
-            })
-            .map(|record| record.scopes);
+        let granted = record.and_then(|record| granted(record, &verified));
         let new_scopes: Vec<String> = scopes
             .iter()
             .filter(|scope| !granted.iter().flatten().any(|held| held == *scope))
@@ -229,10 +229,7 @@ impl Runtime {
         self.integrations.changing.remove(id);
         let before = self.integration_record(id)?;
         let written = match outcome {
-            Ok(Some(record)) => mochi_store::upsert_integration(self.connection(), &record)
-                .map_err(|e| self.api_error(e)),
-            Ok(None) => mochi_store::delete_integration(self.connection(), id)
-                .map_err(|e| self.api_error(e)),
+            Ok(record) => self.record_integration_change(id, before.as_ref(), record),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
         let after = self.integration_record(id)?;
@@ -245,13 +242,31 @@ impl Runtime {
             if same_key(&before.publisher_key, &after.publisher_key));
         if !same_publisher {
             self.integrations.configs.remove(id);
-            if let Err(error) = self.forget_plugin_routes(id) {
-                tracing::warn!(error = %error.message(), "could not clear a plugin's notification routes");
-            }
         }
         self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
         written
+    }
+
+    /// Writes what is installed now. The routes to a removed plugin, or to another publisher's,
+    /// go first: if that fails nothing is recorded, and the new one never gets the old one's
+    /// notifications.
+    fn record_integration_change(
+        &self,
+        id: &str,
+        before: Option<&IntegrationRecord>,
+        record: Option<IntegrationRecord>,
+    ) -> Result<(), ApiError> {
+        let same_publisher = matches!((before, &record), (Some(before), Some(after))
+            if same_key(&before.publisher_key, &after.publisher_key));
+        if !same_publisher {
+            self.forget_plugin_routes(id)?;
+        }
+        match record {
+            Some(record) => mochi_store::upsert_integration(self.connection(), &record),
+            None => mochi_store::delete_integration(self.connection(), id),
+        }
+        .map_err(|e| self.api_error(e))
     }
 
     pub fn set_integration_enabled(
@@ -369,10 +384,26 @@ impl RuntimeHandle {
         let (installer, turn) = self
             .call({
                 let (id, held) = (id.clone(), held.clone());
+                let (verified, scopes) = (verified.clone(), scopes.clone());
                 move |r| {
-                    // Another approval of the same upload may have installed it meanwhile.
-                    if let Some(token) = &held {
-                        r.integrations.pending.get(token)?;
+                    match &held {
+                        // Another approval of the same upload may have installed it meanwhile.
+                        Some(token) => {
+                            r.integrations.pending.get(token)?;
+                        }
+                        // The owner may have removed or replaced the plugin meanwhile, and with
+                        // it the approval this install stands on.
+                        None => {
+                            let granted = r
+                                .integration_record(&id)?
+                                .and_then(|record| granted(record, &verified));
+                            if !granted.is_some_and(|held| scopes.iter().all(|s| held.contains(s)))
+                            {
+                                return Err(ApiError::conflict(
+                                    "The installed plugin changed. Upload the package again.",
+                                ));
+                            }
+                        }
                     }
                     r.begin_integration_change(&id, Some((&name, official)))
                 }

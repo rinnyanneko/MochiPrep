@@ -200,7 +200,9 @@ async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, Ap
         })
         .await??;
     if channels.is_empty() && plugins.is_empty() {
-        return Err(ApiError::bad_request("Set up Discord or Telegram first"));
+        return Err(ApiError::bad_request(
+            "Set up Discord, Telegram or an integration first",
+        ));
     }
     let client = send_client();
     let mut results = Vec::new();
