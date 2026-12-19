@@ -20,8 +20,10 @@ use std::time::Duration;
 use axum::body::Bytes;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{ExchangeId, Topic};
+use mochi_plugin_host::install::InstallerOf;
 use mochi_plugin_host::package::{
-    key_id, safe_id, same_key, Package, PackageError, Trust, VerifiedPackage,
+    key_id, safe_id, same_key, PackageError, PackageOf, PackagedManifest, Trust, VerifiedPackage,
+    VerifiedPackageOf,
 };
 use mochi_plugin_host::{
     InstalledPlugin, InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy,
@@ -723,17 +725,22 @@ impl RuntimeHandle {
 
 // ---- pending uploads -------------------------------------------------------------------------
 
-struct PendingPlugin {
-    verified: VerifiedPackage,
-    bytes: Bytes,
+pub(super) struct PendingUpload<M> {
+    pub(super) verified: VerifiedPackageOf<M>,
+    pub(super) bytes: Bytes,
     at: Instant,
 }
 
-/// Third-party uploads waiting for approval, by a random token. Memory only.
-#[derive(Default)]
-pub(super) struct PendingPlugins(HashMap<String, PendingPlugin>);
+/// Uploads of one kind waiting for approval, by a random token. Memory only.
+pub(super) struct Pending<M>(HashMap<String, PendingUpload<M>>);
 
-impl PendingPlugins {
+impl<M> Default for Pending<M> {
+    fn default() -> Self {
+        Pending(HashMap::new())
+    }
+}
+
+impl<M> Pending<M> {
     fn forget_expired(&mut self) {
         let now = Instant::now();
         self.0
@@ -741,7 +748,7 @@ impl PendingPlugins {
     }
 
     /// Holds `verified` and returns its token.
-    fn hold(&mut self, verified: VerifiedPackage, bytes: Bytes) -> String {
+    pub(super) fn hold(&mut self, verified: VerifiedPackageOf<M>, bytes: Bytes) -> String {
         self.forget_expired();
         while self.0.len() >= MAX_PENDING {
             let oldest = self
@@ -757,7 +764,7 @@ impl PendingPlugins {
         let token = uuid::Uuid::new_v4().simple().to_string();
         self.0.insert(
             token.clone(),
-            PendingPlugin {
+            PendingUpload {
                 verified,
                 bytes,
                 at: Instant::now(),
@@ -766,7 +773,11 @@ impl PendingPlugins {
         token
     }
 
-    fn get(&mut self, token: &str) -> Result<&PendingPlugin, ApiError> {
+    pub(super) fn forget(&mut self, token: &str) {
+        self.0.remove(token);
+    }
+
+    pub(super) fn get(&mut self, token: &str) -> Result<&PendingUpload<M>, ApiError> {
         self.forget_expired();
         self.0.get(token).ok_or_else(|| {
             ApiError::not_found(
@@ -788,14 +799,18 @@ pub(super) fn no_plugins_folder() -> ApiError {
 }
 
 /// Official and third-party plugins of one id never replace each other silently: the owner
-/// removes the installed one first.
-fn mix_refusal(record: Option<&PluginRecord>, official: bool, name: &str) -> Result<(), ApiError> {
-    match record {
-        Some(record) if record.official && !official => Err(ApiError::conflict(format!(
+/// removes the installed one first. `installed` says whether that one, if any, is official.
+pub(super) fn mix_refusal(
+    installed: Option<bool>,
+    official: bool,
+    name: &str,
+) -> Result<(), ApiError> {
+    match installed {
+        Some(true) if !official => Err(ApiError::conflict(format!(
             "The official {name} plugin is installed. Remove it first to install another \
              publisher's."
         ))),
-        Some(record) if !record.official && official => Err(ApiError::conflict(format!(
+        Some(false) if official => Err(ApiError::conflict(format!(
             "A third-party {name} plugin is installed. Remove it first to install the official \
              one."
         ))),
@@ -805,8 +820,11 @@ fn mix_refusal(record: Option<&PluginRecord>, official: bool, name: &str) -> Res
 
 /// A package's signature, hash, target and protocol: under the official key when it names
 /// that key, else under the key it names, which the owner still has to approve.
-fn check_package(installer: &Installer, bytes: &[u8]) -> Result<VerifiedPackage, PackageError> {
-    let package = Package::parse(bytes)?;
+pub(super) fn check_package<M: PackagedManifest>(
+    installer: &InstallerOf<M>,
+    bytes: &[u8],
+) -> Result<VerifiedPackageOf<M>, PackageError> {
+    let package = PackageOf::<M>::parse(bytes)?;
     let trust = if installer.is_official_key(package.publisher_key()) {
         Trust::Official
     } else {
@@ -1134,7 +1152,9 @@ impl Runtime {
         let exchange = exchange_id(id)?;
         let name = display_name(&exchange);
         if let Some(official) = official {
-            mix_refusal(self.plugin_record(id)?.as_ref(), official, &name)?;
+            self.refuse_integration_id(id)?;
+            let installed = self.plugin_record(id)?.map(|record| record.official);
+            mix_refusal(installed, official, &name)?;
         }
         if self.plugins_changing.contains(&exchange) {
             return Err(ApiError::conflict(format!(
@@ -1152,6 +1172,16 @@ impl Runtime {
         #[cfg(feature = "test-seams")]
         self.plugin_change_step(PluginChangeStep::Begun(exchange.clone()));
         Ok((installer, exchange, old))
+    }
+
+    /// Refuses installing an exchange plugin under an id an integration holds.
+    fn refuse_integration_id(&self, id: &str) -> Result<(), ApiError> {
+        if self.integration_holds(id)? {
+            return Err(ApiError::conflict(format!(
+                "An integration is already installed as {id:?}. Remove it first."
+            )));
+        }
+        Ok(())
     }
 
     /// Whether anything of plugin `id` is installed: a record, or a loaded plugin.
@@ -1217,9 +1247,10 @@ impl Runtime {
                 manifest.id
             ))
         })?;
+        self.refuse_integration_id(&manifest.id)?;
         let record = self.plugin_record(&manifest.id)?;
         mix_refusal(
-            record.as_ref(),
+            record.as_ref().map(|record| record.official),
             verified.official(),
             &display_name(&exchange),
         )?;
@@ -1257,7 +1288,8 @@ impl Runtime {
         // The official plugin may have been installed since the upload; the upload stays held.
         let id = pending.verified.manifest().id.clone();
         let name = ExchangeId::new(&id).map_or_else(|| id.clone(), |e| display_name(&e));
-        mix_refusal(self.plugin_record(&id)?.as_ref(), false, &name)?;
+        let installed = self.plugin_record(&id)?.map(|record| record.official);
+        mix_refusal(installed, false, &name)?;
         let pending = self.pending_plugins.get(token)?;
         Ok((pending.verified.clone(), pending.bytes.clone()))
     }
@@ -1450,7 +1482,7 @@ impl RuntimeHandle {
                 move |r| {
                     r.finish_plugin_change(&exchange, outcome)?;
                     if let Some(token) = held {
-                        r.pending_plugins.0.remove(&token);
+                        r.pending_plugins.forget(&token);
                     }
                     Ok::<_, ApiError>((r.installed_view_of(&id)?, r.data_key().cloned()))
                 }

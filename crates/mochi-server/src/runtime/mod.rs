@@ -25,6 +25,7 @@ pub mod agents;
 pub mod catalog;
 pub mod events;
 mod exchange_pairs;
+pub mod integrations;
 mod ip_refusal;
 pub mod live_feed;
 pub mod news;
@@ -60,8 +61,7 @@ use mochi_domain::{
 };
 use mochi_exchange::engine::Now;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
-use mochi_plugin_host::Installer;
-#[cfg(feature = "test-seams")]
+use mochi_plugin_host::{Installer, IntegrationInstaller};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::{
     delete_instrument, get_setting, has_vault, list_instruments, rows, save_instrument,
@@ -83,7 +83,7 @@ pub use plugins::{
     ExchangePlugins, InstalledPluginView, PendingPluginView, PluginListView, PluginStatus,
     PluginUpload,
 };
-use plugins::{LiveSwitch, PendingPlugins};
+use plugins::{LiveSwitch, Pending};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
@@ -272,13 +272,24 @@ impl RuntimeHandle {
         let startup_gate = options
             .startup_install_gate
             .map(|(reached, release)| plugins::Gate { reached, release });
-        let installer = options.plugins_dir.map(|dir| {
+        let installers = options.plugins_dir.map(|dir| {
             #[cfg(feature = "test-seams")]
             if let Some(key) = official_key {
-                return Arc::new(Installer::with_official_key(dir, key));
+                return (
+                    Arc::new(Installer::with_official_key(&dir, &key)),
+                    Arc::new(IntegrationInstaller::with_official_key(&dir, &key)),
+                );
             }
-            Arc::new(Installer::new(dir))
+            (
+                Arc::new(Installer::new(&dir)),
+                Arc::new(IntegrationInstaller::new(&dir)),
+            )
         });
+        let (installer, integration_installer) = installers.unzip();
+        let integrations = integrations::Integrations::new(
+            integration_installer,
+            &mochi_store::integrations(&options.db)?,
+        );
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]
@@ -346,6 +357,7 @@ impl RuntimeHandle {
             options.kdf,
             Exchanges {
                 plugins,
+                integrations,
                 clock: options.exchange_clock,
                 live_switch,
                 catalog: options.plugin_catalog,
@@ -537,7 +549,9 @@ pub struct Runtime {
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
     live_switch: Option<LiveSwitch>,
     /// Third-party plugin uploads waiting for the owner's approval.
-    pending_plugins: PendingPlugins,
+    pending_plugins: Pending<Manifest>,
+    /// The chat plugins.
+    integrations: integrations::Integrations,
     /// Exchanges whose plugin is being installed or removed right now.
     plugins_changing: std::collections::HashSet<ExchangeId>,
     /// The official plugin catalog; `None` offline.
@@ -641,9 +655,10 @@ fn ordered_specs(
     specs
 }
 
-/// How exchange accounts are reached, for [`Runtime::open`].
+/// How exchange accounts are reached, and the integrations, for [`Runtime::open`].
 struct Exchanges {
     plugins: ExchangePlugins,
+    integrations: integrations::Integrations,
     clock: Now,
     live_switch: Option<LiveSwitch>,
     catalog: Option<catalog::Catalog>,
@@ -755,6 +770,7 @@ impl Runtime {
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,
             pending_plugins: Default::default(),
+            integrations: exchanges.integrations,
             plugins_changing: Default::default(),
             catalog: exchanges.catalog,
             catalog_installs: Default::default(),

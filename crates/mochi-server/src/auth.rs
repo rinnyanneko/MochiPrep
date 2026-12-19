@@ -188,8 +188,11 @@ async fn limit_body(request: Request) -> Result<Request, ApiError> {
     if parts.method == Method::GET || parts.method == Method::HEAD {
         return Ok(Request::from_parts(parts, Body::empty()));
     }
-    let limit = if parts.method == Method::POST && parts.uri.path() == routes::plugins::UPLOAD_PATH
-    {
+    let uploads = [
+        routes::plugins::UPLOAD_PATH,
+        routes::integrations::UPLOAD_PATH,
+    ];
+    let limit = if parts.method == Method::POST && uploads.contains(&parts.uri.path()) {
         validate::check_package_type(&parts.headers)?;
         routes::plugins::UPLOAD_LIMIT
     } else {
