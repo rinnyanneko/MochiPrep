@@ -1,0 +1,500 @@
+{
+  "envelope": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Envelope",
+    "description": "One request from the core. `id` pairs it with the plugin's [`Reply`]. The frames here are\ngeneric so the integration protocol shares them; the defaults are the exchange protocol's.",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "hello"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "protocol_version": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "protocol_version"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "The owner's config values, and the user ids and chats they allow. Sent after every start\nand again whenever the owner changes any of it; it replaces what was sent before.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "configure"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "config": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "users": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "chats": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "config",
+              "users",
+              "chats"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "Where the plugin can post: a list of [`Destination`].",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "destinations"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "deliver"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "destination": {
+                "type": "string"
+              },
+              "delivery": {
+                "$ref": "#/$defs/CardDelivery"
+              },
+              "users": {
+                "description": "Who a ping mentions. Empty for [`CardDelivery::On`].",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "card": {
+                "$ref": "#/$defs/Card"
+              }
+            },
+            "required": [
+              "destination",
+              "delivery",
+              "users",
+              "card"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "Stop cleanly: the plugin answers, then exits.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "shutdown"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      }
+    ],
+    "$defs": {
+      "CardDelivery": {
+        "description": "How loudly a card is delivered.",
+        "oneOf": [
+          {
+            "description": "Mentions no one; silent in a private chat.",
+            "type": "string",
+            "const": "on"
+          },
+          {
+            "description": "Mentions the given users in a group or channel; sounds in a private chat.",
+            "type": "string",
+            "const": "ping"
+          }
+        ]
+      },
+      "Card": {
+        "description": "One notification, for the plugin to lay out its platform's way. Every text is plain: the\nplugin escapes it, and must not let a name in it mention anyone.",
+        "type": "object",
+        "properties": {
+          "color": {
+            "description": "`0xRRGGBB`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "mark": {
+            "description": "A mark saying how urgent it is, for a platform without colours.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CardField"
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at_ms": {
+            "description": "Unix milliseconds.",
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "color",
+          "mark",
+          "title",
+          "fields",
+          "at_ms"
+        ]
+      },
+      "CardField": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ]
+      }
+    }
+  },
+  "line": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Line",
+    "description": "Everything a plugin writes. An object with an `event` key is an [`Event`], any other a\n[`Reply`] (a `history_progress` event has an `id` too, so `event` decides).",
+    "anyOf": [
+      {
+        "$ref": "#/$defs/Reply"
+      },
+      {
+        "$ref": "#/$defs/IntegrationEvent"
+      }
+    ],
+    "$defs": {
+      "Reply": {
+        "description": "The plugin's answer to the [`Envelope`] with the same `id`.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "outcome": {
+            "$ref": "#/$defs/Outcome"
+          }
+        },
+        "required": [
+          "id",
+          "outcome"
+        ]
+      },
+      "Outcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ok": true
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "err": {
+                "$ref": "#/$defs/IntegrationError"
+              }
+            },
+            "required": [
+              "err"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "IntegrationError": {
+        "description": "Why a request failed. The text is shown to the owner, so it never holds a config value.",
+        "oneOf": [
+          {
+            "description": "The platform said no.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "refused"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "description": "It may or may not have been done.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "unknown"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "description": "The plugin could not use the request; nothing was done.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "invalid"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          }
+        ]
+      },
+      "IntegrationEvent": {
+        "description": "A line the plugin sends without being asked.",
+        "oneOf": [
+          {
+            "description": "The plugin's connection to its platform changed.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "status"
+              },
+              "state": {
+                "$ref": "#/$defs/ConnectionState"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "event",
+              "state"
+            ]
+          }
+        ]
+      },
+      "ConnectionState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "connected",
+              "reconnecting"
+            ]
+          },
+          {
+            "description": "The platform refused the config, such as a bad token. The plugin waits for a new one.",
+            "type": "string",
+            "const": "refused"
+          }
+        ]
+      }
+    }
+  },
+  "manifest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "IntegrationManifest",
+    "description": "What an integration plugin declares in its `hello` answer, and what its package signs.",
+    "type": "object",
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/IntegrationKind"
+      },
+      "id": {
+        "description": "Lowercase, and never an exchange's id.",
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string"
+      },
+      "protocol_version": {
+        "description": "[`INTEGRATION_PROTOCOL_VERSION`].",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "config_fields": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ConfigField"
+        }
+      },
+      "domains": {
+        "description": "The hosts the plugin talks to, shown to the owner before they trust it.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "scopes": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/Scope"
+        }
+      },
+      "executable_sha256": {
+        "description": "Filled in by the package; the plugin's own `hello` answer leaves it out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "target": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "kind",
+      "id",
+      "name",
+      "version",
+      "protocol_version",
+      "config_fields",
+      "domains",
+      "scopes"
+    ],
+    "$defs": {
+      "IntegrationKind": {
+        "description": "Marks a manifest as an integration's. It is required, and an exchange manifest has none, so\nneither can be read as the other.",
+        "type": "string",
+        "enum": [
+          "integration"
+        ]
+      },
+      "ConfigField": {
+        "description": "One value the owner fills in, such as a bot token.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secret": {
+            "description": "Never shown again once saved, and masked in every text from the plugin.",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "label",
+          "secret"
+        ]
+      },
+      "Scope": {
+        "description": "What the owner lets a plugin do.",
+        "oneOf": [
+          {
+            "description": "Receive notification cards for its destinations.",
+            "type": "string",
+            "const": "notify"
+          }
+        ]
+      }
+    }
+  }
+}
