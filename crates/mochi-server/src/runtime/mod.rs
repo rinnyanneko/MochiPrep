@@ -815,6 +815,7 @@ impl Runtime {
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
             runtime.load_plain_notification_channels()?;
+            runtime.load_plain_integration_configs()?;
         }
         // All durable state is in SQLite; only the tape cursor needs seeking.
         if let Some(cursor) = get_setting::<i64>(runtime.connection(), "replay.cursor")? {
@@ -868,6 +869,7 @@ impl Runtime {
             secrets.extend(session.secrets.iter().map(|s| s.to_string()));
         }
         secrets.extend(self.notification_secrets());
+        secrets.extend(self.integration_secrets());
         secrets
     }
 

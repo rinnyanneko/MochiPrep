@@ -1,6 +1,8 @@
 //! Integration plugins (chat platforms): the list, an upload, the owner's approval, whether each
 //! is on and whom it may serve, and removal. The work is in `runtime/integrations`.
 
+use std::collections::BTreeMap;
+
 use axum::body::Bytes;
 use axum::extract::{rejection::JsonRejection, DefaultBodyLimit, Path, State};
 use axum::routing::{delete, get, post, put};
@@ -34,6 +36,13 @@ struct Enabled {
     enabled: bool,
 }
 
+/// No `Debug`: the values are secrets.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    values: BTreeMap<String, String>,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/integrations", get(list))
@@ -46,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/integrations/{id}", delete(remove))
         .route("/api/integrations/{id}/enabled", put(enabled))
         .route("/api/integrations/{id}/access", put(access))
+        .route("/api/integrations/{id}/config", put(config))
 }
 
 async fn list(State(state): State<AppState>) -> Result<Json<IntegrationListView>, ApiError> {
@@ -107,6 +117,20 @@ async fn access(
     let view = state
         .runtime
         .call(move |r| r.set_integration_access(&id, &access))
+        .await??;
+    Ok(Json(view))
+}
+
+async fn config(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    input: Body<Config>,
+) -> Result<Json<IntegrationView>, ApiError> {
+    let Json(Config { values }) =
+        input.map_err(|_| ApiError::bad_request("Fill in the plugin's settings"))?;
+    let view = state
+        .runtime
+        .call(move |r| r.set_integration_config(&id, values))
         .await??;
     Ok(Json(view))
 }

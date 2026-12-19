@@ -1,5 +1,5 @@
 //! The integration plugins (chat platforms) the owner installed: their state, and what the
-//! Settings page is shown. `manage` holds the owner's changes.
+//! Settings page is shown. `manage` holds the owner's changes, `config` what they filled in.
 //!
 //! As with exchange plugins, which ones run comes from the owner's records and the files under
 //! the plugins folder, a plugin's key comes from its record and never from the files, and its
@@ -19,7 +19,9 @@ use serde::Serialize;
 use super::plugins::Pending;
 use super::Runtime;
 use crate::error::ApiError;
+use config::IntegrationConfig;
 
+mod config;
 mod manage;
 
 /// What an integration's files held when they were last checked.
@@ -36,6 +38,8 @@ pub(super) struct Integrations {
     plugins: HashMap<String, Slot>,
     /// Uploads waiting for the owner's approval.
     pending: Pending<IntegrationManifest>,
+    /// What the owner filled in, by id; empty while the master password is locked.
+    configs: HashMap<String, IntegrationConfig>,
     /// Being installed or removed right now.
     changing: HashSet<String>,
 }
@@ -212,7 +216,8 @@ impl Runtime {
             .map_err(|e| self.api_error(e))?;
         let destinations = mochi_store::integration_destinations(self.connection(), &record.id)
             .map_err(|e| self.api_error(e))?;
-        let (state, problem) = self.integration_state(record);
+        let (state, problem) = self.integration_state(record)?;
+        let config = self.integrations.configs.get(&record.id);
         Ok(IntegrationView {
             id: record.id.clone(),
             name: manifest.map_or_else(|| record.id.clone(), |m| m.name.clone()),
@@ -226,7 +231,10 @@ impl Runtime {
             config_fields: manifest
                 .map(|m| m.config_fields.clone())
                 .unwrap_or_default(),
-            configured: Vec::new(),
+            configured: config
+                .zip(manifest)
+                .map(|(config, manifest)| config.configured(manifest))
+                .unwrap_or_default(),
             access,
             destinations: serde_json::from_str(&destinations).unwrap_or_default(),
             state,
@@ -235,13 +243,37 @@ impl Runtime {
     }
 
     /// The state as the API names it, and why when it cannot run.
-    fn integration_state(&self, record: &IntegrationRecord) -> (&'static str, Option<String>) {
+    fn integration_state(
+        &self,
+        record: &IntegrationRecord,
+    ) -> Result<(&'static str, Option<String>), ApiError> {
         if !record.enabled {
-            return ("disabled", None);
+            return Ok(("disabled", None));
         }
-        match self.integrations.plugins.get(&record.id) {
-            Some(Slot::Invalid(problem)) => ("invalid", Some(problem.clone())),
-            Some(Slot::Ready(_)) | None => ("stopped", None),
+        let manifest = match self.integrations.plugins.get(&record.id) {
+            Some(Slot::Invalid(problem)) => return Ok(("invalid", Some(problem.clone()))),
+            Some(Slot::Ready(manifest)) => manifest,
+            // Being installed or removed.
+            None => return Ok(("stopped", None)),
+        };
+        if self.ready_config(&record.id, manifest).is_some() {
+            return Ok(("stopped", None));
         }
+        Ok(match self.vault_status()? {
+            VaultStatus::Locked => ("locked", None),
+            _ => ("needs_config", None),
+        })
+    }
+
+    /// The config a plugin runs with, once it has everything its manifest asks for. One that
+    /// asks for nothing needs none.
+    fn ready_config(&self, id: &str, manifest: &IntegrationManifest) -> Option<IntegrationConfig> {
+        let config = self
+            .integrations
+            .configs
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        config.missing(manifest).is_none().then_some(config)
     }
 }

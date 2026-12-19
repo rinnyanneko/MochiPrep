@@ -14,12 +14,21 @@ use mochi_server::routes::plugins::UPLOAD_LIMIT;
 use mochi_server::runtime::{NewsService, OfflineNews};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::IntegrationRecord;
+use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 const HOST: &str = "localhost:8787";
 const UPLOAD: &str = "/api/integrations/upload";
+const CONFIG: &str = "/api/integrations/acme/config";
+const PASSWORD: &str = "mochi-master-password";
+const SECRET: &str = "bot-token-distinctive-0123456789";
+const FAST: KdfParams = KdfParams {
+    n: 1024,
+    r: 8,
+    p: 1,
+};
 const EXCHANGE_UPLOAD: &str = "/api/exchange-plugins/upload";
 
 fn config() -> Config {
@@ -35,11 +44,12 @@ struct World {
 }
 
 fn options(dir: &TempDir, official: &TestKey) -> RuntimeOptions {
-    let db = mochi_store::open_in_memory().unwrap();
+    let db = mochi_store::open_database(&dir.path().join("state.sqlite")).unwrap();
     let mut options = RuntimeOptions::new(db);
+    options.kdf = FAST;
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
     options.news = NewsService::with_transport(Arc::new(OfflineNews), Arc::new(|| 0));
-    options.plugins_dir = Some(dir.path().to_path_buf());
+    options.plugins_dir = Some(dir.path().join("plugins"));
     options.official_key = Some(official.public_key_text());
     options
 }
@@ -92,6 +102,29 @@ fn exchange_package(key: &TestKey, id: &str) -> Vec<u8> {
 }
 
 impl World {
+    fn plugins(&self) -> std::path::PathBuf {
+        self.dir.path().join("plugins")
+    }
+
+    /// The same data folder in a new process.
+    async fn restart(self) -> World {
+        self.state.runtime.shutdown().await;
+        let runtime = RuntimeHandle::start(options(&self.dir, &self.official)).unwrap();
+        World {
+            state: AppState::new(Arc::new(config()), runtime),
+            ..self
+        }
+    }
+
+    /// Runs `work` on the database.
+    async fn db<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&rusqlite::Connection) -> T + Send + 'static,
+    ) -> T {
+        let runtime = &self.state.runtime;
+        runtime.call(|r| work(r.connection())).await.unwrap()
+    }
+
     async fn send_bytes(
         &self,
         method: &str,
@@ -170,11 +203,8 @@ impl World {
     }
 
     async fn records(&self) -> Vec<IntegrationRecord> {
-        self.state
-            .runtime
-            .call(|r| mochi_store::integrations(r.connection()).unwrap())
+        self.db(|conn| mochi_store::integrations(conn).unwrap())
             .await
-            .unwrap()
     }
 
     async fn shutdown(self) {
@@ -221,7 +251,7 @@ async fn a_third_party_integration_needs_typed_trust() {
     let record = w.records().await.remove(0);
     assert_eq!(record.scopes, ["notify"]);
     assert!(record.approved_at.is_some());
-    assert!(w.dir.path().join("acme/1.0.0/manifest.json").is_file());
+    assert!(w.plugins().join("acme/1.0.0/manifest.json").is_file());
     // The token is spent.
     let (status, _) = w.approve(&pending["token"], &phrase).await;
     assert_eq!(status, 404);
@@ -365,21 +395,20 @@ async fn removing_deletes_files_record_and_config() {
     let w = world();
     let key = TestKey::generate();
     w.install(&key, package(&key, "1.0.0")).await;
-    let runtime = w.state.runtime.clone();
-    runtime
-        .call(|r| mochi_store::save_integration_config(r.connection(), "acme", "{}", 1).unwrap())
-        .await
-        .unwrap();
+    w.ok("PUT", CONFIG, Some(values())).await;
     let body = w.ok("DELETE", "/api/integrations/acme", None).await;
     assert_eq!(body, json!({ "ok": true }));
     assert_eq!(w.list().await["installed"], json!([]));
     assert!(w.records().await.is_empty());
-    assert!(!w.dir.path().join("acme").exists());
-    let saved = runtime
-        .call(|r| mochi_store::saved_integration_config_ids(r.connection()).unwrap())
-        .await
-        .unwrap();
+    assert!(!w.plugins().join("acme").exists());
+    let saved = w
+        .db(|conn| mochi_store::saved_integration_config_ids(conn).unwrap())
+        .await;
     assert!(saved.is_empty());
+    // Nor is it still in memory, for whoever publishes the next plugin of that id.
+    w.install(&key, package(&key, "1.0.0")).await;
+    assert_eq!(w.view().await["configured"], json!([]));
+    w.ok("DELETE", "/api/integrations/acme", None).await;
     for id in ["acme", "con", "okx"] {
         let path = format!("/api/integrations/{id}");
         let (status, _) = w.send("DELETE", &path, None).await;
@@ -397,7 +426,7 @@ async fn an_integration_never_appears_as_an_exchange_plugin() {
     assert_eq!(list["installed"], json!([]));
     let (status, _) = w.send("DELETE", "/api/exchange-plugins/acme", None).await;
     assert_eq!(status, 404);
-    assert!(w.dir.path().join("acme/1.0.0").exists());
+    assert!(w.plugins().join("acme/1.0.0").exists());
     w.shutdown().await;
 }
 
@@ -430,5 +459,172 @@ async fn a_manifest_the_settings_cannot_show_is_refused() {
         let (status, body) = w.upload(sign(&key, &manifest)).await;
         assert_eq!(status, 400, "{what} {value}: {body}");
     }
+    w.shutdown().await;
+}
+
+fn values() -> Value {
+    json!({ "values": { "token": SECRET, "room": "general" } })
+}
+
+#[tokio::test]
+async fn a_saved_secret_is_never_returned() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    assert_eq!(w.view().await["state"], "needs_config");
+    let view = w.ok("PUT", CONFIG, Some(values())).await;
+    assert_eq!(view["configured"], json!(["room", "token"]));
+    let list = w.list().await;
+    assert_eq!(list["installed"][0]["configured"], json!(["room", "token"]));
+    assert!(!format!("{view}{list}").contains(SECRET));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_field_left_out_keeps_its_value() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    let token_only = json!({ "values": { "token": SECRET } });
+    // Nothing is saved yet to keep.
+    let (status, body) = w.send("PUT", CONFIG, Some(token_only)).await;
+    assert_eq!((status, &body["error"]), (400, &json!("Room is missing")));
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let room_only = json!({ "values": { "room": " lobby " } });
+    w.ok("PUT", CONFIG, Some(room_only)).await;
+    let saved = w
+        .db(|conn| mochi_store::integration_configs(conn).unwrap())
+        .await;
+    let saved: Value = serde_json::from_str(&saved[0].1).unwrap();
+    assert_eq!(saved, json!({ "token": SECRET, "room": "lobby" }));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_config_is_checked() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    for bad in [
+        json!({ "token": SECRET, "room": "a", "other": SECRET }),
+        json!({ "token": SECRET, "room": " " }),
+        json!({ "token": SECRET.repeat(200), "room": "a" }),
+        json!({ "token": format!("{SECRET}\nx"), "room": "a" }),
+        json!({ "token": 7, "room": SECRET }),
+        json!([SECRET]),
+    ] {
+        let (status, body) = w.send("PUT", CONFIG, Some(json!({ "values": bad }))).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(!body.to_string().contains(SECRET), "{body}");
+    }
+    assert_eq!(w.view().await["configured"], json!([]));
+    let path = "/api/integrations/other/config";
+    assert_eq!(w.send("PUT", path, Some(values())).await.0, 404);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_survives_every_vault_change() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    let (plain, sealed) = w
+        .db(|conn| {
+            (
+                mochi_store::integration_configs(conn).unwrap(),
+                mochi_store::sealed_integration_configs(conn).unwrap(),
+            )
+        })
+        .await;
+    assert!(plain.is_empty());
+    assert!(!sealed[0].1.contains(SECRET));
+
+    let w = w.restart().await;
+    let view = w.view().await;
+    assert_eq!(w.list().await["locked"], true);
+    assert_eq!(view["state"], "locked");
+    assert_eq!(view["configured"], json!([]));
+    let runtime = w.state.runtime.clone();
+    runtime.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(w.view().await["configured"], json!(["room", "token"]));
+    runtime.disable_vault(PASSWORD.into()).await.unwrap();
+
+    let w = w.restart().await;
+    assert_eq!(w.view().await["configured"], json!(["room", "token"]));
+    let saved = w
+        .db(|conn| mochi_store::integration_configs(conn).unwrap())
+        .await;
+    assert!(saved[0].1.contains(SECRET));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_locked_vault_refuses_a_config() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    // Saved under the password, it is sealed at once.
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let plain = w
+        .db(|conn| mochi_store::integration_configs(conn).unwrap())
+        .await;
+    assert!(plain.is_empty());
+    let w = w.restart().await;
+    let (status, body) = w.send("PUT", CONFIG, Some(values())).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        body["error"],
+        "Unlock the master password before saving a plugin's settings"
+    );
+    // A reset deletes what can no longer be opened.
+    let runtime = w.state.runtime.clone();
+    let phrase = mochi_server::runtime::VAULT_RESET_PHRASE;
+    runtime.reset_vault(phrase.into()).await.unwrap();
+    assert_eq!(w.view().await["state"], "needs_config");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_config_that_cannot_be_opened_blocks_turning_the_password_off() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    w.db(|conn| {
+        mochi_store::save_sealed_integration_config(conn, "acme", "damaged", 1).unwrap();
+    })
+    .await;
+    let w = w.restart().await;
+    let runtime = w.state.runtime.clone();
+    runtime.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(w.view().await["state"], "needs_config");
+    let refused = runtime.disable_vault(PASSWORD.into()).await.unwrap_err();
+    assert!(refused.message().contains("acme"), "{}", refused.message());
+    // Saving it again repairs it.
+    w.ok("PUT", CONFIG, Some(values())).await;
+    runtime.disable_vault(PASSWORD.into()).await.unwrap();
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_config_secret_is_redacted_from_errors() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let redacted = w
+        .state
+        .runtime
+        .call(|r| r.redact(&format!("{SECRET} in general")))
+        .await
+        .unwrap();
+    // A setting that is not a secret stays readable.
+    assert_eq!(redacted, "[REDACTED] in general");
     w.shutdown().await;
 }

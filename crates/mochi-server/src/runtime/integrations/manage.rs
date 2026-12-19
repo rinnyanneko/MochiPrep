@@ -231,8 +231,19 @@ impl Runtime {
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
-        if let Ok(Some(record)) = self.integration_record(id) {
-            self.integrations.load(&record);
+        match self.integration_record(id) {
+            Ok(Some(record)) => self.integrations.load(&record),
+            // Removed: nothing of it is kept in memory either.
+            _ => {
+                self.integrations.configs.remove(id);
+            }
+        }
+        // A new publisher under the same id never gets the earlier one's token, which the store
+        // dropped with the record.
+        if mochi_store::saved_integration_config_ids(self.connection())
+            .is_ok_and(|saved| !saved.iter().any(|saved| saved == id))
+        {
+            self.integrations.configs.remove(id);
         }
         self.invalidate(&[Topic::Integrations]);
         written
