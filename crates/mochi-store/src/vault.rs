@@ -49,6 +49,7 @@ pub fn delete_vault(conn: &Connection) -> Result<(), StoreError> {
         conn.execute("DELETE FROM sealed_exchange_credentials", [])?;
         conn.execute("DELETE FROM sealed_provider_keys", [])?;
         conn.execute("DELETE FROM sealed_notification_channels", [])?;
+        conn.execute("DELETE FROM sealed_integration_configs", [])?;
         conn.execute("DELETE FROM vault_keys", [])?;
         Ok(())
     })
@@ -196,7 +197,7 @@ pub fn delete_sealed_exchange_credentials(
     Ok(())
 }
 
-fn pairs(conn: &Connection, sql: &str) -> Result<Vec<(String, String)>, StoreError> {
+pub(crate) fn pairs(conn: &Connection, sql: &str) -> Result<Vec<(String, String)>, StoreError> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -204,7 +205,7 @@ fn pairs(conn: &Connection, sql: &str) -> Result<Vec<(String, String)>, StoreErr
 
 /// Runs `write` in a savepoint: released on success, rolled back on error or panic, leaving an
 /// enclosing transaction usable.
-fn grouped(
+pub(crate) fn grouped(
     conn: &Connection,
     write: impl FnOnce(&Connection) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {

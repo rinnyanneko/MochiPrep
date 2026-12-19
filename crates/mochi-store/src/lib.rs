@@ -2,6 +2,7 @@
 //! `schema_migrations` bookkeeping, so either backend can open a database the other created.
 
 mod ai;
+mod integrations;
 mod paper;
 mod plugins;
 mod replay_bars;
@@ -10,6 +11,13 @@ mod settings;
 pub mod templates;
 mod vault;
 
+pub use integrations::{
+    delete_integration, integration_access, integration_configs, integration_destinations,
+    integrations, save_integration_config, save_sealed_integration_config,
+    saved_integration_config_ids, sealed_integration_configs, set_integration_access,
+    set_integration_destinations, upsert_integration, IntegrationAccess, IntegrationChat,
+    IntegrationRecord, IntegrationUser,
+};
 pub use paper::SqlitePaperStore;
 pub use plugins::{delete_plugin, key_line, plugins, upsert_plugin, PluginRecord};
 pub use replay_bars::{
@@ -133,6 +141,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "024_replay_exchange.sql",
         include_str!("../migrations/024_replay_exchange.sql"),
+    ),
+    (
+        "025_integration_plugins.sql",
+        include_str!("../migrations/025_integration_plugins.sql"),
     ),
 ];
 
