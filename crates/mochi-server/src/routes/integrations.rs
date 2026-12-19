@@ -56,6 +56,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/integrations/{id}/enabled", put(enabled))
         .route("/api/integrations/{id}/access", put(access))
         .route("/api/integrations/{id}/config", put(config))
+        .route("/api/integrations/{id}/retry", post(retry))
 }
 
 async fn list(State(state): State<AppState>) -> Result<Json<IntegrationListView>, ApiError> {
@@ -91,6 +92,17 @@ async fn remove(
 ) -> Result<Json<Value>, ApiError> {
     state.runtime.remove_integration(id).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn retry(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<IntegrationView>, ApiError> {
+    let view = state
+        .runtime
+        .call(move |r| r.retry_integration(&id))
+        .await??;
+    Ok(Json(view))
 }
 
 async fn enabled(

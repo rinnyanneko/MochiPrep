@@ -90,7 +90,8 @@ use replay_clock::DEFAULT_SPEED;
 pub use replay_data::{
     ReplayChoice, ReplayDataView, ReplayPlan, ReplayRange, MAX_REPLAY_PAIRS, NOT_LOADED,
 };
-
+/// How long a shutdown waits for the integration plugins: their own 5 s, and their kill.
+const PLUGINS_STOP: Duration = Duration::from_secs(6);
 /// Equity history points on the replay, in tape time (Node's REPLAY_EQUITY_EVERY_MS).
 const REPLAY_EQUITY_EVERY_MS: i64 = 15 * 60_000;
 /// Equity history points on live data, in wall-clock time (LIVE_EQUITY_EVERY_MS).
@@ -160,6 +161,13 @@ pub struct RuntimeOptions {
     /// check.
     #[cfg(feature = "test-seams")]
     pub installed_sources: std::collections::HashMap<String, mochi_plugin_host::PluginSource>,
+    /// Tests' integrations, by id, run in this process in place of the installed executable, and
+    /// how often one may be restarted.
+    #[cfg(feature = "test-seams")]
+    pub integration_sources:
+        std::collections::HashMap<String, mochi_plugin_host::IntegrationSource>,
+    #[cfg(feature = "test-seams")]
+    pub integration_restarts: Option<mochi_plugin_host::RestartPolicy>,
     /// Holds the startup install of the OKX plugin before the step that begins it: the sender
     /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
     #[cfg(feature = "test-seams")]
@@ -199,6 +207,10 @@ impl RuntimeOptions {
             official_key: None,
             #[cfg(feature = "test-seams")]
             installed_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_restarts: None,
             #[cfg(feature = "test-seams")]
             startup_install_gate: None,
             #[cfg(feature = "test-seams")]
@@ -286,10 +298,13 @@ impl RuntimeHandle {
             )
         });
         let (installer, integration_installer) = installers.unzip();
-        let integrations = integrations::Integrations::new(
+        #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+        let mut integrations = integrations::Integrations::new(
             integration_installer,
             &mochi_store::integrations(&options.db)?,
         );
+        #[cfg(feature = "test-seams")]
+        integrations.set_test_sources(options.integration_sources, options.integration_restarts);
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]
@@ -375,6 +390,7 @@ impl RuntimeHandle {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let handle = RuntimeHandle { commands, events };
         runtime.handle = Some(handle.downgrade());
+        runtime.refresh_integrations();
         // After the added pairs are tracked, so the first subscribe covers them (Node's
         // `runtime.start()` after the constructor).
         runtime.feeds.okx.start();
@@ -459,13 +475,23 @@ impl RuntimeHandle {
         self.call(|runtime| runtime.state()).await?
     }
 
-    /// Pauses the replay and stops the task, which closes the database. Returns when done;
-    /// later calls on any clone answer 503.
+    /// Pauses the replay and stops the task, which closes the database, then waits for the
+    /// integration plugins to end. Returns when done; later calls on any clone answer 503.
     pub async fn shutdown(&self) {
         let (done, finished) = oneshot::channel();
-        let command: Command = Box::new(move |runtime| runtime.stopping = Some(done));
+        let (ending, plugins) = oneshot::channel();
+        let command: Command = Box::new(move |runtime| {
+            let _ = ending.send(runtime.integrations.stop_all());
+            runtime.stopping = Some(done);
+        });
         if self.commands.send(command).await.is_ok() {
             let _ = finished.await;
+            // After the database closed: a plugin slow to end never holds that up.
+            let plugins = plugins.await.unwrap_or_default();
+            let ended = futures_util::future::join_all(plugins.iter().map(|turn| turn.lock()));
+            if tokio::time::timeout(PLUGINS_STOP, ended).await.is_err() {
+                tracing::warn!("an integration plugin did not stop in time");
+            }
         }
     }
 }

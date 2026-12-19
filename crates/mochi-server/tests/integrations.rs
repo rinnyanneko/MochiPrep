@@ -2,13 +2,21 @@
 //! Packages are signed with throwaway keys (`test_signer`); the official one is a test key the
 //! runtime is told to treat as official.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
 use mochi_plugin_host::package::TARGET;
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
+use mochi_plugin_host::{IntegrationSource, RestartPolicy};
+use mochi_plugin_protocol::integration::{
+    Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
+};
+use mochi_plugin_sdk::integration::{serve_integration, Integration, Settings, StatusSender};
 use mochi_server::config::{config_from, Config};
 use mochi_server::routes::plugins::UPLOAD_LIMIT;
 use mochi_server::runtime::{NewsService, OfflineNews};
@@ -17,6 +25,7 @@ use mochi_store::IntegrationRecord;
 use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 const HOST: &str = "localhost:8787";
@@ -37,13 +46,136 @@ fn config() -> Config {
     config
 }
 
+/// What the in-process plugin was told, and how it should behave.
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<String>>,
+    cards: Mutex<Vec<(String, CardDelivery, Vec<String>, Card)>>,
+    status: Mutex<Option<StatusSender>>,
+    destinations: Mutex<Vec<Destination>>,
+    /// Why it refuses its settings.
+    refuse: Mutex<Option<String>>,
+    /// It never answers a shutdown, or a delivery.
+    hung: AtomicBool,
+    /// It ends as soon as it starts.
+    broken: AtomicBool,
+    crash: Notify,
+}
+
+impl Fake {
+    fn say(&self, state: ConnectionState, reason: Option<&str>) {
+        let status = self.status.lock().unwrap().clone().unwrap();
+        status.send(state, reason.map(str::to_string));
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|c| c.starts_with(call)).count()
+    }
+}
+
+struct Plugin(Arc<Fake>);
+
+impl Integration for Plugin {
+    const PROGRAM: &'static str = "acme";
+
+    fn manifest() -> IntegrationManifest {
+        serde_json::from_value(manifest("1.0.0", &["notify"])).unwrap()
+    }
+
+    async fn configure(
+        &self,
+        settings: Settings,
+        status: StatusSender,
+    ) -> Result<(), IntegrationError> {
+        let call = format!(
+            "configure {} {:?} {:?}",
+            settings.config["room"].as_str(),
+            settings.users,
+            settings.chats
+        );
+        self.0.calls.lock().unwrap().push(call);
+        *self.0.status.lock().unwrap() = Some(status);
+        match self.0.refuse.lock().unwrap().clone() {
+            Some(text) => Err(IntegrationError::Refused { text }),
+            None => Ok(()),
+        }
+    }
+
+    async fn destinations(&self) -> Result<Vec<Destination>, IntegrationError> {
+        self.0.calls.lock().unwrap().push("destinations".into());
+        Ok(self.0.destinations.lock().unwrap().clone())
+    }
+
+    async fn deliver(
+        &self,
+        destination: String,
+        delivery: CardDelivery,
+        users: Vec<String>,
+        card: Card,
+    ) -> Result<(), IntegrationError> {
+        let sent = (destination, delivery, users, card);
+        self.0.cards.lock().unwrap().push(sent);
+        if self.0.hung.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&self) {
+        self.0.calls.lock().unwrap().push("shutdown".into());
+        if self.0.hung.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn source(fake: Arc<Fake>) -> IntegrationSource {
+    IntegrationSource::InProcess(Arc::new(move |input, output| {
+        let fake = fake.clone();
+        Box::pin(async move {
+            fake.calls.lock().unwrap().push("start".into());
+            if fake.broken.load(Ordering::SeqCst) {
+                return;
+            }
+            let input = tokio::io::BufReader::new(input);
+            tokio::select! {
+                () = serve_integration(input, output, Plugin(fake.clone())) => {}
+                () = fake.crash.notified() => {}
+            }
+        })
+    }))
+}
+
+fn place(id: &str, name: &str, private: bool) -> Destination {
+    Destination {
+        id: id.into(),
+        name: name.into(),
+        private,
+        deliveries: BTreeSet::from([CardDelivery::On, CardDelivery::Ping]),
+    }
+}
+
+/// Waits until `done`, or fails with `what`.
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done().await {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 struct World {
     state: AppState,
     official: TestKey,
     dir: TempDir,
+    plugin: Arc<Fake>,
 }
 
-fn options(dir: &TempDir, official: &TestKey) -> RuntimeOptions {
+fn options(dir: &TempDir, official: &TestKey, plugin: &Arc<Fake>) -> RuntimeOptions {
     let db = mochi_store::open_database(&dir.path().join("state.sqlite")).unwrap();
     let mut options = RuntimeOptions::new(db);
     options.kdf = FAST;
@@ -52,16 +184,26 @@ fn options(dir: &TempDir, official: &TestKey) -> RuntimeOptions {
     options.plugins_dir = Some(dir.path().join("plugins"));
     options.official_key = Some(official.public_key_text());
     options
+        .integration_sources
+        .insert("acme".into(), source(plugin.clone()));
+    options.integration_restarts = Some(RestartPolicy {
+        max_restarts: 1,
+        window: Duration::from_secs(600),
+        backoff: vec![Duration::ZERO],
+    });
+    options
 }
 
 fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let official = TestKey::generate();
-    let runtime = RuntimeHandle::start(options(&dir, &official)).unwrap();
+    let plugin = Arc::new(Fake::default());
+    let runtime = RuntimeHandle::start(options(&dir, &official, &plugin)).unwrap();
     World {
         state: AppState::new(Arc::new(config()), runtime),
         official,
         dir,
+        plugin,
     }
 }
 
@@ -109,7 +251,8 @@ impl World {
     /// The same data folder in a new process.
     async fn restart(self) -> World {
         self.state.runtime.shutdown().await;
-        let runtime = RuntimeHandle::start(options(&self.dir, &self.official)).unwrap();
+        let runtime =
+            RuntimeHandle::start(options(&self.dir, &self.official, &self.plugin)).unwrap();
         World {
             state: AppState::new(Arc::new(config()), runtime),
             ..self
@@ -205,6 +348,36 @@ impl World {
     async fn records(&self) -> Vec<IntegrationRecord> {
         self.db(|conn| mochi_store::integrations(conn).unwrap())
             .await
+    }
+
+    /// Installs the plugin, fills in its settings and waits until it runs.
+    async fn running(&self) {
+        let key = TestKey::generate();
+        self.install(&key, package(&key, "1.0.0")).await;
+        self.ok("PUT", CONFIG, Some(values())).await;
+        self.state_is("running").await;
+        let plugin = &self.plugin;
+        until("asked for destinations", async || {
+            plugin.count("destinations") > 0
+        })
+        .await;
+    }
+
+    async fn state_is(&self, state: &str) {
+        until(state, async || self.view().await["state"] == state).await;
+    }
+
+    async fn connection_is(&self, connection: Value) {
+        until(&connection.to_string(), async || {
+            self.view().await["connection"] == connection
+        })
+        .await;
+    }
+
+    async fn enable(&self, on: bool) {
+        let body = json!({ "enabled": on });
+        self.ok("PUT", "/api/integrations/acme/enabled", Some(body))
+            .await;
     }
 
     async fn shutdown(self) {
@@ -627,4 +800,240 @@ async fn a_config_secret_is_redacted_from_errors() {
     // A setting that is not a secret stays readable.
     assert_eq!(redacted, "[REDACTED] in general");
     w.shutdown().await;
+}
+
+#[tokio::test]
+async fn it_is_configured_then_asked_for_destinations() {
+    let w = world();
+    *w.plugin.destinations.lock().unwrap() = vec![place("c1", "Alerts", false)];
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    let access = json!({
+        "users": [{ "id": "42", "label": "Me", "ping": true }],
+        "chats": [{ "id": "c1", "label": "Alerts" }]
+    });
+    w.ok("PUT", "/api/integrations/acme/access", Some(access))
+        .await;
+    assert!(w.plugin.calls().is_empty());
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let shown = json!([{
+        "id": "c1", "name": "Alerts", "private": false, "deliveries": ["on", "ping"]
+    }]);
+    until("its destinations", async || {
+        w.view().await["destinations"] == shown
+    })
+    .await;
+    let expected = [
+        "start",
+        r#"configure general ["42"] ["c1"]"#,
+        "destinations",
+    ];
+    assert_eq!(w.plugin.calls(), expected);
+    assert_eq!(w.view().await["state"], "running");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn configured_again_after_a_crash() {
+    let w = world();
+    w.running().await;
+    w.plugin.say(ConnectionState::Connected, None);
+    w.connection_is(json!({ "state": "connected" })).await;
+    w.plugin.crash.notify_one();
+    until("configured again", async || {
+        w.plugin.count("configure") == 2 && w.plugin.calls().last().unwrap() == "destinations"
+    })
+    .await;
+    assert_eq!(w.plugin.count("start"), 2);
+    // It has not said how the new connection is.
+    assert_eq!(w.view().await.get("connection"), None);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_whitelist_change_reconfigures_without_a_restart() {
+    let w = world();
+    w.running().await;
+    let access = json!({ "users": [{ "id": "42", "label": "Me", "ping": false }], "chats": [] });
+    let path = "/api/integrations/acme/access";
+    w.ok("PUT", path, Some(access)).await;
+    until("the new list", async || {
+        w.plugin.count(r#"configure general ["42"] []"#) == 1
+    })
+    .await;
+    // Only whom a ping names changed, which the plugin is not told: nothing is sent again.
+    let pinged = json!({ "users": [{ "id": "42", "label": "Me", "ping": true }], "chats": [] });
+    w.ok("PUT", path, Some(pinged)).await;
+    until("asked again", async || w.plugin.count("destinations") == 2).await;
+    assert_eq!(w.plugin.count("configure"), 2);
+    assert_eq!(w.plugin.count("start"), 1);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_secret_in_a_status_is_masked() {
+    let w = world();
+    w.running().await;
+    let reason = format!("bad\ntoken {SECRET}");
+    w.plugin.say(ConnectionState::Refused, Some(&reason));
+    w.connection_is(json!({ "state": "refused", "reason": "bad token ***" }))
+        .await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_settings_are_shown_and_do_not_restart_it() {
+    let w = world();
+    *w.plugin.refuse.lock().unwrap() = Some(format!("no such bot: {SECRET}"));
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    w.connection_is(json!({ "state": "refused", "reason": "no such bot: ***" }))
+        .await;
+    assert_eq!(w.view().await["state"], "running");
+    *w.plugin.refuse.lock().unwrap() = None;
+    let other = json!({ "values": { "room": "lobby" } });
+    w.ok("PUT", CONFIG, Some(other)).await;
+    until("asked for destinations", async || {
+        w.plugin.count("destinations") == 1
+    })
+    .await;
+    assert_eq!(w.plugin.count("start"), 1);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_status_from_a_replaced_plugin_is_ignored() {
+    let w = world();
+    w.running().await;
+    let old = w.plugin.status.lock().unwrap().clone().unwrap();
+    w.ok("POST", "/api/integrations/acme/retry", None).await;
+    until("the new one", async || w.plugin.count("configure") == 2).await;
+    w.plugin.say(ConnectionState::Connected, None);
+    w.connection_is(json!({ "state": "connected" })).await;
+    old.send(ConnectionState::Refused, Some("late".into()));
+    // The new one's next status is taken in, and the old one's was not.
+    w.plugin.say(ConnectionState::Reconnecting, None);
+    w.connection_is(json!({ "state": "reconnecting" })).await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn starts_after_unlock() {
+    let w = world();
+    w.running().await;
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    let w = w.restart().await;
+    let before = w.plugin.count("start");
+    assert_eq!(w.view().await["state"], "locked");
+    let runtime = w.state.runtime.clone();
+    runtime.unlock(PASSWORD.into()).await.unwrap();
+    w.state_is("running").await;
+    assert_eq!(w.plugin.count("start"), before + 1);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_disabled_plugin_does_not_start() {
+    let w = world();
+    w.running().await;
+    w.enable(false).await;
+    assert_eq!(w.view().await["state"], "disabled");
+    until("told to stop", async || w.plugin.count("shutdown") == 1).await;
+    let w = w.restart().await;
+    assert_eq!(w.view().await["state"], "disabled");
+    assert_eq!(w.plugin.count("start"), 1);
+    w.enable(true).await;
+    w.state_is("running").await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_crashed_plugin_waits_for_a_retry() {
+    let w = world();
+    w.plugin.broken.store(true, Ordering::SeqCst);
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    w.state_is("crashed").await;
+    assert!(w.view().await["problem"].is_string());
+    assert_eq!(w.plugin.count("start"), 2);
+    // New settings are no retry.
+    let other = json!({ "values": { "room": "lobby" } });
+    w.ok("PUT", CONFIG, Some(other)).await;
+    assert_eq!(w.view().await["state"], "crashed");
+    w.plugin.broken.store(false, Ordering::SeqCst);
+    w.ok("POST", "/api/integrations/acme/retry", None).await;
+    w.state_is("running").await;
+    until("the new settings", async || {
+        w.plugin.count("configure lobby") == 1
+    })
+    .await;
+    let (status, _) = w.send("POST", "/api/integrations/other/retry", None).await;
+    assert_eq!(status, 404);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn bad_destinations_are_left_out() {
+    let w = world();
+    let mut places = vec![
+        place("a b", "Space", false),
+        Destination {
+            deliveries: BTreeSet::new(),
+            ..place("none", "None", false)
+        },
+        place(SECRET, "Secret", false),
+        place(
+            "first",
+            &format!("The\n{SECRET} room{}", "x".repeat(99)),
+            false,
+        ),
+        place("first", "Again", false),
+    ];
+    places.extend((0..60).map(|n| place(&format!("c{n}"), "", true)));
+    *w.plugin.destinations.lock().unwrap() = places;
+    w.running().await;
+    until("50 places", async || {
+        w.view().await["destinations"].as_array().unwrap().len() == 50
+    })
+    .await;
+    let shown = w.view().await["destinations"].clone();
+    let name = shown[0]["name"].as_str().unwrap();
+    assert!(name.starts_with("The *** roomx"), "{name}");
+    assert_eq!(name.chars().count(), 64);
+    // One without a name goes by its id.
+    assert_eq!(shown[1]["name"], "c0");
+    assert!(!shown.to_string().contains(SECRET));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_stops_the_old_plugin_first() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    w.state_is("running").await;
+    let (status, body) = w.upload(package(&key, "1.1.0")).await;
+    assert_eq!(status, 200, "{body}");
+    w.state_is("running").await;
+    let calls = w.plugin.calls();
+    let order: Vec<&String> = calls
+        .iter()
+        .filter(|call| *call == "start" || *call == "shutdown")
+        .collect();
+    assert_eq!(order, ["start", "shutdown", "start"]);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hung_plugin_does_not_hold_up_shutdown() {
+    let w = world();
+    w.running().await;
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    w.shutdown().await;
+    assert!(started.elapsed() < Duration::from_secs(8));
 }

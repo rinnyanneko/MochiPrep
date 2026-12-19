@@ -1,5 +1,6 @@
 //! The integration plugins (chat platforms) the owner installed: their state, and what the
-//! Settings page is shown. `manage` holds the owner's changes, `config` what they filled in.
+//! Settings page is shown. `manage` holds the owner's changes, `config` what they filled in,
+//! and `keeper` runs an enabled plugin.
 //!
 //! As with exchange plugins, which ones run comes from the owner's records and the files under
 //! the plugins folder, a plugin's key comes from its record and never from the files, and its
@@ -9,20 +10,28 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use mochi_domain::VaultStatus;
+use mochi_domain::{Topic, VaultStatus};
 use mochi_plugin_host::package::key_id;
-use mochi_plugin_host::{InstalledTrust, IntegrationInstaller};
+use mochi_plugin_host::{
+    InstalledTrust, IntegrationInstaller, IntegrationSource, IntegrationSupervisor, PluginState,
+    RestartPolicy,
+};
 use mochi_plugin_protocol::integration::{ConfigField, Destination, IntegrationManifest, Scope};
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
 use serde::Serialize;
 
 use super::plugins::Pending;
+use super::redact::redact_secrets;
 use super::Runtime;
 use crate::error::ApiError;
 use config::IntegrationConfig;
+use keeper::{Keeper, Report, Settings, Turn};
 
 mod config;
+mod keeper;
 mod manage;
+
+pub use keeper::ConnectionView;
 
 /// What an integration's files held when they were last checked.
 enum Slot {
@@ -42,6 +51,15 @@ pub(super) struct Integrations {
     configs: HashMap<String, IntegrationConfig>,
     /// Being installed or removed right now.
     changing: HashSet<String>,
+    /// The plugins kept running, by id. One that was given up after crashing stays here, with
+    /// its supervisor saying why, until the owner retries or changes it.
+    keepers: HashMap<String, Keeper>,
+    /// Each plugin's [`Turn`], kept for as long as the runtime runs.
+    turns: HashMap<String, Turn>,
+    restarts: RestartPolicy,
+    /// Tests' plugins, run in place of the installed executable.
+    #[cfg(feature = "test-seams")]
+    sources: HashMap<String, IntegrationSource>,
 }
 
 impl Integrations {
@@ -57,6 +75,48 @@ impl Integrations {
             integrations.load(record);
         }
         integrations
+    }
+
+    /// Runs `sources` in place of the installed executables of those ids, restarted by `restarts`.
+    #[cfg(feature = "test-seams")]
+    pub(super) fn set_test_sources(
+        &mut self,
+        sources: HashMap<String, IntegrationSource>,
+        restarts: Option<RestartPolicy>,
+    ) {
+        self.sources = sources;
+        self.restarts = restarts.unwrap_or_default();
+    }
+
+    /// Stops `id`'s plugin. Whoever holds the returned turn knows its process has ended.
+    fn stop(&mut self, id: &str) -> Turn {
+        self.keepers.remove(id);
+        self.turns.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Stops every plugin at once, for the end of the runtime.
+    pub(super) fn stop_all(&mut self) -> Vec<Turn> {
+        let running: Vec<String> = self.keepers.keys().cloned().collect();
+        running.iter().map(|id| self.stop(id)).collect()
+    }
+
+    /// Where `record`'s plugin runs from: its files, checked again on every start.
+    fn source(
+        &self,
+        record: &IntegrationRecord,
+        manifest: &IntegrationManifest,
+    ) -> Option<IntegrationSource> {
+        #[cfg(feature = "test-seams")]
+        if let Some(source) = self.sources.get(&record.id) {
+            return Some(source.clone());
+        }
+        Some(IntegrationSource::Installed {
+            installer: self.installer.clone()?,
+            id: record.id.clone(),
+            version: record.version.clone(),
+            trust: trust_of(record),
+            manifest: Box::new(manifest.clone()),
+        })
     }
 
     /// Reads `record`'s plugin from its files, in place of what was read before.
@@ -147,6 +207,9 @@ pub struct IntegrationView {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Its connection to its platform, while it runs and once it said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionView>,
 }
 
 /// `GET /api/integrations`.
@@ -239,6 +302,11 @@ impl Runtime {
             destinations: serde_json::from_str(&destinations).unwrap_or_default(),
             state,
             problem: problem.map(|problem| self.redact(&problem)),
+            connection: self
+                .integrations
+                .keepers
+                .get(&record.id)
+                .and_then(|keeper| keeper.connection.clone()),
         })
     }
 
@@ -257,7 +325,16 @@ impl Runtime {
             None => return Ok(("stopped", None)),
         };
         if self.ready_config(&record.id, manifest).is_some() {
-            return Ok(("stopped", None));
+            let Some(keeper) = self.integrations.keepers.get(&record.id) else {
+                return Ok(("stopped", None));
+            };
+            return Ok(match keeper.supervisor.state() {
+                PluginState::Running => ("running", None),
+                // Kept running, so about to start.
+                PluginState::Stopped | PluginState::Starting => ("starting", None),
+                PluginState::Crashed { text } => ("crashed", Some(text)),
+                PluginState::Invalid { text } => ("invalid", Some(text)),
+            });
         }
         Ok(match self.vault_status()? {
             VaultStatus::Locked => ("locked", None),
@@ -275,5 +352,102 @@ impl Runtime {
             .cloned()
             .unwrap_or_default();
         config.missing(manifest).is_none().then_some(config)
+    }
+
+    /// Starts, reconfigures and stops the plugins to match the owner's records and settings:
+    /// one runs while it is enabled, its files passed their check and everything it asks for is
+    /// filled in. Called after every change to any of those.
+    pub(super) fn refresh_integrations(&mut self) {
+        let Some(runtime) = self.handle.clone() else {
+            return;
+        };
+        let records = match self.integration_records() {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(error = %error.message(), "could not read the integrations");
+                return;
+            }
+        };
+        let mut wanted = HashSet::new();
+        for record in records {
+            let id = &record.id;
+            if !record.enabled || self.integrations.changing.contains(id) {
+                continue;
+            }
+            let Some(manifest) = self.integrations.manifest(id) else {
+                continue;
+            };
+            let Some(config) = self.ready_config(id, manifest) else {
+                continue;
+            };
+            let Some(source) = self.integrations.source(&record, manifest) else {
+                continue;
+            };
+            // An access list that cannot be read allows no one.
+            let access = mochi_store::integration_access(self.connection(), id).unwrap_or_default();
+            let settings = Settings {
+                secrets: config.secrets(Some(manifest)).cloned().collect(),
+                config,
+                users: access.users.into_iter().map(|user| user.id).collect(),
+                chats: access.chats.into_iter().map(|chat| chat.id).collect(),
+            };
+            wanted.insert(id.clone());
+            if let Some(keeper) = self.integrations.keepers.get(id) {
+                keeper.configure(settings);
+                continue;
+            }
+            let turn = self.integrations.stop(id);
+            let supervisor = Arc::new(IntegrationSupervisor::new(
+                source,
+                Arc::new(|text: &str| redact_secrets(text, [])),
+                self.integrations.restarts.clone(),
+            ));
+            let keeper = Keeper::start(id.clone(), supervisor, settings, turn, runtime.clone());
+            self.integrations.keepers.insert(id.clone(), keeper);
+        }
+        // Dropping a keeper stops its plugin.
+        self.integrations
+            .keepers
+            .retain(|id, _| wanted.contains(id));
+    }
+
+    /// Takes in what a keeper says of its plugin, unless the plugin was replaced meanwhile.
+    fn integration_reported(
+        &mut self,
+        id: &str,
+        supervisor: &Arc<IntegrationSupervisor>,
+        report: Report,
+    ) {
+        let Some(keeper) = self
+            .integrations
+            .keepers
+            .get_mut(id)
+            .filter(|keeper| Arc::ptr_eq(&keeper.supervisor, supervisor))
+        else {
+            return;
+        };
+        match report {
+            Report::State => {}
+            Report::Connection(connection) => {
+                if keeper.connection == connection {
+                    return;
+                }
+                keeper.connection = connection;
+            }
+            Report::Destinations(destinations) => {
+                let text = serde_json::to_string(&destinations).expect("destinations are JSON");
+                let stored = mochi_store::integration_destinations(self.connection(), id);
+                if stored.is_ok_and(|stored| stored == text) {
+                    return;
+                }
+                if let Err(error) =
+                    mochi_store::set_integration_destinations(self.connection(), id, &text)
+                {
+                    tracing::warn!(%error, "could not save where an integration can post");
+                    return;
+                }
+            }
+        }
+        self.invalidate(&[Topic::Integrations]);
     }
 }

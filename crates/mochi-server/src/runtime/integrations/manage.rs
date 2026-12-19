@@ -15,6 +15,7 @@ use mochi_plugin_host::IntegrationInstaller;
 use mochi_plugin_protocol::integration::IntegrationManifest;
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
 
+use super::keeper::Turn;
 use super::{scope_names, IntegrationUpload, IntegrationView, PendingIntegrationView};
 use crate::error::ApiError;
 use crate::runtime::plugins::{blocking, check_package, mix_refusal, no_plugins_folder};
@@ -25,7 +26,8 @@ const ACCESS_MAX: usize = 50;
 /// Discord snowflakes and Telegram user ids both fit in 20 decimal digits.
 const USER_ID_DIGITS_MAX: usize = 20;
 const ID_MAX: usize = 64;
-const LABEL_MAX: usize = 64;
+/// An owner's name for someone, and what a plugin calls a place.
+pub(super) const LABEL_MAX: usize = 64;
 /// With the longest value each may hold, a config still fits the link's request buffer.
 const CONFIG_FIELDS_MAX: usize = 16;
 
@@ -40,7 +42,7 @@ fn is_label(text: &str) -> bool {
 }
 
 /// 1 to 64 printable ASCII characters without spaces.
-fn is_place_id(id: &str) -> bool {
+pub(super) fn is_place_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= ID_MAX && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -185,13 +187,14 @@ impl Runtime {
     }
 
     /// The first half of an install (`install`: its name, and whether it is official) or a
-    /// remove: refuses a mix of kinds or publishers and a change already under way, then takes
-    /// the plugin out. The caller always calls [`Self::finish_integration_change`].
+    /// remove: refuses a mix of kinds or publishers and a change already under way, then stops
+    /// the plugin. The caller waits for the returned turn before it touches the files, and
+    /// always calls [`Self::finish_integration_change`].
     fn begin_integration_change(
         &mut self,
         id: &str,
         install: Option<(&str, bool)>,
-    ) -> Result<Arc<IntegrationInstaller>, ApiError> {
+    ) -> Result<(Arc<IntegrationInstaller>, Turn), ApiError> {
         let installer = self
             .integrations
             .installer
@@ -213,7 +216,7 @@ impl Runtime {
             ));
         }
         self.integrations.plugins.remove(id);
-        Ok(installer)
+        Ok((installer, self.integrations.stop(id)))
     }
 
     /// The second half: records the outcome, then loads whatever the record and the files now
@@ -245,6 +248,7 @@ impl Runtime {
         {
             self.integrations.configs.remove(id);
         }
+        self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
         written
     }
@@ -260,6 +264,7 @@ impl Runtime {
         };
         mochi_store::upsert_integration(self.connection(), &record)
             .map_err(|e| self.api_error(e))?;
+        self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
         self.integration_view(&record)
     }
@@ -273,6 +278,23 @@ impl Runtime {
         check_access(access)?;
         mochi_store::set_integration_access(self.connection(), id, access)
             .map_err(|e| self.api_error(e))?;
+        self.refresh_integrations();
+        self.invalidate(&[Topic::Integrations]);
+        self.integration_view(&record)
+    }
+
+    /// `POST /api/integrations/{id}/retry`: reads the plugin's files again and starts it as if
+    /// new, whatever it was doing.
+    pub fn retry_integration(&mut self, id: &str) -> Result<IntegrationView, ApiError> {
+        let record = self.required_integration(id)?;
+        if self.integrations.changing.contains(id) {
+            return Err(ApiError::conflict(
+                "This plugin is being changed. Try again when that is done.",
+            ));
+        }
+        self.integrations.stop(id);
+        self.integrations.load(&record);
+        self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
         self.integration_view(&record)
     }
@@ -343,7 +365,7 @@ impl RuntimeHandle {
         let (id, name) = (manifest.id.clone(), manifest.name.clone());
         let scopes = scope_names(&manifest.scopes);
         let official = verified.official();
-        let installer = self
+        let (installer, turn) = self
             .call({
                 let (id, held) = (id.clone(), held.clone());
                 move |r| {
@@ -355,6 +377,8 @@ impl RuntimeHandle {
                 }
             })
             .await??;
+        // Held until the change is done: Windows cannot replace a running program.
+        let _stopped = turn.lock_owned().await;
         let installed = blocking(move || installer.install(&verified, &bytes))
             .await
             .and_then(|installed| {
@@ -400,12 +424,13 @@ impl RuntimeHandle {
                 "No integration is called {id:?}"
             )));
         }
-        let installer = self
+        let (installer, turn) = self
             .call({
                 let id = id.clone();
                 move |r| r.begin_integration_change(&id, None)
             })
             .await??;
+        let _stopped = turn.lock_owned().await;
         let removed = blocking({
             let id = id.clone();
             move || installer.remove(&id)

@@ -18,7 +18,7 @@ use crate::runtime::{unix_ms, Runtime};
 const VALUE_MAX: usize = 4096;
 
 /// One integration's config: field name to value. Wiped when dropped.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(in crate::runtime) struct IntegrationConfig(BTreeMap<String, Zeroizing<String>>);
 
 /// Names only: a `{:?}` in a log or an error must not print a token.
@@ -42,6 +42,14 @@ impl IntegrationConfig {
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         Zeroizing::new(serde_json::to_string(&values).expect("a map of strings is JSON"))
+    }
+
+    /// The values as `configure` carries them; the link wipes them once written.
+    pub(super) fn plain(&self) -> BTreeMap<String, String> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_string()))
+            .collect()
     }
 
     /// The label of the first field `manifest` needs that has no value.
@@ -154,6 +162,7 @@ impl Runtime {
         }
         .map_err(|e| self.api_error(e))?;
         self.integrations.configs.insert(id.to_string(), config);
+        self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
         self.integration_view(&record)
     }
@@ -278,6 +287,7 @@ impl Runtime {
         configs: Vec<(String, IntegrationConfig)>,
     ) {
         self.integrations.configs = configs.into_iter().collect();
+        self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
     }
 }
