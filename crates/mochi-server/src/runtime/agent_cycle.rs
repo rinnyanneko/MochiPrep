@@ -946,6 +946,9 @@ impl Runtime {
             let c = &legs[0];
             (c.agent.id.clone(), c.generation, c.source)
         };
+        let told = self.agents.told.remove(&id);
+        let asked = reply.is_some() || told.is_some();
+        let mut records = Vec::new();
         let result = (|| -> Result<Option<Value>, ApiError> {
             let mut owned = Vec::new();
             for c in &mut legs {
@@ -956,7 +959,7 @@ impl Runtime {
                 }
             }
             if owned.is_empty() {
-                if reply.is_some() {
+                if asked {
                     return Err(ApiError::conflict(
                         "The agent or its account changed while the cycle was running",
                     ));
@@ -1028,6 +1031,7 @@ impl Runtime {
                 return Err(e);
             }
             let first = owned[0].clone();
+            records.clone_from(&owned);
             // A cycle can finish after a lifecycle action. Keep its decision in History,
             // but leave the newer schedule and failure state alone.
             if stale {
@@ -1089,12 +1093,13 @@ impl Runtime {
                 } else {
                     // A replay suggestion is practice on recorded history: only a live one is
                     // worth reaching the owner's phone.
+                    let id = record["id"].as_str().unwrap_or_default();
                     let symbol = record["symbol"].as_str().unwrap_or_default();
                     let action = record["decision"]["action"].as_str().unwrap_or_default();
                     let expires_at = record["signalExpiresAt"].as_i64();
                     self.notify(super::notify::NotifyKind::SignalNew, |words, at| {
                         super::notify_message::Message::signal_new(
-                            words, &a.name, symbol, action, expires_at, at,
+                            words, id, &a.name, symbol, action, expires_at, at,
                         )
                     });
                 }
@@ -1111,7 +1116,12 @@ impl Runtime {
             Ok(Some(first))
         })();
         self.agents.active.remove(&id);
-        if let Some(reply) = reply {
+        if let Some(told) = told {
+            let read = told.text.is_none();
+            let _ = told
+                .done
+                .send(result.map(|_| super::agents::ToldEnd { read, records }));
+        } else if let Some(reply) = reply {
             let _ = reply.send(result);
         } else if let Err(e) = result {
             self.stop_replay_with(e.message());

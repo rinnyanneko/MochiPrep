@@ -1,0 +1,422 @@
+//! What people ask through a chat plugin. The plugin relays a command or a pressed button and
+//! shows the answer; everything else is decided here: who may ask (`gate`), what it means
+//! (`parse`), and whether it runs at once or asks first (`confirm`). What runs is what the same
+//! button in the app runs (`read`, `act`).
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use mochi_domain::{AccountVenue, DataSource, PaperAccount};
+use mochi_plugin_host::IntegrationSupervisor;
+use mochi_plugin_protocol::integration::{Answer, Origin, Scope};
+use mochi_store::{rows, IntegrationAccess, IntegrationRecord};
+use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use super::manage::is_place_id;
+use crate::error::ApiError;
+use crate::runtime::execution::WeakRuntimeHandle;
+use crate::runtime::notify_message::{truncate, Wording};
+use crate::runtime::redact::redact_secrets;
+use crate::runtime::{unix_ms, Runtime, RuntimeHandle};
+use confirm::Confirmed;
+use gate::Entry;
+use parse::{Command, Known, Misread, Named};
+use reply::Reply;
+use words::{words, Words};
+
+mod act;
+mod confirm;
+mod gate;
+mod parse;
+mod read;
+mod reply;
+mod words;
+
+pub(super) use confirm::Prompts;
+pub(super) use gate::Gate;
+
+/// Commands of one plugin that may take a while at once. What lowers risk never waits for them.
+pub(super) const AT_ONCE: usize = 8;
+const INTERACTION_MAX: usize = 128;
+const NAME_MAX: usize = 32;
+/// The longest message a platform carries.
+const ARGS_MAX: usize = 4096;
+const VALUE_MAX: usize = 64;
+/// What the operation log keeps of a command.
+const LOGGED_MAX: usize = 120;
+
+/// What someone asked for.
+pub(super) enum Ask {
+    Command { name: String, args: String },
+    Press { value: String },
+}
+
+/// Who asked, and through which start of which plugin.
+#[derive(Clone)]
+pub(super) struct Caller {
+    pub(super) id: String,
+    pub(super) supervisor: Arc<IntegrationSupervisor>,
+    pub(super) origin: Origin,
+}
+
+/// Whether everything is within what a platform and the operation log can hold.
+pub(super) fn is_well_formed(origin: &Origin, ask: &Ask) -> bool {
+    let printable = |id: &str, max| {
+        !id.is_empty() && id.len() <= max && id.bytes().all(|b| b.is_ascii_graphic())
+    };
+    printable(&origin.interaction, INTERACTION_MAX)
+        && is_place_id(&origin.user)
+        && is_place_id(&origin.chat)
+        && match ask {
+            Ask::Command { name, args } => {
+                printable(name, NAME_MAX) && args.chars().count() <= ARGS_MAX
+            }
+            Ask::Press { value } => printable(value, VALUE_MAX),
+        }
+}
+
+/// What the runtime knows about a caller.
+struct Admitted {
+    entry: Entry,
+    wording: Wording,
+    scopes: Vec<String>,
+}
+
+/// Everything one command needs.
+struct Asked<'a> {
+    runtime: &'a RuntimeHandle,
+    caller: &'a Caller,
+    wording: &'a Wording,
+    words: &'static Words,
+    scopes: &'a [String],
+    slots: Arc<Semaphore>,
+}
+
+/// What came of it.
+struct Done {
+    /// As the operation log names it.
+    asked: String,
+    reply: Reply,
+    /// Held until the answer is delivered.
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+impl Done {
+    fn new(asked: impl Into<String>, reply: Reply) -> Done {
+        Done {
+            asked: asked.into(),
+            reply,
+            slot: None,
+        }
+    }
+}
+
+/// Checks and runs one thing asked through a plugin. `None`: say nothing at all.
+pub(super) async fn answer(
+    runtime: WeakRuntimeHandle,
+    caller: Caller,
+    ask: Ask,
+    slots: Arc<Semaphore>,
+) -> Option<(Answer, Option<OwnedSemaphorePermit>)> {
+    let runtime = runtime.upgrade()?;
+    let who = caller.clone();
+    let admitted = runtime.call(move |r| r.admit(&who)).await.ok()??;
+    let words = words(admitted.wording.locale);
+    let done = match admitted.entry {
+        Entry::Silent => return None,
+        Entry::Denied => return Some((Answer::Denied, None)),
+        Entry::TooOld => Done::new(
+            "a command",
+            Reply::refused(words.too_old, "refused: sent too long ago"),
+        ),
+        Entry::SlowDown => Done::new(
+            "a command",
+            Reply::refused(words.slow_down, "refused: too many in a minute"),
+        ),
+        Entry::Run => {
+            let asked = Asked {
+                runtime: &runtime,
+                caller: &caller,
+                wording: &admitted.wording,
+                words,
+                scopes: &admitted.scopes,
+                slots,
+            };
+            match ask {
+                Ask::Command { name, args } => asked.command(&name, &args).await,
+                Ask::Press { value } => asked.press(&value).await,
+            }
+        }
+    };
+    let Done { asked, reply, slot } = done;
+    let answer = runtime
+        .call(move |r| {
+            r.log_command(&caller, &asked, &reply.outcome);
+            let secrets = r.secrets();
+            let clean = |text: &str| redact_secrets(text, secrets.iter().map(String::as_str));
+            reply.answer(clean, words.more, unix_ms())
+        })
+        .await
+        .ok()?;
+    Some((answer, slot))
+}
+
+impl Asked<'_> {
+    async fn command(&self, name: &str, args: &str) -> Done {
+        let args = args.trim();
+        // Telegram sends a bare `start` when someone opens a chat with a bot.
+        let help = name.eq_ignore_ascii_case("help")
+            || (name.eq_ignore_ascii_case("start") && args.is_empty());
+        if help {
+            return Done::new("help", self.help(self.words.command_list, "done"));
+        }
+        let Some((name, usage, scope)) = parse::row(name).copied() else {
+            let reply = self.help(self.words.unknown, "refused: no such command");
+            return Done::new("an unknown command", reply);
+        };
+        // A message to an agent is the owner's own words: never in the log.
+        let asked = match name {
+            "tell" => format!("tell ({} characters)", args.chars().count()),
+            _ => format!("{name} {args}").trim_end().to_string(),
+        };
+        if !self.may(scope) {
+            return Done::new(asked, self.no_permission());
+        }
+        let known = match self.runtime.call(|r| r.known()).await {
+            Ok(Ok(known)) => known,
+            Ok(Err(error)) | Err(error) => return Done::new(asked, self.failed(&error)),
+        };
+        match parse::parse(name, args, &known) {
+            Ok(command) => self.run(asked, command, None).await,
+            Err(misread) => Done::new(asked, self.misread(name, usage, misread)),
+        }
+    }
+
+    async fn press(&self, value: &str) -> Done {
+        let gone = |asked: &str| {
+            let reply = Reply::refused(self.words.gone, "refused: not a button to press now");
+            Done::new(asked, reply)
+        };
+        let (kind, rest) = value.split_once(':').unwrap_or((value, ""));
+        let signal = rest.to_string();
+        let command = match kind {
+            "execute" => Command::Execute { signal },
+            "dismiss" => Command::Dismiss { signal },
+            "confirm" | "cancel" => {
+                let who = self.caller.clone();
+                let taken = self.runtime.call(move |r| r.take_prompt(&who, &signal));
+                let Ok(Some(open)) = taken.await else {
+                    return gone(kind);
+                };
+                let asked = format!("{kind} {}", open.asked);
+                if kind == "cancel" {
+                    let mut reply = Reply::new("✖️", self.words.cancelled);
+                    reply.outcome = "cancelled".into();
+                    return Done::new(asked, reply);
+                }
+                return self.run(asked, open.command, Some(open.plan)).await;
+            }
+            _ => return gone("an unknown button"),
+        };
+        self.run(format!("{kind} {rest} (button)"), command, None)
+            .await
+    }
+
+    /// Runs `command`, or asks about it first. `confirmed` is what was agreed to.
+    async fn run(&self, asked: String, command: Command, confirmed: Option<Confirmed>) -> Done {
+        let scope = command.scope();
+        // Again for a button: the owner may have taken the permission away since.
+        if !self.may(scope) {
+            return Done::new(asked, self.no_permission());
+        }
+        let slot = if scope == Scope::Act {
+            None
+        } else {
+            match self.slots.clone().try_acquire_owned() {
+                Ok(slot) => Some(slot),
+                Err(_) => {
+                    let busy = Reply::refused(self.words.busy, "refused: too many at once");
+                    return Done::new(asked, busy);
+                }
+            }
+        };
+        let reply = match scope {
+            Scope::Read => self.read(command).await,
+            Scope::Act => self.act(command).await,
+            _ => self.confirmable(&asked, command, confirmed).await,
+        };
+        Done {
+            asked,
+            reply: reply.unwrap_or_else(|error| self.failed(&error)),
+            slot,
+        }
+    }
+
+    fn may(&self, scope: Scope) -> bool {
+        let names = super::scope_names(&[scope].into());
+        names.iter().all(|name| self.scopes.contains(name))
+    }
+
+    fn no_permission(&self) -> Reply {
+        Reply::refused(self.words.no_permission, "refused: no permission")
+    }
+
+    fn failed(&self, error: &ApiError) -> Reply {
+        Reply::failed(self.words.failed, error)
+    }
+
+    /// The commands this plugin may relay.
+    fn help(&self, title: &str, outcome: &str) -> Reply {
+        let lines: Vec<String> = parse::TABLE
+            .iter()
+            .filter(|(_, _, scope)| self.may(*scope))
+            .map(|(name, usage, _)| format!("{name} {usage}").trim_end().to_string())
+            .collect();
+        let mut reply = Reply::new("ℹ️", title).note(lines.join("\n"));
+        reply.outcome = outcome.into();
+        reply
+    }
+
+    fn misread(&self, name: &str, usage: &str, misread: Misread) -> Reply {
+        let w = self.words;
+        match misread {
+            Misread::Usage => Reply::refused(w.usage, "refused: misspelled")
+                .note(format!("{name} {usage}").trim_end()),
+            Misread::NotFound { kind, text } => Reply::refused(
+                w.not_found(kind).replace("{}", &truncate(&text, 60)),
+                "refused: nothing is called that",
+            ),
+            Misread::Ambiguous { choices, .. } => {
+                Reply::refused(w.choose, "refused: more than one fits").note(choices.join("\n"))
+            }
+        }
+    }
+}
+
+impl Runtime {
+    /// The plugin `caller` came through, while that start of it is still the one kept running.
+    fn relay_record(&self, caller: &Caller) -> Option<IntegrationRecord> {
+        let keeper = self.integrations.keepers.get(&caller.id)?;
+        if !Arc::ptr_eq(&keeper.supervisor, &caller.supervisor) {
+            return None;
+        }
+        let record = self.integration_record(&caller.id).ok()??;
+        record.enabled.then_some(record)
+    }
+
+    /// Decides about `caller` by the owner's records as they are now. `None`: the plugin was
+    /// stopped or replaced.
+    fn admit(&mut self, caller: &Caller) -> Option<Admitted> {
+        let record = self.relay_record(caller)?;
+        // A list that cannot be read allows no one.
+        let access: IntegrationAccess =
+            mochi_store::integration_access(self.connection(), &caller.id).unwrap_or_default();
+        let (wording, at) = (self.notify_wording(), Instant::now());
+        let started = self.integrations.started;
+        let gate = self
+            .integrations
+            .gates
+            .entry(caller.id.clone())
+            .or_insert_with(|| Gate::new(started));
+        let entry = gate.enter(&access, &caller.origin, unix_ms(), at);
+        let strangers = gate.strangers_to_log(at);
+        if let (Some(count), Some(log)) = (strangers, &self.operation_logs) {
+            log.record(format_args!(
+                "chat {}: {count} commands from people not on the list",
+                caller.id
+            ));
+        }
+        Some(Admitted {
+            entry,
+            wording,
+            scopes: record.scopes,
+        })
+    }
+
+    /// One line for the operation log: which plugin, who, where, what, and how it ended.
+    fn log_command(&self, caller: &Caller, asked: &str, outcome: &str) {
+        let Some(log) = &self.operation_logs else {
+            return;
+        };
+        // Redacted before it is cut, so no secret's beginning stays.
+        let asked = self.redact(&asked.replace(char::is_control, " "));
+        let (user, chat) = (&caller.origin.user, &caller.origin.chat);
+        log.record(format_args!(
+            "chat {} user {user} in {chat}: {} -> {outcome}",
+            caller.id,
+            truncate(&asked, LOGGED_MAX),
+        ));
+    }
+
+    /// Everything a command can name.
+    fn known(&self) -> Result<Known, ApiError> {
+        let words = words(self.notify_wording().locale);
+        let accounts = self.chat_accounts()?;
+        let agents = rows::list_agents(self.connection()).map_err(|e| self.api_error(e))?;
+        let named = |id: &str, name: String, detail: String| Named {
+            id: id.to_string(),
+            name,
+            detail,
+        };
+        let account_name = |id: &str| {
+            let account = accounts.iter().find(|account| account.id == id);
+            account.map_or_else(String::new, |account| account.name.clone())
+        };
+        Ok(Known {
+            agents: agents
+                .iter()
+                .map(|a| named(&a.id, a.name.clone(), account_name(&a.account_id)))
+                .collect(),
+            signals: self
+                .waiting_signals()?
+                .iter()
+                .map(|signal| {
+                    let action = text(&signal["decision"]["action"]);
+                    let name = format!("{action} {}", text(&signal["symbol"]));
+                    named(&text(&signal["id"]), name, text(&signal["agentName"]))
+                })
+                .collect(),
+            accounts: accounts
+                .iter()
+                .map(|a| named(&a.id, a.name.clone(), money_kind(words, a).to_string()))
+                .collect(),
+        })
+    }
+
+    fn chat_accounts(&self) -> Result<Vec<PaperAccount>, ApiError> {
+        use mochi_core::paper::PaperStore;
+        let accounts = self.engine().store().list_accounts();
+        accounts.map_err(|e| self.api_error(e))
+    }
+
+    fn waiting_signals(&self) -> Result<Vec<Value>, ApiError> {
+        let rows = rows::list_pending_signals(self.connection()).map_err(|e| self.api_error(e))?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| serde_json::from_str(row.get()).ok())
+            .collect())
+    }
+}
+
+/// Whose money an account holds: said wherever an answer names one.
+fn money_kind(words: &Words, account: &PaperAccount) -> &'static str {
+    if account.venue.is_live() {
+        words.live
+    } else if account.venue != AccountVenue::Paper {
+        words.demo
+    } else if account.source == DataSource::Replay {
+        words.replay
+    } else {
+        words.paper
+    }
+}
+
+fn account_label(words: &Words, account: &PaperAccount) -> String {
+    format!("{} ({})", account.name, money_kind(words, account))
+}
+
+/// A JSON string's text, and nothing for anything else.
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}

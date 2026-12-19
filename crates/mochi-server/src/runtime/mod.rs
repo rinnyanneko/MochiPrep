@@ -9,7 +9,10 @@
 
 mod agent_cycle;
 mod agent_execution;
+pub(crate) mod arena;
 pub(crate) mod attribution;
+mod candles;
+mod chart_image;
 mod exchange;
 mod exchange_sync;
 mod execution;
@@ -168,6 +171,9 @@ pub struct RuntimeOptions {
         std::collections::HashMap<String, mochi_plugin_host::IntegrationSource>,
     #[cfg(feature = "test-seams")]
     pub integration_restarts: Option<mochi_plugin_host::RestartPolicy>,
+    /// How long an integration may take to answer, in place of 30 seconds.
+    #[cfg(feature = "test-seams")]
+    pub integration_timeout: Option<std::time::Duration>,
     /// Holds the startup install of the OKX plugin before the step that begins it: the sender
     /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
     #[cfg(feature = "test-seams")]
@@ -211,6 +217,8 @@ impl RuntimeOptions {
             integration_sources: Default::default(),
             #[cfg(feature = "test-seams")]
             integration_restarts: None,
+            #[cfg(feature = "test-seams")]
+            integration_timeout: None,
             #[cfg(feature = "test-seams")]
             startup_install_gate: None,
             #[cfg(feature = "test-seams")]
@@ -305,7 +313,11 @@ impl RuntimeHandle {
             &integrations::unrecorded_changes(&options.db)?,
         );
         #[cfg(feature = "test-seams")]
-        integrations.set_test_sources(options.integration_sources, options.integration_restarts);
+        integrations.set_test_sources(
+            options.integration_sources,
+            options.integration_restarts,
+            options.integration_timeout,
+        );
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]

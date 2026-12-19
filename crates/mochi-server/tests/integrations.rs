@@ -14,7 +14,7 @@ use mochi_plugin_host::package::{IntegrationPackage, Trust, TARGET};
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
 use mochi_plugin_host::{IntegrationInstaller, IntegrationSource, RestartPolicy};
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
+    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
 };
 use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use mochi_server::config::{config_from, Config};
@@ -27,6 +27,13 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tower::ServiceExt;
+
+#[path = "support/integration_commands.rs"]
+mod commands;
+#[path = "support/exchange_harness.rs"]
+mod exchange_harness;
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 const UPLOAD: &str = "/api/integrations/upload";
@@ -55,6 +62,10 @@ type Posted = (String, CardDelivery, Vec<String>, Card);
 struct Fake {
     calls: Mutex<Vec<String>>,
     cards: Mutex<Vec<Posted>>,
+    /// What it was told to say, and to which command.
+    answers: Mutex<Vec<(String, Answer)>>,
+    /// It takes an answer, and never says so.
+    slow_answers: AtomicBool,
     status: Mutex<Option<EventSender>>,
     destinations: Mutex<Vec<Destination>>,
     /// Why it refuses its settings.
@@ -137,6 +148,14 @@ impl Integration for Plugin {
         let sent = (destination, delivery, users, card);
         self.0.cards.lock().unwrap().push(sent);
         if self.0.hung.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
+    async fn respond(&self, interaction: String, answer: Answer) -> Result<(), IntegrationError> {
+        self.0.answers.lock().unwrap().push((interaction, answer));
+        if self.0.slow_answers.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         Ok(())

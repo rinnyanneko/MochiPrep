@@ -1,24 +1,27 @@
 //! Keeps one enabled integration running. Its task is the only one that talks to the plugin: it
 //! starts it, hands it the owner's settings before anything else, asks where it can post,
-//! listens for its status, and passes notifications on one at a time. After a crash it does all
-//! of that again, until the supervisor gives the plugin up.
+//! listens for its status, passes notifications on one at a time, and answers what people ask
+//! through it. After a crash it does all of that again, until the supervisor gives the plugin up.
+//! A plugin that stopped answering is stopped, which counts as a crash.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, OptionFuture};
-use futures_util::FutureExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use mochi_plugin_host::{IntegrationCallError, IntegrationLink, IntegrationSupervisor};
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest,
+    Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest, Origin,
 };
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Semaphore};
 use zeroize::Zeroizing;
 
+use super::commands::{self, Ask, Caller, Prompts};
 use super::config::IntegrationConfig;
 use super::manage::{is_place_id, LABEL_MAX};
 use crate::runtime::execution::WeakRuntimeHandle;
@@ -29,6 +32,10 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Notifications waiting for one plugin. Past this its new ones are dropped, as a channel's are.
 const QUEUE: usize = 64;
 const DESTINATIONS_MAX: usize = 50;
+/// Commands being answered at once. Most are refused in no time; past this, its events wait.
+const ANSWERING_MAX: usize = 64;
+/// Calls in a row a plugin may leave unanswered before it is restarted.
+const SILENCE_MAX: u32 = 3;
 /// A plugin's own text, as shown to the owner.
 const TEXT_MAX: usize = 300;
 
@@ -71,6 +78,8 @@ pub(super) enum Report {
 pub(super) struct Keeper {
     pub(super) supervisor: Arc<IntegrationSupervisor>,
     pub(super) connection: Option<ConnectionView>,
+    /// The questions people were asked through it, gone with it.
+    pub(super) prompts: Prompts,
     settings: watch::Sender<Settings>,
     /// Whom a ping mentions. Not in [`Settings`]: the plugin is only told with each card.
     pings: watch::Sender<Vec<String>>,
@@ -91,6 +100,7 @@ impl Keeper {
         pings: Vec<String>,
         turn: Turn,
         runtime: WeakRuntimeHandle,
+        timeout: Option<Duration>,
     ) -> Keeper {
         let (settings, settings_rx) = watch::channel(settings);
         let (pings, pings_rx) = watch::channel(pings);
@@ -105,11 +115,14 @@ impl Keeper {
             unsent: None,
             places: None,
             runtime,
+            timeout: timeout.unwrap_or(CALL_TIMEOUT),
+            slots: Arc::new(Semaphore::new(commands::AT_ONCE)),
         };
         tokio::spawn(task.run(turn, stop));
         Keeper {
             supervisor,
             connection: None,
+            prompts: Prompts::default(),
             settings,
             pings,
             jobs,
@@ -155,6 +168,10 @@ struct Task {
     /// Where the plugin last said it can post, once it did.
     places: Option<Vec<Destination>>,
     runtime: WeakRuntimeHandle,
+    /// How long the plugin may take to answer.
+    timeout: Duration,
+    /// For the commands that may take a while.
+    slots: Arc<Semaphore>,
 }
 
 /// What one delivery came to, with the job's `done`; the job itself when it was never sent.
@@ -224,11 +241,20 @@ impl Task {
         // Whether the settings changed since it was asked: its answer is about the earlier ones.
         let mut outdated = false;
         let mut busy = false;
+        let mut answering: FuturesUnordered<BoxFuture<'static, Option<Asked>>> =
+            FuturesUnordered::new();
+        // Calls in a row it did not answer.
+        let mut silence = 0;
         loop {
+            if silence >= SILENCE_MAX {
+                tracing::warn!(plugin = %self.id, "the plugin stopped answering");
+                silence = 0;
+                link.stop().await;
+            }
             if ask_again && !asking && !link.is_stopped() {
                 ask_again = false;
                 asking = true;
-                asked = Some(ask(link.clone()).boxed()).into();
+                asked = Some(ask(link.clone(), self.timeout).boxed()).into();
             }
             tokio::select! {
                 // In this order, so a stopped plugin is never given another card: those waiting
@@ -259,6 +285,9 @@ impl Task {
                 }
                 Some(delivered) = &mut delivering, if busy => {
                     busy = false;
+                    if let Ok((_, outcome)) = &delivered {
+                        silence = after(silence, outcome);
+                    }
                     self.delivered(link, delivered);
                 }
                 Some(job) = next_job(&mut self.unsent, &mut self.jobs), if !busy => match &refusal {
@@ -266,11 +295,21 @@ impl Task {
                     None => {
                         if let Some((job, users)) = self.as_wanted_now(job) {
                             busy = true;
-                            delivering = Some(deliver(link.clone(), job, users).boxed()).into();
+                            let sent = deliver(link.clone(), job, users, self.timeout);
+                            delivering = Some(sent.boxed()).into();
                         }
                     }
                 },
-                event = events.recv() => match event {
+                Some(outcome) = answering.next(), if !answering.is_empty() => {
+                    if let Some(outcome) = outcome {
+                        silence = after(silence, &outcome);
+                        if let Err(error) = outcome {
+                            let reason = failure(link, &error);
+                            tracing::warn!(plugin = %self.id, %reason, "could not answer a command");
+                        }
+                    }
+                }
+                event = events.recv(), if answering.len() < ANSWERING_MAX => match event {
                     // From a connection the earlier settings made: these were refused.
                     Ok(IntegrationEvent::Status { state, .. })
                         if refusal.is_some() && state != ConnectionState::Refused => {}
@@ -279,12 +318,59 @@ impl Task {
                         ask_again |= state == ConnectionState::Connected;
                         self.connection(link, state, reason).await;
                     }
-                    Ok(IntegrationEvent::Command { .. } | IntegrationEvent::Press { .. }) => {}
+                    // From a connection the earlier settings made, as above.
+                    Ok(IntegrationEvent::Command { .. } | IntegrationEvent::Press { .. })
+                        if refusal.is_some() => {}
+                    Ok(IntegrationEvent::Command { origin, name, args }) => {
+                        answering.extend(self.answer(link, origin, Ask::Command { name, args }));
+                    }
+                    Ok(IntegrationEvent::Press { origin, value }) => {
+                        answering.extend(self.answer(link, origin, Ask::Press { value }));
+                    }
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,
                 },
             }
         }
+    }
+
+    /// Works out the answer to one thing asked, and gives it. `None`: what was sent is not usable.
+    fn answer(
+        &self,
+        link: &Arc<IntegrationLink>,
+        origin: Origin,
+        ask: Ask,
+    ) -> Option<BoxFuture<'static, Option<Asked>>> {
+        if !commands::is_well_formed(&origin, &ask) {
+            tracing::warn!(plugin = %self.id, "skipped a command over a limit");
+            return None;
+        }
+        let interaction = origin.interaction.clone();
+        let caller = Caller {
+            id: self.id.clone(),
+            supervisor: self.supervisor.clone(),
+            origin,
+        };
+        let (link, timeout) = (link.clone(), self.timeout);
+        // In a task of its own: what was begun ends, and is logged, even when the plugin stops.
+        // Its answer is then lost, never given to the next start.
+        let worked_out = tokio::spawn(commands::answer(
+            self.runtime.clone(),
+            caller,
+            ask,
+            self.slots.clone(),
+        ));
+        Some(
+            async move {
+                let (answer, _slot) = worked_out.await.ok()??;
+                let request = IntegrationRequest::Respond {
+                    interaction,
+                    answer,
+                };
+                link.call_unless_stopped(request, timeout).await
+            }
+            .boxed(),
+        )
     }
 
     /// Sends the current settings. `Some` is why the plugin refused them: it keeps running, and
@@ -299,7 +385,7 @@ impl Task {
             users: settings.users,
             chats: settings.chats,
         };
-        match link.call(request, CALL_TIMEOUT).await {
+        match link.call(request, self.timeout).await {
             Ok(_) => None,
             Err(IntegrationCallError::Wire(error)) => {
                 let reason = shown(link, error.text());
@@ -394,9 +480,16 @@ impl Task {
     }
 }
 
-async fn ask(link: Arc<IntegrationLink>) -> Asked {
-    link.call(IntegrationRequest::Destinations, CALL_TIMEOUT)
-        .await
+async fn ask(link: Arc<IntegrationLink>, timeout: Duration) -> Asked {
+    link.call(IntegrationRequest::Destinations, timeout).await
+}
+
+/// How many calls in a row went unanswered, after one that came to `outcome`.
+fn after(silence: u32, outcome: &Asked) -> u32 {
+    match outcome {
+        Err(IntegrationCallError::TimedOut) => silence + 1,
+        _ => 0,
+    }
 }
 
 /// The next card to send. Nothing is lost when this is dropped before it is done.
@@ -415,14 +508,19 @@ pub(super) fn offered(place: &Destination, wanted: Option<CardDelivery>) -> Opti
         .or_else(|| place.deliveries.first().copied())
 }
 
-async fn deliver(link: Arc<IntegrationLink>, job: Job, users: Vec<String>) -> Delivered {
+async fn deliver(
+    link: Arc<IntegrationLink>,
+    job: Job,
+    users: Vec<String>,
+    timeout: Duration,
+) -> Delivered {
     let request = IntegrationRequest::Deliver {
         destination: job.destination.clone(),
         delivery: job.delivery,
         users,
         card: job.card.clone(),
     };
-    match link.call_unless_stopped(request, CALL_TIMEOUT).await {
+    match link.call_unless_stopped(request, timeout).await {
         Some(outcome) => Ok((job.done, outcome)),
         None => Err(Box::new(job)),
     }
@@ -534,7 +632,10 @@ mod tests {
             },
             done: None,
         };
-        let back = deliver(link, job, Vec::new()).await.err().unwrap();
+        let back = deliver(link, job, Vec::new(), CALL_TIMEOUT)
+            .await
+            .err()
+            .unwrap();
         assert_eq!(back.card.title, "Agent paused");
     }
 }

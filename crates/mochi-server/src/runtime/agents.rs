@@ -39,6 +39,8 @@ pub(super) struct Agents {
     /// market right now, and a restart makes it stale.
     pub messages: HashMap<String, Vec<(u64, String)>>,
     pub next_message: u64,
+    /// The message the agent's current cycle was begun with, by agent: no other cycle sees it.
+    pub told: HashMap<String, ToldCycle>,
     pub(super) watch: super::position_watch::PositionWatch,
 }
 
@@ -47,17 +49,42 @@ pub(super) struct Agents {
 const WAITING_MESSAGES_MAX: usize = 4000;
 const WAITING_MESSAGES_COUNT: usize = 10;
 
+/// A message handed in with its own cycle, see [`RuntimeHandle::tell_agent`].
+pub(super) struct ToldCycle {
+    /// Taken by the cycle's model call.
+    pub text: Option<String>,
+    pub done: oneshot::Sender<Result<ToldEnd, ApiError>>,
+}
+
+/// How a cycle begun with a message ended.
+#[derive(Debug)]
+pub(super) struct ToldEnd {
+    /// Whether the model was asked, with the message.
+    pub read: bool,
+    /// The cycle's decisions, one per pair.
+    pub records: Vec<Value>,
+}
+
+/// What [`RuntimeHandle::tell_agent`] came to.
+pub(super) enum Told {
+    /// The agent would trade by itself, and the owner has not agreed to that.
+    NeedsConfirmation,
+    /// The cycle runs; its end is sent here.
+    Started(oneshot::Receiver<Result<ToldEnd, ApiError>>),
+}
+
 impl Agents {
     /// Every message waiting for `agent`, oldest first, as the one text its next prompt gets.
     pub(super) fn take_messages(&mut self, agent: &str) -> Option<String> {
-        let waiting = self.messages.remove(agent)?;
-        Some(
-            waiting
-                .into_iter()
-                .map(|(_, text)| text)
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        )
+        let mut texts: Vec<String> = self
+            .messages
+            .remove(agent)
+            .into_iter()
+            .flatten()
+            .map(|(_, text)| text)
+            .collect();
+        texts.extend(self.told.get_mut(agent).and_then(|told| told.text.take()));
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
     }
 }
 impl RuntimeHandle {
@@ -117,8 +144,47 @@ impl RuntimeHandle {
         }
         result
     }
+
+    /// Runs one cycle with `text` in its prompt, which no other cycle ever sees. `confirmed`
+    /// says the owner agreed that the agent may trade at once. Refused while the agent is busy.
+    pub(super) async fn tell_agent(
+        &self,
+        id: String,
+        text: String,
+        confirmed: bool,
+    ) -> Result<Told, ApiError> {
+        // One step on the task, so the account is not armed, nor another cycle begun, between
+        // the check and this cycle.
+        self.call(move |r| {
+            let agent = r.api_agent(&id)?;
+            if r.is_agent_busy(&id) {
+                return Err(ApiError::conflict(
+                    "This agent is busy. Try again in a moment.",
+                ));
+            }
+            if !confirmed && r.trades_by_itself(&agent)? {
+                return Ok(Told::NeedsConfirmation);
+            }
+            let (done, end) = oneshot::channel();
+            let text = Some(text);
+            r.agents.told.insert(id.clone(), ToldCycle { text, done });
+            if let Err(error) = r.begin_cycle(&id, CycleTrigger::RunOnce, None) {
+                r.agents.told.remove(&id);
+                return Err(error);
+            }
+            Ok(Told::Started(end))
+        })
+        .await?
+    }
 }
 impl Runtime {
+    /// Whether a cycle of `agent` can place orders on an exchange without asking the owner.
+    pub(super) fn trades_by_itself(&self, agent: &rows::Agent) -> Result<bool, ApiError> {
+        let account = self.require_account(&agent.account_id)?;
+        Ok(agent.execution_mode == "AUTO"
+            && account.venue != mochi_domain::AccountVenue::Paper
+            && self.is_armed(&account.id))
+    }
     pub fn require_agent(&self, id: &str) -> Result<rows::Agent, ApiError> {
         rows::get_agent(self.connection(), id)
             .map_err(|e| self.api_error(e))?
@@ -184,6 +250,16 @@ impl Runtime {
         }
         self.retire_all_signals()?;
         Ok(count)
+    }
+    /// Stop All: must leave nothing able to trade real money by accident. Returns how many agents
+    /// it stopped.
+    pub fn stop_everything(&mut self) -> Result<usize, ApiError> {
+        // Done first so a storage failure while stopping agents cannot leave an account armed,
+        // and the replay is stopped whether or not stopping the agents failed.
+        self.disarm(None);
+        let stopped = self.stop_all_agents();
+        self.set_playing(false);
+        stopped
     }
     pub fn pause_account_agents(&mut self, account: &str, detail: &str) -> Result<(), ApiError> {
         let mut first_error = None;

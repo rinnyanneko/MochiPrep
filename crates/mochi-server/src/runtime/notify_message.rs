@@ -4,7 +4,7 @@
 
 use mochi_domain::time::iso_string;
 use mochi_domain::PositionSide;
-use mochi_plugin_protocol::integration::{Card, CardField};
+use mochi_plugin_protocol::integration::{Button, Card, CardField};
 use serde::{Deserialize, Serialize};
 
 use super::notify::PositionSeen;
@@ -55,6 +55,8 @@ struct Words {
     test: &'static str,
     test_note: &'static str,
     signal_new: &'static str,
+    execute: &'static str,
+    dismiss: &'static str,
     symbol: &'static str,
     action: &'static str,
     expires: &'static str,
@@ -86,6 +88,8 @@ impl Language {
                 test: "Test notification",
                 test_note: "MochiPrep's notifications will arrive here.",
                 signal_new: "New suggestion",
+                execute: "Execute",
+                dismiss: "Dismiss",
                 symbol: "Pair",
                 action: "Action",
                 expires: "Expires",
@@ -113,6 +117,8 @@ impl Language {
                 test: "測試通知",
                 test_note: "MochiPrep 的通知會送到這裡。",
                 signal_new: "新建議",
+                execute: "執行",
+                dismiss: "略過",
                 symbol: "交易對",
                 action: "動作",
                 expires: "到期",
@@ -140,6 +146,8 @@ impl Language {
                 test: "测试通知",
                 test_note: "MochiPrep 的通知会发送到这里。",
                 signal_new: "新建议",
+                execute: "执行",
+                dismiss: "忽略",
                 symbol: "交易对",
                 action: "动作",
                 expires: "到期",
@@ -167,6 +175,8 @@ impl Language {
                 test: "テスト通知",
                 test_note: "MochiPrep の通知はここに届きます。",
                 signal_new: "新しい提案",
+                execute: "実行",
+                dismiss: "見送る",
                 symbol: "銘柄",
                 action: "アクション",
                 expires: "期限",
@@ -214,7 +224,7 @@ impl Default for Wording {
     }
 }
 
-fn color(hex: &str) -> Option<u32> {
+pub(super) fn color(hex: &str) -> Option<u32> {
     let digits = hex.strip_prefix('#')?;
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u32::from_str_radix(digits, 16).ok())?
@@ -240,7 +250,7 @@ impl Wording {
             && color(&self.fall).is_some()
     }
 
-    fn side(&self, side: PositionSide) -> &str {
+    pub(super) fn side(&self, side: PositionSide) -> &str {
         match side {
             PositionSide::Long => &self.long,
             PositionSide::Short => &self.short,
@@ -295,6 +305,9 @@ pub struct Message {
     fields: Vec<(&'static str, String)>,
     note: Option<String>,
     at: i64,
+    /// The id of the suggestion it is about, which a plugin can put buttons under, and their
+    /// labels: Execute, then Dismiss.
+    signal: Option<(String, [&'static str; 2])>,
 }
 
 /// Where an IP in a refusal card came from. Only the exchange's is known to be the one refused:
@@ -369,6 +382,7 @@ impl Message {
             fields,
             note: None,
             at,
+            signal: None,
         }
     }
 
@@ -381,6 +395,7 @@ impl Message {
             fields: vec![(w.agent, agent.into())],
             note: Some(reason.into()),
             at,
+            signal: None,
         }
     }
 
@@ -399,6 +414,7 @@ impl Message {
             fields: vec![(w.account, account.into())],
             note: Some(format!("{}\n{reason}", w.all_paused)),
             at,
+            signal: None,
         }
     }
 
@@ -417,6 +433,7 @@ impl Message {
             fields: vec![(w.account, account.into())],
             note: Some(reason.into()),
             at,
+            signal: None,
         }
     }
 
@@ -455,12 +472,14 @@ impl Message {
             fields,
             note: Some(note),
             at,
+            signal: None,
         }
     }
 
     /// An agent's suggestion waiting for the owner. `expires_at` in unix ms, when it has one.
     pub(super) fn signal_new(
         words: &Wording,
+        id: &str,
         agent: &str,
         symbol: &str,
         action: &str,
@@ -483,6 +502,7 @@ impl Message {
             fields,
             note: None,
             at,
+            signal: Some((id.into(), [w.execute, w.dismiss])),
         }
     }
 
@@ -495,6 +515,7 @@ impl Message {
             fields: Vec::new(),
             note: Some(w.test_note.into()),
             at,
+            signal: None,
         }
     }
 
@@ -541,8 +562,22 @@ impl Message {
     }
 
     /// As an integration plugin gets it: cut as the others are, and not escaped, which depends
-    /// on the platform.
-    pub(super) fn card(&self) -> Card {
+    /// on the platform. A suggestion has a button for each thing `scopes` let its reader do.
+    pub(super) fn card(&self, scopes: &[String]) -> Card {
+        let mut buttons = Vec::new();
+        if let Some((id, [execute, dismiss])) = &self.signal {
+            for (label, kind, scope) in [
+                (execute, "execute", "act_confirmed"),
+                (dismiss, "dismiss", "act"),
+            ] {
+                if scopes.iter().any(|granted| granted == scope) {
+                    buttons.push(Button {
+                        label: (*label).into(),
+                        value: format!("{kind}:{id}"),
+                    });
+                }
+            }
+        }
         Card {
             color: self.color,
             mark: self.mark.into(),
@@ -556,7 +591,7 @@ impl Message {
                 .collect(),
             note: self.note(),
             at_ms: self.at,
-            buttons: Vec::new(),
+            buttons,
         }
     }
 
@@ -649,7 +684,7 @@ fn escape_html(text: &str) -> String {
 
 /// A decimal with its thousands grouped and no trailing zeros, digit for digit: `64200.50` reads
 /// `64,200.5`. Anything else is shown as it came.
-fn grouped(text: &str) -> String {
+pub(super) fn grouped(text: &str) -> String {
     let (sign, digits) = text
         .strip_prefix('-')
         .map_or(("", text), |rest| ("-", rest));

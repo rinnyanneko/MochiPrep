@@ -166,16 +166,7 @@ async fn stop_all(
 ) -> Result<Json<Value>, ApiError> {
     body(&state, &headers, &bytes).await?;
     Ok(Json(
-        call(&state, |r| {
-            // Stop All must leave nothing able to trade real money by accident. Done first so a
-            // storage failure while stopping agents cannot leave an account armed, and the replay
-            // is stopped whether or not stopping the agents failed.
-            r.disarm(None);
-            let stopped = r.stop_all_agents();
-            r.set_playing(false);
-            Ok(json!({"stopped":stopped?}))
-        })
-        .await?,
+        call(&state, |r| Ok(json!({"stopped":r.stop_everything()?}))).await?,
     ))
 }
 async fn execute(
