@@ -311,7 +311,7 @@ export function IntegrationsCard() {
         description={t('Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.')}
         action={
           <>
-            <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label={t('Plugin package')} onChange={choose} />
+            <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label={t('Integration package')} onChange={choose} />
             <Button disabled={busy} onClick={() => picker.current?.click()}><Upload /> {t('Upload plugin')}</Button>
           </>
         }

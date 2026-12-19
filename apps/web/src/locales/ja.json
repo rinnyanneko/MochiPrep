@@ -973,5 +973,6 @@
   "Integrations": "連携",
   "Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.": "MochiPrep をチャットサービスにつなぎ、通知を投稿するプラグインです。それぞれ別のプログラムとして動作します。通知の送り先は「設定 > 通知」で選びます。",
   "This deletes the plugin, its saved settings, its access list and the notification routes to it.": "プラグイン本体、保存済みの設定、アクセス一覧、このプラグインへの通知の振り分けを削除します。",
-  "Whom a plugin pings is set in Settings > Integrations.": "プラグインが誰をメンションするかは「設定 > 連携」で設定します。"
+  "Whom a plugin pings is set in Settings > Integrations.": "プラグインが誰をメンションするかは「設定 > 連携」で設定します。",
+  "Integration package": "連携プラグインのパッケージ"
 }

@@ -973,5 +973,6 @@
   "Integrations": "整合",
   "Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.": "將 MochiPrep 連到聊天平台並在那裡張貼通知的外掛。每個外掛都是獨立執行的程式。各項通知要送到哪裡，請在「設定 > 通知」選擇。",
   "This deletes the plugin, its saved settings, its access list and the notification routes to it.": "這會刪除外掛本身、已儲存的設定、存取名單，以及送往它的通知路由。",
-  "Whom a plugin pings is set in Settings > Integrations.": "外掛要提醒誰，在「設定 > 整合」設定。"
+  "Whom a plugin pings is set in Settings > Integrations.": "外掛要提醒誰，在「設定 > 整合」設定。",
+  "Integration package": "整合外掛套件"
 }
