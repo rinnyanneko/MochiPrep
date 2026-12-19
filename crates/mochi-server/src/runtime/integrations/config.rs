@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use mochi_domain::{Topic, VaultStatus};
-use mochi_plugin_host::package::same_key;
 use mochi_plugin_protocol::integration::IntegrationManifest;
+use mochi_store::key_line;
 use mochi_vault::{open, seal, DataKey};
 use zeroize::Zeroizing;
 
@@ -124,7 +124,8 @@ impl Runtime {
     ) -> Result<IntegrationView, ApiError> {
         let given = IntegrationConfig::from(values);
         let record = self.required_integration(id)?;
-        if !same_key(&record.publisher_key, publisher) {
+        // The page only ever gets the key line, without the comment above it.
+        if key_line(&record.publisher_key) != key_line(publisher) {
             return Err(ApiError::conflict(
                 "Another publisher's plugin is installed now. Check it before you fill in its settings.",
             ));

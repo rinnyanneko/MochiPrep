@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use mochi_domain::{Topic, VaultStatus};
 use mochi_plugin_host::package::key_id;
@@ -30,6 +31,7 @@ use crate::error::ApiError;
 use config::IntegrationConfig;
 use keeper::{Keeper, Report, Settings, Turn};
 
+mod commands;
 mod config;
 mod keeper;
 mod manage;
@@ -79,6 +81,12 @@ pub(super) struct Integrations {
     /// Each plugin's [`Turn`], kept for as long as the runtime runs.
     turns: HashMap<String, Turn>,
     restarts: RestartPolicy,
+    /// What each plugin's people asked lately, kept for as long as the runtime runs.
+    gates: HashMap<String, commands::Gate>,
+    /// When the runtime started, in unix ms.
+    started: i64,
+    /// How long a plugin may take to answer, when it is not the usual time.
+    timeout: Option<Duration>,
     /// Tests' plugins, run in place of the installed executable.
     #[cfg(feature = "test-seams")]
     sources: HashMap<String, IntegrationSource>,
@@ -92,6 +100,7 @@ impl Integrations {
     ) -> Self {
         let mut integrations = Integrations {
             installer,
+            started: super::unix_ms(),
             ..Default::default()
         };
         for record in records {
@@ -107,7 +116,9 @@ impl Integrations {
         &mut self,
         sources: HashMap<String, IntegrationSource>,
         restarts: Option<RestartPolicy>,
+        timeout: Option<Duration>,
     ) {
+        self.timeout = timeout;
         self.sources = sources;
         self.restarts = restarts.unwrap_or_default();
     }
@@ -211,9 +222,7 @@ fn trust_of(record: &IntegrationRecord) -> InstalledTrust {
 fn scope_names(scopes: &BTreeSet<Scope>) -> Vec<String> {
     scopes
         .iter()
-        .map(|scope| match scope {
-            Scope::Notify => "notify".to_string(),
-        })
+        .filter_map(|scope| Some(serde_json::to_value(scope).ok()?.as_str()?.to_string()))
         .collect()
 }
 
@@ -454,6 +463,7 @@ impl Runtime {
                 pings,
                 turn,
                 runtime.clone(),
+                self.integrations.timeout,
             );
             self.integrations.keepers.insert(id.clone(), keeper);
         }
@@ -481,6 +491,10 @@ impl Runtime {
         match report {
             Report::State => {}
             Report::Connection(connection) => {
+                if connection.is_none() {
+                    // This start of it is over, and the questions asked through it too.
+                    keeper.prompts = commands::Prompts::default();
+                }
                 if keeper.connection == connection {
                     return;
                 }

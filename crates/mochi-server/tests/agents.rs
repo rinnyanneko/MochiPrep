@@ -340,6 +340,34 @@ async fn command_panic_preserves_blocked_replay_batch_and_timer_credit() {
     assert_eq!(rt.replay_state().await.unwrap().now, Some(begin + 120000));
     rt.shutdown().await;
 }
+/// A replay agent with several pairs works on its prompt in the call that starts its cycle.
+#[tokio::test]
+async fn a_panic_while_a_cycle_begins_releases_the_agent() {
+    let mut options = RuntimeOptions::new(open_in_memory().unwrap());
+    options.provider_factory = Some(Arc::new(move |_, _| panic!("factory panicked")));
+    let (rt, _, _) = setup_with("AUTO", options, DataSource::Replay).await;
+    rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.symbols = vec!["BTCUSDT".into(), "ETHUSDT".into()];
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let error = rt.run_cycle("agent", CycleTrigger::RunOnce).await;
+    assert_eq!(error.unwrap_err().status().as_u16(), 500);
+    let (busy, status) = rt
+        .call(|r| {
+            (
+                r.is_agent_busy("agent"),
+                r.require_agent("agent").unwrap().status,
+            )
+        })
+        .await
+        .unwrap();
+    assert!(!busy);
+    assert_eq!(status, "IDLE");
+    rt.shutdown().await;
+}
 #[tokio::test]
 async fn completion_panic_releases_active_cycle_and_replay_barrier() {
     let mut options = RuntimeOptions::new(open_in_memory().unwrap());

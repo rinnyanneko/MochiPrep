@@ -39,6 +39,8 @@ pub(super) struct Agents {
     /// market right now, and a restart makes it stale.
     pub messages: HashMap<String, Vec<(u64, String)>>,
     pub next_message: u64,
+    /// The message the agent's current cycle was begun with, by agent: no other cycle sees it.
+    pub told: HashMap<String, ToldCycle>,
     pub(super) watch: super::position_watch::PositionWatch,
 }
 
@@ -47,17 +49,52 @@ pub(super) struct Agents {
 const WAITING_MESSAGES_MAX: usize = 4000;
 const WAITING_MESSAGES_COUNT: usize = 10;
 
+/// A message handed in with its own cycle, see [`RuntimeHandle::tell_agent`].
+pub(super) struct ToldCycle {
+    /// Taken by the cycle's model call.
+    pub text: Option<String>,
+    /// Whether the owner agreed that this cycle may place orders on an exchange.
+    pub confirmed: bool,
+    pub done: oneshot::Sender<Result<ToldEnd, ApiError>>,
+}
+
+/// How a cycle begun with a message ended.
+#[derive(Debug)]
+pub(super) struct ToldEnd {
+    /// Whether the model was asked, with the message.
+    pub read: bool,
+    /// The cycle's decisions, one per pair.
+    pub records: Vec<Value>,
+}
+
+/// On what an agent trades, for an owner's agreement to be about.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Terms {
+    pub account: String,
+    pub symbols: Vec<String>,
+    pub armed: bool,
+}
+
+/// What [`RuntimeHandle::tell_agent`] came to.
+pub(super) enum Told {
+    /// The agent would trade by itself, and the owner has not agreed to that, or to other terms.
+    NeedsConfirmation,
+    /// The cycle runs; its end is sent here.
+    Started(oneshot::Receiver<Result<ToldEnd, ApiError>>),
+}
+
 impl Agents {
     /// Every message waiting for `agent`, oldest first, as the one text its next prompt gets.
     pub(super) fn take_messages(&mut self, agent: &str) -> Option<String> {
-        let waiting = self.messages.remove(agent)?;
-        Some(
-            waiting
-                .into_iter()
-                .map(|(_, text)| text)
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-        )
+        let mut texts: Vec<String> = self
+            .messages
+            .remove(agent)
+            .into_iter()
+            .flatten()
+            .map(|(_, text)| text)
+            .collect();
+        texts.extend(self.told.get_mut(agent).and_then(|told| told.text.take()));
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
     }
 }
 impl RuntimeHandle {
@@ -117,8 +154,76 @@ impl RuntimeHandle {
         }
         result
     }
+
+    /// Runs one cycle with `text` in its prompt, which no other cycle ever sees. `agreed` are the
+    /// terms on which the owner lets the agent trade at once. Refused while the agent is busy.
+    pub(super) async fn tell_agent(
+        &self,
+        id: String,
+        text: String,
+        agreed: Option<Terms>,
+    ) -> Result<Told, ApiError> {
+        // One step on the task, so the account is not armed, nor another cycle begun, between
+        // the check and this cycle.
+        self.call(move |r| {
+            let agent = r.api_agent(&id)?;
+            if r.is_agent_busy(&id) {
+                return Err(ApiError::conflict(
+                    "This agent is busy. Try again in a moment.",
+                ));
+            }
+            let confirmed = match agreed {
+                Some(agreed) if agreed == r.terms(&agent) => true,
+                Some(_) => return Ok(Told::NeedsConfirmation),
+                None if r.trades_by_itself(&agent)? => return Ok(Told::NeedsConfirmation),
+                None => false,
+            };
+            let (done, end) = oneshot::channel();
+            let text = Some(text);
+            let told = ToldCycle {
+                text,
+                confirmed,
+                done,
+            };
+            r.agents.told.insert(id.clone(), told);
+            if let Err(error) = r.begin_cycle(&id, CycleTrigger::RunOnce, None) {
+                r.agents.told.remove(&id);
+                return Err(error);
+            }
+            Ok(Told::Started(end))
+        })
+        .await?
+    }
 }
 impl Runtime {
+    pub(super) fn terms(&self, agent: &rows::Agent) -> Terms {
+        Terms {
+            account: agent.account_id.clone(),
+            symbols: agent.symbols.clone(),
+            armed: self.is_armed(&agent.account_id),
+        }
+    }
+    /// Frees an agent whose cycle ended in a panic, and whoever waits for it.
+    pub(super) fn abandon_cycle(&mut self, id: &str) {
+        self.agents.active.remove(id);
+        self.agents.told.remove(id);
+        let Ok(mut agent) = self.require_agent(id) else {
+            return;
+        };
+        if agent.status == "ANALYZING" || agent.status == "EXECUTING" {
+            agent.status = if agent.running { "WAITING" } else { "IDLE" }.into();
+            if let Err(error) = self.save_agent(&agent) {
+                tracing::warn!(error = %error.message(), "could not settle an agent's status");
+            }
+        }
+    }
+    /// Whether a cycle of `agent` can place orders on an exchange without asking the owner.
+    pub(super) fn trades_by_itself(&self, agent: &rows::Agent) -> Result<bool, ApiError> {
+        let account = self.require_account(&agent.account_id)?;
+        Ok(agent.execution_mode == "AUTO"
+            && account.venue != mochi_domain::AccountVenue::Paper
+            && self.is_armed(&account.id))
+    }
     pub fn require_agent(&self, id: &str) -> Result<rows::Agent, ApiError> {
         rows::get_agent(self.connection(), id)
             .map_err(|e| self.api_error(e))?
@@ -184,6 +289,16 @@ impl Runtime {
         }
         self.retire_all_signals()?;
         Ok(count)
+    }
+    /// Stop All: must leave nothing able to trade real money by accident. Returns how many agents
+    /// it stopped.
+    pub fn stop_everything(&mut self) -> Result<usize, ApiError> {
+        // Done first so a storage failure while stopping agents cannot leave an account armed,
+        // and the replay is stopped whether or not stopping the agents failed.
+        self.disarm(None);
+        let stopped = self.stop_all_agents();
+        self.set_playing(false);
+        stopped
     }
     pub fn pause_account_agents(&mut self, account: &str, detail: &str) -> Result<(), ApiError> {
         let mut first_error = None;

@@ -30,7 +30,16 @@ const CONNECTION: Record<NonNullable<InstalledIntegration['connection']>['state'
   reconnecting: { text: msg('Reconnecting'), tone: 'warn' },
   refused: { text: msg('Refused'), tone: 'down' },
 };
-const SCOPE: Record<string, string> = { notify: msg('Send your notifications') };
+const SCOPE: Record<string, string> = {
+  notify: msg('Send your notifications'),
+  read: msg('See your accounts, positions and agents'),
+  act: msg('Pause agents, stop everything, disarm and dismiss suggestions'),
+  act_confirmed: msg('Start agents, close positions and execute suggestions'),
+  instruct: msg('Send messages to your agents'),
+  settings: msg('Switch agents between AUTO and SIGNAL'),
+};
+/** What a plugin could do by itself, as it relays the confirmation too. */
+const CONFIRMS_ITSELF = new Set(['act_confirmed', 'instruct', 'settings']);
 const scopeText = (scope: string) => (Object.hasOwn(SCOPE, scope) ? t(SCOPE[scope]!) : scope);
 
 /** The fields with something typed in: an empty one keeps what is saved, which the page never sees. One an update dropped is left out. */
@@ -80,7 +89,7 @@ export function AccessEditor({ access, busy, onSave }: Readonly<{ access: Integr
           </div>
         ))}
         <Button size="sm" disabled={busy} onClick={() => setChats([...draft.chats, { id: '', label: '' }])}><Plus /> {t('Add a chat')}</Button>
-        <p className="text-xs text-ink-3">{t('Everyone in a chat you add sees what is posted there.')}</p>
+        <p className="text-xs text-ink-3">{t('Everyone in an allowed group sees the answers, whether or not they are on your list. Use a private chat with the bot for private answers.')}</p>
       </div>
       <Button size="sm" variant="primary" disabled={busy || !changed} onClick={() => void onSave(cleanAccess(draft))}>{t('Save access')}</Button>
     </div>
@@ -203,6 +212,9 @@ export function IntegrationApproval({ pending, phrase, busy, onPhrase, onApprove
           ))}
           {!pending.scopes.length && <li>{t('nothing')}</li>}
         </ul>
+        {pending.scopes.some((scope) => CONFIRMS_ITSELF.has(scope)) && (
+          <p className="text-xs text-warn">{t('This plugin passes on both your command and your confirmation, so it could confirm one itself. Only approve it if you trust its publisher to trade for you.')}</p>
+        )}
         <div data-testid="plugin-domains">{t('Says it connects to: {domains}', { domains: pending.domains.length ? pending.domains.join(', ') : t('no sites') })}</div>
         {!pending.official && (
           <>

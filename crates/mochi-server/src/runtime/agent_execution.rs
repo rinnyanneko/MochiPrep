@@ -781,6 +781,11 @@ impl Runtime {
 
     pub fn dismiss_signal(&mut self, id: &str) -> Result<Value, ApiError> {
         let mut r = self.pending_signal(id)?;
+        // Its order is out already, and how that ends is what its record must say.
+        let agent = r["agentId"].as_str().unwrap_or_default();
+        if self.agents.active.get(agent) == Some(&executing(id)) {
+            return Err(ApiError::conflict("This suggestion is being executed"));
+        }
         settle(&mut r, "SIGNAL_DISMISSED", Some("Dismissed by user".into()));
         rows::save_decision(self.connection(), &r).map_err(|e| self.api_error(e))?;
         self.invalidate(&[mochi_domain::Topic::Decisions]);
@@ -890,7 +895,7 @@ impl Runtime {
         match self.execute_decision(&a, &d, &mut r, &target, checked)? {
             None => self.save_signal(r).map(SignalStep::Done),
             Some(outgoing) => {
-                let token = format!("signal_{}", uuid::Uuid::new_v4());
+                let token = executing(id);
                 self.agents.active.insert(a.id.clone(), token.clone());
                 Ok(SignalStep::Send {
                     record: r,
@@ -983,8 +988,14 @@ impl Runtime {
     }
 }
 
+/// What [`Agents::active`](super::agents::Agents) holds while the suggestion `id` is executed.
+fn executing(id: &str) -> String {
+    format!("signal_{id}")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::execution::ClosePosition;
     use super::*;
     use futures_util::future::BoxFuture;
 
@@ -1003,7 +1014,7 @@ mod tests {
             _: String,
             _: f64,
             _: String,
-            _: Option<String>,
+            _: Option<ClosePosition>,
         ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
             Box::pin(async { panic!("close_position") })
         }

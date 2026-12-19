@@ -781,6 +781,9 @@ struct CloseIntent {
     fraction: f64,
     client_order_id: String,
     position_id: Option<String>,
+    /// The size the owner agreed to close. Any other is refused, and so is this one while an
+    /// earlier close has no answer.
+    agreed: Option<String>,
     agent_id: Option<String>,
     decision_id: Option<String>,
 }
@@ -1218,10 +1221,11 @@ impl ExchangeEngine {
         fraction: f64,
         client_order_id: &str,
     ) -> Result<OrderResult, EngineError> {
-        self.close_selected_position(account_id, symbol, fraction, client_order_id, None)
+        self.close_selected_position(account_id, symbol, fraction, client_order_id, None, None)
             .await
     }
 
+    /// `agreed` is the size the owner was shown, for a close that must not take any other.
     pub async fn close_selected_position(
         self: &Arc<Self>,
         account_id: &str,
@@ -1229,6 +1233,7 @@ impl ExchangeEngine {
         fraction: f64,
         client_order_id: &str,
         position_id: Option<&str>,
+        agreed: Option<&str>,
     ) -> Result<OrderResult, EngineError> {
         self.dispatch_close(CloseIntent {
             account_id: account_id.to_owned(),
@@ -1236,6 +1241,7 @@ impl ExchangeEngine {
             fraction,
             client_order_id: client_order_id.to_owned(),
             position_id: position_id.map(str::to_owned),
+            agreed: agreed.map(str::to_owned),
             agent_id: None,
             decision_id: None,
         })
@@ -1253,6 +1259,7 @@ impl ExchangeEngine {
             fraction: 1.0,
             client_order_id: request.client_order_id,
             position_id: Some(position_id),
+            agreed: None,
             agent_id: request.agent_id,
             decision_id: request.decision_id,
         })
@@ -1328,6 +1335,7 @@ impl ExchangeEngine {
                     fraction,
                     client_order_id,
                     position_id,
+                    agreed,
                     agent_id,
                     decision_id,
                 } = intent;
@@ -1348,6 +1356,22 @@ impl ExchangeEngine {
                         position_id.as_deref(),
                     )
                     .await?;
+                if let Some(agreed) = agreed {
+                    let unanswered = prepared.open_orders.iter().any(|order| {
+                        order.order_type == OrderType::Market
+                            && order.reduce_only
+                            && order.symbol == request.symbol
+                            && order.side == request.side
+                    });
+                    if unanswered {
+                        return Err(EngineError::RefusedBeforeDispatch(
+                            "An earlier order to close this position has no answer yet. Wait until it is known what became of it.".into(),
+                        ));
+                    }
+                    if !position.held.eq_value(&dec(&agreed)?) {
+                        return Err(close_changed(engine.deps.venue.as_ref()));
+                    }
+                }
                 request.agent_id = agent_id;
                 request.decision_id = decision_id;
                 engine.submit(request, Some(position), prepared).await

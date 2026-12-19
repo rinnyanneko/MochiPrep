@@ -358,3 +358,22 @@ Where this differs from the text above, this section holds.
 - A route is stored under `<plugin id>/<destination id>`. One to a destination the plugin does not
   name right now is kept and sends nothing. If a destination stops offering the chosen delivery,
   the card is sent the other way rather than lost.
+
+## Amendments, phase 3 (2026-12-19)
+
+Where this differs from the text above, this section holds.
+
+- No `features` in the manifest and no typed confirmation codes: a plugin whose platform has no
+  buttons cannot offer the commands that ask first. Both planned platforms have buttons.
+- `confirm` is not an event of its own. A button is `press` with a `value`, for confirmations and
+  for the buttons on a new suggestion alike.
+- The 2 minutes are counted from the platform's time of the message, and a command sent before the
+  runtime started is refused too.
+- `help`, and `start` without an agent, list the commands the plugin may relay.
+- Symbols may be typed without `USDT`. Accounts, agents and suggestions go by name or id, and an
+  ambiguous name is answered with the choices.
+- `tell` asks first only when the agent could place orders on an exchange by itself:
+  AUTO, on an armed account.
+- `signals` includes suggestions on replay accounts, marked as such.
+- The operation log has the sender, the chat, the command and how it ended; of a `tell` only its
+  length, and never a confirmation's code.

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
+use mochi_decimal::Dec;
 use mochi_domain::{
     AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
     PaperAccount, PositionView, Protection, Topic,
@@ -54,6 +55,14 @@ impl ProtectionFailure {
     }
 }
 
+/// The position a close is for.
+#[derive(Clone, Debug)]
+pub struct ClosePosition {
+    pub id: String,
+    /// The size the owner agreed to close: refused when the position has any other by then.
+    pub agreed: Option<String>,
+}
+
 /// One account's trading, as routes and agents see it. Errors are already the HTTP answer: a
 /// refusal is a 400 with its reason, secrets removed.
 pub trait ExecutionEngine: Send + Sync {
@@ -80,7 +89,7 @@ pub trait ExecutionEngine: Send + Sync {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
     fn positions(&self, account_id: String) -> BoxFuture<'_, Result<Vec<PositionView>, ApiError>>;
     fn open_orders(&self, account_id: String) -> BoxFuture<'_, Result<Vec<Order>, ApiError>>;
@@ -546,12 +555,12 @@ impl ExecutionEngine for PaperExecution {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
             self.runtime
                 .call(move |r| {
-                    if let Some(id) = position_id {
+                    if let Some(ClosePosition { id, agreed }) = position {
                         let store = r.engine().store();
                         if let Some(order) = store
                             .get_order_by_client_id(&account_id, &client_order_id)
@@ -570,9 +579,16 @@ impl ExecutionEngine for PaperExecution {
                             .engine()
                             .position_views(&account_id)
                             .map_err(|e| r.api_error(e))?;
+                        let same_size = |held: &str| {
+                            agreed.as_deref().is_none_or(|agreed| {
+                                matches!((Dec::parse(held), Dec::parse(agreed)),
+                                    (Ok(held), Ok(agreed)) if held.eq_value(&agreed))
+                            })
+                        };
                         if !positions
                             .iter()
-                            .any(|p| p.position.id == id && p.position.symbol == symbol)
+                            .map(|p| &p.position)
+                            .any(|p| p.id == id && p.symbol == symbol && same_size(&p.quantity))
                         {
                             return Err(ApiError::conflict(
                                 "The selected position has changed. Refresh and try again.",
@@ -774,10 +790,10 @@ impl ExecutionEngine for ExchangeExecution {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            let position_id = position_id.ok_or_else(|| {
+            let position = position.ok_or_else(|| {
                 let name = self.engine.venue_name();
                 ApiError::bad_request(format!(
                     "Select {} {name} position to close.",
@@ -791,7 +807,8 @@ impl ExecutionEngine for ExchangeExecution {
                     &symbol,
                     fraction,
                     &client_order_id,
-                    Some(&position_id),
+                    Some(&position.id),
+                    position.agreed.as_deref(),
                 )
                 .await;
             self.answer(result).await

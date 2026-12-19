@@ -13,6 +13,8 @@ test-seams = ["mochi-plugin-host/test-seams"]
 
 [dependencies]
 axum = { workspace = true }
+# Chart images inside a JSON line to an integration plugin.
+base64 = "0.22"
 # Streams for the SSE body; axum's own Sse is built on the same crate.
 futures-util = { workspace = true }
 http-body-util = { workspace = true }
@@ -27,6 +29,8 @@ mochi-plugin-host = { path = "../mochi-plugin-host" }
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
 mochi-store = { path = "../mochi-store" }
 mochi-vault = { path = "../mochi-vault" }
+# Chart images for chats.
+png = "0.18"
 rand = { workspace = true }
 regex = { workspace = true }
 # Downloads from the official plugin catalog, over the TLS set-up the news feeds use.

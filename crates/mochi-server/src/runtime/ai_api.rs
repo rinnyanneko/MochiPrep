@@ -119,6 +119,16 @@ impl Runtime {
         self.invalidate(&[Topic::Agents, Topic::Arena]);
         Ok(agent)
     }
+    /// Switches an agent between placing orders by itself and only suggesting, under the same
+    /// check as an edit: refused while a cycle runs.
+    pub fn set_agent_mode(&mut self, id: &str, auto: bool) -> Result<rows::Agent, ApiError> {
+        let mut agent = self.api_agent(id)?;
+        self.assert_agent_editable(id)?;
+        agent.execution_mode = if auto { "AUTO" } else { "SIGNAL" }.into();
+        rows::save_agent(self.connection(), &agent).map_err(|e| self.api_error(e))?;
+        self.invalidate(&[Topic::Agents, Topic::Arena]);
+        Ok(agent)
+    }
     pub fn api_agent(&self, id: &str) -> Result<rows::Agent, ApiError> {
         rows::get_agent(self.connection(), id)
             .map_err(|e| self.api_error(e))?

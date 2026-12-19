@@ -350,6 +350,20 @@ impl Runtime {
             }
             return Ok(());
         }
+        // A cycle on a replay gets as far as its prompt in here. One that panics is over.
+        let begun = std::panic::AssertUnwindSafe(|| self.start_cycle(id, trigger, reply));
+        std::panic::catch_unwind(begun).unwrap_or_else(|panic| {
+            self.abandon_cycle(id);
+            std::panic::resume_unwind(panic)
+        })
+    }
+
+    fn start_cycle(
+        &mut self,
+        id: &str,
+        trigger: CycleTrigger,
+        reply: Option<CycleReply>,
+    ) -> Result<(), ApiError> {
         let mut agent = self.require_agent(id)?;
         let account = self.require_account(&agent.account_id)?;
         let timeframe: Timeframe =
@@ -912,6 +926,20 @@ impl Runtime {
             );
             return Ok(None);
         }
+        // The account was not armed when the message was taken, but may have been since, or be
+        // until the order is sent.
+        let told = self.agents.told.get(&c.agent.id);
+        if told.is_some_and(|told| !told.confirmed) && a.venue != mochi_domain::AccountVenue::Paper
+        {
+            settle(
+                &mut c.record,
+                "ANALYSIS_ONLY",
+                Some(
+                    "Asked for in a message without a confirmation, so no order was placed".into(),
+                ),
+            );
+            return Ok(None);
+        }
         let mut a = latest;
         a.status = "EXECUTING".into();
         self.save_agent(&a)?;
@@ -946,6 +974,9 @@ impl Runtime {
             let c = &legs[0];
             (c.agent.id.clone(), c.generation, c.source)
         };
+        let told = self.agents.told.remove(&id);
+        let asked = reply.is_some() || told.is_some();
+        let mut records = Vec::new();
         let result = (|| -> Result<Option<Value>, ApiError> {
             let mut owned = Vec::new();
             for c in &mut legs {
@@ -956,7 +987,7 @@ impl Runtime {
                 }
             }
             if owned.is_empty() {
-                if reply.is_some() {
+                if asked {
                     return Err(ApiError::conflict(
                         "The agent or its account changed while the cycle was running",
                     ));
@@ -1028,6 +1059,7 @@ impl Runtime {
                 return Err(e);
             }
             let first = owned[0].clone();
+            records.clone_from(&owned);
             // A cycle can finish after a lifecycle action. Keep its decision in History,
             // but leave the newer schedule and failure state alone.
             if stale {
@@ -1089,12 +1121,13 @@ impl Runtime {
                 } else {
                     // A replay suggestion is practice on recorded history: only a live one is
                     // worth reaching the owner's phone.
+                    let id = record["id"].as_str().unwrap_or_default();
                     let symbol = record["symbol"].as_str().unwrap_or_default();
                     let action = record["decision"]["action"].as_str().unwrap_or_default();
                     let expires_at = record["signalExpiresAt"].as_i64();
                     self.notify(super::notify::NotifyKind::SignalNew, |words, at| {
                         super::notify_message::Message::signal_new(
-                            words, &a.name, symbol, action, expires_at, at,
+                            words, id, &a.name, symbol, action, expires_at, at,
                         )
                     });
                 }
@@ -1111,7 +1144,12 @@ impl Runtime {
             Ok(Some(first))
         })();
         self.agents.active.remove(&id);
-        if let Some(reply) = reply {
+        if let Some(told) = told {
+            let read = told.text.is_none();
+            let _ = told
+                .done
+                .send(result.map(|_| super::agents::ToldEnd { read, records }));
+        } else if let Some(reply) = reply {
             let _ = reply.send(result);
         } else if let Err(e) = result {
             self.stop_replay_with(e.message());

@@ -137,6 +137,36 @@
         ]
       },
       {
+        "description": "Answer a `command` or `press`, where it was given.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "respond"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "interaction": {
+                "description": "The [`Origin::interaction`] it answers.",
+                "type": "string"
+              },
+              "answer": {
+                "$ref": "#/$defs/Answer"
+              }
+            },
+            "required": [
+              "interaction",
+              "answer"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
         "description": "Stop cleanly: the plugin answers, then exits.",
         "type": "object",
         "properties": {
@@ -199,6 +229,13 @@
             "description": "Unix milliseconds.",
             "type": "integer",
             "format": "int64"
+          },
+          "buttons": {
+            "description": "What the reader can press, in order. A plugin that cannot show them\ncannot offer the commands that ask first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Button"
+            }
           }
         },
         "required": [
@@ -222,6 +259,63 @@
         "required": [
           "name",
           "value"
+        ]
+      },
+      "Button": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Sent back as it is in a `press`: at most 64 bytes, and opaque to the plugin.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ]
+      },
+      "Answer": {
+        "description": "What the core says to a `command` or `press`.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "card"
+              },
+              "card": {
+                "$ref": "#/$defs/Card"
+              },
+              "image": {
+                "description": "A PNG, base64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "card"
+            ]
+          },
+          {
+            "description": "Not someone the owner allows, or not there. Say nothing about why, or nothing at all.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "denied"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
         ]
       }
     }
@@ -369,6 +463,96 @@
               "event",
               "state"
             ]
+          },
+          {
+            "description": "Someone gave a command. Answered by one `respond`.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "command"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "name": {
+                "description": "The command's name, such as `status`.",
+                "type": "string"
+              },
+              "args": {
+                "description": "Everything after the name, as typed.",
+                "type": "string",
+                "default": ""
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "name"
+            ]
+          },
+          {
+            "description": "Someone pressed a button of a card. Answered by one `respond`.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "press"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "value"
+            ]
           }
         ]
       },
@@ -497,6 +681,31 @@
             "description": "Receive notification cards for its destinations.",
             "type": "string",
             "const": "notify"
+          },
+          {
+            "description": "Read accounts, positions, agents and charts.",
+            "type": "string",
+            "const": "read"
+          },
+          {
+            "description": "Commands that only lower risk: pause, stop, disarm, dismiss.",
+            "type": "string",
+            "const": "act"
+          },
+          {
+            "description": "Commands that move a position or add risk, each confirmed first.",
+            "type": "string",
+            "const": "act_confirmed"
+          },
+          {
+            "description": "Message an agent.",
+            "type": "string",
+            "const": "instruct"
+          },
+          {
+            "description": "Switch an agent between AUTO and SIGNAL.",
+            "type": "string",
+            "const": "settings"
           }
         ]
       }

@@ -84,6 +84,23 @@ describe('Integrations card', () => {
     expect(approval({ scopes: ['trade'], newScopes: ['trade'] })).toContain('trade');
   });
 
+  it('says in words what each permission allows', () => {
+    const scopes = ['notify', 'read', 'act', 'act_confirmed', 'instruct', 'settings'];
+    const text = approval({ scopes, newScopes: [] });
+    for (const scope of scopes) expect(text, scope).not.toContain(`<li>${scope} `);
+    expect(text).toContain('Start agents, close positions and execute suggestions');
+  });
+
+  it('warns that a plugin which can trade could confirm for itself', () => {
+    const warning = 'so it could confirm one itself';
+    for (const scope of ['act_confirmed', 'instruct', 'settings']) expect(approval({ scopes: [scope] }), scope).toContain(warning);
+    expect(approval({ scopes: ['notify', 'read', 'act'] })).not.toContain(warning);
+  });
+
+  it('says that a whole group sees the answers', () => {
+    expect(view([plugin])).toContain('Everyone in an allowed group sees the answers');
+  });
+
   it('never shows a saved secret, and sends only fields that were typed', () => {
     const text = view([plugin]);
     const token = /<input[^>]*aria-label="Bot token"[^>]*>/.exec(text)![0];
@@ -118,7 +135,7 @@ describe('Integrations card', () => {
     const text = html(<AccessEditor access={plugin.access} busy={false} onSave={done} />);
     expect(text).toContain('value="42"');
     expect(text).toContain('value="-100"');
-    expect(text).toContain('Everyone in a chat you add sees what is posted there.');
+    expect(text).toContain('Everyone in an allowed group sees the answers');
     // Nothing changed yet.
     expect(/<button[^>]*>Save access<\/button>/.exec(text)![0]).toContain('disabled=""');
   });

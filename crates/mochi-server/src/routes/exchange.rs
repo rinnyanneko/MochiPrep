@@ -38,11 +38,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/exchange/{exchange}/{id}/disarm", post(disarm_on))
 }
 
-/// Node's `requireAccount`: 404 `Unknown account`.
-fn require_account(r: &Runtime, id: &str) -> Result<(), ApiError> {
-    r.require_account(id).map(|_| ())
-}
-
 /// Which accounts an arm or disconnect route may act on.
 #[derive(Clone)]
 enum Owner {
@@ -225,13 +220,7 @@ async fn disarm(
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     body(&state, &headers, &bytes).await?;
-    call(&state, move |r| {
-        // Cleared before the account lookup: an unreadable store must not leave it armed.
-        r.disarm(Some(&id));
-        require_account(r, &id)?;
-        r.pause_disarmed_auto_agents(&id)
-    })
-    .await?;
+    call(&state, move |r| r.disarm_account(&id)).await?;
     Ok(Json(json!({ "ok": true })))
 }
 

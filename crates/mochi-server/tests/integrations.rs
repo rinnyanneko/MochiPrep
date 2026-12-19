@@ -14,9 +14,9 @@ use mochi_plugin_host::package::{IntegrationPackage, Trust, TARGET};
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
 use mochi_plugin_host::{IntegrationInstaller, IntegrationSource, RestartPolicy};
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
+    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
 };
-use mochi_plugin_sdk::integration::{serve_integration, Integration, Settings, StatusSender};
+use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use mochi_server::config::{config_from, Config};
 use mochi_server::routes::plugins::UPLOAD_LIMIT;
 use mochi_server::runtime::{NewsService, OfflineNews};
@@ -27,6 +27,13 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tower::ServiceExt;
+
+#[path = "support/integration_commands.rs"]
+mod commands;
+#[path = "support/exchange_harness.rs"]
+mod exchange_harness;
+#[path = "support/okx_plugin.rs"]
+mod okx_plugin;
 
 const HOST: &str = "localhost:8787";
 const UPLOAD: &str = "/api/integrations/upload";
@@ -55,7 +62,11 @@ type Posted = (String, CardDelivery, Vec<String>, Card);
 struct Fake {
     calls: Mutex<Vec<String>>,
     cards: Mutex<Vec<Posted>>,
-    status: Mutex<Option<StatusSender>>,
+    /// What it was told to say, and to which command.
+    answers: Mutex<Vec<(String, Answer)>>,
+    /// It takes an answer, and says so only at `release`.
+    slow_answers: AtomicBool,
+    status: Mutex<Option<EventSender>>,
     destinations: Mutex<Vec<Destination>>,
     /// Why it refuses its settings.
     refuse: Mutex<Option<String>>,
@@ -65,7 +76,7 @@ struct Fake {
     broken: AtomicBool,
     /// It takes a moment to end.
     slow_stop: AtomicBool,
-    /// Its next list of destinations waits for `release`.
+    /// Its next list of destinations waits for `release` too.
     held: AtomicBool,
     release: Notify,
     /// The names of the settings it was given, each time.
@@ -76,7 +87,7 @@ struct Fake {
 impl Fake {
     fn say(&self, state: ConnectionState, reason: Option<&str>) {
         let status = self.status.lock().unwrap().clone().unwrap();
-        status.send(state, reason.map(str::to_string));
+        status.status(state, reason.map(str::to_string));
     }
 
     fn calls(&self) -> Vec<String> {
@@ -100,7 +111,7 @@ impl Integration for Plugin {
     async fn configure(
         &self,
         settings: Settings,
-        status: StatusSender,
+        status: EventSender,
     ) -> Result<(), IntegrationError> {
         let call = format!(
             "configure {} {:?} {:?}",
@@ -138,6 +149,14 @@ impl Integration for Plugin {
         self.0.cards.lock().unwrap().push(sent);
         if self.0.hung.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
+    async fn respond(&self, interaction: String, answer: Answer) -> Result<(), IntegrationError> {
+        self.0.answers.lock().unwrap().push((interaction, answer));
+        if self.0.slow_answers.load(Ordering::SeqCst) {
+            self.0.release.notified().await;
         }
         Ok(())
     }
@@ -316,7 +335,8 @@ impl World {
         )
     }
 
-    /// Settings are sent for the publisher installed now, unless the body names one.
+    /// Settings are sent for the publisher installed now, named as the API names it to the page,
+    /// unless the body names one.
     async fn send(&self, method: &str, path: &str, mut body: Option<Value>) -> (u16, Value) {
         if let Some(body) = body.as_mut().filter(|_| path.ends_with("/config")) {
             if body.get("publisherKey").is_none() {
@@ -324,7 +344,7 @@ impl World {
                     .records()
                     .await
                     .first()
-                    .map(|r| r.publisher_key.clone());
+                    .map(|r| mochi_store::key_line(&r.publisher_key).to_string());
                 body["publisherKey"] = json!(key.unwrap_or_default());
             }
         }
@@ -952,7 +972,7 @@ async fn a_late_status_from_a_replaced_plugin_is_ignored() {
     until("the new one", async || w.plugin.count("configure") == 2).await;
     w.plugin.say(ConnectionState::Connected, None);
     w.connection_is(json!({ "state": "connected" })).await;
-    old.send(ConnectionState::Refused, Some("late".into()));
+    old.status(ConnectionState::Refused, Some("late".into()));
     // The new one's next status is taken in, and the old one's was not.
     w.plugin.say(ConnectionState::Reconnecting, None);
     w.connection_is(json!({ "state": "reconnecting" })).await;
