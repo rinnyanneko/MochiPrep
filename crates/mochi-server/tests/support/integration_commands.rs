@@ -3,7 +3,9 @@
 
 use std::sync::atomic::AtomicUsize;
 
-use mochi_ai::{AiProvider, AiRequest, CompletionFuture, ProviderKind};
+use mochi_ai::{
+    AiProvider, AiRequest, CompletionFuture, ProviderError, ProviderErrorCode, ProviderKind,
+};
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{DataSource, OrderRequest};
 use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
@@ -25,10 +27,12 @@ const ALL: &[&str] = &[
     "settings",
 ];
 
-/// The model the agents ask. While `held`, its answers wait for `release`.
+/// The model the agents ask. While `held`, its answers wait for `release`; while `broken`, it has
+/// none.
 struct HeldModel {
     model: Model,
     held: AtomicBool,
+    broken: AtomicBool,
     release: Notify,
 }
 
@@ -41,6 +45,9 @@ impl AiProvider for HeldModel {
             let answer = self.model.complete(request).await;
             if self.held.load(Ordering::SeqCst) {
                 self.release.notified().await;
+            }
+            if self.broken.load(Ordering::SeqCst) {
+                return Err(ProviderError::new(ProviderErrorCode::Auth, "refused"));
             }
             answer
         })
@@ -88,6 +95,7 @@ impl Chat {
         let model = Arc::new(HeldModel {
             model: Model::answering(decision("BTCUSDT", "HOLD", None, None).to_string()),
             held: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
             release: Notify::new(),
         });
         let okx = FakeOkx::new();
@@ -336,6 +344,7 @@ async fn a_slow_command_delays_nothing_else() {
 #[tokio::test]
 async fn more_than_eight_at_once_wait_but_stopping_does_not() {
     let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "AUTO").await;
     // Each keeps its place until the plugin took the answer.
     c.w.plugin.slow_answers.store(true, Ordering::SeqCst);
     for _ in 0..8 {
@@ -344,6 +353,8 @@ async fn more_than_eight_at_once_wait_but_stopping_does_not() {
     let ninth = c.ask("status").await;
     assert!(ninth.title.starts_with("Too many commands"), "{ninth:?}");
     assert_eq!(c.ask("stop_all").await.title, "Everything is stopped");
+    c.ask("mode agent signal").await;
+    assert_eq!(c.agent().await.execution_mode, "SIGNAL");
     c.end().await;
 }
 
@@ -779,6 +790,19 @@ async fn a_question_is_gone_with_the_plugin() {
 }
 
 #[tokio::test]
+async fn a_question_is_gone_when_the_plugin_crashed() {
+    let c = Chat::new(ALL).await;
+    c.place(&c.main, "BUY", "0.01").await;
+    let question = c.ask("close main btc").await;
+    c.w.plugin.crash.notify_one();
+    until("it runs again", async || c.w.plugin.count("configure") == 2).await;
+    let card = c.press(&button(&question, "confirm:")).await;
+    assert!(card.title.starts_with("This button was used"), "{card:?}");
+    assert_eq!(c.positions(&c.main).await.len(), 1);
+    c.end().await;
+}
+
+#[tokio::test]
 async fn start_resume_and_auto_ask_first() {
     let c = Chat::new(ALL).await;
     add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
@@ -924,6 +948,83 @@ async fn arming_meanwhile_asks_for_confirmation() {
     held.await.unwrap();
     assert!(!card.buttons.is_empty(), "{card:?}");
     assert!(c.model.model.prompts().is_empty());
+    c.end().await;
+}
+
+/// Armed while the model thinks: what was said without a confirmation places no order, for
+/// either way a cycle is decided.
+#[tokio::test]
+async fn arming_during_the_cycle_places_no_order() {
+    for symbols in [&["BTCUSDT"][..], &["BTCUSDT", "ETHUSDT"]] {
+        let c = Chat::new(ALL).await;
+        let account = c.connect("OKX_LIVE").await;
+        add_agent(c.rt(), &account, symbols, "AUTO").await;
+        let long = decision("BTCUSDT", "LONG", Some(69_000.), None);
+        let answer = if symbols.len() == 1 {
+            long
+        } else {
+            json!({ "decisions": [long, decision("ETHUSDT", "HOLD", None, None)] })
+        };
+        c.model.model.answer(answer.to_string());
+        c.model.held.store(true, Ordering::SeqCst);
+        let origin = c.origin();
+        c.send(&origin, "tell agent go long now");
+        until("the model is asked", async || {
+            !c.model.model.prompts().is_empty()
+        })
+        .await;
+        c.arm(&account).await;
+        c.model.release.notify_one();
+        let card = c.card_for(&origin).await;
+        assert!(said(&card).contains("without a confirmation"), "{card:?}");
+        assert!(c.okx.state().placed.is_empty());
+        c.end().await;
+    }
+}
+
+/// The cycle that was begun with a message is over when its work panics.
+#[tokio::test]
+async fn a_message_does_not_outlive_a_cycle_that_panicked() {
+    let c = Chat::with(ALL, |options| {
+        let usual = options.provider_factory.take().unwrap();
+        let panicked = AtomicBool::new(false);
+        options.provider_factory = Some(Arc::new(move |kind, config| {
+            assert!(panicked.swap(true, Ordering::SeqCst), "panics once");
+            usual(kind, config)
+        }));
+    })
+    .await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    let card = c.ask("tell agent hunter2").await;
+    assert!(said(&card).contains("ended early"), "{card:?}");
+    cycle(c.rt()).await;
+    let prompts = c.model.model.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].contains("hunter2"), "{}", prompts[0]);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_model_that_failed_did_not_answer() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    c.model.broken.store(true, Ordering::SeqCst);
+    let card = c.ask("tell agent hello").await;
+    assert_eq!(card.title, "That did not work");
+    assert!(said(&card).contains("AI_ERROR"), "{card:?}");
+    c.end().await;
+}
+
+/// Saying "disarmed" of an account whose agents trade on would be false.
+#[tokio::test]
+async fn only_a_real_account_is_disarmed() {
+    let c = Chat::new(ALL).await;
+    c.connect("OKX_DEMO").await;
+    for account in ["okx", "main"] {
+        let card = c.ask(&format!("disarm {account}")).await;
+        assert!(said(&card).contains("pause its agents"), "{card:?}");
+        assert!(!said(&card).contains("is disarmed"), "{card:?}");
+    }
     c.end().await;
 }
 

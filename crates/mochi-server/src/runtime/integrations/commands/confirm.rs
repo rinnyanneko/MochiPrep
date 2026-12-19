@@ -387,7 +387,7 @@ impl Asked<'_> {
         // Once, whatever comes back: an order whose answer was lost may have filled.
         let result = engine
             .close_position(account, symbol, 1.0, order_id, Some(position))
-            .await?;
+            .await;
         let traded = [
             Topic::Accounts,
             Topic::Orders,
@@ -395,7 +395,7 @@ impl Asked<'_> {
             Topic::Arena,
         ];
         let _ = self.runtime.invalidate(&traded).await;
-        let order = result.order;
+        let order = result?.order;
         let reply = match order.status {
             OrderStatus::Filled => Reply::new("🏁", w.closed),
             OrderStatus::Open => Reply::new("⏳", w.close_sent),
@@ -436,14 +436,24 @@ impl Asked<'_> {
         let titled = |mark, title: &str| Reply::new(mark, title.replace("{}", &name));
         let ToldEnd { read, records } = match tokio::time::timeout(TELL_WAIT, end).await {
             Ok(Ok(end)) => end?,
-            Ok(Err(_)) => return Err(ApiError::bad_request("MochiPrep is shutting down")),
+            Ok(Err(_)) => {
+                return Err(ApiError::bad_request(
+                    "The agent's cycle ended early. Check History in the app.",
+                ))
+            }
             Err(_) => {
                 let mut reply = titled("⏳", w.still_running);
                 reply.outcome = "still running".into();
                 return Ok(Some(reply));
             }
         };
-        let mut reply = if read {
+        let failed = !records.is_empty() && records.iter().all(|r| r["outcome"] == "AI_ERROR");
+        let mut reply = if read && failed {
+            Reply {
+                color: RED,
+                ..Reply::new("❌", w.failed)
+            }
+        } else if read {
             titled("💬", w.answered)
         } else {
             Reply {

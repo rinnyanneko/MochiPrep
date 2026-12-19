@@ -53,6 +53,8 @@ const WAITING_MESSAGES_COUNT: usize = 10;
 pub(super) struct ToldCycle {
     /// Taken by the cycle's model call.
     pub text: Option<String>,
+    /// Whether the owner agreed that this cycle may place orders on an exchange.
+    pub confirmed: bool,
     pub done: oneshot::Sender<Result<ToldEnd, ApiError>>,
 }
 
@@ -167,7 +169,12 @@ impl RuntimeHandle {
             }
             let (done, end) = oneshot::channel();
             let text = Some(text);
-            r.agents.told.insert(id.clone(), ToldCycle { text, done });
+            let told = ToldCycle {
+                text,
+                confirmed,
+                done,
+            };
+            r.agents.told.insert(id.clone(), told);
             if let Err(error) = r.begin_cycle(&id, CycleTrigger::RunOnce, None) {
                 r.agents.told.remove(&id);
                 return Err(error);

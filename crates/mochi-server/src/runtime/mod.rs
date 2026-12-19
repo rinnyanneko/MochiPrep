@@ -2141,6 +2141,7 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
             if let Some((id, token)) = cycle {
                 if runtime.agents.active.get(&id) == Some(&token) {
                     runtime.agents.active.remove(&id);
+                    runtime.agents.told.remove(&id);
                 }
             }
             runtime.recover_from_panic(panic.as_ref());

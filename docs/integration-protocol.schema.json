@@ -231,7 +231,7 @@
             "format": "int64"
           },
           "buttons": {
-            "description": "What the reader can press, in order. A platform without buttons can ask for the value.",
+            "description": "What the reader can press, in order. A plugin that cannot show them\ncannot offer the commands that ask first.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/Button"

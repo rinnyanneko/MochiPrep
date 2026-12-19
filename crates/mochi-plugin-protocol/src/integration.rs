@@ -184,7 +184,8 @@ pub struct Card {
     pub note: Option<String>,
     /// Unix milliseconds.
     pub at_ms: i64,
-    /// What the reader can press, in order. A platform without buttons can ask for the value.
+    /// What the reader can press, in order. A plugin that cannot show them
+    /// cannot offer the commands that ask first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Button>,
 }

@@ -85,7 +85,7 @@ Arming an account, limits, keys and adding or removing anything stay in the app.
 
 "Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
 
-MochiPrep writes every command to its operation log with the sender, the chat and the result. The text of a `tell` is left out.
+MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out. Attempts by anyone else are only counted, and a command that is repeated or over a limit is not logged.
 
 ## The manifest
 
@@ -120,7 +120,6 @@ The `hello` answer is the plugin's manifest:
 | label, destination name | 64 characters |
 | config value | 4096 bytes of UTF-8, no control characters |
 | notifications waiting for one plugin | 64; more are dropped |
-
 | `interaction` | 1 to 128 printable ASCII characters, no spaces |
 | command name | 32 characters |
 | `args` | 4096 characters |

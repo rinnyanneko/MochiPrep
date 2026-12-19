@@ -230,7 +230,8 @@ impl Asked<'_> {
         if !self.may(scope) {
             return Done::new(asked, self.no_permission());
         }
-        let slot = if scope == Scope::Act {
+        // What lowers risk never waits for a place.
+        let slot = if scope == Scope::Act || matches!(command, Command::Mode { auto: false, .. }) {
             None
         } else {
             match self.slots.clone().try_acquire_owned() {
@@ -341,6 +342,7 @@ impl Runtime {
         };
         // Redacted before it is cut, so no secret's beginning stays.
         let asked = self.redact(&asked.replace(char::is_control, " "));
+        let outcome = self.redact(outcome);
         let (user, chat) = (&caller.origin.user, &caller.origin.chat);
         log.record(format_args!(
             "chat {} user {user} in {chat}: {} -> {outcome}",

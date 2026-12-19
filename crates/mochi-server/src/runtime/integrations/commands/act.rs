@@ -25,7 +25,13 @@ impl Asked<'_> {
             Command::Disarm { account } => {
                 let disarmed = self.runtime.call(move |r| {
                     r.disarm_account(&account)?;
-                    Ok::<_, ApiError>(r.require_account(&account)?.name)
+                    let account = r.require_account(&account)?;
+                    if !account.venue.is_live() {
+                        return Err(ApiError::bad_request(
+                            "Only a real account is armed or disarmed. To stop trading on this one, pause its agents.",
+                        ));
+                    }
+                    Ok(account.name)
                 });
                 let name = disarmed.await??;
                 Ok(Reply::new("🔒", w.disarmed.replace("{}", &name)))

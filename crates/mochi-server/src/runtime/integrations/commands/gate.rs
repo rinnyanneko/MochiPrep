@@ -24,9 +24,12 @@ pub(super) enum Entry {
     Silent,
 }
 
+#[derive(Clone, Copy)]
 struct Pace {
     since: Instant,
     count: u32,
+    /// Those that were too old, so what piled up in an outage leaves room for new ones.
+    old: u32,
 }
 
 /// One plugin's, kept for as long as the runtime runs.
@@ -68,14 +71,21 @@ impl Gate {
         if self.ran.contains(&origin.interaction) {
             return Entry::Silent;
         }
-        let pace = self.paces.entry(origin.user.clone()).or_insert(Pace {
+        let fresh = Pace {
             since: at,
             count: 0,
-        });
+            old: 0,
+        };
+        let pace = self.paces.entry(origin.user.clone()).or_insert(fresh);
         if at.duration_since(pace.since) >= MINUTE {
-            *pace = Pace {
-                since: at,
-                count: 0,
+            *pace = fresh;
+        }
+        if origin.sent_at_ms < self.started || now_ms.saturating_sub(origin.sent_at_ms) > TOO_OLD_MS
+        {
+            pace.old = pace.old.saturating_add(1);
+            return match pace.old {
+                n if n > PER_MINUTE => Entry::Silent,
+                _ => Entry::TooOld,
             };
         }
         pace.count = pace.count.saturating_add(1);
@@ -84,10 +94,6 @@ impl Gate {
                 n if n == PER_MINUTE + 1 => Entry::SlowDown,
                 _ => Entry::Silent,
             };
-        }
-        if origin.sent_at_ms < self.started || now_ms.saturating_sub(origin.sent_at_ms) > TOO_OLD_MS
-        {
-            return Entry::TooOld;
         }
         if self.ran.len() == REMEMBERED {
             self.ran.pop_front();
@@ -236,6 +242,21 @@ mod tests {
         assert_eq!(door.enter(&origin(21)), Entry::Silent);
         door.1 += MINUTE;
         assert_eq!(door.enter(&origin(22)), Entry::Run);
+    }
+
+    /// After an outage the platform hands over what piled up: a fresh `stop_all` still runs.
+    #[test]
+    fn old_commands_leave_room_for_new_ones() {
+        let mut door = Door::new();
+        let old = |n| Origin {
+            sent_at_ms: NOW - 120_001,
+            ..origin(n)
+        };
+        for n in 0..20 {
+            assert_eq!(door.enter(&old(n)), Entry::TooOld);
+        }
+        assert_eq!(door.enter(&old(20)), Entry::Silent);
+        assert_eq!(door.enter(&origin(21)), Entry::Run);
     }
 
     #[test]

@@ -491,6 +491,10 @@ impl Runtime {
         match report {
             Report::State => {}
             Report::Connection(connection) => {
+                if connection.is_none() {
+                    // This start of it is over, and the questions asked through it too.
+                    keeper.prompts = commands::Prompts::default();
+                }
                 if keeper.connection == connection {
                     return;
                 }

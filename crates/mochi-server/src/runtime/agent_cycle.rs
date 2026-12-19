@@ -912,6 +912,20 @@ impl Runtime {
             );
             return Ok(None);
         }
+        // The account was not armed when the message was taken, but may have been since, or be
+        // until the order is sent.
+        let told = self.agents.told.get(&c.agent.id);
+        if told.is_some_and(|told| !told.confirmed) && a.venue != mochi_domain::AccountVenue::Paper
+        {
+            settle(
+                &mut c.record,
+                "ANALYSIS_ONLY",
+                Some(
+                    "Asked for in a message without a confirmation, so no order was placed".into(),
+                ),
+            );
+            return Ok(None);
+        }
         let mut a = latest;
         a.status = "EXECUTING".into();
         self.save_agent(&a)?;
