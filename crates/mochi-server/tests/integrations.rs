@@ -335,7 +335,8 @@ impl World {
         )
     }
 
-    /// Settings are sent for the publisher installed now, unless the body names one.
+    /// Settings are sent for the publisher installed now, named as the API names it to the page,
+    /// unless the body names one.
     async fn send(&self, method: &str, path: &str, mut body: Option<Value>) -> (u16, Value) {
         if let Some(body) = body.as_mut().filter(|_| path.ends_with("/config")) {
             if body.get("publisherKey").is_none() {
@@ -343,7 +344,7 @@ impl World {
                     .records()
                     .await
                     .first()
-                    .map(|r| r.publisher_key.clone());
+                    .map(|r| mochi_store::key_line(&r.publisher_key).to_string());
                 body["publisherKey"] = json!(key.unwrap_or_default());
             }
         }

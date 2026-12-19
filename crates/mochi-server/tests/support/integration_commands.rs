@@ -852,7 +852,8 @@ async fn an_order_is_finished_when_the_plugin_dies() {
     let origin = c.origin();
     let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
     events.press(origin, button(&question, "confirm:"));
-    hold.reached().await;
+    let reached = tokio::time::timeout(Duration::from_secs(20), hold.reached());
+    reached.await.expect("the order reaches OKX");
     c.w.plugin.crash.notify_one();
     until("it runs again", async || c.w.plugin.count("configure") == 2).await;
     hold.release();
