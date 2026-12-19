@@ -377,3 +377,15 @@ Where this differs from the text above, this section holds.
 - `signals` includes suggestions on replay accounts, marked as such.
 - The operation log has the sender, the chat, the command and how it ended; of a `tell` only its
   length, and never a confirmation's code.
+
+## Amendments, phase 4 (2026-12-19)
+
+Where this differs from the text above, this section holds.
+
+- The Discord plugin answers people who are not on the list itself and does not relay them, so
+  MochiPrep does not count them. A listed person in a channel that is not allowed is told that
+  channel's id, which only they can see.
+- The built-in Discord webhook keeps its own ping list; it does not share the plugin's.
+- Discord's slash commands have an option per argument, joined into the protocol's one `args`.
+- An official integration can be installed from Settings. The core downloads it, checks it like an
+  upload, and asks for approval in the same dialog.
