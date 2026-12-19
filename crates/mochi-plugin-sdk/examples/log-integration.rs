@@ -1,21 +1,32 @@
 //! The smallest integration plugin: it "posts" a notification by writing the card's title to
 //! stderr. It talks to no platform.
 //!
+//! In place of a chat it has a text file, whose path is one of its settings. Each line added to
+//! it is a command from the first allowed person, such as `status` or `close Main BTCUSDT`, or
+//! `press <value>` for a button. The answers are added to a file beside it, `<path>.answers`.
+//!
 //! `log-integration --manifest` prints the static manifest `scripts/plugin-package.mjs` packs.
 
 use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConfigField, ConnectionState, Destination, IntegrationError,
-    IntegrationKind, IntegrationManifest, Scope, INTEGRATION_PROTOCOL_VERSION,
+    Answer, Card, CardDelivery, ConfigField, ConnectionState, Destination, IntegrationError,
+    IntegrationKind, IntegrationManifest, Origin, Scope, INTEGRATION_PROTOCOL_VERSION,
 };
 use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use tokio::io::{stdin, stdout, BufReader};
+use tokio::task::JoinHandle;
 
 #[derive(Default)]
 struct LogIntegration {
     chats: Mutex<Vec<String>>,
+    commands: Mutex<Option<PathBuf>>,
+    /// Reads the command file, until the next settings.
+    reading: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Integration for LogIntegration {
@@ -28,13 +39,20 @@ impl Integration for LogIntegration {
             name: "Log example".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             protocol_version: INTEGRATION_PROTOCOL_VERSION,
-            config_fields: vec![ConfigField {
-                name: "token".into(),
-                label: "Token".into(),
-                secret: true,
-            }],
+            config_fields: vec![
+                ConfigField {
+                    name: "token".into(),
+                    label: "Token".into(),
+                    secret: true,
+                },
+                ConfigField {
+                    name: "commands".into(),
+                    label: "File to read commands from".into(),
+                    secret: false,
+                },
+            ],
             domains: Vec::new(),
-            scopes: BTreeSet::from([Scope::Notify]),
+            scopes: BTreeSet::from([Scope::Notify, Scope::Read, Scope::ActConfirmed]),
             executable_sha256: None,
             target: None,
         }
@@ -46,6 +64,18 @@ impl Integration for LogIntegration {
         events: EventSender,
     ) -> Result<(), IntegrationError> {
         // A real plugin connects to its platform with the token here, in a task of its own.
+        let path = settings.config.get("commands").map(PathBuf::from);
+        *self.commands.lock().unwrap() = path.clone();
+        let reading = path
+            .zip(settings.users.first().cloned())
+            .map(|(path, user)| {
+                let chat = settings.chats.first().unwrap_or(&user).clone();
+                tokio::spawn(read_commands(path, user, chat, events.clone()))
+            });
+        let before = std::mem::replace(&mut *self.reading.lock().unwrap(), reading);
+        if let Some(before) = before {
+            before.abort();
+        }
         *self.chats.lock().unwrap() = settings.chats;
         events.status(ConnectionState::Connected, None);
         Ok(())
@@ -81,7 +111,69 @@ impl Integration for LogIntegration {
         Ok(())
     }
 
+    /// A real plugin posts this where the command was given, and shows nothing for `Denied`.
+    async fn respond(&self, interaction: String, answer: Answer) -> Result<(), IntegrationError> {
+        let Answer::Card { card, image } = answer else {
+            return Ok(());
+        };
+        let mut lines = vec![format!("[{interaction}] {}", card.title)];
+        for field in &card.fields {
+            lines.push(format!("  {}: {}", field.name, field.value));
+        }
+        lines.extend(card.note.map(|note| format!("  {note}")));
+        for button in &card.buttons {
+            lines.push(format!("  ({}) press {}", button.label, button.value));
+        }
+        lines.extend(image.map(|image| format!("  an image, {} characters", image.len())));
+        let path = self.commands.lock().unwrap().clone().unwrap_or_default();
+        let mut name = path.into_os_string();
+        name.push(".answers");
+        let mut options = std::fs::OpenOptions::new();
+        let written = options
+            .create(true)
+            .append(true)
+            .open(name)
+            .and_then(|mut file| writeln!(file, "{}", lines.join("\n")));
+        written.map_err(|error| IntegrationError::Refused {
+            text: error.to_string(),
+        })
+    }
+
     async fn shutdown(&self) {}
+}
+
+/// Sends each line added to the file at `path` from now on.
+async fn read_commands(path: PathBuf, user: String, chat: String, events: EventSender) {
+    let lines = |path: &Path| -> Vec<String> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        // A line still being written has no end yet.
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        whole.lines().map(str::to_string).collect()
+    };
+    let mut seen = lines(&path).len();
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let all = lines(&path);
+        for line in all.iter().skip(seen) {
+            // A real plugin passes on the platform's own id and time of the message.
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.unwrap_or_default();
+            let origin = Origin {
+                interaction: now.as_nanos().to_string(),
+                user: user.clone(),
+                private: chat == user,
+                chat: chat.clone(),
+                sent_at_ms: now.as_millis() as i64,
+            };
+            let (name, args) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+            match name {
+                "" => {}
+                "press" => events.press(origin, args.into()),
+                _ => events.command(origin, name.into(), args.into()),
+            }
+        }
+        seen = all.len();
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
