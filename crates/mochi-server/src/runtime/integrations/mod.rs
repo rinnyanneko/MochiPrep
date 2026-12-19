@@ -17,7 +17,10 @@ use mochi_plugin_host::{
     RestartPolicy,
 };
 use mochi_plugin_protocol::integration::{ConfigField, Destination, IntegrationManifest, Scope};
-use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
+use mochi_store::{
+    get_setting, key_line, set_setting, IntegrationAccess, IntegrationRecord, StoreError,
+};
+use rusqlite::Connection;
 use serde::Serialize;
 
 use super::plugins::Pending;
@@ -34,6 +37,23 @@ mod notify;
 
 pub use keeper::ConnectionView;
 pub use notify::PluginDestination;
+
+/// The ids whose files are being changed, until what is installed now is recorded with them
+/// taken out: after a crash, it tells whether a change was done.
+const CHANGING_SETTING: &str = "integrations_changing";
+
+pub(super) fn unrecorded_changes(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    Ok(get_setting(conn, CHANGING_SETTING)?.unwrap_or_default())
+}
+
+fn set_unrecorded(conn: &Connection, id: &str, unrecorded: bool) -> Result<(), StoreError> {
+    let mut ids = unrecorded_changes(conn)?;
+    ids.retain(|other| other != id);
+    if unrecorded {
+        ids.push(id.to_string());
+    }
+    set_setting(conn, CHANGING_SETTING, &ids)
+}
 
 /// What an integration's files held when they were last checked.
 enum Slot {
@@ -68,6 +88,7 @@ impl Integrations {
     pub(super) fn new(
         installer: Option<Arc<IntegrationInstaller>>,
         records: &[IntegrationRecord],
+        unrecorded: &[String],
     ) -> Self {
         let mut integrations = Integrations {
             installer,
@@ -75,7 +96,7 @@ impl Integrations {
         };
         for record in records {
             integrations.load(record);
-            integrations.settle(record);
+            integrations.settle(record, unrecorded.contains(&record.id));
         }
         integrations
     }
@@ -132,14 +153,14 @@ impl Integrations {
         self.plugins.insert(record.id.clone(), slot);
     }
 
-    /// Ends a change the last run did not finish: the files it set aside come back unless the
-    /// record already means the new ones.
-    fn settle(&mut self, record: &IntegrationRecord) {
+    /// Ends a change the last run did not finish: the files it set aside come back when the
+    /// change was `unrecorded`, or the record does not mean the files in their place.
+    fn settle(&mut self, record: &IntegrationRecord, unrecorded: bool) {
         let installer = self.installer.as_ref();
         let Some(left) = installer.and_then(|installer| installer.left_aside(&record.id)) else {
             return;
         };
-        left.finish(self.manifest(&record.id).is_some());
+        left.finish(!unrecorded && self.manifest(&record.id).is_some());
         self.load(record);
     }
 

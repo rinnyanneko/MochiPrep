@@ -7,11 +7,14 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 #[cfg(feature = "test-seams")]
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 #[cfg(feature = "test-seams")]
@@ -446,6 +449,8 @@ pub struct LinkOf<P: Protocol> {
     shared: Arc<Shared<P>>,
     writer: Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>,
     next_id: AtomicU64,
+    /// Held while waiting for the process to exit, which wakes only the last to ask.
+    exit: Mutex<()>,
     pid: Option<u32>,
     /// The stdout reader, the stderr logger and an in-process plugin's task.
     tasks: Vec<JoinHandle<()>>,
@@ -547,6 +552,7 @@ impl<P: Protocol> LinkOf<P> {
             shared,
             writer: Mutex::new(Some(writer)),
             next_id: AtomicU64::new(1),
+            exit: Mutex::new(()),
             pid,
             tasks,
         };
@@ -610,6 +616,17 @@ impl<P: Protocol> LinkOf<P> {
         request: P::Request,
         timeout: Duration,
     ) -> Result<Value, CallErrorOf<P::Error>> {
+        let answer = self.exchange(request, timeout, None).await;
+        answer.unwrap_or(Err(CallErrorOf::Stopped))
+    }
+
+    /// As [`LinkOf::call`], but `None` when the plugin had stopped before any of `request` was
+    /// written, so it is safe to send to the next one. `Stopped` says nothing of the kind.
+    pub async fn call_unless_stopped(
+        &self,
+        request: P::Request,
+        timeout: Duration,
+    ) -> Option<Result<Value, CallErrorOf<P::Error>>> {
         self.exchange(request, timeout, None).await
     }
 
@@ -621,24 +638,26 @@ impl<P: Protocol> LinkOf<P> {
         timeout: Duration,
         on_progress: &(dyn Fn(usize) + Send + Sync),
     ) -> Result<Value, CallErrorOf<P::Error>> {
-        self.exchange(request, timeout, Some(on_progress)).await
+        let answer = self.exchange(request, timeout, Some(on_progress)).await;
+        answer.unwrap_or(Err(CallErrorOf::Stopped))
     }
 
+    /// `None` when the plugin had stopped before the request was registered: nothing was written.
     async fn exchange(
         &self,
         request: P::Request,
         timeout: Duration,
         on_progress: Option<&(dyn Fn(usize) + Send + Sync)>,
-    ) -> Result<Value, CallErrorOf<P::Error>> {
+    ) -> Option<Result<Value, CallErrorOf<P::Error>>> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut envelope = Envelope { id, request };
         let mut line = Zeroizing::new(Vec::with_capacity(P::capacity(&envelope.request)));
         let encoded = serde_json::to_writer(&mut *line, &envelope);
         P::scrub(&mut envelope.request);
         if encoded.is_err() {
-            return Err(CallErrorOf::Wire(P::invalid(
+            return Some(Err(CallErrorOf::Wire(P::invalid(
                 "The request could not be written".into(),
-            )));
+            ))));
         }
         line.push(b'\n');
 
@@ -651,7 +670,7 @@ impl<P: Protocol> LinkOf<P> {
             None => (None, None),
         };
         if !self.shared.register(id, Pending { reply, progress }) {
-            return Err(CallErrorOf::Stopped);
+            return None;
         }
         let mut in_flight = InFlight {
             shared: &self.shared,
@@ -665,17 +684,17 @@ impl<P: Protocol> LinkOf<P> {
             Ok(true) => in_flight.writing = false,
             Ok(false) => {
                 in_flight.writing = false;
-                return Err(CallErrorOf::Stopped);
+                return Some(Err(CallErrorOf::Stopped));
             }
             // Still queued behind another call's write: none of this line went out, and that
             // call's own deadline stops a plugin that no longer reads.
-            Err(_) if !in_flight.writing => return Err(CallErrorOf::TimedOut),
+            Err(_) if !in_flight.writing => return Some(Err(CallErrorOf::TimedOut)),
             // A plugin that stopped reading is hung, and a half-written line has broken the
             // stream, so the plugin is stopped; its calls in flight resolve as `Stopped`.
             Err(_) => {
                 drop(in_flight);
                 self.shut_down().await;
-                return Err(CallErrorOf::TimedOut);
+                return Some(Err(CallErrorOf::TimedOut));
             }
         }
         drop(line);
@@ -690,11 +709,11 @@ impl<P: Protocol> LinkOf<P> {
                             report(done);
                         }
                     }
-                    return match outcome {
+                    return Some(match outcome {
                         Ok(Outcome::Ok(value)) => Ok(value),
                         Ok(Outcome::Err(error)) => Err(CallErrorOf::Wire(error)),
                         Err(_) => Err(CallErrorOf::Stopped),
-                    };
+                    });
                 }
                 Some(done) = next_progress(&mut progress_rx) => {
                     if let Some(report) = on_progress {
@@ -703,7 +722,7 @@ impl<P: Protocol> LinkOf<P> {
                     deadline = Instant::now() + timeout;
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    return Err(CallErrorOf::TimedOut);
+                    return Some(Err(CallErrorOf::TimedOut));
                 }
             }
         }
@@ -744,11 +763,14 @@ impl<P: Protocol> LinkOf<P> {
     /// Stops the plugin and waits until its process has exited, which releases its executable.
     pub async fn stop(&self) {
         self.shut_down().await;
-        // `shut_down` started the kill; this waits for the exit.
-        let child = lock(&self.shared.child).take();
-        if let Some(mut child) = child {
-            let _ = child.wait().await;
-        }
+        // `shut_down` started the kill; this waits for the exit. The child stays in its place
+        // meanwhile, so when this is given up another stop can still wait for it.
+        let _waiting = self.exit.lock().await;
+        std::future::poll_fn(|cx| match lock(&self.shared.child).as_mut() {
+            Some(child) => pin!(child.wait()).poll(cx).map(|_| ()),
+            None => Poll::Ready(()),
+        })
+        .await;
     }
 
     /// The plugin's events, such as quotes and statuses.
@@ -973,5 +995,28 @@ impl StderrSite {
                 dispatch.event(&tracing::Event::new(metadata, &values));
             }
         });
+    }
+}
+
+#[cfg(all(test, feature = "test-seams"))]
+mod tests {
+    use mochi_plugin_protocol::integration::IntegrationRequest;
+
+    use super::*;
+
+    /// While a plugin stops, its calls are closed a moment before it reads as stopped.
+    #[tokio::test]
+    async fn a_request_never_written_is_told_apart() {
+        let source = SourceOf::InProcess(Arc::new(|_input, _output| {
+            Box::pin(std::future::pending::<()>())
+        }));
+        let redact: Redact = Arc::new(|text: &str| text.to_string());
+        let (link, _) = IntegrationLink::start(source, redact).await.unwrap();
+        lock(&link.shared.pending).take();
+        assert!(!link.is_stopped());
+        let request = || IntegrationRequest::Destinations;
+        let wait = Duration::from_secs(1);
+        assert_eq!(link.call_unless_stopped(request(), wait).await, None);
+        assert_eq!(link.call(request(), wait).await, Err(CallErrorOf::Stopped));
     }
 }

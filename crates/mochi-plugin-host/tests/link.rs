@@ -1226,3 +1226,23 @@ async fn shut_down_waits_for_a_start_given_up() {
         std::fs::remove_file(&executable).unwrap();
     }
 }
+
+/// A stop given up while it waits leaves the process for the next one to wait for.
+#[tokio::test]
+async fn a_stop_after_one_given_up_still_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..8 {
+        let executable = dir.path().join(format!("plugin-{round}.exe"));
+        std::fs::copy(env!("CARGO_BIN_EXE_mochi-test-plugin"), &executable).unwrap();
+        let source = PluginSource::ProcessWithArgs {
+            executable: executable.clone(),
+            args: vec!["hang".into()],
+        };
+        let (link, _) = PluginLink::connect(source, redact()).await.unwrap();
+        // Polled once: it ended the process, and did not see it exit.
+        let given_up = tokio::time::timeout(Duration::ZERO, link.stop()).await;
+        link.stop().await;
+        std::fs::remove_file(&executable)
+            .unwrap_or_else(|error| panic!("round {round}, {given_up:?}: {error}"));
+    }
+}

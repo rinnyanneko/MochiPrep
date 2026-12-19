@@ -415,16 +415,16 @@ pub(super) fn offered(place: &Destination, wanted: Option<CardDelivery>) -> Opti
 }
 
 async fn deliver(link: Arc<IntegrationLink>, job: Job, users: Vec<String>) -> Delivered {
-    if link.is_stopped() {
-        return Err(Box::new(job));
-    }
     let request = IntegrationRequest::Deliver {
-        destination: job.destination,
+        destination: job.destination.clone(),
         delivery: job.delivery,
         users,
-        card: job.card,
+        card: job.card.clone(),
     };
-    Ok((job.done, link.call(request, CALL_TIMEOUT).await))
+    match link.call_unless_stopped(request, CALL_TIMEOUT).await {
+        Some(outcome) => Ok((job.done, outcome)),
+        None => Err(Box::new(job)),
+    }
 }
 
 /// A plugin's text on one line, without secrets and not too long.

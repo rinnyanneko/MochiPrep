@@ -16,7 +16,10 @@ use mochi_plugin_protocol::integration::IntegrationManifest;
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
 
 use super::keeper::Turn;
-use super::{scope_names, IntegrationUpload, IntegrationView, PendingIntegrationView};
+use super::{
+    scope_names, set_unrecorded, unrecorded_changes, IntegrationUpload, IntegrationView,
+    PendingIntegrationView,
+};
 use crate::error::ApiError;
 use crate::runtime::plugins::{blocking, check_package, mix_refusal, no_plugins_folder};
 use crate::runtime::{internal_error, unix_ms, Runtime, RuntimeHandle};
@@ -210,11 +213,25 @@ impl Runtime {
                 self.required_integration(id)?;
             }
         }
-        if !self.integrations.changing.insert(id.to_string()) {
+        if self.integrations.changing.contains(id) {
             return Err(ApiError::conflict(
                 "This plugin is being changed. Try again when that is done.",
             ));
         }
+        // What an earlier change could not delete must not pass for this one's backup. Files that
+        // change still has to put back are: `set_aside` sees to them once the plugin stopped.
+        let unrecorded = unrecorded_changes(self.connection()).map_err(|e| self.api_error(e))?;
+        let recorded = !unrecorded.iter().any(|other| other == id);
+        if let Some(left) = installer.left_aside(id).filter(|_| recorded) {
+            left.finish(true);
+            if installer.left_aside(id).is_some() {
+                return Err(ApiError::conflict(
+                    "The plugin's earlier files could not be cleaned up. Try again in a moment.",
+                ));
+            }
+        }
+        set_unrecorded(self.connection(), id, true).map_err(|e| self.api_error(e))?;
+        self.integrations.changing.insert(id.to_string());
         self.integrations.plugins.remove(id);
         Ok((installer, self.integrations.stop(id)))
     }
@@ -276,6 +293,7 @@ impl Runtime {
             Some(record) => mochi_store::upsert_integration(&transaction, &record),
             None => mochi_store::delete_integration(&transaction, id),
         }
+        .and_then(|()| set_unrecorded(&transaction, id, false))
         .map_err(|e| self.api_error(e))?;
         transaction
             .commit()

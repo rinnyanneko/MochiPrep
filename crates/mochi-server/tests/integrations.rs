@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
-use mochi_plugin_host::package::TARGET;
+use mochi_plugin_host::package::{IntegrationPackage, Trust, TARGET};
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
-use mochi_plugin_host::{IntegrationSource, RestartPolicy};
+use mochi_plugin_host::{IntegrationInstaller, IntegrationSource, RestartPolicy};
 use mochi_plugin_protocol::integration::{
     Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
 };
@@ -33,6 +33,7 @@ const UPLOAD: &str = "/api/integrations/upload";
 const CONFIG: &str = "/api/integrations/acme/config";
 const PASSWORD: &str = "mochi-master-password";
 const SECRET: &str = "bot-token-distinctive-0123456789";
+const CHANGING: &str = "integrations_changing";
 const FAST: KdfParams = KdfParams {
     n: 1024,
     r: 8,
@@ -374,6 +375,13 @@ impl World {
         let list = self.list().await;
         assert_eq!(list["installed"].as_array().unwrap().len(), 1, "{list}");
         list["installed"][0].clone()
+    }
+
+    /// The plugins with a change not recorded yet.
+    async fn changing(&self) -> Vec<String> {
+        self.db(|conn| mochi_store::get_setting(conn, CHANGING).unwrap())
+            .await
+            .unwrap_or_default()
     }
 
     async fn records(&self) -> Vec<IntegrationRecord> {
@@ -1547,6 +1555,8 @@ async fn a_change_that_cannot_be_recorded_leaves_the_plugin_as_it_was() {
         assert_ne!(status, 200, "{body}");
     }
     assert_eq!(w.view().await["version"], "1.0.0");
+    // Until a change is recorded, the next start would undo it.
+    assert_eq!(w.changing().await, ["acme"]);
     w.state_is("running").await;
     let routing = w.notifications().await["routing"].clone();
     assert_eq!(routing["agentPaused"]["plugins"]["acme/room"], "on");
@@ -1565,6 +1575,7 @@ async fn a_change_that_cannot_be_recorded_leaves_the_plugin_as_it_was() {
     let (status, body) = w.upload(package(&key, "1.1.0")).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(folders(), ["acme"]);
+    assert!(w.changing().await.is_empty());
     w.shutdown().await;
 }
 
@@ -1714,4 +1725,63 @@ async fn a_change_cut_short_is_undone_at_the_next_start() {
     assert!(files.join("1.0.0").is_dir() && !files.join("2.0.0").exists());
     assert!(!aside.exists());
     w.shutdown().await;
+}
+
+/// New files of the same version and key look right for the old record too, so only what was
+/// recorded tells whether the change was done.
+#[tokio::test]
+async fn a_same_version_change_is_kept_only_once_recorded() {
+    for recorded in [false, true] {
+        let w = world();
+        let key = TestKey::generate();
+        w.install(&key, package(&key, "1.0.0")).await;
+        let changing: &[&str] = if recorded { &[] } else { &["acme"] };
+        w.db(move |conn| mochi_store::set_setting(conn, CHANGING, changing).unwrap())
+            .await;
+        w.state.runtime.shutdown().await;
+        let aside = w.plugins().join(".replaced-acme");
+        std::fs::rename(w.plugins().join("acme"), &aside).unwrap();
+        let mut other = manifest("1.0.0", &["notify"]);
+        other["name"] = json!("Acme again");
+        let bytes = sign(&key, &other);
+        let publisher = key.public_key_text();
+        let package = IntegrationPackage::parse(&bytes).unwrap();
+        let verified = package.verify(Trust::Publisher(&publisher)).unwrap();
+        IntegrationInstaller::new(w.plugins())
+            .install(&verified, &bytes)
+            .unwrap();
+        let w = w.restart().await;
+        let expected = if recorded { "Acme again" } else { "Acme" };
+        assert_eq!(w.view().await["name"], expected);
+        assert!(!aside.exists());
+        w.shutdown().await;
+    }
+}
+
+/// A backup an earlier, recorded change could not delete must not pass for the next one's. One
+/// that still has to go back waits for the plugin to stop: Windows cannot replace a running one.
+#[tokio::test]
+async fn an_old_backup_is_dealt_with_at_the_right_time() {
+    for recorded in [true, false] {
+        let w = world();
+        w.running().await;
+        let aside = w.plugins().join(".replaced-acme");
+        std::fs::create_dir_all(aside.join("0.9.0")).unwrap();
+        let changing: &[&str] = if recorded { &[] } else { &["acme"] };
+        w.db(move |conn| mochi_store::set_setting(conn, CHANGING, changing).unwrap())
+            .await;
+        // It takes its time to stop, so the change has begun and replaced nothing yet.
+        w.plugin.hung.store(true, Ordering::SeqCst);
+        let remove = w.send("DELETE", "/api/integrations/acme", None);
+        let check = async {
+            until("begun", async || w.view().await["status"] != "running").await;
+            assert!(w.plugins().join("acme/1.0.0").is_dir());
+            assert_eq!(aside.exists(), !recorded);
+            assert_eq!(w.changing().await, ["acme"]);
+        };
+        let ((status, body), ()) = tokio::join!(remove, check);
+        assert_eq!(status, 200, "{body}");
+        assert!(!aside.exists() && !w.plugins().join("acme").exists());
+        w.shutdown().await;
+    }
 }

@@ -226,16 +226,19 @@ impl<M: PackagedManifest> InstallerOf<M> {
     }
 
     /// Takes every installed version of `id` out of use, without deleting it yet. One that is
-    /// not installed is not an error.
+    /// not installed is not an error. Files left aside by a change that was recorded must be
+    /// gone before this.
     pub fn set_aside(&self, id: &str) -> Result<SetAside, PackageError> {
         // The id comes from a caller, so it must not name anything outside the plugins folder.
         if !safe_id(id) {
             return Err(not_a_plugin(id));
         }
         let files = self.aside(id);
-        // Without current files, those an earlier change could not put back are still the ones.
-        if files.current.is_dir() {
-            remove_dir(&files.aside)?;
+        // Files still there are those an earlier change could not put back: they stay the ones
+        // to go back to, and what that change left in their place goes.
+        if files.aside.is_dir() {
+            remove_dir(&files.current)?;
+        } else {
             move_dir(&files.current, &files.aside)?;
         }
         Ok(files)

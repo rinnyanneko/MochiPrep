@@ -302,6 +302,7 @@ impl RuntimeHandle {
         let mut integrations = integrations::Integrations::new(
             integration_installer,
             &mochi_store::integrations(&options.db)?,
+            &integrations::unrecorded_changes(&options.db)?,
         );
         #[cfg(feature = "test-seams")]
         integrations.set_test_sources(options.integration_sources, options.integration_restarts);

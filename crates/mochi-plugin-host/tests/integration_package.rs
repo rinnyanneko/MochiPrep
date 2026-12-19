@@ -186,7 +186,9 @@ fn files_left_aside_survive_the_next_change() {
     let installer = IntegrationInstaller::new(dir.path());
     let (files, aside) = (dir.path().join("acme"), dir.path().join(".replaced-acme"));
     std::fs::create_dir_all(aside.join("1.0.0")).unwrap();
+    // What the failed change left in their place.
+    std::fs::create_dir_all(files.join("2.0.0")).unwrap();
     installer.set_aside("acme").unwrap().finish(false);
-    assert!(files.join("1.0.0").is_dir());
+    assert!(files.join("1.0.0").is_dir() && !files.join("2.0.0").exists());
     assert!(!aside.exists());
 }
