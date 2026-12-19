@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use mochi_domain::{Environment, OrderSide};
@@ -1227,22 +1229,35 @@ async fn shut_down_waits_for_a_start_given_up() {
     }
 }
 
-/// A stop given up while it waits leaves the process for the next one to wait for.
+/// A start can be given up while it waits for a plugin that failed its handshake to exit. The
+/// process is left for the next stop to wait for.
 #[tokio::test]
-async fn a_stop_after_one_given_up_still_waits() {
+async fn shut_down_waits_for_a_failed_start_given_up_while_it_ends() {
     let dir = tempfile::tempdir().unwrap();
+    let mut given_up = 0;
     for round in 0..8 {
         let executable = dir.path().join(format!("plugin-{round}.exe"));
         std::fs::copy(env!("CARGO_BIN_EXE_mochi-test-plugin"), &executable).unwrap();
         let source = PluginSource::ProcessWithArgs {
             executable: executable.clone(),
-            args: vec!["hang".into()],
+            args: vec!["bad-hello".into()],
         };
-        let (link, _) = PluginLink::connect(source, redact()).await.unwrap();
-        // Polled once: it ended the process, and did not see it exit.
-        let given_up = tokio::time::timeout(Duration::ZERO, link.stop()).await;
-        link.stop().await;
-        std::fs::remove_file(&executable)
-            .unwrap_or_else(|error| panic!("round {round}, {given_up:?}: {error}"));
+        let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+        let mut start = Box::pin(supervisor.link());
+        let waiting = std::future::poll_fn(|cx| match start.as_mut().poll(cx) {
+            Poll::Ready(_) => Poll::Ready(false),
+            Poll::Pending if supervisor.awaits_failed_start() => Poll::Ready(true),
+            Poll::Pending => Poll::Pending,
+        });
+        let waiting = tokio::time::timeout(Duration::from_secs(10), waiting).await;
+        // A process that is gone at once leaves nothing to wait for.
+        given_up += usize::from(waiting == Ok(true));
+        drop(start);
+        supervisor.shut_down().await;
+        std::fs::remove_file(&executable).unwrap_or_else(|error| panic!("round {round}: {error}"));
     }
+    assert!(
+        given_up > 0,
+        "no start was given up while its process ended"
+    );
 }

@@ -245,6 +245,15 @@ impl<P: Protocol> SupervisorOf<P> {
         Ok(link)
     }
 
+    /// Whether a start that failed its handshake is waiting for its process to exit. Right after
+    /// a pending [`Self::link`], nothing else leaves a stopped link there.
+    #[cfg(feature = "test-seams")]
+    pub fn awaits_failed_start(&self) -> bool {
+        let current = self.current();
+        let stopped = current.link.as_ref().is_some_and(|link| link.is_stopped());
+        current.state == PluginState::Starting && stopped
+    }
+
     pub fn state(&self) -> PluginState {
         let current = self.current();
         match (&current.state, &current.link) {

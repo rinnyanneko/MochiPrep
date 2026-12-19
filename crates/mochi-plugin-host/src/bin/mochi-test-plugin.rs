@@ -5,6 +5,7 @@
 //!   masking is tested; a `track` of `LONG` also writes one over-long line) and answers it with its method, params and the names of its environment.
 //! - `crash-on-call`: exits on the first request after `hello`.
 //! - `hang-hello`: never answers, `hello` included.
+//! - `bad-hello`: answers `hello` with no manifest, then follows `hang`.
 //! - `hang`: never answers after `hello`, and keeps running after its stdin ends.
 //! - `integration`: an integration plugin, with that protocol's manifest. It writes each request
 //!   line to stderr as it came and answers it with `null`.
@@ -66,6 +67,7 @@ fn main() {
         if request["method"] == "hello" && scenario != "hang-hello" {
             let manifest = match scenario.as_str() {
                 "integration" => integration_manifest(),
+                "bad-hello" => json!({}),
                 _ => manifest(),
             };
             reply(id, manifest);
@@ -94,7 +96,7 @@ fn main() {
             _ => {}
         }
     }
-    if scenario == "hang" {
+    if matches!(scenario.as_str(), "hang" | "bad-hello") {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
