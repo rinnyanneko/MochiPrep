@@ -1352,3 +1352,19 @@ async fn refused_settings_outlast_an_earlier_connections_status() {
     assert_eq!(w.view().await["connection"], refused);
     w.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_crash_after_a_delivery_is_restarted() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    let test = "/api/settings/notifications/test";
+    // Answered, so nothing is being sent when it crashes.
+    assert_eq!(w.ok("POST", test, None).await[0]["ok"], true);
+    w.plugin.crash.notify_one();
+    until("started again", async || w.plugin.count("start") == 2).await;
+    let sent = w.plugin.cards.lock().unwrap().len();
+    w.agent_paused().await;
+    assert_eq!(w.cards(sent + 1).await[sent].0, "room");
+    w.shutdown().await;
+}

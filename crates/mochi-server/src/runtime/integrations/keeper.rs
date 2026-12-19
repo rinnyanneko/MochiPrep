@@ -208,8 +208,11 @@ impl Task {
                 // are for the next start. Events come last, as a plugin may send any number.
                 biased;
                 () = link.stopped() => {
-                    if let (true, Some((done, outcome))) = (busy, (&mut delivering).await) {
-                        self.delivered(link, done, outcome);
+                    // Only one under way: a finished one must not be polled again.
+                    if busy {
+                        if let Some((done, outcome)) = (&mut delivering).await {
+                            self.delivered(link, done, outcome);
+                        }
                     }
                     return;
                 }
