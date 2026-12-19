@@ -15,7 +15,8 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use mochi_plugin_host::{IntegrationCallError, IntegrationLink, IntegrationSupervisor};
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest, Origin,
+    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest,
+    Origin,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -39,7 +40,10 @@ const DESTINATIONS_MAX: usize = 50;
 /// Commands being answered at once. Most are refused in no time; past this, the others wait,
 /// except those that only lower risk.
 const ANSWERING_MAX: usize = 64;
-/// How many may wait. Past this they are dropped.
+/// Past this those wait too, though never for the plugin: strangers get no answer by then.
+const STOPPING_MAX: usize = 512;
+/// How many may wait. Past this they are dropped; those that only lower risk are not, the
+/// plugin's events wait then.
 const WAITING_MAX: usize = 256;
 /// Cards and answers in a row a plugin may leave unanswered before it is restarted.
 const SILENCE_MAX: usize = 3;
@@ -249,15 +253,14 @@ impl Task {
         let mut refusal = self.configure(link).await;
         let mut asked: OptionFuture<BoxFuture<'static, Asked>> = None.into();
         let mut ask_again = refusal.is_none();
-        let mut delivering: OptionFuture<BoxFuture<'static, Delivered>> = None.into();
+        let mut delivering: OptionFuture<BoxFuture<'static, (u64, Delivered)>> = None.into();
         let mut asking = false;
         // Whether the settings changed since it was asked: its answer is about the earlier ones.
         let mut outdated = false;
         let mut busy = false;
-        // The number of the card under way.
-        let mut card = 0;
         let mut answering: FuturesUnordered<Answering> = FuturesUnordered::new();
         let mut waiting: VecDeque<(Origin, Ask)> = VecDeque::new();
+        let mut stopping: VecDeque<(Origin, Ask)> = VecDeque::new();
         let mut unanswered = Unanswered::default();
         loop {
             if unanswered.in_a_row >= SILENCE_MAX && !link.is_stopped() {
@@ -269,11 +272,18 @@ impl Task {
                 asking = true;
                 asked = Some(apart(ask(link.clone(), self.timeout))).into();
             }
+            while answering.len() < STOPPING_MAX {
+                let Some((origin, what)) = stopping.pop_front() else {
+                    break;
+                };
+                let room = answering.len() < ANSWERING_MAX;
+                answering.extend(self.answer(link, origin, what, room));
+            }
             while answering.len() < ANSWERING_MAX {
                 let Some((origin, what)) = waiting.pop_front() else {
                     break;
                 };
-                answering.extend(self.answer(link, origin, what));
+                answering.extend(self.answer(link, origin, what, true));
             }
             tokio::select! {
                 // In this order, so a stopped plugin is never given another card: those waiting
@@ -282,7 +292,7 @@ impl Task {
                 () = link.stopped() => {
                     // Only one under way: a finished one must not be polled again.
                     if busy {
-                        if let Some(delivered) = (&mut delivering).await {
+                        if let Some((_, delivered)) = (&mut delivering).await {
                             self.delivered(link, delivered);
                         }
                     }
@@ -302,10 +312,10 @@ impl Task {
                         self.destinations(link, answer).await;
                     }
                 }
-                Some(delivered) = &mut delivering, if busy => {
+                Some((number, delivered)) = &mut delivering, if busy => {
                     busy = false;
                     if let Ok((_, Err(IntegrationCallError::TimedOut))) = &delivered {
-                        unanswered.add(card);
+                        unanswered.add(number);
                     }
                     self.delivered(link, delivered);
                 }
@@ -314,9 +324,14 @@ impl Task {
                     None => {
                         if let Some((job, users)) = self.as_wanted_now(job) {
                             busy = true;
-                            card = self.sent.fetch_add(1, Ordering::Relaxed);
-                            let sent = deliver(link.clone(), job, users, self.timeout);
-                            delivering = Some(apart(sent)).into();
+                            let sent = self.sent.clone();
+                            let call = deliver(link.clone(), job, users, self.timeout);
+                            let call = async move {
+                                // Only now, so an answer sent meanwhile comes before it.
+                                let number = sent.fetch_add(1, Ordering::Relaxed);
+                                (number, call.await)
+                            };
+                            delivering = Some(apart(call)).into();
                         }
                     }
                 },
@@ -329,7 +344,7 @@ impl Task {
                         tracing::warn!(plugin = %self.id, %reason, "could not answer a command");
                     }
                 }
-                event = events.recv() => match event {
+                event = events.recv(), if stopping.len() < WAITING_MAX => match event {
                     // From a connection the earlier settings made: these were refused.
                     Ok(IntegrationEvent::Status { state, .. })
                         if refusal.is_some() && state != ConnectionState::Refused => {}
@@ -345,7 +360,7 @@ impl Task {
                     Ok(IntegrationEvent::Command { origin, name, args })
                         if commands::only_lowers_risk(&name, &args) =>
                     {
-                        answering.extend(self.answer(link, origin, Ask::Command { name, args }));
+                        stopping.push_back((origin, Ask::Command { name, args }));
                     }
                     Ok(IntegrationEvent::Command { origin, name, args }) => {
                         self.wait(&mut waiting, origin, Ask::Command { name, args });
@@ -368,8 +383,16 @@ impl Task {
         }
     }
 
-    /// Works out the answer to one thing asked, and gives it. `None`: what was sent is not usable.
-    fn answer(&self, link: &Arc<IntegrationLink>, origin: Origin, ask: Ask) -> Option<Answering> {
+    /// Works out the answer to one thing asked, and gives it. Without `room` a stranger gets none,
+    /// so only people on the list, who may ask so much a minute, can have more under way. `None`:
+    /// what was sent is not usable.
+    fn answer(
+        &self,
+        link: &Arc<IntegrationLink>,
+        origin: Origin,
+        ask: Ask,
+        room: bool,
+    ) -> Option<Answering> {
         if !commands::is_well_formed(&origin, &ask) {
             tracing::warn!(plugin = %self.id, "skipped a command over a limit");
             return None;
@@ -386,6 +409,9 @@ impl Task {
         // Its answer is then lost, never given to the next start.
         Some(tokio::spawn(async move {
             let (answer, _slot) = worked_out.await?;
+            if !room && answer == Answer::Denied {
+                return None;
+            }
             let request = IntegrationRequest::Respond {
                 interaction,
                 answer,

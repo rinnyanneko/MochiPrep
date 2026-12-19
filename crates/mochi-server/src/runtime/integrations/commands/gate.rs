@@ -41,7 +41,7 @@ pub(in crate::runtime::integrations) struct Gate {
     /// When the runtime started, in unix ms. What was sent before may have run in the last run.
     started: i64,
     /// What people on the list were answered, each until this time in unix ms: from then on it
-    /// is too old to run.
+    /// is too old to run, and is refused whenever it comes again.
     answered: HashMap<String, i64>,
     /// Who was denied what.
     denied: VecDeque<(String, String)>,

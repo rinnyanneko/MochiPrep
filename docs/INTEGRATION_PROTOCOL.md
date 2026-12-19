@@ -61,14 +61,14 @@ The plugin decides nothing about a command. It says what was typed, by whom and 
 - `args` is everything after the name, as typed. Do not split or trim it.
 - `value` is the pressed button's, unchanged.
 
-Every command that is well formed gets at most one `respond`. Its `answer` is one of:
+Every command that is well formed gets at most one `respond` each time it is handed over, and never runs twice. Handed over again soon, it gets none; much later, it may be refused as too old. The `answer` is one of:
 
 - `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
 - `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
 
 A person may ask 20 times a minute. The next command or press gets a card that says so, and those after it get no answer until the minute is over.
 
-There may be no answer at all: the plugin was stopped, the same `interaction` came twice, the sender keeps going past the limit, or too many commands are waiting. Answers may come in another order than the commands.
+There may be no answer at all: the plugin was stopped, the same `interaction` came twice, the sender keeps going past the limit, or too many commands or answers are waiting. Answers may come in another order than the commands.
 
 | command | scope | what it does |
 | --- | --- | --- |

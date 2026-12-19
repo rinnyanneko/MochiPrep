@@ -362,7 +362,7 @@ async fn more_than_eight_at_once_wait_but_stopping_does_not() {
 
 /// Answers the plugin is slow to take, to people who are not even on the list, hold up nothing
 /// that stops trading.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn stopping_works_while_the_plugin_takes_no_answers() {
     let c = Chat::new(ALL).await;
     add_agent(c.rt(), &c.main, &["BTCUSDT"], "AUTO").await;
@@ -378,7 +378,29 @@ async fn stopping_works_while_the_plugin_takes_no_answers() {
         c.w.plugin.answers.lock().unwrap().len() >= 64
     })
     .await;
+    // Nor do they get more than that by asking for what is never held up.
+    let before = c.w.plugin.answers.lock().unwrap().len();
+    // They all come while the runtime is at something else, so none is looked at yet.
+    let rt = c.rt().clone();
+    let (begun, at_it) = tokio::sync::oneshot::channel();
+    let at_work = tokio::spawn(async move {
+        rt.call(move |_| {
+            begun.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        })
+        .await
+    });
+    at_it.await.unwrap();
+    for _ in 0..600 {
+        let stranger = Origin {
+            user: "7".into(),
+            ..c.origin()
+        };
+        c.send(&stranger, "stop_all");
+    }
     assert_eq!(c.ask("stop_all").await.title, "Everything is stopped");
+    at_work.await.unwrap().unwrap();
+    assert_eq!(c.w.plugin.answers.lock().unwrap().len(), before + 1);
     c.ask("mode agent signal").await;
     assert_eq!(c.agent().await.execution_mode, "SIGNAL");
     c.w.plugin.slow_answers.store(false, Ordering::SeqCst);
