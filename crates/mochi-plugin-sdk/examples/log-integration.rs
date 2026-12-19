@@ -1,5 +1,5 @@
-//! The smallest integration plugin: it "posts" a notification by writing the card's title to its
-//! log, which MochiPrep keeps with its own. It talks to no platform and answers no command.
+//! The smallest integration plugin: it "posts" a notification by writing the card's title to
+//! stderr. It talks to no platform.
 //!
 //! `log-integration --manifest` prints the static manifest `scripts/plugin-package.mjs` packs.
 

@@ -6,11 +6,11 @@ This page is for people who write an integration plugin: a program that posts Mo
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 
-In Rust, implement the `Integration` trait of `crates/mochi-plugin-sdk` and pass it to `serve_integration`, which handles the lines below. `crates/mochi-plugin-sdk/examples/log-integration.rs` is a complete plugin that writes each notification's title to its log. Any other language works too.
+In Rust, implement the `Integration` trait of `crates/mochi-plugin-sdk` and pass it to `serve_integration`, which handles the lines below. `crates/mochi-plugin-sdk/examples/log-integration.rs` is a complete plugin that writes each notification's title to standard error instead of posting it. Any other language works too.
 
 ## Lines
 
-Both directions use JSON Lines: one JSON object per line, UTF-8. Only protocol lines may go to standard output. Write logs to standard error; MochiPrep keeps them in its own log, with saved secrets masked.
+Both directions use JSON Lines: one JSON object per line, UTF-8. Only protocol lines may go to standard output. Write logs to standard error. MochiPrep reads them and masks saved secrets, but the released backend prints only its own warnings and errors, so they are not shown anywhere today: tell the owner what matters through a `status` reason or an error text.
 
 **Requests (MochiPrep to plugin).** `{"id": 7, "method": "...", "params": {...}}`. Requests may overlap, and replies may come in any order.
 
@@ -109,4 +109,4 @@ An integration is packed and signed exactly like an exchange plugin: see [Packag
       --manifest target/log-integration.json --target x86_64-unknown-linux-gnu \
       --sign-key target/example.key --out target/log-integration.mochiplugin
 
-On Windows the program is `log-integration.exe` and the target `x86_64-pc-windows-msvc`. Upload the package in **Settings > Integrations**.
+On Windows the program is `log-integration.exe` and the target `x86_64-pc-windows-msvc`. Upload the package in **Settings > Integrations**, fill in any token, add a chat id, then press **Send test** in **Settings > Notifications**: the result names the destination and says whether the plugin took it.
