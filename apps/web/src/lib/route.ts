@@ -4,7 +4,7 @@ export const PAGE_TABS = {
   trading: ['positions', 'orders', 'news'],
   ai: ['agents', 'decisions', 'arena'],
   history: ['closed', 'orders', 'fills', 'ledger'],
-  settings: ['general', 'ai', 'exchanges', 'notifications', 'security'],
+  settings: ['general', 'ai', 'exchanges', 'notifications', 'integrations', 'security'],
 } as const satisfies Record<string, readonly string[]>;
 export type Page = keyof typeof PAGE_TABS;
 export interface Route {

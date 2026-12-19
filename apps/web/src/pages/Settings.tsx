@@ -1,6 +1,7 @@
 import { KeyRound, Pencil, Plug, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { ExchangeCard } from '@/components/ExchangeCard';
 import { ExchangesCard } from '@/components/ExchangesCard';
+import { IntegrationsCard } from '@/components/IntegrationsCard';
 import { NewsSourcesCard } from '@/components/NewsPanel';
 import { NotificationsCard } from '@/components/NotificationsCard';
 import { LanguageFields } from '@/components/LanguageFields';
@@ -311,6 +312,7 @@ export function SettingsPage() {
           { id: 'ai', label: 'AI' },
           { id: 'exchanges', label: t('Exchanges') },
           { id: 'notifications', label: t('Notifications') },
+          { id: 'integrations', label: t('Integrations') },
           { id: 'security', label: t('Security') },
         ]}
       >
@@ -347,6 +349,8 @@ export function SettingsPage() {
           <SyncGraceCard />
         </>}
         {tab === 'notifications' && <NotificationsCard />}
+        {/* Kept for the same reason as the exchange plugins. */}
+        <div hidden={tab !== 'integrations'}><IntegrationsCard /></div>
         {tab === 'security' && <VaultCard />}
       </div>
       </Tabs>

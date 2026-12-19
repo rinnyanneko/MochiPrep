@@ -30,9 +30,9 @@ export const missingPluginPositionsText = (name: string): string =>
   t('Positions on {name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on {name} still work. Close positions on the {name} website if needed.', { name });
 
 /** The limit the server enforces on an upload. */
-const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
+export const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
 
-const STATE_LABEL: Record<InstalledExchangePlugin['state'], { text: string; tone: Tone }> = {
+export const STATE_LABEL: Record<InstalledExchangePlugin['state'], { text: string; tone: Tone }> = {
   running: { text: msg('Running'), tone: 'up' },
   starting: { text: msg('Starting'), tone: 'info' },
   stopped: { text: msg('Stopped'), tone: 'neutral' },
@@ -50,7 +50,7 @@ export function MissingPluginNotice({ name, hasPositions }: Readonly<{ name: str
   );
 }
 
-function PluginKey({ plugin }: Readonly<{ plugin: { keyId: string; publisherKey: string } }>) {
+export function PluginKey({ plugin }: Readonly<{ plugin: { keyId: string; publisherKey: string } }>) {
   // Both lines: a key id is chosen by the publisher, so only the whole key identifies it.
   return (
     <div className="w-full space-y-0.5 text-[11px] text-ink-3" data-testid="plugin-key">
