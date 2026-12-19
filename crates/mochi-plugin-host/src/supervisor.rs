@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::{watch, Mutex};
 use tokio::time::Instant;
 
-use crate::link::{HostError, PluginLink, PluginSource};
+use crate::link::{ExchangeProtocol, HostError, IntegrationProtocol, LinkOf, Protocol, SourceOf};
 use crate::Redact;
 
 /// How often a plugin may be restarted.
@@ -49,9 +49,9 @@ pub enum PluginState {
     },
 }
 
-struct Current {
+struct Current<P: Protocol> {
     state: PluginState,
-    link: Option<Arc<PluginLink>>,
+    link: Option<Arc<LinkOf<P>>>,
 }
 
 /// Held while starting, so concurrent callers share one start.
@@ -62,10 +62,10 @@ struct Starts {
     restarts: VecDeque<Instant>,
 }
 
-/// Turns a `Starting` left by a cancelled [`Supervisor::link`] back into `Stopped`.
-struct NotStarting<'a>(&'a Supervisor);
+/// Turns a `Starting` left by a cancelled [`SupervisorOf::link`] back into `Stopped`.
+struct NotStarting<'a, P: Protocol>(&'a SupervisorOf<P>);
 
-impl Drop for NotStarting<'_> {
+impl<P: Protocol> Drop for NotStarting<'_, P> {
     fn drop(&mut self) {
         let mut current = self.0.current();
         if current.state == PluginState::Starting {
@@ -75,23 +75,26 @@ impl Drop for NotStarting<'_> {
 }
 
 /// One plugin's lifecycle.
-pub struct Supervisor {
-    source: PluginSource,
+pub struct SupervisorOf<P: Protocol> {
+    source: SourceOf<P>,
     redact: Redact,
     policy: RestartPolicy,
-    current: StdMutex<Current>,
+    current: StdMutex<Current<P>>,
     starts: Mutex<Starts>,
     generation: watch::Sender<u64>,
-    /// Set by [`Supervisor::shut_down`]: never started again.
+    /// Set by [`SupervisorOf::shut_down`]: never started again.
     retired: watch::Sender<bool>,
 }
+
+pub type Supervisor = SupervisorOf<ExchangeProtocol>;
+pub type IntegrationSupervisor = SupervisorOf<IntegrationProtocol>;
 
 /// Why a plugin that was shut down does not start.
 const RETIRED: &str = "The plugin was stopped to be removed or replaced";
 
-impl Supervisor {
-    pub fn new(source: PluginSource, redact: Redact, policy: RestartPolicy) -> Supervisor {
-        Supervisor {
+impl<P: Protocol> SupervisorOf<P> {
+    pub fn new(source: SourceOf<P>, redact: Redact, policy: RestartPolicy) -> SupervisorOf<P> {
+        SupervisorOf {
             source,
             redact,
             policy,
@@ -112,7 +115,7 @@ impl Supervisor {
         *self.retired.borrow()
     }
 
-    fn current(&self) -> std::sync::MutexGuard<'_, Current> {
+    fn current(&self) -> std::sync::MutexGuard<'_, Current<P>> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -120,7 +123,7 @@ impl Supervisor {
         self.current().state = state;
     }
 
-    fn live_link(&self) -> Option<Arc<PluginLink>> {
+    fn live_link(&self) -> Option<Arc<LinkOf<P>>> {
         let current = self.current();
         current
             .link
@@ -131,13 +134,13 @@ impl Supervisor {
 
     /// The link of a plugin running now, never starting one: for a message that only matters
     /// to a plugin already running.
-    pub fn running_link(&self) -> Option<Arc<PluginLink>> {
+    pub fn running_link(&self) -> Option<Arc<LinkOf<P>>> {
         self.live_link()
     }
 
     /// The running plugin's link. A plugin that is not running is started, or restarted after
     /// the policy's backoff; past the policy's limit it is crashed and this fails.
-    pub async fn link(&self) -> Result<Arc<PluginLink>, HostError> {
+    pub async fn link(&self) -> Result<Arc<LinkOf<P>>, HostError> {
         if let Some(link) = self.live_link() {
             return Ok(link);
         }
@@ -194,7 +197,7 @@ impl Supervisor {
             }
             starts.tried = true;
             self.set_state(PluginState::Starting);
-            match PluginLink::connect(self.source.clone(), self.redact.clone()).await {
+            match LinkOf::connect(self.source.clone(), self.redact.clone()).await {
                 Ok((link, _manifest)) => {
                     let link = Arc::new(link);
                     *self.current() = Current {

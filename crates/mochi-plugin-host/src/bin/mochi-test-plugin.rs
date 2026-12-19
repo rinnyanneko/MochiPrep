@@ -5,6 +5,8 @@
 //!   masking is tested; a `track` of `LONG` also writes one over-long line) and answers it with its method, params and the names of its environment.
 //! - `crash-on-call`: exits on the first request after `hello`.
 //! - `hang`: never answers after `hello`, and keeps running after its stdin ends.
+//! - `integration`: an integration plugin, with that protocol's manifest. It writes each request
+//!   line to stderr as it came and answers it with `null`.
 //!
 //! It speaks the protocol with plain serde_json, so it tests the wire format rather than
 //! sharing the host's types.
@@ -32,6 +34,19 @@ fn manifest() -> Value {
     })
 }
 
+fn integration_manifest() -> Value {
+    json!({
+        "kind": "integration",
+        "id": "test",
+        "name": "Test",
+        "version": "0.0.0",
+        "protocol_version": 1,
+        "config_fields": [{ "name": "token", "label": "Token", "secret": true }],
+        "domains": [],
+        "scopes": ["notify"]
+    })
+}
+
 fn reply(id: &Value, value: Value) {
     let line = json!({ "id": id, "outcome": { "ok": value } });
     let mut stdout = std::io::stdout().lock();
@@ -48,7 +63,11 @@ fn main() {
         };
         let id = &request["id"];
         if request["method"] == "hello" {
-            reply(id, manifest());
+            let manifest = match scenario.as_str() {
+                "integration" => integration_manifest(),
+                _ => manifest(),
+            };
+            reply(id, manifest);
             continue;
         }
         match scenario.as_str() {
@@ -65,6 +84,10 @@ fn main() {
                     id,
                     json!({ "method": request["method"], "params": request["params"], "env": env }),
                 );
+            }
+            "integration" => {
+                eprintln!("request: {line}");
+                reply(id, Value::Null);
             }
             "crash-on-call" => std::process::exit(3),
             _ => {}
