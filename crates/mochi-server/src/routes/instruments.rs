@@ -13,7 +13,6 @@ use mochi_domain::{ExchangeId, InstrumentSpecification};
 use serde_json::{json, Value};
 
 use crate::error::ApiError;
-use crate::runtime::plugins::display_name;
 use crate::runtime::PairList;
 use crate::validate::{self, AddInstrumentInput, Schema};
 use crate::AppState;
@@ -165,9 +164,7 @@ async fn add(
         Err(message) => return Err(feed_error(&state, message).await),
     };
     let Some(spec) = specs.into_iter().find(|spec| spec.symbol == symbol) else {
-        return Err(ApiError::bad_request(format!(
-            "{symbol} is not a live USDT crypto perpetual on OKX"
-        )));
+        return Err(state.runtime.unlisted(ExchangeId::okx(), symbol).await);
     };
     let saved = spec.clone();
     state
@@ -186,10 +183,7 @@ async fn add_on(
 ) -> Result<InstrumentSpecification, ApiError> {
     let specs = state.runtime.list_exchange(&exchange, true).await?;
     let Some(spec) = specs.into_iter().find(|spec| spec.symbol == symbol) else {
-        return Err(ApiError::bad_request(format!(
-            "{symbol} is not a live USDT perpetual on {}",
-            display_name(&exchange)
-        )));
+        return Err(state.runtime.unlisted(exchange, symbol).await);
     };
     state
         .runtime

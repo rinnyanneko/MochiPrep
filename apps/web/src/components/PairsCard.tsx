@@ -1,6 +1,6 @@
 import { Plus, RotateCcw, X } from 'lucide-react';
 import { useState } from 'react';
-import { DEFAULT_SYMBOLS, INSTRUMENTS, isDefaultSymbol, type InstrumentSpecification } from '@mochiprep/shared';
+import { DEFAULT_SYMBOLS, INSTRUMENTS, isDefaultSymbol, type ExchangePluginList, type InstrumentSpecification } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { attempt, useApp, useAssetKinds, useExchangeInstruments, usePairLists, usePendingInstruments, useQuery, type PairList } from '@/store';
 import { assetKindLabel, assetKindOf, groupByKind } from '@/lib/assets';
@@ -28,6 +28,8 @@ export function PairsCard() {
   const specs = own ? ownSpecs : INSTRUMENTS;
   const kindOf = useAssetKinds(exchange);
   const groups = groupByKind(symbols, kindOf);
+  const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
+  const plugin = plugins?.installed.find((p) => p.id === exchange);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const { data: loaded, error } = useQuery(() => api.get<InstrumentSpecification[]>(`/instruments/available${on}`).then((found) => ({ exchange, found })), [on], ['instruments']);
@@ -109,6 +111,11 @@ export function PairsCard() {
         <Button type="submit" disabled={busy || !text.trim()}><Plus /> {t('Add pair')}</Button>
         {removed.length > 0 && <Button disabled={busy} onClick={restore}><RotateCcw /> {t('Restore built-in pairs')}</Button>}
       </form>
+      {plugin?.update && (
+        <p className="px-5 pb-4 text-xs text-warn" data-testid="pairs-plugin-update">
+          {t('The {name} plugin {installed} reads this exchange\'s pairs. Version {version} is available above and may list more.', { name, installed: plugin.version, version: plugin.update.version })}
+        </p>
+      )}
       {Object.keys(pending).length > 0 && (
         <p className="px-5 pb-4 text-xs text-warn" data-testid="pairs-need-brackets">
           {t('{name} tells its leverage limits only to a connected account, so {count} of these pairs cannot open a position yet. Connect a {name} account to read them.', { name, count: Object.keys(pending).length })}

@@ -1336,7 +1336,7 @@ async fn added_pair_reaches_the_bybit_registry_and_feed() {
         w.send("POST", there, unknown).await,
         (
             400,
-            json!({ "error": "NOPEUSDT is not a live USDT perpetual on Bybit" })
+            json!({ "error": "NOPEUSDT is not a USDT perpetual MochiPrep can trade on Bybit" })
         )
     );
     assert!(w.bybit_registers("AVAXUSDT").await);

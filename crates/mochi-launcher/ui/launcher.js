@@ -71,6 +71,7 @@ function setUpSettings() {
   const checkUpdates = document.getElementById("check-updates");
   const desktopNotifications = document.getElementById("desktop-notifications");
   const updateChannel = document.getElementById("update-channel");
+  const stablePlugins = document.getElementById("stable-plugins");
   const save = document.getElementById("save");
   const saved = document.getElementById("saved");
   let previous;
@@ -94,6 +95,12 @@ function setUpSettings() {
     desktopNotifications.checked = settings.desktopNotifications;
     updateChannel.querySelector('[value="dev"]').disabled = !settings.devAvailable;
     updateChannel.value = settings.updateChannel;
+    warnAboutPlugins();
+  }
+
+  // Stable refuses the plugins of the Dev version installed now, whichever channel was saved.
+  function warnAboutPlugins() {
+    stablePlugins.hidden = !(previous?.installedChannel === "dev" && updateChannel.value === "stable");
   }
 
   setLocked(true);
@@ -106,7 +113,10 @@ function setUpSettings() {
     .catch(showError);
 
   // Any edit makes an earlier "Saved." stale.
-  form.addEventListener("input", () => { saved.hidden = true; });
+  form.addEventListener("input", () => {
+    saved.hidden = true;
+    warnAboutPlugins();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (save.disabled) return;

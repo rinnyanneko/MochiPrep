@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type PendingExchangePlugin } from '@mochiprep/shared';
+import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type InstalledExchangePlugin, type PendingExchangePlugin } from '@mochiprep/shared';
 import { StatusGroups, StatusRow, finishSave, saveGroup, trackOpen } from '../src/components/ExchangeCard';
 import { GroupedAccountOptions } from '../src/components/trading';
 import { api } from '../src/lib/api';
@@ -9,6 +9,7 @@ import {
   ApprovalForm,
   EXCHANGES_DESCRIPTION,
   ExchangesView,
+  UpdateForm,
   MissingPluginNotice,
   RemoveForm,
   THIRD_PARTY_WARNING,
@@ -42,7 +43,7 @@ const approveButton = (html: string) => /<button[^>]*>(?:(?!<\/button>).)*Approv
 
 describe('Exchanges card', () => {
   it('lists installed plugins with their state, key lines for third parties, and what needs installing', () => {
-    const html = renderToStaticMarkup(<ExchangesView list={list} busy={false} onInstall={noop} onRetry={noop} onRemove={noop} />);
+    const html = renderToStaticMarkup(<ExchangesView list={list} busy={false} onInstall={noop} onUpdate={noop} onRetry={noop} onRemove={noop} />);
     expect(html).toContain('Running');
     expect(html).toContain('Crashed');
     expect(html).toContain('Stopped 5 times in 10 minutes');
@@ -54,6 +55,22 @@ describe('Exchanges card', () => {
     expect(html).toContain('Offline: no catalog');
     expect(html).toContain('Retry');
     expect(html).toContain('Install');
+  });
+
+  it('offers an update, and a reinstall for a plugin this build cannot run', () => {
+    const render = (update?: InstalledExchangePlugin['update']) => renderToStaticMarkup(
+      <ExchangesView list={{ ...list, installed: [{ ...list.installed[0]!, update }] }} busy={false} onInstall={noop} onUpdate={noop} onRetry={noop} onRemove={noop} />,
+    );
+    expect(render({ version: '1.3.0' })).toContain('Update to 1.3.0');
+    expect(render({ version: '1.1.0', reinstall: true })).toContain('Install version 1.1.0');
+    expect(render()).not.toContain('Update to');
+  });
+
+  it('says an update disarms and disconnects before it starts', () => {
+    const plugin = { ...list.installed[0]!, update: { version: '1.3.0' } };
+    const html = renderToStaticMarkup(<UpdateForm plugin={plugin} busy={false} onUpdate={noop} onCancel={noop} />);
+    expect(html).toContain('disarms and disconnects every OKX account');
+    expect(html).toContain('Update to 1.3.0');
   });
 
   it('keeps Approve disabled until the phrase matches exactly', () => {

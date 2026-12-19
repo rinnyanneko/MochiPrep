@@ -1,6 +1,6 @@
 # Exchange plugins for Dev builds, and updating a plugin
 
-Status: waiting for the owner's approval.
+Status: approved by the owner on 2026-12-19.
 
 ## Why
 
@@ -54,11 +54,11 @@ The same gaps hold back Bybit's and Binance's stock pairs and replay history.
 
 ### From Dev back to Stable
 
-A Stable build refuses a Dev-signed plugin, so the exchange's accounts stay disconnected until a Stable plugin is installed. The row says so and offers **Install the Stable version**. Until that click MochiPrep cannot close positions there, so the launcher's channel setting warns before the switch from Dev to Stable.
+A Stable build refuses a Dev-signed plugin, so the exchange's accounts stay disconnected until a Stable plugin is installed. The row says so and offers **Install version {version}**, the Stable catalog's, even when it is older. Until that click MochiPrep cannot close positions there, so the launcher's channel setting warns before the switch from Dev to Stable.
 
 ### Words
 
-- When the exchange's plugin has an update: "The OKX plugin 0.2.0 does not list NVDAUSDT. Version 0.2.2-dev.31 is available: update it in Settings > Exchanges, then try again."
+- When the exchange's plugin has an update: "The OKX plugin 0.2.0 does not list NVDAUSDT. Version 0.2.2-dev.31 is available in Settings > Exchanges and may add it."
 - Otherwise: "NVDAUSDT is not a USDT perpetual MochiPrep can trade on OKX."
 - The pair card shows the same update notice, so an old plugin is visible before a pair is typed.
 

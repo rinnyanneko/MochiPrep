@@ -156,7 +156,10 @@ async fn instrument_add_and_remove_texts() {
     );
     assert_eq!(
         send(&state, "POST", "/api/instruments", add("FAKEUSDT")).await,
-        error(400, "FAKEUSDT is not a live USDT crypto perpetual on OKX")
+        error(
+            400,
+            "FAKEUSDT is not a USDT perpetual MochiPrep can trade on OKX"
+        )
     );
     assert_eq!(
         send(&state, "POST", "/api/instruments", add("ada")).await,

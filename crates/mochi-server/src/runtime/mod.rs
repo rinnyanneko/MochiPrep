@@ -302,8 +302,13 @@ impl RuntimeHandle {
                     Arc::new(IntegrationInstaller::with_official_key(&dir, &key)),
                 );
             }
+            let mut exchanges = Installer::new(&dir);
+            // Exchange plugins only: no integration is published for the Dev channel.
+            if let Some(key) = crate::dev_plugin_key() {
+                exchanges = exchanges.also_official(key);
+            }
             (
-                Arc::new(Installer::new(&dir)),
+                Arc::new(exchanges),
                 Arc::new(IntegrationInstaller::new(&dir)),
             )
         });
