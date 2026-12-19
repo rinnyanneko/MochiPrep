@@ -20,6 +20,19 @@ pub(crate) fn dev_plugin_key() -> Option<String> {
     dev_key(VERSION, option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY"))
 }
 
+/// The Dev channel's plugin catalog, beside its update manifest. `None` in any build that does not
+/// also take the key that signs it.
+pub(crate) fn dev_catalog_url() -> Option<String> {
+    dev_plugin_key()?;
+    catalog_under(option_env!("MOCHIPREP_UPDATE_FEED_BASE"))
+}
+
+fn catalog_under(base: Option<&str>) -> Option<String> {
+    let base = base?.trim().trim_end_matches('/');
+    base.starts_with("https://")
+        .then(|| format!("{base}/dev/plugins.json"))
+}
+
 /// `key` is a Tauri public key: base64 of the minisign key text. One that does not decode is
 /// left out, so a bad setting trusts less, never more.
 fn dev_key(version: &str, key: Option<&str>) -> Option<String> {
@@ -162,7 +175,7 @@ mod build_version_tests {
 
 #[cfg(test)]
 mod dev_key_tests {
-    use super::dev_key;
+    use super::{catalog_under, dev_key};
 
     /// The repository variable holds base64 of the minisign text, as `tauri signer` prints it.
     #[test]
@@ -175,6 +188,16 @@ mod dev_key_tests {
         assert_eq!(dev_key("0.2.2-dev.31", None), None);
         for bad in ["", "not base64!", "bm90IGEga2V5"] {
             assert_eq!(dev_key("0.2.2-dev.31", Some(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_dev_catalog_is_beside_the_dev_update_manifest() {
+        let url = Some("https://feed.example/raw/dev/plugins.json".to_string());
+        assert_eq!(catalog_under(Some("https://feed.example/raw")), url);
+        assert_eq!(catalog_under(Some("https://feed.example/raw/")), url);
+        for bad in [None, Some(""), Some("http://feed.example/raw")] {
+            assert_eq!(catalog_under(bad), None, "{bad:?}");
         }
     }
 }
