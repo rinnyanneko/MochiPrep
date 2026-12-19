@@ -16,7 +16,7 @@ use mochi_plugin_host::{IntegrationInstaller, IntegrationSource, RestartPolicy};
 use mochi_plugin_protocol::integration::{
     Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
 };
-use mochi_plugin_sdk::integration::{serve_integration, Integration, Settings, StatusSender};
+use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use mochi_server::config::{config_from, Config};
 use mochi_server::routes::plugins::UPLOAD_LIMIT;
 use mochi_server::runtime::{NewsService, OfflineNews};
@@ -55,7 +55,7 @@ type Posted = (String, CardDelivery, Vec<String>, Card);
 struct Fake {
     calls: Mutex<Vec<String>>,
     cards: Mutex<Vec<Posted>>,
-    status: Mutex<Option<StatusSender>>,
+    status: Mutex<Option<EventSender>>,
     destinations: Mutex<Vec<Destination>>,
     /// Why it refuses its settings.
     refuse: Mutex<Option<String>>,
@@ -76,7 +76,7 @@ struct Fake {
 impl Fake {
     fn say(&self, state: ConnectionState, reason: Option<&str>) {
         let status = self.status.lock().unwrap().clone().unwrap();
-        status.send(state, reason.map(str::to_string));
+        status.status(state, reason.map(str::to_string));
     }
 
     fn calls(&self) -> Vec<String> {
@@ -100,7 +100,7 @@ impl Integration for Plugin {
     async fn configure(
         &self,
         settings: Settings,
-        status: StatusSender,
+        status: EventSender,
     ) -> Result<(), IntegrationError> {
         let call = format!(
             "configure {} {:?} {:?}",
@@ -952,7 +952,7 @@ async fn a_late_status_from_a_replaced_plugin_is_ignored() {
     until("the new one", async || w.plugin.count("configure") == 2).await;
     w.plugin.say(ConnectionState::Connected, None);
     w.connection_is(json!({ "state": "connected" })).await;
-    old.send(ConnectionState::Refused, Some("late".into()));
+    old.status(ConnectionState::Refused, Some("late".into()));
     // The new one's next status is taken in, and the old one's was not.
     w.plugin.say(ConnectionState::Reconnecting, None);
     w.connection_is(json!({ "state": "reconnecting" })).await;

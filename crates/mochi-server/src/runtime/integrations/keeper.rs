@@ -279,6 +279,7 @@ impl Task {
                         ask_again |= state == ConnectionState::Connected;
                         self.connection(link, state, reason).await;
                     }
+                    Ok(IntegrationEvent::Command { .. } | IntegrationEvent::Press { .. }) => {}
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,
                 },
@@ -529,6 +530,7 @@ mod tests {
                 fields: Vec::new(),
                 note: None,
                 at_ms: 0,
+                buttons: Vec::new(),
             },
             done: None,
         };

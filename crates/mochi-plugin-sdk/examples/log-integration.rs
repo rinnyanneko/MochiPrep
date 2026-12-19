@@ -10,7 +10,7 @@ use mochi_plugin_protocol::integration::{
     Card, CardDelivery, ConfigField, ConnectionState, Destination, IntegrationError,
     IntegrationKind, IntegrationManifest, Scope, INTEGRATION_PROTOCOL_VERSION,
 };
-use mochi_plugin_sdk::integration::{serve_integration, Integration, Settings, StatusSender};
+use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use tokio::io::{stdin, stdout, BufReader};
 
 #[derive(Default)]
@@ -43,11 +43,11 @@ impl Integration for LogIntegration {
     async fn configure(
         &self,
         settings: Settings,
-        status: StatusSender,
+        events: EventSender,
     ) -> Result<(), IntegrationError> {
         // A real plugin connects to its platform with the token here, in a task of its own.
         *self.chats.lock().unwrap() = settings.chats;
-        status.send(ConnectionState::Connected, None);
+        events.status(ConnectionState::Connected, None);
         Ok(())
     }
 

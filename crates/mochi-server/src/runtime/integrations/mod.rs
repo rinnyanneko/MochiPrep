@@ -211,9 +211,7 @@ fn trust_of(record: &IntegrationRecord) -> InstalledTrust {
 fn scope_names(scopes: &BTreeSet<Scope>) -> Vec<String> {
     scopes
         .iter()
-        .map(|scope| match scope {
-            Scope::Notify => "notify".to_string(),
-        })
+        .filter_map(|scope| Some(serde_json::to_value(scope).ok()?.as_str()?.to_string()))
         .collect()
 }
 

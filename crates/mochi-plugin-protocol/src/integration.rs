@@ -38,6 +38,16 @@ pub enum IntegrationKind {
 pub enum Scope {
     /// Receive notification cards for its destinations.
     Notify,
+    /// Read accounts, positions, agents and charts.
+    Read,
+    /// Commands that only lower risk: pause, stop, disarm, dismiss.
+    Act,
+    /// Commands that move a position or add risk, each confirmed first.
+    ActConfirmed,
+    /// Message an agent.
+    Instruct,
+    /// Switch an agent between AUTO and SIGNAL.
+    Settings,
 }
 
 /// One value the owner fills in, such as a bot token.
@@ -94,6 +104,12 @@ pub enum IntegrationRequest {
         users: Vec<String>,
         card: Card,
     },
+    /// Answer a `command` or `press`, where it was given.
+    Respond {
+        /// The [`Origin::interaction`] it answers.
+        interaction: String,
+        answer: Answer,
+    },
     /// Stop cleanly: the plugin answers, then exits.
     Shutdown,
 }
@@ -129,6 +145,14 @@ impl fmt::Debug for IntegrationRequest {
                 .field("users", users)
                 .field("card", card)
                 .finish(),
+            IntegrationRequest::Respond {
+                interaction,
+                answer,
+            } => f
+                .debug_struct("Respond")
+                .field("interaction", interaction)
+                .field("answer", answer)
+                .finish(),
             IntegrationRequest::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -160,6 +184,52 @@ pub struct Card {
     pub note: Option<String>,
     /// Unix milliseconds.
     pub at_ms: i64,
+    /// What the reader can press, in order. A platform without buttons can ask for the value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Button>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Button {
+    pub label: String,
+    /// Sent back as it is in a `press`: at most 64 bytes, and opaque to the plugin.
+    pub value: String,
+}
+
+/// The value may be a confirmation's code.
+impl fmt::Debug for Button {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Button")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the core says to a `command` or `press`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answer {
+    Card {
+        card: Card,
+        /// A PNG, base64.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+    },
+    /// Not someone the owner allows, or not there. Say nothing about why, or nothing at all.
+    Denied,
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Answer::Card { card, image } => f
+                .debug_struct("Card")
+                .field("card", card)
+                .field("image_len", &image.as_ref().map(String::len))
+                .finish(),
+            Answer::Denied => f.write_str("Denied"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -180,8 +250,23 @@ pub struct Destination {
     pub deliveries: BTreeSet<CardDelivery>,
 }
 
-/// A line the plugin sends without being asked.
+/// Who did something on the platform, where and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Origin {
+    /// The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without
+    /// spaces. `respond` names it.
+    pub interaction: String,
+    /// The platform's id of the person, as the platform itself reports it.
+    pub user: String,
+    pub chat: String,
+    /// A chat with that one person.
+    pub private: bool,
+    /// When the platform says it happened, in Unix milliseconds; not when the plugin read it.
+    pub sent_at_ms: i64,
+}
+
+/// A line the plugin sends without being asked.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum IntegrationEvent {
     /// The plugin's connection to its platform changed.
@@ -190,6 +275,46 @@ pub enum IntegrationEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Someone gave a command. Answered by one `respond`.
+    Command {
+        #[serde(flatten)]
+        origin: Origin,
+        /// The command's name, such as `status`.
+        name: String,
+        /// Everything after the name, as typed.
+        #[serde(default)]
+        args: String,
+    },
+    /// Someone pressed a button of a card. Answered by one `respond`.
+    Press {
+        #[serde(flatten)]
+        origin: Origin,
+        value: String,
+    },
+}
+
+/// What someone typed, and a confirmation's code, are shown as their lengths only.
+impl fmt::Debug for IntegrationEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IntegrationEvent::Status { state, reason } => f
+                .debug_struct("Status")
+                .field("state", state)
+                .field("reason", reason)
+                .finish(),
+            IntegrationEvent::Command { origin, name, args } => f
+                .debug_struct("Command")
+                .field("origin", origin)
+                .field("name_len", &name.len())
+                .field("args_len", &args.len())
+                .finish(),
+            IntegrationEvent::Press { origin, value } => f
+                .debug_struct("Press")
+                .field("origin", origin)
+                .field("value_len", &value.len())
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

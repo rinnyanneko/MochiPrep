@@ -1,5 +1,5 @@
 //! The serve loop of an integration plugin: a program that carries notifications to a chat
-//! platform (`mochi_plugin_protocol::integration`). A plugin implements [`Integration`] and
+//! platform, and commands from it (`mochi_plugin_protocol::integration`). A plugin implements [`Integration`] and
 //! passes it to [`serve_integration`].
 //!
 //! `configure` calls run one at a time in arrival order, so the last settings sent are the ones
@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationEnvelope, IntegrationError,
-    IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationReply, IntegrationRequest,
+    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationEnvelope,
+    IntegrationError, IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationReply,
+    IntegrationRequest, Origin,
 };
 use mochi_plugin_protocol::messages::{Line, Outcome};
 use serde::Serialize;
@@ -39,14 +40,27 @@ pub struct Settings {
     pub chats: Vec<String>,
 }
 
-/// Tells MochiPrep how the connection to the platform is.
+/// Tells MochiPrep what happens on the platform.
 #[derive(Clone)]
-pub struct StatusSender(mpsc::UnboundedSender<IntegrationEvent>);
+pub struct EventSender(mpsc::UnboundedSender<IntegrationEvent>);
 
-impl StatusSender {
-    /// `reason` is shown to the owner; never put a config value in it.
-    pub fn send(&self, state: ConnectionState, reason: Option<String>) {
+impl EventSender {
+    /// How the connection is. `reason` is shown to the owner; never put a config value in it.
+    pub fn status(&self, state: ConnectionState, reason: Option<String>) {
         let _ = self.0.send(IntegrationEvent::Status { state, reason });
+    }
+
+    /// Someone gave a command: `args` is everything after its `name`, as typed. The answer comes
+    /// to [`Integration::respond`].
+    pub fn command(&self, origin: Origin, name: String, args: String) {
+        let _ = self
+            .0
+            .send(IntegrationEvent::Command { origin, name, args });
+    }
+
+    /// Someone pressed the button with this `value`. Answered as a command is.
+    pub fn press(&self, origin: Origin, value: String) {
+        let _ = self.0.send(IntegrationEvent::Press { origin, value });
     }
 }
 
@@ -60,11 +74,11 @@ pub trait Integration: Send + Sync + 'static {
 
     /// Takes the owner's settings, after every start and again whenever the owner changes them;
     /// they replace the earlier ones. Answer once they are taken, without waiting for a
-    /// connection, and report that through `status`.
+    /// connection, and report that through `events`.
     fn configure(
         &self,
         settings: Settings,
-        status: StatusSender,
+        events: EventSender,
     ) -> impl Future<Output = Result<(), IntegrationError>> + Send;
 
     /// Where the plugin can post, for the allowed users and chats only.
@@ -80,6 +94,21 @@ pub trait Integration: Send + Sync + 'static {
         users: Vec<String>,
         card: Card,
     ) -> impl Future<Output = Result<(), IntegrationError>> + Send;
+
+    /// Posts `answer` where the command or press named `interaction` was made. One that only
+    /// relays notifications is never asked to.
+    fn respond(
+        &self,
+        interaction: String,
+        answer: Answer,
+    ) -> impl Future<Output = Result<(), IntegrationError>> + Send {
+        let _ = (interaction, answer);
+        async {
+            Err(IntegrationError::Invalid {
+                text: "This plugin takes no commands".into(),
+            })
+        }
+    }
 
     /// Runs once before the program ends; calls still in flight are dropped after it.
     fn shutdown(&self) -> impl Future<Output = ()> + Send;
@@ -97,7 +126,7 @@ where
     let mut tasks = JoinSet::new();
 
     let (status, mut statuses) = mpsc::unbounded_channel();
-    let status = StatusSender(status);
+    let status = EventSender(status);
     tasks.spawn({
         let out = out.clone();
         async move {
@@ -180,6 +209,16 @@ where
                             .deliver(destination, delivery, users, card)
                             .await
                     };
+                    answer::<I, _>(&out, id, sent).await;
+                });
+            }
+            IntegrationRequest::Respond {
+                interaction,
+                answer: said,
+            } => {
+                let (out, integration) = (out.clone(), integration.clone());
+                tasks.spawn(async move {
+                    let sent = async { integration.respond(interaction, said).await };
                     answer::<I, _>(&out, id, sent).await;
                 });
             }
@@ -299,15 +338,26 @@ mod tests {
         async fn configure(
             &self,
             settings: Settings,
-            status: StatusSender,
+            status: EventSender,
         ) -> Result<(), IntegrationError> {
             let token = settings.config["token"].to_string();
             self.note(format!("start {token}"));
             if token == "slow" {
                 self.gate.acquire().await.unwrap().forget();
             }
+            if token == "chatty" {
+                let origin = Origin {
+                    interaction: "i-1".into(),
+                    user: "42".into(),
+                    chat: "42".into(),
+                    private: true,
+                    sent_at_ms: 5,
+                };
+                status.command(origin.clone(), "status".into(), String::new());
+                status.press(origin, "cancel:1".into());
+            }
             if token == "refused" {
-                status.send(ConnectionState::Refused, Some("bad token".into()));
+                status.status(ConnectionState::Refused, Some("bad token".into()));
             }
             self.note(format!("end {token}"));
             Ok(())
@@ -337,6 +387,15 @@ mod tests {
             Ok(())
         }
 
+        async fn respond(
+            &self,
+            interaction: String,
+            answer: Answer,
+        ) -> Result<(), IntegrationError> {
+            self.note(format!("{interaction} {answer:?}"));
+            Ok(())
+        }
+
         async fn shutdown(&self) {
             self.note("shutdown".into());
         }
@@ -362,6 +421,7 @@ mod tests {
                 fields: Vec::new(),
                 note: None,
                 at_ms: 0,
+                buttons: Vec::new(),
             },
         }
     }
@@ -426,6 +486,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn commands_and_presses_are_sent_in_order() {
+        let (_, mut pipe) = Recorder::start();
+        pipe.send(1, configure("chatty")).await;
+        let mut events = Vec::new();
+        while events.len() < 2 {
+            if let Line::Event(event) = pipe.next_line().await.unwrap() {
+                events.push(serde_json::to_value(event).unwrap());
+            }
+        }
+        assert_eq!(events[0]["name"], "status");
+        assert_eq!(events[0]["user"], "42");
+        assert_eq!(events[1]["value"], "cancel:1");
+    }
+
+    #[tokio::test]
+    async fn respond_reaches_the_integration() {
+        let (recorder, mut pipe) = Recorder::start();
+        let request = IntegrationRequest::Respond {
+            interaction: "i-1".into(),
+            answer: Answer::Denied,
+        };
+        assert_eq!(pipe.ok(1, request).await, Value::Null);
+        assert_eq!(recorder.log(), ["i-1 Denied"]);
+    }
+
+    #[tokio::test]
     async fn a_panicking_delivery_is_answered_unknown() {
         let (_, mut pipe) = Recorder::start();
         let outcome = pipe.call(1, deliver("broken")).await;
@@ -452,7 +538,7 @@ mod tests {
             fn configure(
                 &self,
                 settings: Settings,
-                _status: StatusSender,
+                _status: EventSender,
             ) -> impl Future<Output = Result<(), IntegrationError>> + Send {
                 assert_ne!(settings.config["token"].as_str(), "broken");
                 async { Ok(()) }

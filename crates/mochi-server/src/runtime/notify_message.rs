@@ -556,6 +556,7 @@ impl Message {
                 .collect(),
             note: self.note(),
             at_ms: self.at,
+            buttons: Vec::new(),
         }
     }
 
