@@ -1265,3 +1265,53 @@ async fn a_test_notification_reports_each_destination() {
     );
     w.shutdown().await;
 }
+
+/// What a plugin stopped offering must not keep the owner from changing anything else.
+#[tokio::test]
+async fn an_outdated_plugin_route_does_not_block_other_changes() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "ping" })).await.0, 200);
+    w.plugin.destinations.lock().unwrap()[0].deliveries = BTreeSet::from([CardDelivery::On]);
+    w.plugin.say(ConnectionState::Connected, None);
+    until("its new places", async || {
+        w.notifications().await["plugins"][0]["deliveries"] == json!(["on"])
+    })
+    .await;
+    let mut routing = w.notifications().await["routing"].clone();
+    routing["syncLost"]["desktop"] = "off".into();
+    let (status, body) = w.send("PUT", ROUTING, Some(routing.clone())).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["routing"]["agentPaused"]["plugins"]["acme/room"],
+        "ping"
+    );
+    // Choosing it anew is still refused.
+    routing["syncLost"]["plugins"] = json!({ "acme/room": "ping" });
+    assert_eq!(w.send("PUT", ROUTING, Some(routing)).await.0, 400);
+    // The alert still goes out, the way that is left.
+    w.agent_paused().await;
+    assert_eq!(w.cards(1).await[0].1, CardDelivery::On);
+    w.shutdown().await;
+}
+
+/// Only the card being sent is lost with the plugin: it may have arrived. Which branch notices
+/// the stop first is a matter of chance, so this runs a few times.
+#[tokio::test]
+async fn cards_not_yet_sent_wait_for_the_restart() {
+    for _ in 0..6 {
+        let w = world();
+        w.reachable().await;
+        assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+        w.plugin.hung.store(true, Ordering::SeqCst);
+        for _ in 0..4 {
+            w.agent_paused().await;
+        }
+        w.cards(1).await;
+        w.plugin.hung.store(false, Ordering::SeqCst);
+        w.plugin.crash.notify_one();
+        assert_eq!(w.cards(4).await.len(), 4);
+        assert_eq!(w.plugin.count("start"), 2);
+        w.shutdown().await;
+    }
+}

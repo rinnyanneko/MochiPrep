@@ -66,12 +66,17 @@ impl Runtime {
     }
 
     /// Refuses a route to a plugin that is not installed, or a delivery its destination does not
-    /// offer. One to a place the plugin does not name right now stays: it may come back.
+    /// offer. One to a place the plugin does not name right now stays: it may come back. So does
+    /// one `saved` before, or a place that now offers less would block every other change.
     pub(in crate::runtime) fn check_plugin_routes(
         &self,
         routes: &BTreeMap<String, Delivery>,
+        saved: &BTreeMap<String, Delivery>,
     ) -> Result<(), ApiError> {
         for (key, delivery) in routes {
+            if saved.get(key) == Some(delivery) {
+                continue;
+            }
             let Some((id, place)) = plugin_key(key) else {
                 return Err(ApiError::bad_request(
                     "That is not a place a plugin can post to",

@@ -204,6 +204,15 @@ impl Task {
                 asked = Some(ask(link.clone()).boxed()).into();
             }
             tokio::select! {
+                // In this order, so a stopped plugin is never given another card: those waiting
+                // are for the next start. Events come last, as a plugin may send any number.
+                biased;
+                () = link.stopped() => {
+                    if let (true, Some((done, outcome))) = (busy, (&mut delivering).await) {
+                        self.delivered(link, done, outcome);
+                    }
+                    return;
+                }
                 changed = self.settings.changed() => {
                     if changed.is_err() {
                         return;
@@ -211,15 +220,6 @@ impl Task {
                     refusal = self.configure(link).await;
                     ask_again = refusal.is_none();
                 }
-                event = events.recv() => match event {
-                    Ok(IntegrationEvent::Status { state, reason }) => {
-                        // A new connection may reach other places.
-                        ask_again |= state == ConnectionState::Connected;
-                        self.connection(link, state, reason).await;
-                    }
-                    Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                },
                 Some(answer) = &mut asked, if asking => {
                     asking = false;
                     self.destinations(link, answer).await;
@@ -235,7 +235,15 @@ impl Task {
                         delivering = Some(deliver(link.clone(), job).boxed()).into();
                     }
                 },
-                () = link.stopped() => return,
+                event = events.recv() => match event {
+                    Ok(IntegrationEvent::Status { state, reason }) => {
+                        // A new connection may reach other places.
+                        ask_again |= state == ConnectionState::Connected;
+                        self.connection(link, state, reason).await;
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
             }
         }
     }

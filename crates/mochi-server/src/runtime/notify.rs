@@ -575,8 +575,9 @@ impl Runtime {
         let telegram_group =
             self.notifier.channels.contains_key(TELEGRAM) && !self.telegram_chat_private();
         let routing = routing.validate(!telegram_group)?;
-        for route in routing.routes() {
-            self.check_plugin_routes(&route.plugins)?;
+        let saved = self.notify_routing();
+        for (route, saved) in routing.routes().into_iter().zip(saved.routes()) {
+            self.check_plugin_routes(&route.plugins, &saved.plugins)?;
         }
         set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &routing)
             .map_err(|e| self.api_error(e))
