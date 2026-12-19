@@ -2,7 +2,7 @@
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Envelope",
-    "description": "One request from the core. `id` pairs it with the plugin's [`Reply`]. The frames here are\ngeneric so the integration protocol shares them; the defaults are the exchange protocol's.",
+    "description": "One request from the core. `id` pairs it with the plugin's [`Reply`].",
     "type": "object",
     "properties": {
       "id": {
