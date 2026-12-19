@@ -227,6 +227,7 @@ impl Runtime {
         outcome: Result<Option<IntegrationRecord>, String>,
     ) -> Result<(), ApiError> {
         self.integrations.changing.remove(id);
+        let before = self.integration_record(id)?;
         let written = match outcome {
             Ok(Some(record)) => mochi_store::upsert_integration(self.connection(), &record)
                 .map_err(|e| self.api_error(e)),
@@ -234,19 +235,19 @@ impl Runtime {
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
-        match self.integration_record(id) {
-            Ok(Some(record)) => self.integrations.load(&record),
-            // Removed: nothing of it is kept in memory either.
-            _ => {
-                self.integrations.configs.remove(id);
-            }
+        let after = self.integration_record(id)?;
+        if let Some(record) = &after {
+            self.integrations.load(record);
         }
-        // A new publisher under the same id never gets the earlier one's token, which the store
-        // dropped with the record.
-        if mochi_store::saved_integration_config_ids(self.connection())
-            .is_ok_and(|saved| !saved.iter().any(|saved| saved == id))
-        {
+        // The store dropped a removed plugin's config with its record, and that of one replaced
+        // by another publisher, who must get neither the token nor the notifications.
+        let same_publisher = matches!((&before, &after), (Some(before), Some(after))
+            if same_key(&before.publisher_key, &after.publisher_key));
+        if !same_publisher {
             self.integrations.configs.remove(id);
+            if let Err(error) = self.forget_plugin_routes(id) {
+                tracing::warn!(error = %error.message(), "could not clear a plugin's notification routes");
+            }
         }
         self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);

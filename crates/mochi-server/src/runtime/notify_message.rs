@@ -1,9 +1,10 @@
-//! What an outside notification says and how each service shows it: a Discord embed, or Telegram
-//! HTML. The position words and colours are the ones the owner sees in the app. They are kept
+//! What an outside notification says and how each service shows it: a Discord embed, Telegram
+//! HTML, or a card for an integration plugin. The position words and colours are the ones the owner sees in the app. They are kept
 //! there, in the browser, which hands over a copy because nothing is open when a message is sent.
 
 use mochi_domain::time::iso_string;
 use mochi_domain::PositionSide;
+use mochi_plugin_protocol::integration::{Card, CardField};
 use serde::{Deserialize, Serialize};
 
 use super::notify::PositionSeen;
@@ -537,6 +538,25 @@ impl Message {
             // Agent and account names are typed by people: no @everyone pings from them.
             "allowed_mentions": { "parse": [] },
         })
+    }
+
+    /// As an integration plugin gets it: cut as the others are, and not escaped, which depends
+    /// on the platform.
+    pub(super) fn card(&self) -> Card {
+        Card {
+            color: self.color,
+            mark: self.mark.into(),
+            title: truncate(&self.title, TITLE_MAX / 2),
+            fields: self
+                .filled()
+                .map(|(name, value)| CardField {
+                    name: name.into(),
+                    value,
+                })
+                .collect(),
+            note: self.note(),
+            at_ms: self.at,
+        }
     }
 
     /// Telegram's HTML: a bold title, then a line per field.

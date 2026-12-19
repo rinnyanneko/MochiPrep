@@ -1037,3 +1037,228 @@ async fn a_hung_plugin_does_not_hold_up_shutdown() {
     w.shutdown().await;
     assert!(started.elapsed() < Duration::from_secs(8));
 }
+
+const ROUTING: &str = "/api/settings/notifications/routing";
+
+impl World {
+    async fn notifications(&self) -> Value {
+        self.ok("GET", "/api/settings/notifications", None).await
+    }
+
+    /// Sends the agent-paused event to each `(key, delivery)`, and to nothing else.
+    async fn route(&self, plugins: Value) -> (u16, Value) {
+        let mut routing = self.notifications().await["routing"].clone();
+        routing["agentPaused"] =
+            json!({ "desktop": "on", "discord": "on", "telegram": "off", "plugins": plugins });
+        self.send("PUT", ROUTING, Some(routing)).await
+    }
+
+    async fn agent_paused(&self) {
+        let runtime = &self.state.runtime;
+        runtime
+            .call(|r| r.notify_agent_paused("grid_1", "out of funds"))
+            .await
+            .unwrap();
+    }
+
+    async fn cards(&self, count: usize) -> Vec<(String, CardDelivery, Vec<String>, Card)> {
+        until("the cards", async || {
+            self.plugin.cards.lock().unwrap().len() >= count
+        })
+        .await;
+        self.plugin.cards.lock().unwrap().clone()
+    }
+
+    /// Runs the plugin with a room and a private chat, and the owner and one other allowed.
+    async fn reachable(&self) {
+        *self.plugin.destinations.lock().unwrap() = vec![
+            place("room", "Alerts", false),
+            Destination {
+                deliveries: BTreeSet::from([CardDelivery::Ping]),
+                ..place("dm", "Me", true)
+            },
+        ];
+        self.running().await;
+        let access = json!({
+            "users": [
+                { "id": "42", "label": "Me", "ping": true },
+                { "id": "43", "label": "Friend", "ping": false }
+            ],
+            "chats": []
+        });
+        self.ok("PUT", "/api/integrations/acme/access", Some(access))
+            .await;
+        until("its places", async || {
+            self.notifications().await["plugins"]
+                .as_array()
+                .unwrap()
+                .len()
+                == 2
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn an_event_reaches_the_chosen_destination() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(
+        w.notifications().await["plugins"][0],
+        json!({
+            "key": "acme/room", "plugin": "Acme", "name": "Alerts", "private": false,
+            "deliveries": ["on", "ping"]
+        })
+    );
+    let (status, body) = w
+        .route(json!({ "acme/room": "on", "acme/dm": "off" }))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // Switched off is the same as not listed.
+    assert_eq!(
+        body["routing"]["agentPaused"]["plugins"],
+        json!({ "acme/room": "on" })
+    );
+    w.agent_paused().await;
+    let cards = w.cards(1).await;
+    assert_eq!(cards.len(), 1);
+    let (destination, delivery, users, card) = &cards[0];
+    assert_eq!(
+        (destination.as_str(), *delivery),
+        ("room", CardDelivery::On)
+    );
+    assert!(users.is_empty());
+    assert_eq!(card.title, "Agent paused");
+    // As typed: escaping is the plugin's own.
+    assert_eq!(
+        (card.fields[0].name.as_str(), card.fields[0].value.as_str()),
+        ("Agent", "grid_1")
+    );
+    assert_eq!(card.note.as_deref(), Some("out of funds"));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ping_names_only_marked_users() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "ping" })).await.0, 200);
+    w.agent_paused().await;
+    let (_, delivery, users, _) = w.cards(1).await.remove(0);
+    assert_eq!(delivery, CardDelivery::Ping);
+    assert_eq!(users, ["42"]);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn nothing_is_sent_without_the_notify_scope() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    w.db(|conn| {
+        let record = mochi_store::integrations(conn).unwrap().remove(0);
+        let record = IntegrationRecord {
+            scopes: Vec::new(),
+            ..record
+        };
+        mochi_store::upsert_integration(conn, &record).unwrap();
+    })
+    .await;
+    assert_eq!(w.notifications().await["plugins"], json!([]));
+    w.agent_paused().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(w.plugin.cards.lock().unwrap().is_empty());
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_delivery_the_destination_lacks_is_refused() {
+    let w = world();
+    w.reachable().await;
+    for bad in ["acme/dm", "other/room", "acme"] {
+        let (status, body) = w.route(json!({ bad: "on" })).await;
+        assert_eq!(status, 400, "{bad}: {body}");
+    }
+    // One it does not name right now is kept, and sends nothing.
+    let (status, _) = w
+        .route(json!({ "acme/gone": "on", "acme/dm": "ping" }))
+        .await;
+    assert_eq!(status, 200);
+    w.agent_paused().await;
+    assert_eq!(w.cards(1).await[0].0, "dm");
+    let routing = w.notifications().await["routing"].clone();
+    assert_eq!(routing["agentPaused"]["plugins"]["acme/gone"], "on");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_a_plugin_clears_its_routes() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    w.ok("DELETE", "/api/integrations/acme", None).await;
+    let notifications = w.notifications().await;
+    assert_eq!(
+        notifications["routing"]["agentPaused"],
+        json!({ "desktop": "on", "discord": "on", "telegram": "off" })
+    );
+    assert_eq!(notifications["plugins"], json!([]));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hung_plugin_delays_nothing_else() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    let discord = json!({ "url": "https://discord.com/api/webhooks/1/abc" });
+    w.ok("PUT", "/api/settings/notifications/discord", Some(discord))
+        .await;
+    let runtime = w.state.runtime.clone();
+    let sent = runtime.call(|r| r.capture_notifications()).await.unwrap();
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    // More than its queue holds: the rest are dropped.
+    for _ in 0..70 {
+        w.agent_paused().await;
+    }
+    assert_eq!(sent.lock().unwrap().len(), 70);
+    let notes = runtime.call(|r| r.desktop_notes(0)).await.unwrap();
+    assert_eq!(notes.last().unwrap().seq, 70);
+    // Its status still gets through.
+    w.plugin.say(ConnectionState::Reconnecting, None);
+    w.connection_is(json!({ "state": "reconnecting" })).await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_test_notification_reports_each_destination() {
+    let w = world();
+    let test = "/api/settings/notifications/test";
+    let (status, _) = w.send("POST", test, None).await;
+    assert_eq!(status, 400);
+    w.reachable().await;
+    let mut results = w.ok("POST", test, None).await;
+    results
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|r| r["channel"].to_string());
+    assert_eq!(
+        results,
+        json!([
+            { "channel": "acme/dm", "ok": true, "error": null },
+            { "channel": "acme/room", "ok": true, "error": null }
+        ])
+    );
+    let cards = w.cards(2).await;
+    assert_eq!(cards[0].3.title, "Test notification");
+    // Each the quietest way it has.
+    assert_eq!(
+        (cards[1].0.as_str(), cards[1].1),
+        ("dm", CardDelivery::Ping)
+    );
+    assert_eq!(
+        (cards[0].0.as_str(), cards[0].1),
+        ("room", CardDelivery::On)
+    );
+    w.shutdown().await;
+}

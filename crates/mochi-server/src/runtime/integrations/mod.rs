@@ -1,6 +1,6 @@
 //! The integration plugins (chat platforms) the owner installed: their state, and what the
 //! Settings page is shown. `manage` holds the owner's changes, `config` what they filled in,
-//! and `keeper` runs an enabled plugin.
+//! `keeper` runs an enabled plugin, and `notify` sends it the owner's notifications.
 //!
 //! As with exchange plugins, which ones run comes from the owner's records and the files under
 //! the plugins folder, a plugin's key comes from its record and never from the files, and its
@@ -30,8 +30,10 @@ use keeper::{Keeper, Report, Settings, Turn};
 mod config;
 mod keeper;
 mod manage;
+mod notify;
 
 pub use keeper::ConnectionView;
+pub use notify::PluginDestination;
 
 /// What an integration's files held when they were last checked.
 enum Slot {
