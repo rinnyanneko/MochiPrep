@@ -8,7 +8,6 @@
 //! `log-integration --manifest` prints the static manifest `scripts/plugin-package.mjs` packs.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,7 +17,7 @@ use mochi_plugin_protocol::integration::{
     IntegrationKind, IntegrationManifest, Origin, Scope, INTEGRATION_PROTOCOL_VERSION,
 };
 use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
-use tokio::io::{stdin, stdout, BufReader};
+use tokio::io::{stdin, stdout, AsyncWriteExt, BufReader};
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -128,32 +127,37 @@ impl Integration for LogIntegration {
         let path = self.commands.lock().unwrap().clone().unwrap_or_default();
         let mut name = path.into_os_string();
         name.push(".answers");
-        let mut options = std::fs::OpenOptions::new();
-        let written = options
-            .create(true)
-            .append(true)
-            .open(name)
-            .and_then(|mut file| writeln!(file, "{}", lines.join("\n")));
-        written.map_err(|error| IntegrationError::Refused {
-            text: error.to_string(),
-        })
+        let text = lines.join("\n") + "\n";
+        append(name.into(), text)
+            .await
+            .map_err(|error| IntegrationError::Refused {
+                text: error.to_string(),
+            })
     }
 
     async fn shutdown(&self) {}
 }
 
+async fn append(path: PathBuf, text: String) -> std::io::Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    let mut file = options.create(true).append(true).open(path).await?;
+    file.write_all(text.as_bytes()).await?;
+    file.flush().await
+}
+
+/// The whole lines of the file at `path`: one still being written has no end yet.
+async fn lines(path: &Path) -> Vec<String> {
+    let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    whole.lines().map(str::to_string).collect()
+}
+
 /// Sends each line added to the file at `path` from now on.
 async fn read_commands(path: PathBuf, user: String, chat: String, events: EventSender) {
-    let lines = |path: &Path| -> Vec<String> {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        // A line still being written has no end yet.
-        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-        whole.lines().map(str::to_string).collect()
-    };
-    let mut seen = lines(&path).len();
+    let mut seen = lines(&path).await.len();
     loop {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let all = lines(&path);
+        let all = lines(&path).await;
         for line in all.iter().skip(seen) {
             // A real plugin passes on the platform's own id and time of the message.
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
