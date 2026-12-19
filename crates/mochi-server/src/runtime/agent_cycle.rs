@@ -350,6 +350,20 @@ impl Runtime {
             }
             return Ok(());
         }
+        // A cycle on a replay gets as far as its prompt in here. One that panics is over.
+        let begun = std::panic::AssertUnwindSafe(|| self.start_cycle(id, trigger, reply));
+        std::panic::catch_unwind(begun).unwrap_or_else(|panic| {
+            self.abandon_cycle(id);
+            std::panic::resume_unwind(panic)
+        })
+    }
+
+    fn start_cycle(
+        &mut self,
+        id: &str,
+        trigger: CycleTrigger,
+        reply: Option<CycleReply>,
+    ) -> Result<(), ApiError> {
         let mut agent = self.require_agent(id)?;
         let account = self.require_account(&agent.account_id)?;
         let timeframe: Timeframe =

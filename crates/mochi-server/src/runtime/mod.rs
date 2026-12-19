@@ -21,7 +21,9 @@ pub use exchange::{
     Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
 };
 pub use exchange_pairs::PairList;
-pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
+pub use execution::{
+    ClosePosition, ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta,
+};
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
@@ -2138,13 +2140,15 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&mut runtime))) {
             // The completion owns the reply and is dropped on unwind. Release only its
             // matching cycle so the replay barrier and later requests cannot be stranded.
+            runtime.recover_from_panic(panic.as_ref());
             if let Some((id, token)) = cycle {
                 if runtime.agents.active.get(&id) == Some(&token) {
-                    runtime.agents.active.remove(&id);
-                    runtime.agents.told.remove(&id);
+                    let settled = catch_unwind(AssertUnwindSafe(|| runtime.abandon_cycle(&id)));
+                    if let Err(panic) = settled {
+                        runtime.recover_from_panic(panic.as_ref());
+                    }
                 }
             }
-            runtime.recover_from_panic(panic.as_ref());
         }
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| runtime.pump_replay())) {
             runtime.recover_from_panic(panic.as_ref());

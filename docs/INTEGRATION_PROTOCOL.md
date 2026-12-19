@@ -66,7 +66,9 @@ Every command that is well formed gets at most one `respond`. Its `answer` is on
 - `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
 - `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
 
-There may be no answer at all: the plugin was stopped, the same `interaction` came twice, or the sender keeps going past the limit. Answers may come in another order than the commands.
+A person may ask 20 times a minute. The next command or press gets a card that says so, and those after it get no answer until the minute is over.
+
+There may be no answer at all: the plugin was stopped, the same `interaction` came twice, the sender keeps going past the limit, or too many commands are waiting. Answers may come in another order than the commands.
 
 | command | scope | what it does |
 | --- | --- | --- |
@@ -83,9 +85,9 @@ There may be no answer at all: the plugin was stopped, the same `interaction` ca
 
 Arming an account, limits, keys and adding or removing anything stay in the app.
 
-"Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
+"Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. A press that is told too many commands are running does not count. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
 
-MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out. Attempts by anyone else are only counted, and a command that is repeated or over a limit is not logged.
+MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out, and so is everything after the name of a command that was not understood or not allowed. Attempts by anyone else are only counted, and a command that gets no answer is not logged.
 
 ## The manifest
 
@@ -135,7 +137,7 @@ A destination that breaks a limit is left out; the others still count. A command
 | `configure`, `destinations`, `deliver`, `respond` | 30 seconds |
 | `shutdown` | 5 seconds, then the process is ended |
 
-Deliveries are sent one at a time and never resent, whatever the answer. `respond` does not wait for them. A plugin that leaves three `deliver` or `respond` requests in a row unanswered is restarted.
+Deliveries are sent one at a time and never resent, whatever the answer. `respond` does not wait for them. A plugin that leaves three `deliver` or `respond` requests in a row unanswered, in the order they were sent, is restarted.
 
 ## What the plugin may rely on
 

@@ -65,10 +65,11 @@ impl Canvas {
     }
 }
 
-/// 900 x 500: candles, price and UTC time labels, and the fills as triangles. `None` without a
-/// candle to draw.
+/// 900 x 500: candles of `candle_ms` each, price and UTC time labels, and the fills as triangles.
+/// `None` without a candle to draw.
 pub(super) fn chart_png(
     candles: &[Candle],
+    candle_ms: i64,
     marks: &[Mark],
     rise: Colour,
     fall: Colour,
@@ -143,12 +144,9 @@ pub(super) fn chart_png(
         canvas.text(&label, x, bottom + MARGIN);
     }
 
-    let bar = match candles[..] {
-        [.., before, last] => last.time - before.time,
-        _ => i64::MAX - last.time,
-    };
     for mark in marks {
-        let shown = mark.ts < last.time + bar && (low..=high).contains(&mark.price);
+        let shown =
+            mark.ts < last.time.saturating_add(candle_ms) && (low..=high).contains(&mark.price);
         let after = candles.partition_point(|candle| candle.time <= mark.ts);
         if let (true, Some(n)) = (shown, after.checked_sub(1)) {
             canvas.mark(middle(n), y_of(mark.price), mark.buy);
@@ -224,7 +222,7 @@ mod tests {
     }
 
     fn has(candles: &[Candle], marks: &[Mark], colour: Colour) -> bool {
-        let (_, _, pixels) = decoded(&chart_png(candles, marks, RISE, FALL).unwrap());
+        let (_, _, pixels) = decoded(&chart_png(candles, HOUR, marks, RISE, FALL).unwrap());
         pixels.chunks(3).any(|pixel| pixel == colour)
     }
 
@@ -241,14 +239,14 @@ mod tests {
             price: candles[n as usize].close,
             buy,
         });
-        let png = chart_png(&candles, &marks, RISE, FALL).unwrap();
+        let png = chart_png(&candles, HOUR, &marks, RISE, FALL).unwrap();
         let (width, height, _) = decoded(&png);
         assert_eq!((width, height), (900, 500));
         // To look at it.
         if let Ok(path) = std::env::var("MOCHIPREP_CHART_SAMPLE") {
             std::fs::write(path, &png).unwrap();
         }
-        assert!(chart_png(&[], &marks, RISE, FALL).is_none());
+        assert!(chart_png(&[], HOUR, &marks, RISE, FALL).is_none());
     }
 
     #[test]
@@ -267,7 +265,21 @@ mod tests {
             assert!(has(&flat, &[], RISE), "{price}");
         }
         let odd = [candle(0, f64::NAN, 1.0)];
-        assert!(chart_png(&odd, &[], RISE, FALL).is_none());
+        assert!(chart_png(&odd, HOUR, &[], RISE, FALL).is_none());
+    }
+
+    #[test]
+    fn a_single_candle_ends_too() {
+        let drawn = |ts: i64| {
+            let mark = Mark {
+                ts,
+                price: 15.0,
+                buy: true,
+            };
+            has(&[candle(5, 10.0, 20.0)], &[mark], BUY)
+        };
+        assert!(drawn(6 * HOUR - 1));
+        assert!(!drawn(6 * HOUR));
     }
 
     #[test]

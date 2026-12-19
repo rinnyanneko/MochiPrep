@@ -64,7 +64,7 @@ struct Fake {
     cards: Mutex<Vec<Posted>>,
     /// What it was told to say, and to which command.
     answers: Mutex<Vec<(String, Answer)>>,
-    /// It takes an answer, and never says so.
+    /// It takes an answer, and says so only at `release`.
     slow_answers: AtomicBool,
     status: Mutex<Option<EventSender>>,
     destinations: Mutex<Vec<Destination>>,
@@ -76,7 +76,7 @@ struct Fake {
     broken: AtomicBool,
     /// It takes a moment to end.
     slow_stop: AtomicBool,
-    /// Its next list of destinations waits for `release`.
+    /// Its next list of destinations waits for `release` too.
     held: AtomicBool,
     release: Notify,
     /// The names of the settings it was given, each time.
@@ -156,7 +156,7 @@ impl Integration for Plugin {
     async fn respond(&self, interaction: String, answer: Answer) -> Result<(), IntegrationError> {
         self.0.answers.lock().unwrap().push((interaction, answer));
         if self.0.slow_answers.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
+            self.0.release.notified().await;
         }
         Ok(())
     }

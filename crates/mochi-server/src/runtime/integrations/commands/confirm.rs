@@ -13,9 +13,9 @@ use super::parse::Command;
 use super::reply::{Reply, ORANGE, RED};
 use super::{account_label, text, Asked, Caller};
 use crate::error::ApiError;
-use crate::runtime::agents::{Told, ToldEnd};
+use crate::runtime::agents::{Terms, Told, ToldEnd};
 use crate::runtime::notify_message::{grouped, truncate};
-use crate::runtime::Runtime;
+use crate::runtime::{ClosePosition, Runtime};
 use crate::validate::{parse_body, Schema};
 
 const VALID_FOR: Duration = Duration::from_secs(60);
@@ -30,10 +30,8 @@ pub(super) enum Confirmed {
     Run {
         agent: String,
         resume: bool,
-        account: String,
-        symbols: Vec<String>,
         auto: bool,
-        armed: bool,
+        terms: Terms,
     },
     Close {
         account: String,
@@ -48,14 +46,12 @@ pub(super) enum Confirmed {
     },
     Auto {
         agent: String,
-        account: String,
-        symbols: Vec<String>,
-        armed: bool,
+        terms: Terms,
     },
     Tell {
         agent: String,
-        account: String,
         text: String,
+        terms: Terms,
     },
 }
 
@@ -128,12 +124,29 @@ impl Runtime {
         keeper.prompts.take(&caller.origin, code, Instant::now())
     }
 
-    /// An agent with its account, and whether that can send orders now.
-    fn agent_and_account(&self, id: &str) -> Result<(Agent, PaperAccount, bool), ApiError> {
+    /// An agent with its account, and on what it would trade now.
+    fn agent_and_account(&self, id: &str) -> Result<(Agent, PaperAccount, Terms), ApiError> {
         let agent = self.api_agent(id)?;
         let account = self.require_account(&agent.account_id)?;
-        let armed = self.is_armed(&account.id);
-        Ok((agent, account, armed))
+        let terms = self.terms(&agent);
+        Ok((agent, account, terms))
+    }
+
+    /// What starting or resuming an agent would do now.
+    fn run_plan(
+        &self,
+        id: &str,
+        resume: bool,
+    ) -> Result<(Confirmed, Agent, PaperAccount), ApiError> {
+        let (agent, account, terms) = self.agent_and_account(id)?;
+        self.assert_can_run(&agent)?;
+        let plan = Confirmed::Run {
+            agent: agent.id.clone(),
+            resume,
+            auto: agent.execution_mode == "AUTO",
+            terms,
+        };
+        Ok((plan, agent, account))
     }
 }
 
@@ -152,7 +165,7 @@ impl Asked<'_> {
                 return Ok(Reply::new("💡", title));
             }
             Command::Tell { agent, text } if confirmed.is_none() => {
-                let told = self.tell(agent.clone(), text.clone(), false).await?;
+                let told = self.tell(agent.clone(), text.clone(), None).await?;
                 if let Some(reply) = told {
                     return Ok(reply);
                 }
@@ -162,7 +175,7 @@ impl Asked<'_> {
         let (plan, mut question) = self.plan(&command).await?;
         if let Some(agreed) = confirmed {
             if agreed != plan {
-                return Ok(Reply::refused(self.words.changed, "refused: it changed"));
+                return Ok(self.changed());
             }
             return self.carry_out(plan).await;
         }
@@ -188,6 +201,10 @@ impl Asked<'_> {
         Ok(question.note(format!("{note}\n\n{}", self.words.confirm_note)))
     }
 
+    fn changed(&self) -> Reply {
+        Reply::refused(self.words.changed, "refused: it changed")
+    }
+
     /// What `command` would do now, and the question that says so. Fails when it cannot be done.
     async fn plan(&self, command: &Command) -> Result<(Confirmed, Reply), ApiError> {
         let w = self.words;
@@ -202,28 +219,27 @@ impl Asked<'_> {
             Command::Execute { signal } => self.plan_execute(signal).await,
             Command::Mode { agent, .. } => {
                 let found = self.runtime.call(move |r| r.agent_and_account(&agent));
-                let (agent, account, armed) = found.await??;
+                let (agent, account, terms) = found.await??;
                 let question = Reply::new("❓", w.auto_q.replace("{}", &agent.name))
-                    .field(w.account, self.account_line(&account, armed))
+                    .field(w.account, self.account_line(&account, terms.armed))
                     .field(w.pair, agent.symbols.join(", "));
                 let plan = Confirmed::Auto {
                     agent: agent.id,
-                    account: account.id,
-                    symbols: agent.symbols,
-                    armed,
+                    terms,
                 };
                 Ok((plan, question))
             }
             Command::Tell { agent, text } => {
                 let found = self.runtime.call(move |r| r.agent_and_account(&agent));
-                let (agent, account, armed) = found.await??;
+                let (agent, account, terms) = found.await??;
                 let question = Reply::new("❓", w.tell_q.replace("{}", &agent.name))
-                    .field(w.account, self.account_line(&account, armed))
+                    .field(w.account, self.account_line(&account, terms.armed))
+                    .field(w.pair, agent.symbols.join(", "))
                     .note(text.clone());
                 let plan = Confirmed::Tell {
                     agent: agent.id,
-                    account: account.id,
                     text,
+                    terms,
                 };
                 Ok((plan, question))
             }
@@ -234,24 +250,16 @@ impl Asked<'_> {
     async fn plan_run(&self, agent: String, resume: bool) -> Result<(Confirmed, Reply), ApiError> {
         let w = self.words;
         let found = self.runtime.call(move |r| {
-            let found = r.agent_and_account(&agent)?;
-            r.assert_can_run(&found.0)?;
-            Ok::<_, ApiError>(found)
+            let (plan, agent, account) = r.run_plan(&agent, resume)?;
+            let armed = r.is_armed(&account.id);
+            Ok::<_, ApiError>((plan, agent, account, armed))
         });
-        let (agent, account, armed) = found.await??;
+        let (plan, agent, account, armed) = found.await??;
         let title = if resume { w.resume_q } else { w.start_q };
         let question = Reply::new("❓", title.replace("{}", &agent.name))
             .field(w.account, self.account_line(&account, armed))
-            .field(w.mode, agent.execution_mode.clone())
+            .field(w.mode, agent.execution_mode)
             .field(w.pair, agent.symbols.join(", "));
-        let plan = Confirmed::Run {
-            auto: agent.execution_mode == "AUTO",
-            agent: agent.id,
-            resume,
-            account: account.id,
-            symbols: agent.symbols,
-            armed,
-        };
         Ok((plan, question))
     }
 
@@ -331,34 +339,57 @@ impl Asked<'_> {
         Ok((plan, question))
     }
 
+    /// Does what was agreed to, unless it changed: whatever applies it checks that once more, in
+    /// the same step.
     async fn carry_out(&self, plan: Confirmed) -> Result<Reply, ApiError> {
         let w = self.words;
         match plan {
-            Confirmed::Run { agent, resume, .. } => {
+            Confirmed::Run {
+                ref agent, resume, ..
+            } => {
+                let id = agent.clone();
                 let started = self.runtime.call(move |r| {
-                    let name = r.api_agent(&agent)?.name;
-                    if resume {
-                        r.resume_agent(&agent)?;
-                    } else {
-                        r.start_agent(&agent)?;
+                    let (now, agent, _) = r.run_plan(&id, resume)?;
+                    if now != plan {
+                        return Ok(None);
                     }
-                    Ok::<_, ApiError>(name)
+                    if resume {
+                        r.resume_agent(&id)?;
+                    } else {
+                        r.start_agent(&id)?;
+                    }
+                    Ok::<_, ApiError>(Some(agent.name))
                 });
-                let name = started.await??;
+                let Some(name) = started.await?? else {
+                    return Ok(self.changed());
+                };
                 let title = if resume { w.resumed } else { w.started };
                 Ok(Reply::new("▶️", title.replace("{}", &name)))
             }
-            Confirmed::Auto { agent, .. } => {
-                let saved = self.runtime.call(move |r| r.set_agent_mode(&agent, true));
-                let title = w.auto_mode.replace("{}", &saved.await??.name);
+            Confirmed::Auto { agent, terms } => {
+                let saved = self.runtime.call(move |r| {
+                    if r.terms(&r.api_agent(&agent)?) != terms {
+                        return Ok(None);
+                    }
+                    r.set_agent_mode(&agent, true).map(Some)
+                });
+                let Some(agent) = saved.await?? else {
+                    return Ok(self.changed());
+                };
+                let title = w.auto_mode.replace("{}", &agent.name);
                 Ok(Reply::new("🤖", title))
             }
             Confirmed::Close {
                 account,
                 symbol,
-                position,
+                position: id,
+                quantity,
                 ..
-            } => self.close(account, symbol, position).await,
+            } => {
+                let agreed = Some(quantity);
+                let position = ClosePosition { id, agreed };
+                self.close(account, symbol, position).await
+            }
             Confirmed::Execute { signal, .. } => {
                 let record = self.runtime.execute_signal(signal).await?;
                 let outcome = text(&record["outcome"]);
@@ -368,9 +399,9 @@ impl Asked<'_> {
                 reply.outcome = outcome;
                 Ok(reply)
             }
-            Confirmed::Tell { agent, text, .. } => {
-                let told = self.tell(agent, text, true).await?;
-                Ok(told.unwrap_or_else(|| Reply::refused(w.changed, "refused: it changed")))
+            Confirmed::Tell { agent, text, terms } => {
+                let told = self.tell(agent, text, Some(terms)).await?;
+                Ok(told.unwrap_or_else(|| self.changed()))
             }
         }
     }
@@ -379,7 +410,7 @@ impl Asked<'_> {
         &self,
         account: String,
         symbol: String,
-        position: String,
+        position: ClosePosition,
     ) -> Result<Reply, ApiError> {
         let w = self.words;
         let engine = self.runtime.execution(&account).await?;
@@ -416,19 +447,19 @@ impl Asked<'_> {
     }
 
     /// Runs one cycle of the agent with `message`. `None`: it would trade by itself, and that was
-    /// not `confirmed`.
+    /// not `agreed` to, or on other terms.
     async fn tell(
         &self,
         agent: String,
         message: String,
-        confirmed: bool,
+        agreed: Option<Terms>,
     ) -> Result<Option<Reply>, ApiError> {
         // The page's own limits on a message.
         parse_body::<Value>(Schema::AgentMessage, &json!({ "text": message }))?;
         let id = agent.clone();
         let named = self.runtime.call(move |r| r.api_agent(&id));
         let name = named.await??.name;
-        let end = match self.runtime.tell_agent(agent, message, confirmed).await? {
+        let end = match self.runtime.tell_agent(agent, message, agreed).await? {
             Told::NeedsConfirmation => return Ok(None),
             Told::Started(end) => end,
         };
@@ -447,7 +478,13 @@ impl Asked<'_> {
                 return Ok(Some(reply));
             }
         };
-        let failed = !records.is_empty() && records.iter().all(|r| r["outcome"] == "AI_ERROR");
+        // One request is for every pair. Those left out of it, such as one without a price, say
+        // nothing about its answer.
+        let refused = |r: &Value| r["outcome"] == "AI_ERROR";
+        let failed = records.iter().any(refused)
+            && records
+                .iter()
+                .all(|r| refused(r) || r["outcome"] == "DATA_ERROR");
         let mut reply = if read && failed {
             Reply {
                 color: RED,
@@ -546,8 +583,12 @@ mod tests {
     fn asked(prompts: &mut Prompts, at: Instant) -> String {
         let plan = Confirmed::Tell {
             agent: "a".into(),
-            account: "b".into(),
             text: "hi".into(),
+            terms: Terms {
+                account: "b".into(),
+                symbols: vec!["BTCUSDT".into()],
+                armed: true,
+            },
         };
         prompts.open(&origin(), "stop_all".into(), Command::StopAll, plan, at)
     }

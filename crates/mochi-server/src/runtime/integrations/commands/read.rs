@@ -275,7 +275,9 @@ impl Asked<'_> {
             let [_, red, green, blue] = color(hex).unwrap_or_default().to_be_bytes();
             [red, green, blue]
         });
-        let drawn = tokio::task::spawn_blocking(move || chart_png(&candles, &marks, rise, fall));
+        let drawn = tokio::task::spawn_blocking(move || {
+            chart_png(&candles, timeframe.ms(), &marks, rise, fall)
+        });
         let (Ok(Some(png)), Some(last)) = (drawn.await, last) else {
             return Ok(Reply::refused(w.no_candles, "refused: no candles"));
         };

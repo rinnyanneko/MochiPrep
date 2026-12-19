@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use super::effect;
 use crate::error::ApiError;
-use crate::runtime::ProtectionMeta;
+use crate::runtime::{ClosePosition, ProtectionMeta};
 use crate::validate::{self, ClosePositionInput, PlaceOrderInput, ProtectionInput, Schema};
 use crate::AppState;
 
@@ -151,7 +151,9 @@ async fn close(
             symbol,
             input.fraction,
             input.client_order_id,
-            input.position_id,
+            input
+                .position_id
+                .map(|id| ClosePosition { id, agreed: None }),
         )
         .await?;
     state.runtime.invalidate(TRADED).await?;

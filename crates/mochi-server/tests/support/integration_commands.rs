@@ -7,11 +7,13 @@ use mochi_ai::{
     AiProvider, AiRequest, CompletionFuture, ProviderError, ProviderErrorCode, ProviderKind,
 };
 use mochi_core::paper::CreateAccountArgs;
-use mochi_domain::{DataSource, OrderRequest};
+use mochi_decimal::Dec;
+use mochi_domain::{Candle, DataSource, FeedStatus, OrderRequest, Quote, Timeframe};
 use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
 use mochi_plugin_protocol::integration::{Answer, Origin};
 use mochi_server::operation_log::OperationLog;
-use mochi_server::runtime::ARM_PHRASE;
+use mochi_server::runtime::live_feed::FeedResult;
+use mochi_server::runtime::{ClosePosition, LiveFeed, ARM_PHRASE};
 use mochi_server::validate::{self, Schema};
 use mochi_store::rows;
 
@@ -358,6 +360,62 @@ async fn more_than_eight_at_once_wait_but_stopping_does_not() {
     c.end().await;
 }
 
+/// Answers the plugin is slow to take, to people who are not even on the list, hold up nothing
+/// that stops trading.
+#[tokio::test]
+async fn stopping_works_while_the_plugin_takes_no_answers() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "AUTO").await;
+    c.w.plugin.slow_answers.store(true, Ordering::SeqCst);
+    for _ in 0..70 {
+        let stranger = Origin {
+            user: "7".into(),
+            ..c.origin()
+        };
+        c.send(&stranger, "status");
+    }
+    until("it has as many as it may", async || {
+        c.w.plugin.answers.lock().unwrap().len() >= 64
+    })
+    .await;
+    assert_eq!(c.ask("stop_all").await.title, "Everything is stopped");
+    c.ask("mode agent signal").await;
+    assert_eq!(c.agent().await.execution_mode, "SIGNAL");
+    c.w.plugin.slow_answers.store(false, Ordering::SeqCst);
+    c.w.plugin.release.notify_waiters();
+    until("the others are answered too", async || {
+        c.w.plugin.answers.lock().unwrap().len() == 72
+    })
+    .await;
+    c.end().await;
+}
+
+/// The owner can press the same button again.
+#[tokio::test]
+async fn a_confirmation_outlives_a_busy_moment() {
+    let c = Chat::new(ALL).await;
+    c.place(&c.main, "BUY", "0.01").await;
+    let question = c.ask("close main btc").await;
+    let confirm = button(&question, "confirm:");
+    c.w.plugin.slow_answers.store(true, Ordering::SeqCst);
+    for _ in 0..8 {
+        c.ask("status").await;
+    }
+    let busy = c.press(&confirm).await;
+    assert!(busy.title.starts_with("Too many commands"), "{busy:?}");
+    assert_eq!(c.positions(&c.main).await.len(), 1);
+    c.w.plugin.slow_answers.store(false, Ordering::SeqCst);
+    c.w.plugin.release.notify_waiters();
+    let mut card = busy;
+    until("there is a place", async || {
+        card = c.press(&confirm).await;
+        !card.title.starts_with("Too many commands")
+    })
+    .await;
+    assert_eq!(card.title, "Position closed");
+    c.end().await;
+}
+
 #[tokio::test]
 async fn an_answer_is_not_given_to_the_next_start() {
     let c = Chat::new(ALL).await;
@@ -541,9 +599,10 @@ async fn an_agents_card_matches_the_arena() {
     );
     let text = said(&c.ask("agent AGENT").await);
     let row = c.w.ok("GET", "/api/arena", None).await[0].clone();
-    let pnl: f64 = row["pnl"].as_str().unwrap().parse().unwrap();
-    assert!(pnl < 0.0, "{row}");
-    assert!(text.contains(&format!("Result: {pnl:.2}")), "{text}");
+    let pnl = Dec::parse(row["pnl"].as_str().unwrap()).unwrap();
+    assert!(pnl.is_negative(), "{row}");
+    let pnl = pnl.to_fixed_dp(2);
+    assert!(text.contains(&format!("Result: {pnl}")), "{text}");
     assert!(text.contains("Trades: 0"), "{text}");
     assert!(text.contains("BTCUSDT HOLD"), "{text}");
     c.end().await;
@@ -654,6 +713,39 @@ async fn pause_dismiss_and_signal_mode_run_at_once() {
     c.end().await;
 }
 
+/// What turns trading off needs nothing it does not name: a list that cannot be read stops neither.
+#[tokio::test]
+async fn stopping_works_when_agents_and_suggestions_cannot_be_read() {
+    for line in ["stop_all", "disarm okx"] {
+        let c = Chat::new(ALL).await;
+        let account = c.connect("OKX_LIVE").await;
+        c.arm(&account).await;
+        c.w.db(|conn| {
+            conn.execute_batch(
+                "ALTER TABLE agents RENAME TO agents_gone;
+                 ALTER TABLE decisions RENAME TO decisions_gone;",
+            )
+            .unwrap();
+        })
+        .await;
+        c.ask(line).await;
+        let status = c.w.ok("GET", "/api/exchange/status", None).await;
+        let armed = status.to_string().contains("\"armed\":true");
+        assert!(!armed, "{line}: {status}");
+        c.end().await;
+    }
+}
+
+#[tokio::test]
+async fn what_was_refused_is_logged_by_its_name_only() {
+    let c = Chat::new(ALL).await;
+    c.ask("agent looks-like-a-password").await;
+    let log = c.logged().await;
+    assert!(log.contains("42: agent -> refused"), "{log}");
+    assert!(!log.contains("looks-like-a-password"), "{log}");
+    c.end().await;
+}
+
 #[tokio::test]
 async fn a_busy_agents_mode_is_not_changed() {
     let c = Chat::new(ALL).await;
@@ -728,6 +820,63 @@ async fn a_close_that_changed_is_refused() {
     let card = c.press(&button(&another, "confirm:")).await;
     assert!(card.title.starts_with("This changed"), "{card:?}");
     assert_eq!(c.positions(&c.main).await.len(), 1);
+    c.end().await;
+}
+
+/// The position may change after the press was checked: the engine that closes it looks again.
+#[tokio::test]
+async fn only_the_agreed_size_is_closed() {
+    let c = Chat::new(ALL).await;
+    let okx = c.connect("OKX_LIVE").await;
+    c.arm(&okx).await;
+    for (account, size, other) in [(&c.main, "0.01", "0.005"), (&okx, "0.001", "0.002")] {
+        c.place(account, "BUY", size).await;
+        let engine = c.rt().execution(account).await.unwrap();
+        let id = c.positions(account).await[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let close = |agreed: &str| {
+            engine.close_position(
+                account.clone(),
+                "BTCUSDT".into(),
+                1.0,
+                uuid::Uuid::new_v4().to_string(),
+                Some(ClosePosition {
+                    id: id.clone(),
+                    agreed: Some(agreed.into()),
+                }),
+            )
+        };
+        let refused = close(other).await.unwrap_err();
+        assert!(refused.message().contains("has changed"), "{refused:?}");
+        assert_eq!(c.positions(account).await[0]["quantity"], size);
+        // The same number, written another way.
+        close(&format!("{size}0")).await.unwrap();
+        assert!(c.positions(account).await.is_empty());
+    }
+    c.end().await;
+}
+
+/// Its first order may still fill, so there is no second one until that is known.
+#[tokio::test]
+async fn a_close_waits_for_an_unanswered_one() {
+    let c = Chat::new(ALL).await;
+    let account = c.connect("OKX_LIVE").await;
+    c.arm(&account).await;
+    c.place(&account, "BUY", "0.001").await;
+    let first = c.ask("close OKX BTCUSDT").await;
+    let second = c.ask("close OKX BTCUSDT").await;
+    c.okx.state().drop_next_request = true;
+    let card = c.press(&button(&first, "confirm:")).await;
+    assert!(card.title.starts_with("Close order sent"), "{card:?}");
+    let sent = c.okx.state().placed.len();
+    let card = c.press(&button(&second, "confirm:")).await;
+    assert!(
+        said(&card).contains("earlier order to close this position"),
+        "{card:?}"
+    );
+    assert_eq!(c.okx.state().placed.len(), sent);
     c.end().await;
 }
 
@@ -854,6 +1003,31 @@ async fn execute_needs_an_armed_account_and_keeps_the_suggestion() {
 }
 
 #[tokio::test]
+async fn a_suggestion_being_executed_is_not_dismissed() {
+    let c = Chat::new(ALL).await;
+    let account = c.connect("OKX_LIVE").await;
+    c.arm(&account).await;
+    add_agent(c.rt(), &account, &["BTCUSDT"], "SIGNAL").await;
+    let long = decision("BTCUSDT", "LONG", Some(69_000.), None).to_string();
+    c.model.model.answer(long);
+    let id = cycle(c.rt()).await["id"].as_str().unwrap().to_string();
+    let question = c.press(&format!("execute:{id}")).await;
+    let hold = c.okx.hold_next("POST", "/trade/order");
+    let origin = c.origin();
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    events.press(origin.clone(), button(&question, "confirm:"));
+    let reached = tokio::time::timeout(Duration::from_secs(20), hold.reached());
+    reached.await.expect("the order reaches OKX");
+    let card = c.press(&format!("dismiss:{id}")).await;
+    hold.release();
+    assert_eq!(card.title, "That did not work");
+    assert!(said(&card).contains("being executed"), "{card:?}");
+    let done = c.card_for(&origin).await;
+    assert!(said(&done).contains("Outcome: EXECUTED"), "{done:?}");
+    c.end().await;
+}
+
+#[tokio::test]
 async fn a_disarmed_agent_is_not_started() {
     let c = Chat::new(ALL).await;
     let account = c.connect("OKX_LIVE").await;
@@ -921,8 +1095,22 @@ async fn an_armed_auto_agent_needs_confirmation() {
     c.arm(&account).await;
     let question = c.ask("tell agent buy more").await;
     assert!(said(&question).contains("buy more"), "{question:?}");
+    assert!(said(&question).contains("Pair: BTCUSDT"), "{question:?}");
     assert!(c.model.model.prompts().is_empty());
-    let card = c.press(&button(&question, "confirm:")).await;
+    // Not on a pair the question did not name.
+    for symbol in ["ETHUSDT", "BTCUSDT"] {
+        let mut agent = c.agent().await;
+        agent.symbol = symbol.into();
+        agent.symbols = vec![symbol.into()];
+        c.w.db(move |conn| rows::save_agent(conn, &agent).unwrap())
+            .await;
+        if symbol == "ETHUSDT" {
+            let card = c.press(&button(&question, "confirm:")).await;
+            assert!(card.title.starts_with("This changed"), "{card:?}");
+            assert!(c.model.model.prompts().is_empty());
+        }
+    }
+    let card = c.confirmed("tell agent buy more").await;
     assert_eq!(card.title, "agent answered");
     assert_eq!(c.model.model.prompts().len(), 1);
     c.end().await;
@@ -997,6 +1185,7 @@ async fn a_message_does_not_outlive_a_cycle_that_panicked() {
     add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
     let card = c.ask("tell agent hunter2").await;
     assert!(said(&card).contains("ended early"), "{card:?}");
+    assert_eq!(c.agent().await.status, "IDLE");
     cycle(c.rt()).await;
     let prompts = c.model.model.prompts();
     assert_eq!(prompts.len(), 1);
@@ -1012,6 +1201,42 @@ async fn a_model_that_failed_did_not_answer() {
     let card = c.ask("tell agent hello").await;
     assert_eq!(card.title, "That did not work");
     assert!(said(&card).contains("AI_ERROR"), "{card:?}");
+    c.end().await;
+}
+
+/// [`OkxFeed`] without a price for `NOPEUSDT`.
+struct Unpriced;
+
+impl LiveFeed for Unpriced {
+    fn track(&self, _: &str) {}
+    fn untrack(&self, _: &str) {}
+    fn get_quote(&self, symbol: &str) -> Option<Quote> {
+        (symbol != "NOPEUSDT").then(|| OkxFeed.get_quote(symbol))?
+    }
+    fn status(&self) -> FeedStatus {
+        OkxFeed.status()
+    }
+    fn candles<'a>(
+        &'a self,
+        symbol: &'a str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> FeedResult<'a, Vec<Candle>> {
+        OkxFeed.candles(symbol, timeframe, limit)
+    }
+}
+
+/// A pair the model was never asked about does not make an answer of a failed request.
+#[tokio::test]
+async fn a_model_that_failed_for_the_only_readable_pair_did_not_answer() {
+    let c = Chat::with(ALL, |options| options.live = Arc::new(Unpriced)).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT", "NOPEUSDT"], "SIGNAL").await;
+    c.model.broken.store(true, Ordering::SeqCst);
+    let card = c.ask("tell agent hello").await;
+    assert_eq!(card.title, "That did not work");
+    let text = said(&card);
+    assert!(text.contains("AI_ERROR"), "{text}");
+    assert!(text.contains("DATA_ERROR"), "{text}");
     c.end().await;
 }
 

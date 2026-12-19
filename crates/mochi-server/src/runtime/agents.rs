@@ -67,9 +67,17 @@ pub(super) struct ToldEnd {
     pub records: Vec<Value>,
 }
 
+/// On what an agent trades, for an owner's agreement to be about.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Terms {
+    pub account: String,
+    pub symbols: Vec<String>,
+    pub armed: bool,
+}
+
 /// What [`RuntimeHandle::tell_agent`] came to.
 pub(super) enum Told {
-    /// The agent would trade by itself, and the owner has not agreed to that.
+    /// The agent would trade by itself, and the owner has not agreed to that, or to other terms.
     NeedsConfirmation,
     /// The cycle runs; its end is sent here.
     Started(oneshot::Receiver<Result<ToldEnd, ApiError>>),
@@ -147,13 +155,13 @@ impl RuntimeHandle {
         result
     }
 
-    /// Runs one cycle with `text` in its prompt, which no other cycle ever sees. `confirmed`
-    /// says the owner agreed that the agent may trade at once. Refused while the agent is busy.
+    /// Runs one cycle with `text` in its prompt, which no other cycle ever sees. `agreed` are the
+    /// terms on which the owner lets the agent trade at once. Refused while the agent is busy.
     pub(super) async fn tell_agent(
         &self,
         id: String,
         text: String,
-        confirmed: bool,
+        agreed: Option<Terms>,
     ) -> Result<Told, ApiError> {
         // One step on the task, so the account is not armed, nor another cycle begun, between
         // the check and this cycle.
@@ -164,9 +172,12 @@ impl RuntimeHandle {
                     "This agent is busy. Try again in a moment.",
                 ));
             }
-            if !confirmed && r.trades_by_itself(&agent)? {
-                return Ok(Told::NeedsConfirmation);
-            }
+            let confirmed = match agreed {
+                Some(agreed) if agreed == r.terms(&agent) => true,
+                Some(_) => return Ok(Told::NeedsConfirmation),
+                None if r.trades_by_itself(&agent)? => return Ok(Told::NeedsConfirmation),
+                None => false,
+            };
             let (done, end) = oneshot::channel();
             let text = Some(text);
             let told = ToldCycle {
@@ -185,6 +196,27 @@ impl RuntimeHandle {
     }
 }
 impl Runtime {
+    pub(super) fn terms(&self, agent: &rows::Agent) -> Terms {
+        Terms {
+            account: agent.account_id.clone(),
+            symbols: agent.symbols.clone(),
+            armed: self.is_armed(&agent.account_id),
+        }
+    }
+    /// Frees an agent whose cycle ended in a panic, and whoever waits for it.
+    pub(super) fn abandon_cycle(&mut self, id: &str) {
+        self.agents.active.remove(id);
+        self.agents.told.remove(id);
+        let Ok(mut agent) = self.require_agent(id) else {
+            return;
+        };
+        if agent.status == "ANALYZING" || agent.status == "EXECUTING" {
+            agent.status = if agent.running { "WAITING" } else { "IDLE" }.into();
+            if let Err(error) = self.save_agent(&agent) {
+                tracing::warn!(error = %error.message(), "could not settle an agent's status");
+            }
+        }
+    }
     /// Whether a cycle of `agent` can place orders on an exchange without asking the owner.
     pub(super) fn trades_by_itself(&self, agent: &rows::Agent) -> Result<bool, ApiError> {
         let account = self.require_account(&agent.account_id)?;

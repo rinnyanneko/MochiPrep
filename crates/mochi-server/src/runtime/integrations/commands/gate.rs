@@ -11,8 +11,12 @@ use mochi_store::IntegrationAccess;
 const TOO_OLD_MS: i64 = 120_000;
 const PER_MINUTE: u32 = 20;
 const MINUTE: Duration = Duration::from_secs(60);
-/// Interactions remembered, so one handed over twice runs once.
-const REMEMBERED: usize = 1000;
+/// The most interactions remembered, so one handed over twice runs once. No one is let in past
+/// this: hundreds of people would have to write at once.
+const REMEMBERED: usize = 10_000;
+/// The same for those who are not on the list, whose oldest are forgotten instead: they are only
+/// told once less often.
+const STRANGERS_REMEMBERED: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
@@ -20,7 +24,7 @@ pub(super) enum Entry {
     Denied,
     TooOld,
     SlowDown,
-    /// Say nothing: it was run already, or its sender was just told to slow down.
+    /// Say nothing: it was answered already, or its sender was just told to slow down.
     Silent,
 }
 
@@ -36,7 +40,11 @@ struct Pace {
 pub(in crate::runtime::integrations) struct Gate {
     /// When the runtime started, in unix ms. What was sent before may have run in the last run.
     started: i64,
-    ran: VecDeque<String>,
+    /// What people on the list were answered, each until this time in unix ms: from then on it
+    /// is too old to run.
+    answered: HashMap<String, i64>,
+    /// Who was denied what.
+    denied: VecDeque<(String, String)>,
     /// By user, the listed ones only.
     paces: HashMap<String, Pace>,
     strangers: usize,
@@ -47,7 +55,8 @@ impl Gate {
     pub(super) fn new(started: i64) -> Gate {
         Gate {
             started,
-            ran: VecDeque::new(),
+            answered: HashMap::new(),
+            denied: VecDeque::new(),
             paces: HashMap::new(),
             strangers: 0,
             strangers_logged: None,
@@ -65,12 +74,32 @@ impl Gate {
         let listed = access.users.iter().any(|user| user.id == origin.user)
             && (origin.private || access.chats.iter().any(|chat| chat.id == origin.chat));
         if !listed {
+            let asked = (origin.user.clone(), origin.interaction.clone());
+            if self.denied.contains(&asked) {
+                return Entry::Silent;
+            }
+            if self.denied.len() == STRANGERS_REMEMBERED {
+                self.denied.pop_front();
+            }
+            self.denied.push_back(asked);
             self.strangers += 1;
             return Entry::Denied;
         }
-        if self.ran.contains(&origin.interaction) {
+        self.answered.retain(|_, until| now_ms <= *until);
+        if self.answered.len() >= REMEMBERED || self.answered.contains_key(&origin.interaction) {
             return Entry::Silent;
         }
+        let entry = self.pace(origin, now_ms, at);
+        if entry != Entry::Silent {
+            // The platform's clock may be ahead of this computer's.
+            let until = origin.sent_at_ms.max(now_ms).saturating_add(TOO_OLD_MS);
+            self.answered.insert(origin.interaction.clone(), until);
+        }
+        entry
+    }
+
+    /// Decides by its age, and by how much its sender asked in this minute.
+    fn pace(&mut self, origin: &Origin, now_ms: i64, at: Instant) -> Entry {
         let fresh = Pace {
             since: at,
             count: 0,
@@ -95,10 +124,6 @@ impl Gate {
                 _ => Entry::Silent,
             };
         }
-        if self.ran.len() == REMEMBERED {
-            self.ran.pop_front();
-        }
-        self.ran.push_back(origin.interaction.clone());
         Entry::Run
     }
 
@@ -232,6 +257,60 @@ mod tests {
         assert_eq!(door.enter(&stranger), Entry::Denied);
     }
 
+    /// The platform may hand over the same message again, whatever became of it.
+    #[test]
+    fn a_refusal_is_said_once() {
+        let mut door = Door::new();
+        let old = Origin {
+            sent_at_ms: NOW - 120_001,
+            ..origin(1)
+        };
+        assert_eq!(door.enter(&old), Entry::TooOld);
+        assert_eq!(door.enter(&old), Entry::Silent);
+        let stranger = Origin {
+            user: "7".into(),
+            ..origin(2)
+        };
+        assert_eq!(door.enter(&stranger), Entry::Denied);
+        assert_eq!(door.enter(&stranger), Entry::Silent);
+        assert_eq!(door.0.strangers_to_log(door.1), Some(1));
+        // Not even a listed user's own message, when a stranger named its id first.
+        assert_eq!(door.enter(&origin(2)), Entry::Run);
+        for n in 3..22 {
+            assert_eq!(door.enter(&origin(n)), Entry::Run);
+        }
+        assert_eq!(door.enter(&origin(22)), Entry::SlowDown);
+        door.1 += MINUTE;
+        assert_eq!(door.enter(&origin(22)), Entry::Silent);
+    }
+
+    #[test]
+    fn an_interaction_is_remembered_until_it_is_too_old_to_run() {
+        let (mut gate, mut at) = (Gate::new(NOW - 600_000), Instant::now());
+        let ahead = Origin {
+            sent_at_ms: NOW + 30_000,
+            ..origin(0)
+        };
+        assert_eq!(gate.enter(&access(), &ahead, NOW, at), Entry::Run);
+        // More than a thousand others, by many people.
+        let mut access = access();
+        for n in 1..=1500 {
+            let user = format!("u{n}");
+            access.users.push(IntegrationUser {
+                id: user.clone(),
+                label: String::new(),
+                ping: false,
+            });
+            let other = Origin { user, ..origin(n) };
+            assert_eq!(gate.enter(&access, &other, NOW, at), Entry::Run);
+        }
+        at += MINUTE * 2;
+        let later = NOW + 150_000;
+        assert_eq!(gate.enter(&access, &ahead, later, at), Entry::Silent);
+        assert_eq!(gate.enter(&access, &ahead, later + 1, at), Entry::TooOld);
+        assert_eq!(gate.answered.len(), 1);
+    }
+
     #[test]
     fn the_21st_in_a_minute_is_told_once() {
         let mut door = Door::new();
@@ -269,8 +348,12 @@ mod tests {
         assert_eq!(door.0.strangers_to_log(door.1), None);
         door.enter(&stranger);
         assert_eq!(door.0.strangers_to_log(door.1), Some(1));
-        door.enter(&stranger);
-        door.enter(&stranger);
+        for n in 2..4 {
+            door.enter(&Origin {
+                user: "7".into(),
+                ..origin(n)
+            });
+        }
         assert_eq!(door.0.strangers_to_log(door.1), None);
         door.1 += MINUTE;
         assert_eq!(door.0.strangers_to_log(door.1), Some(2));

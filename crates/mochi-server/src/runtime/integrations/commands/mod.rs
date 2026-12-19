@@ -52,6 +52,14 @@ pub(super) enum Ask {
     Press { value: String },
 }
 
+/// Whether a command only lowers risk, by its text alone.
+pub(super) fn only_lowers_risk(name: &str, args: &str) -> bool {
+    parse::row(name).is_some_and(|(name, _, scope)| {
+        let last = args.split_whitespace().last().unwrap_or_default();
+        *scope == Scope::Act || (*name == "mode" && last.eq_ignore_ascii_case("signal"))
+    })
+}
+
 /// Who asked, and through which start of which plugin.
 #[derive(Clone)]
 pub(super) struct Caller {
@@ -175,21 +183,30 @@ impl Asked<'_> {
             let reply = self.help(self.words.unknown, "refused: no such command");
             return Done::new("an unknown command", reply);
         };
+        // Until it is understood, its text may be anything, so the log only gets the name.
+        if !self.may(scope) {
+            return Done::new(name, self.no_permission());
+        }
+        // What stops trading must not fail over a list it does not need.
+        let known = match name {
+            "stop_all" => Ok(Ok(Known::default())),
+            _ => {
+                let accounts_only = name == "disarm";
+                self.runtime.call(move |r| r.known(accounts_only)).await
+            }
+        };
+        let known = match known {
+            Ok(Ok(known)) => known,
+            Ok(Err(error)) | Err(error) => return Done::new(name, self.failed(&error)),
+        };
         // A message to an agent is the owner's own words: never in the log.
         let asked = match name {
             "tell" => format!("tell ({} characters)", args.chars().count()),
             _ => format!("{name} {args}").trim_end().to_string(),
         };
-        if !self.may(scope) {
-            return Done::new(asked, self.no_permission());
-        }
-        let known = match self.runtime.call(|r| r.known()).await {
-            Ok(Ok(known)) => known,
-            Ok(Err(error)) | Err(error) => return Done::new(asked, self.failed(&error)),
-        };
         match parse::parse(name, args, &known) {
-            Ok(command) => self.run(asked, command, None).await,
-            Err(misread) => Done::new(asked, self.misread(name, usage, misread)),
+            Ok(command) => self.run(asked, command).await,
+            Err(misread) => Done::new(name, self.misread(name, usage, misread)),
         }
     }
 
@@ -204,6 +221,14 @@ impl Asked<'_> {
             "execute" => Command::Execute { signal },
             "dismiss" => Command::Dismiss { signal },
             "confirm" | "cancel" => {
+                // Before the question is used up: after a busy moment the button still works.
+                let slot = match kind {
+                    "confirm" => match self.slots.clone().try_acquire_owned() {
+                        Ok(slot) => Some(slot),
+                        Err(_) => return self.busy(kind),
+                    },
+                    _ => None,
+                };
                 let who = self.caller.clone();
                 let taken = self.runtime.call(move |r| r.take_prompt(&who, &signal));
                 let Ok(Some(open)) = taken.await else {
@@ -215,33 +240,43 @@ impl Asked<'_> {
                     reply.outcome = "cancelled".into();
                     return Done::new(asked, reply);
                 }
-                return self.run(asked, open.command, Some(open.plan)).await;
+                let (command, plan) = (open.command, Some(open.plan));
+                return self.run_in(slot, asked, command, plan).await;
             }
             _ => return gone("an unknown button"),
         };
-        self.run(format!("{kind} {rest} (button)"), command, None)
-            .await
+        self.run(format!("{kind} {rest} (button)"), command).await
     }
 
-    /// Runs `command`, or asks about it first. `confirmed` is what was agreed to.
-    async fn run(&self, asked: String, command: Command, confirmed: Option<Confirmed>) -> Done {
+    /// Runs `command`, or asks about it first.
+    async fn run(&self, asked: String, command: Command) -> Done {
+        // What lowers risk never waits for a place.
+        let lowers_risk =
+            command.scope() == Scope::Act || matches!(command, Command::Mode { auto: false, .. });
+        let slot = if lowers_risk {
+            None
+        } else {
+            match self.slots.clone().try_acquire_owned() {
+                Ok(slot) => Some(slot),
+                Err(_) => return self.busy(asked),
+            }
+        };
+        self.run_in(slot, asked, command, None).await
+    }
+
+    /// [`Asked::run`] in a place it has. `confirmed` is what was agreed to.
+    async fn run_in(
+        &self,
+        slot: Option<OwnedSemaphorePermit>,
+        asked: String,
+        command: Command,
+        confirmed: Option<Confirmed>,
+    ) -> Done {
         let scope = command.scope();
         // Again for a button: the owner may have taken the permission away since.
         if !self.may(scope) {
             return Done::new(asked, self.no_permission());
         }
-        // What lowers risk never waits for a place.
-        let slot = if scope == Scope::Act || matches!(command, Command::Mode { auto: false, .. }) {
-            None
-        } else {
-            match self.slots.clone().try_acquire_owned() {
-                Ok(slot) => Some(slot),
-                Err(_) => {
-                    let busy = Reply::refused(self.words.busy, "refused: too many at once");
-                    return Done::new(asked, busy);
-                }
-            }
-        };
         let reply = match scope {
             Scope::Read => self.read(command).await,
             Scope::Act => self.act(command).await,
@@ -252,6 +287,11 @@ impl Asked<'_> {
             reply: reply.unwrap_or_else(|error| self.failed(&error)),
             slot,
         }
+    }
+
+    fn busy(&self, asked: impl Into<String>) -> Done {
+        let busy = Reply::refused(self.words.busy, "refused: too many at once");
+        Done::new(asked, busy)
     }
 
     fn may(&self, scope: Scope) -> bool {
@@ -351,10 +391,24 @@ impl Runtime {
         ));
     }
 
-    /// Everything a command can name.
-    fn known(&self) -> Result<Known, ApiError> {
+    /// Everything a command can name, or only the accounts.
+    fn known(&self, accounts_only: bool) -> Result<Known, ApiError> {
         let words = words(self.notify_wording().locale);
         let accounts = self.chat_accounts()?;
+        let named_accounts = accounts
+            .iter()
+            .map(|a| Named {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                detail: money_kind(words, a).to_string(),
+            })
+            .collect();
+        if accounts_only {
+            return Ok(Known {
+                accounts: named_accounts,
+                ..Known::default()
+            });
+        }
         let agents = rows::list_agents(self.connection()).map_err(|e| self.api_error(e))?;
         let named = |id: &str, name: String, detail: String| Named {
             id: id.to_string(),
@@ -379,10 +433,7 @@ impl Runtime {
                     named(&text(&signal["id"]), name, text(&signal["agentName"]))
                 })
                 .collect(),
-            accounts: accounts
-                .iter()
-                .map(|a| named(&a.id, a.name.clone(), money_kind(words, a).to_string()))
-                .collect(),
+            accounts: named_accounts,
         })
     }
 

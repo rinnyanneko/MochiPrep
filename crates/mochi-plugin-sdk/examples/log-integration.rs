@@ -8,6 +8,7 @@
 //! `log-integration --manifest` prints the static manifest `scripts/plugin-package.mjs` packs.
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,10 +21,15 @@ use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration,
 use tokio::io::{stdin, stdout, AsyncWriteExt, BufReader};
 use tokio::task::JoinHandle;
 
+/// How often the command file is read.
+const POLL: Duration = Duration::from_millis(300);
+
 #[derive(Default)]
 struct LogIntegration {
     chats: Mutex<Vec<String>>,
-    commands: Mutex<Option<PathBuf>>,
+    /// The files it was told to read, the current one last. An interaction begins with the place
+    /// of its file here, so its answer goes beside that one whatever the settings are by then.
+    files: Mutex<Vec<PathBuf>>,
     /// Reads the command file, until the next settings.
     reading: Mutex<Option<JoinHandle<()>>>,
 }
@@ -64,12 +70,14 @@ impl Integration for LogIntegration {
     ) -> Result<(), IntegrationError> {
         // A real plugin connects to its platform with the token here, in a task of its own.
         let path = settings.config.get("commands").map(PathBuf::from);
-        *self.commands.lock().unwrap() = path.clone();
         let reading = path
             .zip(settings.users.first().cloned())
             .map(|(path, user)| {
                 let chat = settings.chats.first().unwrap_or(&user).clone();
-                tokio::spawn(read_commands(path, user, chat, events.clone()))
+                let mut files = self.files.lock().unwrap();
+                files.push(path.clone());
+                let file = files.len() - 1;
+                tokio::spawn(read_commands(file, path, user, chat, events.clone()))
             });
         let before = std::mem::replace(&mut *self.reading.lock().unwrap(), reading);
         if let Some(before) = before {
@@ -124,7 +132,11 @@ impl Integration for LogIntegration {
             lines.push(format!("  ({}) press {}", button.label, button.value));
         }
         lines.extend(image.map(|image| format!("  an image, {} characters", image.len())));
-        let path = self.commands.lock().unwrap().clone().unwrap_or_default();
+        let file = interaction.split('-').next().and_then(|n| n.parse().ok());
+        let path = file.and_then(|n: usize| self.files.lock().unwrap().get(n).cloned());
+        let Some(path) = path else {
+            return Ok(());
+        };
         let mut name = path.into_os_string();
         name.push(".answers");
         let text = lines.join("\n") + "\n";
@@ -146,24 +158,39 @@ async fn append(path: PathBuf, text: String) -> std::io::Result<()> {
 }
 
 /// The whole lines of the file at `path`: one still being written has no end yet.
-async fn lines(path: &Path) -> Vec<String> {
-    let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+async fn lines(path: &Path) -> std::io::Result<Vec<String>> {
+    let text = tokio::fs::read_to_string(path).await?;
     let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-    whole.lines().map(str::to_string).collect()
+    Ok(whole.lines().map(str::to_string).collect())
 }
 
 /// Sends each line added to the file at `path` from now on.
-async fn read_commands(path: PathBuf, user: String, chat: String, events: EventSender) {
-    let mut seen = lines(&path).await.len();
+async fn read_commands(
+    file: usize,
+    path: PathBuf,
+    user: String,
+    chat: String,
+    events: EventSender,
+) {
+    // How many lines were read. `None`: what is there already is not known yet.
+    let mut seen = None;
     loop {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let all = lines(&path).await;
-        for line in all.iter().skip(seen) {
+        let all = match lines(&path).await {
+            Ok(all) => all,
+            // There is no file yet, so all of it will be new.
+            Err(error) if seen.is_none() && error.kind() == ErrorKind::NotFound => Vec::new(),
+            // Being saved or locked: what was read stays read.
+            Err(_) => {
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+        };
+        for line in all.iter().skip(seen.unwrap_or(all.len())) {
             // A real plugin passes on the platform's own id and time of the message.
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             let now = now.unwrap_or_default();
             let origin = Origin {
-                interaction: now.as_nanos().to_string(),
+                interaction: format!("{file}-{}", now.as_nanos()),
                 user: user.clone(),
                 private: chat == user,
                 chat: chat.clone(),
@@ -176,7 +203,8 @@ async fn read_commands(path: PathBuf, user: String, chat: String, events: EventS
                 _ => events.command(origin, name.into(), args.into()),
             }
         }
-        seen = all.len();
+        seen = Some(all.len());
+        tokio::time::sleep(POLL).await;
     }
 }
 
