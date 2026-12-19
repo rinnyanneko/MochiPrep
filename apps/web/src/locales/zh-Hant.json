@@ -958,7 +958,7 @@
   "Start agents, close positions and execute suggestions": "啟動代理、平倉和執行建議",
   "Send messages to your agents": "傳訊息給你的代理",
   "Switch agents between AUTO and SIGNAL": "切換代理的 AUTO 與 SIGNAL 模式",
-  "This plugin passes on both your command and your confirmation, so it could confirm one itself. Only approve it if you trust its publisher to trade for you.": "這個外掛會同時轉達你的指令和確認，所以它有能力自己按下確認。只有在你信任發行者替你交易時才核准。",
+  "This plugin passes on both your command and your confirmation, so it could confirm one itself. Only approve it if you trust its publisher to trade for you.": "這個外掛會同時轉達你的指令和確認，所以它有能力自己按下確認。只有在你信任發布者替你交易時才核准。",
   "People": "使用者",
   "User id": "使用者 ID",
   "Add a person": "新增使用者",
