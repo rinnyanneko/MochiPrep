@@ -69,6 +69,14 @@ test('a Tauri signature of the manifest is decoded into the package', () => {
   );
 });
 
+test('an integration manifest keeps its kind and scopes', () => {
+  const integration = { kind: 'integration', id: 'acme', version: '1.0.0', protocol_version: 1, config_fields: [], domains: [], scopes: ['notify'] };
+  const { executable_sha256, target, ...rest } = JSON.parse(signedManifestText(JSON.stringify(integration), Buffer.from('exe'), TARGET));
+  assert.deepEqual(rest, integration);
+  assert.equal(target, TARGET);
+  assert.match(executable_sha256, /^[0-9a-f]{64}$/);
+});
+
 test('a manifest that already names a hash or target is refused', () => {
   const staticManifest = JSON.stringify({ id: 'okx', target: TARGET });
   assert.throws(() => signedManifestText(staticManifest, Buffer.from('x'), TARGET), /already/);

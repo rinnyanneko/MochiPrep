@@ -14,8 +14,10 @@ use std::fmt;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use mochi_plugin_protocol::integration::{IntegrationManifest, INTEGRATION_PROTOCOL_VERSION};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::PROTOCOL_VERSION;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -30,6 +32,68 @@ pub const PACKAGE_FORMAT: u64 = 1;
 
 /// The target triple this build was compiled for; a package must name the same one.
 pub const TARGET: &str = env!("TARGET");
+
+/// The official exchanges' ids, which an integration can never take.
+pub const RESERVED_IDS: &[&str] = &["okx", "bybit", "binance"];
+
+/// What a plugin is for. Its manifest's `kind` says so; an exchange's has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginKind {
+    Exchange,
+    Integration,
+}
+
+/// A manifest a package can carry. The checks of a package and its installed files are the same
+/// for every kind; only the manifest's shape and the protocol version it names differ.
+pub trait PackagedManifest:
+    DeserializeOwned + Clone + PartialEq + Eq + fmt::Debug + Send + Sync + 'static
+{
+    const KIND: PluginKind;
+    /// The protocol version this build speaks with this kind.
+    const PROTOCOL: u32;
+
+    fn id(&self) -> &str;
+    fn name(&self) -> &str;
+    fn version(&self) -> &str;
+    fn protocol_version(&self) -> u32;
+    fn executable_sha256(&self) -> Option<&str>;
+    fn target(&self) -> Option<&str>;
+}
+
+macro_rules! packaged_manifest {
+    ($manifest:ty, $kind:ident, $protocol:expr) => {
+        impl PackagedManifest for $manifest {
+            const KIND: PluginKind = PluginKind::$kind;
+            const PROTOCOL: u32 = $protocol;
+
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn version(&self) -> &str {
+                &self.version
+            }
+            fn protocol_version(&self) -> u32 {
+                self.protocol_version
+            }
+            fn executable_sha256(&self) -> Option<&str> {
+                self.executable_sha256.as_deref()
+            }
+            fn target(&self) -> Option<&str> {
+                self.target.as_deref()
+            }
+        }
+    };
+}
+
+packaged_manifest!(Manifest, Exchange, PROTOCOL_VERSION);
+packaged_manifest!(
+    IntegrationManifest,
+    Integration,
+    INTEGRATION_PROTOCOL_VERSION
+);
 
 /// Which key a package's signature must verify under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +130,18 @@ pub enum PackageError {
     Files(String),
     #[error("The {0} plugin is not installed")]
     NotInstalled(String),
+    /// A sound package of the other kind, handed to the wrong installer.
+    #[error("{}", wrong_kind(*.0))]
+    WrongKind(PluginKind),
+}
+
+fn wrong_kind(found: PluginKind) -> &'static str {
+    match found {
+        PluginKind::Exchange => "This is an exchange plugin. Install it in Settings > Exchanges.",
+        PluginKind::Integration => {
+            "This is an integration plugin. Install it in Settings > Integrations."
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -81,15 +157,20 @@ struct RawPackage {
 
 /// A parsed package whose signature has not been checked yet: nothing in it is trusted.
 #[derive(Clone)]
-pub struct Package {
+pub struct PackageOf<M> {
     manifest_text: String,
-    manifest: Manifest,
+    manifest: M,
     signature: String,
     publisher_key: String,
     executable: Vec<u8>,
 }
 
-impl fmt::Debug for Package {
+/// An exchange plugin's package.
+pub type Package = PackageOf<Manifest>;
+/// An integration plugin's package.
+pub type IntegrationPackage = PackageOf<IntegrationManifest>;
+
+impl<M: fmt::Debug> fmt::Debug for PackageOf<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Package")
             .field("manifest", &self.manifest)
@@ -102,8 +183,8 @@ impl fmt::Debug for Package {
 /// A package whose signature, executable hash, target and protocol all checked out. Its fields
 /// are private, so it is only ever made by a verification and cannot be edited afterwards.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedPackage {
-    manifest: Manifest,
+pub struct VerifiedPackageOf<M> {
+    manifest: M,
     key_id: String,
     official: bool,
     pub(crate) manifest_text: String,
@@ -112,8 +193,11 @@ pub struct VerifiedPackage {
     pub(crate) trusted_key: String,
 }
 
-impl VerifiedPackage {
-    pub fn manifest(&self) -> &Manifest {
+pub type VerifiedPackage = VerifiedPackageOf<Manifest>;
+pub type VerifiedIntegration = VerifiedPackageOf<IntegrationManifest>;
+
+impl<M> VerifiedPackageOf<M> {
+    pub fn manifest(&self) -> &M {
         &self.manifest
     }
 
@@ -133,8 +217,8 @@ impl VerifiedPackage {
     }
 }
 
-impl Package {
-    pub fn parse(bytes: &[u8]) -> Result<Package, PackageError> {
+impl<M: PackagedManifest> PackageOf<M> {
+    pub fn parse(bytes: &[u8]) -> Result<PackageOf<M>, PackageError> {
         let value: Value =
             serde_json::from_slice(bytes).map_err(|e| PackageError::Malformed(e.to_string()))?;
         // The format is read on its own first, so a newer package says so instead of failing on
@@ -152,7 +236,7 @@ impl Package {
             .decode(raw.executable.as_bytes())
             .map_err(|_| PackageError::Malformed("the executable is not base64".into()))?;
         let manifest = parse_manifest(raw.manifest.as_bytes())?;
-        Ok(Package {
+        Ok(PackageOf {
             manifest_text: raw.manifest,
             manifest,
             signature: raw.signature,
@@ -162,7 +246,7 @@ impl Package {
     }
 
     /// The manifest as the package states it, before any check.
-    pub fn manifest(&self) -> &Manifest {
+    pub fn manifest(&self) -> &M {
         &self.manifest
     }
 
@@ -177,18 +261,18 @@ impl Package {
     }
 
     /// Checks the package against `trust`, with `Official` meaning [`OFFICIAL_KEY`].
-    pub fn verify(&self, trust: Trust<'_>) -> Result<VerifiedPackage, PackageError> {
+    pub fn verify(&self, trust: Trust<'_>) -> Result<VerifiedPackageOf<M>, PackageError> {
         self.verify_with(OFFICIAL_KEY, trust, TARGET)
     }
 
-    /// [`Package::verify`] as if this build were for `target`: the Node-signed test fixture is
+    /// [`PackageOf::verify`] as if this build were for `target`: the Node-signed test fixture is
     /// for one fixed target, and no other check is skipped.
     #[cfg(feature = "test-seams")]
     pub fn verify_for_target(
         &self,
         trust: Trust<'_>,
         target: &str,
-    ) -> Result<VerifiedPackage, PackageError> {
+    ) -> Result<VerifiedPackageOf<M>, PackageError> {
         self.verify_with(OFFICIAL_KEY, trust, target)
     }
 
@@ -197,7 +281,7 @@ impl Package {
         official_key: &str,
         trust: Trust<'_>,
         target: &str,
-    ) -> Result<VerifiedPackage, PackageError> {
+    ) -> Result<VerifiedPackageOf<M>, PackageError> {
         let trusted = match trust {
             Trust::Official => official_key,
             Trust::Publisher(key) => key,
@@ -211,7 +295,7 @@ impl Package {
             return Err(PackageError::ExecutableMismatch);
         }
         check_runs_here(&self.manifest, target)?;
-        Ok(VerifiedPackage {
+        Ok(VerifiedPackageOf {
             manifest: self.manifest.clone(),
             key_id,
             official: trust == Trust::Official,
@@ -235,21 +319,40 @@ impl Package {
 }
 
 /// Parses manifest bytes and checks what the files on disk depend on: an id and version that are
-/// safe as folder names, and an executable hash and target to check.
-pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
-    let manifest: Manifest =
-        serde_json::from_slice(bytes).map_err(|e| PackageError::InvalidManifest(e.to_string()))?;
-    if !safe_id(&manifest.id) {
+/// safe as folder names, and an executable hash and target to check. The kind is read on its own
+/// first, so a plugin of the other kind says so instead of failing on a field it does not have.
+pub(crate) fn parse_manifest<M: PackagedManifest>(bytes: &[u8]) -> Result<M, PackageError> {
+    let invalid = |e: serde_json::Error| PackageError::InvalidManifest(e.to_string());
+    let value: Value = serde_json::from_slice(bytes).map_err(invalid)?;
+    let kind = match value.get("kind") {
+        None => PluginKind::Exchange,
+        Some(Value::String(kind)) if kind == "integration" => PluginKind::Integration,
+        Some(_) => {
+            return Err(PackageError::InvalidManifest(
+                "this MochiPrep does not know its kind of plugin".into(),
+            ))
+        }
+    };
+    if kind != M::KIND {
+        return Err(PackageError::WrongKind(kind));
+    }
+    let manifest: M = serde_json::from_slice(bytes).map_err(invalid)?;
+    if kind == PluginKind::Integration && RESERVED_IDS.contains(&manifest.id()) {
+        return Err(PackageError::InvalidManifest(
+            "its id belongs to an exchange".into(),
+        ));
+    }
+    if !safe_id(manifest.id()) {
         return Err(PackageError::InvalidManifest(
             "the id must be lowercase letters, digits, - or _, end in a letter or digit, and not be a device name".into(),
         ));
     }
-    if !safe_version(&manifest.version) {
+    if !safe_version(manifest.version()) {
         return Err(PackageError::InvalidManifest(
             "the version must be letters, digits, ., - or +, end in a letter or digit, and not be a device name".into(),
         ));
     }
-    let sha_ok = manifest.executable_sha256.as_deref().is_some_and(|sha| {
+    let sha_ok = manifest.executable_sha256().is_some_and(|sha| {
         sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     });
     if !sha_ok {
@@ -257,7 +360,7 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
             "executable_sha256 must be 64 lowercase hex digits".into(),
         ));
     }
-    if manifest.target.as_deref().is_none_or(str::is_empty) {
+    if manifest.target().is_none_or(str::is_empty) {
         return Err(PackageError::InvalidManifest("there is no target".into()));
     }
     Ok(manifest)
@@ -323,25 +426,28 @@ pub(crate) fn check_signature(
 }
 
 /// The manifest's target and protocol fit this build.
-pub(crate) fn check_runs_here(manifest: &Manifest, target: &str) -> Result<(), PackageError> {
-    let found = manifest.target.as_deref().unwrap_or_default();
+pub(crate) fn check_runs_here<M: PackagedManifest>(
+    manifest: &M,
+    target: &str,
+) -> Result<(), PackageError> {
+    let found = manifest.target().unwrap_or_default();
     if found != target {
         return Err(PackageError::WrongTarget {
             found: found.to_string(),
             expected: target.to_string(),
         });
     }
-    if manifest.protocol_version != PROTOCOL_VERSION {
+    if manifest.protocol_version() != M::PROTOCOL {
         return Err(PackageError::WrongProtocol {
-            found: manifest.protocol_version,
-            expected: PROTOCOL_VERSION,
+            found: manifest.protocol_version(),
+            expected: M::PROTOCOL,
         });
     }
     Ok(())
 }
 
-pub(crate) fn expected_sha256(manifest: &Manifest) -> &str {
-    manifest.executable_sha256.as_deref().unwrap_or_default()
+pub(crate) fn expected_sha256<M: PackagedManifest>(manifest: &M) -> &str {
+    manifest.executable_sha256().unwrap_or_default()
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

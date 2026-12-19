@@ -97,6 +97,7 @@ pub enum Topic {
     News,
     Vault,
     Templates,
+    Integrations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

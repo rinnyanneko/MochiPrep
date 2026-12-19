@@ -89,22 +89,30 @@ pub fn take_credential(
 /// The least time between two `account_update` events for one session.
 const ACCOUNT_UPDATE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
-const UNREADABLE: &str = "The plugin could not read this request";
+pub(crate) const UNREADABLE: &str = "The plugin could not read this request";
 const UNWRITABLE: &str = "The plugin could not write its answer";
 /// The read buffer's size: requests are a few hundred bytes.
 const LINE_CAPACITY: usize = 64 * 1024;
 
-type Sink = Box<dyn AsyncWrite + Unpin + Send>;
+pub(crate) type Sink = Box<dyn AsyncWrite + Unpin + Send>;
 
 /// The plugin's stdout, shared by replies and events; each line is written whole under the lock.
 #[derive(Clone)]
-struct Output {
+pub(crate) struct Output {
     sink: Arc<Mutex<Sink>>,
     program: &'static str,
 }
 
 impl Output {
-    async fn write(&self, line: &Line) {
+    pub(crate) fn new(sink: Sink, program: &'static str) -> Output {
+        Output {
+            sink: Arc::new(Mutex::new(sink)),
+            program,
+        }
+    }
+
+    /// Writes one [`Line`] of either protocol.
+    pub(crate) async fn write<T: Serialize>(&self, line: &T) {
         let Ok(mut text) = serde_json::to_string(line) else {
             eprintln!("{}: a line could not be written", self.program);
             return;
@@ -122,11 +130,13 @@ impl Output {
             Ok(value) => Outcome::Ok(value),
             Err(error) => Outcome::Err(error),
         };
-        self.write(&Line::Reply(Reply { id, outcome })).await;
+        let line: Line = Line::Reply(Reply { id, outcome });
+        self.write(&line).await;
     }
 
     async fn event(&self, event: Event) {
-        self.write(&Line::Event(event)).await;
+        let line: Line = Line::Event(event);
+        self.write(&line).await;
     }
 }
 
@@ -150,10 +160,7 @@ where
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let out = Output {
-        sink: Arc::new(Mutex::new(Box::new(output))),
-        program: E::PROGRAM,
-    };
+    let out = Output::new(Box::new(output), E::PROGRAM);
     let feed = Arc::new(feed);
     let mut server = Server {
         exchange,
@@ -202,8 +209,8 @@ struct Server<E: Exchange> {
 
 /// Enough of an unreadable request to answer it.
 #[derive(Deserialize)]
-struct IdOnly {
-    id: u64,
+pub(crate) struct IdOnly {
+    pub(crate) id: u64,
 }
 
 impl<E: Exchange> Server<E> {
@@ -546,10 +553,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_burst_of_changes_is_one_account_update() {
         let (writer, reader) = tokio::io::duplex(1 << 16);
-        let out = Output {
-            sink: Arc::new(Mutex::new(Box::new(writer))),
-            program: "mochi-exchange-test",
-        };
+        let out = Output::new(Box::new(writer), "mochi-exchange-test");
         let changed = AccountChanged::new();
         let forward = tokio::spawn(forward_updates(changed.clone(), out, 7));
         for _ in 0..3 {
@@ -576,10 +580,7 @@ mod tests {
     async fn queued_calls_of_a_stopped_session_are_answered_unknown() {
         const STOPPED: &str = "The OKX session stopped";
         let (writer, reader) = tokio::io::duplex(1 << 16);
-        let out = Output {
-            sink: Arc::new(Mutex::new(Box::new(writer))),
-            program: "mochi-exchange-test",
-        };
+        let out = Output::new(Box::new(writer), "mochi-exchange-test");
         let (work, queue) = mpsc::unbounded_channel();
         work.send(Work::Call(3, Box::new(VenueCall::Balance)))
             .unwrap();

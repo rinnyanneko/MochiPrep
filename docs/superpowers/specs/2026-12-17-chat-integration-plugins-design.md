@@ -337,3 +337,24 @@ hold anything.
 - Chart library and font.
 - Exact wording of cards and prompts, through the existing `Wording` and locale tables.
 - Where the routing table is stored (settings key or table).
+
+## Amendments, phase 2 (2026-12-19)
+
+Built in the order the owner chose: 2 protocol and host, 3 command table, 4 Discord, 5 Telegram.
+Where this differs from the text above, this section holds.
+
+- Protocol 1 carries only what the core enforces today: `hello`, `configure`, `destinations`,
+  `deliver`, `shutdown`, the `status` event and the `notify` scope. `command`, `confirm`,
+  `respond`, `features` and the other scopes come in phase 3 with the code that enforces them. A
+  manifest asking for an unknown scope is refused.
+- A destination says which deliveries it offers (`on`, `ping`); the core does not infer them.
+- A plugin's ping list is the whitelisted users marked `ping`. Whether the built-in webhook shares
+  the Discord plugin's list is decided in phase 4.
+- The official catalog (`integrations.json`) and its release step move to phase 4.
+- An official integration is also approved once, with a click, so the owner sees its scopes.
+- Records are in a separate `integration_plugins` table; saved configs, the whitelist and the last
+  reported destinations are kept with them. Removing a plugin, or replacing it with one signed by
+  another key, also removes its config and its notification routes.
+- A route is stored under `<plugin id>/<destination id>`. One to a destination the plugin does not
+  name right now is kept and sends nothing. If a destination stops offering the chosen delivery,
+  the card is sent the other way rather than lost.

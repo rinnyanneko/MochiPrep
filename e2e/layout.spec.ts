@@ -110,6 +110,24 @@ test('a plugin upload that ends under another category still asks for approval',
   await expect(page.getByRole('dialog', { name: 'Trust Other exchange?' })).toBeVisible();
 });
 
+test('an integration upload that ends under another category still asks for approval', async ({ page }) => {
+  let finish = () => {};
+  const held = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route('**/api/integrations/upload', async (route) => {
+    await held;
+    await route.fulfill({ json: { pending: { token: 't', id: 'chat', name: 'Some chat', version: '1.0.0', official: false, keyId: 'K', publisherKey: 'P', domains: ['example.com'], scopes: ['notify'], newScopes: ['notify'] } } });
+  });
+  await page.goto('/#settings/integrations');
+  const uploading = page.waitForRequest('**/api/integrations/upload');
+  await page.getByLabel('Integration package').setInputFiles({ name: 'chat.mochiplugin', mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
+  await uploading;
+  await page.getByRole('tab', { name: 'General' }).click();
+  finish();
+  const dialog = page.getByRole('dialog', { name: 'Trust Some chat?' });
+  await expect(dialog).toContainText('This plugin runs as you, with no sandbox.');
+  await expect(dialog.getByRole('button', { name: 'Approve plugin' })).toBeDisabled();
+});
+
 test('what is typed into the ticket survives the window turning narrow and back', async ({ page, request }) => {
   await openTrading(page, request, 'Layout resize');
   const stop = page.getByLabel('Stop loss', { exact: true });

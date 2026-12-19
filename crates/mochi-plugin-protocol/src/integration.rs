@@ -1,0 +1,224 @@
+//! The protocol between MochiPrep and an integration plugin, which carries notifications to a
+//! chat platform. It shares the JSON Lines frames of [`crate::messages`] with the exchange
+//! protocol and nothing else: its own version, manifest, requests, events and errors.
+//!
+//! A scope, request or event is added here together with the core code that enforces it, so a
+//! plugin can never ask for something this build would not check.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::messages::{Envelope, Line, Outcome, Reply};
+
+/// Bumped on any change a plugin built for an older version could not read. Separate from the
+/// exchange protocol's version.
+pub const INTEGRATION_PROTOCOL_VERSION: u32 = 1;
+
+pub type IntegrationEnvelope = Envelope<IntegrationRequest>;
+pub type IntegrationReply = Reply<IntegrationError>;
+pub type IntegrationOutcome = Outcome<IntegrationError>;
+pub type IntegrationLine = Line<IntegrationEvent, IntegrationError>;
+
+/// Marks a manifest as an integration's. It is required, and an exchange manifest has none, so
+/// neither can be read as the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationKind {
+    Integration,
+}
+
+/// What the owner lets a plugin do.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Receive notification cards for its destinations.
+    Notify,
+}
+
+/// One value the owner fills in, such as a bot token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigField {
+    pub name: String,
+    pub label: String,
+    /// Never shown again once saved, and masked in every text from the plugin.
+    pub secret: bool,
+}
+
+/// What an integration plugin declares in its `hello` answer, and what its package signs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationManifest {
+    pub kind: IntegrationKind,
+    /// Lowercase, and never an exchange's id.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// [`INTEGRATION_PROTOCOL_VERSION`].
+    pub protocol_version: u32,
+    pub config_fields: Vec<ConfigField>,
+    /// The hosts the plugin talks to, shown to the owner before they trust it.
+    pub domains: Vec<String>,
+    pub scopes: BTreeSet<Scope>,
+    /// Filled in by the package; the plugin's own `hello` answer leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum IntegrationRequest {
+    Hello {
+        protocol_version: u32,
+    },
+    /// The owner's config values, and the user ids and chats they allow. Sent after every start
+    /// and again whenever the owner changes any of it; it replaces what was sent before.
+    Configure {
+        config: BTreeMap<String, String>,
+        users: Vec<String>,
+        chats: Vec<String>,
+    },
+    /// Where the plugin can post: a list of [`Destination`].
+    Destinations,
+    Deliver {
+        destination: String,
+        delivery: CardDelivery,
+        /// Who a ping mentions. Empty for [`CardDelivery::On`].
+        users: Vec<String>,
+        card: Card,
+    },
+    /// Stop cleanly: the plugin answers, then exits.
+    Shutdown,
+}
+
+/// Config values are secrets, so only their names are shown.
+impl fmt::Debug for IntegrationRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IntegrationRequest::Hello { protocol_version } => f
+                .debug_struct("Hello")
+                .field("protocol_version", protocol_version)
+                .finish(),
+            IntegrationRequest::Configure {
+                config,
+                users,
+                chats,
+            } => f
+                .debug_struct("Configure")
+                .field("config", &config.keys().collect::<Vec<_>>())
+                .field("users", users)
+                .field("chats", chats)
+                .finish(),
+            IntegrationRequest::Destinations => f.write_str("Destinations"),
+            IntegrationRequest::Deliver {
+                destination,
+                delivery,
+                users,
+                card,
+            } => f
+                .debug_struct("Deliver")
+                .field("destination", destination)
+                .field("delivery", delivery)
+                .field("users", users)
+                .field("card", card)
+                .finish(),
+            IntegrationRequest::Shutdown => f.write_str("Shutdown"),
+        }
+    }
+}
+
+/// How loudly a card is delivered.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CardDelivery {
+    /// Mentions no one; silent in a private chat.
+    On,
+    /// Mentions the given users in a group or channel; sounds in a private chat.
+    Ping,
+}
+
+/// One notification, for the plugin to lay out its platform's way. Every text is plain: the
+/// plugin escapes it, and must not let a name in it mention anyone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Card {
+    /// `0xRRGGBB`.
+    pub color: u32,
+    /// A mark saying how urgent it is, for a platform without colours.
+    pub mark: String,
+    pub title: String,
+    pub fields: Vec<CardField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Unix milliseconds.
+    pub at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardField {
+    pub name: String,
+    pub value: String,
+}
+
+/// A place the plugin can post to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Destination {
+    /// 1 to 64 printable ASCII characters without spaces, the same across restarts.
+    pub id: String,
+    pub name: String,
+    /// A chat with one person.
+    pub private: bool,
+    /// What it can do. One that cannot post silently in a private chat leaves `on` out.
+    pub deliveries: BTreeSet<CardDelivery>,
+}
+
+/// A line the plugin sends without being asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum IntegrationEvent {
+    /// The plugin's connection to its platform changed.
+    Status {
+        state: ConnectionState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionState {
+    Connected,
+    Reconnecting,
+    /// The platform refused the config, such as a bad token. The plugin waits for a new one.
+    Refused,
+}
+
+/// Why a request failed. The text is shown to the owner, so it never holds a config value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IntegrationError {
+    /// The platform said no.
+    Refused { text: String },
+    /// It may or may not have been done.
+    Unknown { text: String },
+    /// The plugin could not use the request; nothing was done.
+    Invalid { text: String },
+}
+
+impl IntegrationError {
+    pub fn text(&self) -> &str {
+        match self {
+            IntegrationError::Refused { text }
+            | IntegrationError::Unknown { text }
+            | IntegrationError::Invalid { text } => text,
+        }
+    }
+}

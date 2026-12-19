@@ -1,5 +1,8 @@
 //! The lines on the wire. The core writes an [`Envelope`] per line to the plugin's stdin; the
 //! plugin writes a [`Line`] per line to its stdout.
+//!
+//! The frames are generic so the integration protocol shares them; the defaults are the exchange
+//! protocol's.
 
 use std::collections::BTreeMap;
 
@@ -13,10 +16,11 @@ use crate::venue::{
 
 /// One request from the core. `id` pairs it with the plugin's [`Reply`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Envelope {
+#[schemars(rename = "Envelope")]
+pub struct Envelope<R = Request> {
     pub id: u64,
     #[serde(flatten)]
-    pub request: Request,
+    pub request: R,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -116,18 +120,21 @@ pub enum VenueCall {
     },
 }
 
-/// The plugin's answer to the [`Envelope`] with the same `id`.
+/// The plugin's answer to the [`Envelope`] with the same `id`. It has no `event` key: a line with
+/// one is read as an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Reply {
+#[schemars(rename = "Reply", extend("not" = { "required": ["event"] }))]
+pub struct Reply<E = WireError> {
     pub id: u64,
-    pub outcome: Outcome,
+    pub outcome: Outcome<E>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome {
+#[schemars(rename = "Outcome")]
+pub enum Outcome<E = WireError> {
     Ok(serde_json::Value),
-    Err(WireError),
+    Err(E),
 }
 
 /// A plugin's failure. It converts to and from [`VenueError`], and carries a feed failure's
@@ -226,15 +233,20 @@ pub enum Event {
 /// [`Reply`] (a `history_progress` event has an `id` too, so `event` decides).
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
-pub enum Line {
-    Reply(Reply),
-    Event(Event),
+#[schemars(rename = "Line")]
+pub enum Line<V = Event, E = WireError> {
+    Reply(Reply<E>),
+    Event(V),
 }
 
 /// Decodes the chosen variant directly, so a malformed line reports that variant's own error
 /// rather than serde's "did not match any variant". The error text can quote the line, which
 /// comes from the plugin: redact it before logging.
-impl<'de> Deserialize<'de> for Line {
+impl<'de, V, E> Deserialize<'de> for Line<V, E>
+where
+    V: serde::de::DeserializeOwned,
+    E: serde::de::DeserializeOwned,
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -243,9 +255,9 @@ impl<'de> Deserialize<'de> for Line {
             _ => return Err(D::Error::custom("a plugin line must be a JSON object")),
         };
         if is_event {
-            Event::deserialize(value).map(Line::Event)
+            V::deserialize(value).map(Line::Event)
         } else {
-            Reply::deserialize(value).map(Line::Reply)
+            Reply::<E>::deserialize(value).map(Line::Reply)
         }
         .map_err(D::Error::custom)
     }

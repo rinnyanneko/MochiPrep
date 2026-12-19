@@ -8,6 +8,7 @@ use axum::extract::{
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use tokio::time::{timeout_at, Duration, Instant};
 
 use crate::runtime::notify::{
     deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, DISCORD, TELEGRAM,
@@ -15,6 +16,9 @@ use crate::runtime::notify::{
 use crate::runtime::notify_message::{Message, Wording};
 use crate::runtime::notify_routing::{Delivery, NotifyRouting};
 use crate::{ApiError, AppState};
+
+/// How long the test waits for the plugins' destinations, all together.
+const PLUGIN_TEST_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,9 +50,11 @@ struct After {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TestResult {
-    channel: &'static str,
+    /// `discord`, `telegram`, or a plugin's destination as `<plugin id>/<destination id>`.
+    channel: String,
     ok: bool,
-    /// Why it failed: a status code or the kind of network failure, never the service's text.
+    /// Why it failed: a status code or the kind of network failure, never the service's text. A
+    /// plugin's own text, with its secrets masked.
     error: Option<String>,
 }
 
@@ -185,22 +191,39 @@ async fn desktop_test(State(state): State<AppState>) -> Result<Json<DesktopNote>
 
 /// Sends a test message to every configured channel now and says which arrived.
 async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, ApiError> {
-    let (channels, message) = state
+    let (channels, plugins, message) = state
         .runtime
         .call(|runtime| {
             let message = Message::test(&runtime.notify_wording(), crate::runtime::unix_ms());
-            (runtime.notification_channels(), message)
+            let plugins = runtime.test_integrations(&message)?;
+            Ok::<_, ApiError>((runtime.notification_channels(), plugins, message))
         })
-        .await?;
-    if channels.is_empty() {
-        return Err(ApiError::bad_request("Set up Discord or Telegram first"));
+        .await??;
+    if channels.is_empty() && plugins.is_empty() {
+        return Err(ApiError::bad_request(
+            "Set up Discord, Telegram or an integration first",
+        ));
     }
     let client = send_client();
     let mut results = Vec::new();
     for channel in &channels {
         let outcome = deliver(&client, channel, &message, Delivery::On, &[]).await;
         results.push(TestResult {
-            channel: channel.channel(),
+            channel: channel.channel().into(),
+            ok: outcome.is_ok(),
+            error: outcome.err(),
+        });
+    }
+    // All at once: the plugins have been sending since they were asked.
+    let deadline = Instant::now() + PLUGIN_TEST_WAIT;
+    for (key, outcome) in plugins {
+        let outcome = match timeout_at(deadline, outcome).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err("the plugin is not running".into()),
+            Err(_) => Err("timed out".into()),
+        };
+        results.push(TestResult {
+            channel: key,
             ok: outcome.is_ok(),
             error: outcome.err(),
         });

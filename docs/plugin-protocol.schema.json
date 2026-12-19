@@ -842,7 +842,7 @@
     ],
     "$defs": {
       "Reply": {
-        "description": "The plugin's answer to the [`Envelope`] with the same `id`.",
+        "description": "The plugin's answer to the [`Envelope`] with the same `id`. It has no `event` key: a line with\none is read as an event.",
         "type": "object",
         "properties": {
           "id": {
@@ -857,7 +857,12 @@
         "required": [
           "id",
           "outcome"
-        ]
+        ],
+        "not": {
+          "required": [
+            "event"
+          ]
+        }
       },
       "Outcome": {
         "oneOf": [

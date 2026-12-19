@@ -6,6 +6,7 @@ mod effect;
 pub mod events;
 pub mod exchange;
 pub mod instruments;
+pub mod integrations;
 pub mod later;
 pub mod market;
 pub mod news;
@@ -53,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .merge(vault::router())
         .merge(exchange::router())
         .merge(plugins::router())
+        .merge(integrations::router())
         .merge(later::router())
 }
 

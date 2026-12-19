@@ -25,6 +25,7 @@ pub mod agents;
 pub mod catalog;
 pub mod events;
 mod exchange_pairs;
+pub mod integrations;
 mod ip_refusal;
 pub mod live_feed;
 pub mod news;
@@ -60,8 +61,7 @@ use mochi_domain::{
 };
 use mochi_exchange::engine::Now;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
-use mochi_plugin_host::Installer;
-#[cfg(feature = "test-seams")]
+use mochi_plugin_host::{Installer, IntegrationInstaller};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::{
     delete_instrument, get_setting, has_vault, list_instruments, rows, save_instrument,
@@ -83,14 +83,15 @@ pub use plugins::{
     ExchangePlugins, InstalledPluginView, PendingPluginView, PluginListView, PluginStatus,
     PluginUpload,
 };
-use plugins::{LiveSwitch, PendingPlugins};
+use plugins::{LiveSwitch, Pending};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
 pub use replay_data::{
     ReplayChoice, ReplayDataView, ReplayPlan, ReplayRange, MAX_REPLAY_PAIRS, NOT_LOADED,
 };
-
+/// How long a shutdown waits for the integration plugins: their own 5 s, and their kill.
+const PLUGINS_STOP: Duration = Duration::from_secs(6);
 /// Equity history points on the replay, in tape time (Node's REPLAY_EQUITY_EVERY_MS).
 const REPLAY_EQUITY_EVERY_MS: i64 = 15 * 60_000;
 /// Equity history points on live data, in wall-clock time (LIVE_EQUITY_EVERY_MS).
@@ -160,6 +161,13 @@ pub struct RuntimeOptions {
     /// check.
     #[cfg(feature = "test-seams")]
     pub installed_sources: std::collections::HashMap<String, mochi_plugin_host::PluginSource>,
+    /// Tests' integrations, by id, run in this process in place of the installed executable, and
+    /// how often one may be restarted.
+    #[cfg(feature = "test-seams")]
+    pub integration_sources:
+        std::collections::HashMap<String, mochi_plugin_host::IntegrationSource>,
+    #[cfg(feature = "test-seams")]
+    pub integration_restarts: Option<mochi_plugin_host::RestartPolicy>,
     /// Holds the startup install of the OKX plugin before the step that begins it: the sender
     /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
     #[cfg(feature = "test-seams")]
@@ -199,6 +207,10 @@ impl RuntimeOptions {
             official_key: None,
             #[cfg(feature = "test-seams")]
             installed_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_restarts: None,
             #[cfg(feature = "test-seams")]
             startup_install_gate: None,
             #[cfg(feature = "test-seams")]
@@ -272,13 +284,28 @@ impl RuntimeHandle {
         let startup_gate = options
             .startup_install_gate
             .map(|(reached, release)| plugins::Gate { reached, release });
-        let installer = options.plugins_dir.map(|dir| {
+        let installers = options.plugins_dir.map(|dir| {
             #[cfg(feature = "test-seams")]
             if let Some(key) = official_key {
-                return Arc::new(Installer::with_official_key(dir, key));
+                return (
+                    Arc::new(Installer::with_official_key(&dir, &key)),
+                    Arc::new(IntegrationInstaller::with_official_key(&dir, &key)),
+                );
             }
-            Arc::new(Installer::new(dir))
+            (
+                Arc::new(Installer::new(&dir)),
+                Arc::new(IntegrationInstaller::new(&dir)),
+            )
         });
+        let (installer, integration_installer) = installers.unzip();
+        #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+        let mut integrations = integrations::Integrations::new(
+            integration_installer,
+            &mochi_store::integrations(&options.db)?,
+            &integrations::unrecorded_changes(&options.db)?,
+        );
+        #[cfg(feature = "test-seams")]
+        integrations.set_test_sources(options.integration_sources, options.integration_restarts);
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]
@@ -346,6 +373,7 @@ impl RuntimeHandle {
             options.kdf,
             Exchanges {
                 plugins,
+                integrations,
                 clock: options.exchange_clock,
                 live_switch,
                 catalog: options.plugin_catalog,
@@ -363,6 +391,7 @@ impl RuntimeHandle {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let handle = RuntimeHandle { commands, events };
         runtime.handle = Some(handle.downgrade());
+        runtime.refresh_integrations();
         // After the added pairs are tracked, so the first subscribe covers them (Node's
         // `runtime.start()` after the constructor).
         runtime.feeds.okx.start();
@@ -447,13 +476,23 @@ impl RuntimeHandle {
         self.call(|runtime| runtime.state()).await?
     }
 
-    /// Pauses the replay and stops the task, which closes the database. Returns when done;
-    /// later calls on any clone answer 503.
+    /// Pauses the replay and stops the task, which closes the database, then waits for the
+    /// integration plugins to end. Returns when done; later calls on any clone answer 503.
     pub async fn shutdown(&self) {
         let (done, finished) = oneshot::channel();
-        let command: Command = Box::new(move |runtime| runtime.stopping = Some(done));
+        let (ending, plugins) = oneshot::channel();
+        let command: Command = Box::new(move |runtime| {
+            let _ = ending.send(runtime.integrations.stop_all());
+            runtime.stopping = Some(done);
+        });
         if self.commands.send(command).await.is_ok() {
             let _ = finished.await;
+            // After the database closed: a plugin slow to end never holds that up.
+            let plugins = plugins.await.unwrap_or_default();
+            let ended = futures_util::future::join_all(plugins.iter().map(|turn| turn.lock()));
+            if tokio::time::timeout(PLUGINS_STOP, ended).await.is_err() {
+                tracing::warn!("an integration plugin did not stop in time");
+            }
         }
     }
 }
@@ -537,7 +576,9 @@ pub struct Runtime {
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
     live_switch: Option<LiveSwitch>,
     /// Third-party plugin uploads waiting for the owner's approval.
-    pending_plugins: PendingPlugins,
+    pending_plugins: Pending<Manifest>,
+    /// The chat plugins.
+    integrations: integrations::Integrations,
     /// Exchanges whose plugin is being installed or removed right now.
     plugins_changing: std::collections::HashSet<ExchangeId>,
     /// The official plugin catalog; `None` offline.
@@ -641,9 +682,10 @@ fn ordered_specs(
     specs
 }
 
-/// How exchange accounts are reached, for [`Runtime::open`].
+/// How exchange accounts are reached, and the integrations, for [`Runtime::open`].
 struct Exchanges {
     plugins: ExchangePlugins,
+    integrations: integrations::Integrations,
     clock: Now,
     live_switch: Option<LiveSwitch>,
     catalog: Option<catalog::Catalog>,
@@ -755,6 +797,7 @@ impl Runtime {
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,
             pending_plugins: Default::default(),
+            integrations: exchanges.integrations,
             plugins_changing: Default::default(),
             catalog: exchanges.catalog,
             catalog_installs: Default::default(),
@@ -799,6 +842,7 @@ impl Runtime {
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
             runtime.load_plain_notification_channels()?;
+            runtime.load_plain_integration_configs()?;
         }
         // All durable state is in SQLite; only the tape cursor needs seeking.
         if let Some(cursor) = get_setting::<i64>(runtime.connection(), "replay.cursor")? {
@@ -852,6 +896,7 @@ impl Runtime {
             secrets.extend(session.secrets.iter().map(|s| s.to_string()));
         }
         secrets.extend(self.notification_secrets());
+        secrets.extend(self.integration_secrets());
         secrets
     }
 

@@ -2834,6 +2834,7 @@ dependencies = [
  "mochi-market",
  "mochi-plugin-host",
  "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
  "mochi-server",
  "mochi-store",
  "mochi-vault",

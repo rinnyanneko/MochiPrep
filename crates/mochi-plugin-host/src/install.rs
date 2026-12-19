@@ -5,15 +5,17 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
+use mochi_plugin_protocol::integration::IntegrationManifest;
 use mochi_plugin_protocol::manifest::Manifest;
 use sha2::{Digest, Sha256};
 
 use crate::package::{
     check_runs_here, check_signature, expected_sha256, hex, key_id, parse_manifest, safe_id,
-    safe_version, same_key, sha256_hex, Package, PackageError, Trust, VerifiedPackage,
-    OFFICIAL_KEY, TARGET,
+    safe_version, same_key, sha256_hex, PackageError, PackageOf, PackagedManifest, Trust,
+    VerifiedPackageOf, OFFICIAL_KEY, TARGET,
 };
 
 const EXECUTABLE: &str = if cfg!(windows) {
@@ -26,24 +28,35 @@ const SIGNATURE: &str = "manifest.json.minisig";
 const PUBLISHER_KEY: &str = "publisher.pub";
 /// A version folder being written; `installed` skips folders starting with a dot.
 const STAGING_PREFIX: &str = ".installing-";
+/// An id's earlier files while a change is not recorded yet; no id starts with a dot.
+const ASIDE_PREFIX: &str = ".replaced-";
 
 /// One installed plugin as its files describe it, not yet verified for a start.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstalledPlugin {
+pub struct InstalledPluginOf<M> {
     pub id: String,
     pub version: String,
     /// `plugins/<id>/<version>`.
     pub dir: PathBuf,
-    pub manifest: Manifest,
+    pub manifest: M,
     /// The key it verified under at install, as `publisher.pub` holds it.
     pub publisher_key: String,
     pub key_id: String,
 }
 
-pub struct Installer {
+pub type InstalledPlugin = InstalledPluginOf<Manifest>;
+pub type InstalledIntegration = InstalledPluginOf<IntegrationManifest>;
+
+/// Installs plugins of one kind. Both kinds share the plugins folder, with one namespace of ids;
+/// an installer sees only its own kind's.
+pub struct InstallerOf<M> {
     dir: PathBuf,
     official_key: String,
+    kind: PhantomData<fn() -> M>,
 }
+
+pub type Installer = InstallerOf<Manifest>;
+pub type IntegrationInstaller = InstallerOf<IntegrationManifest>;
 
 /// [`Trust`] that owns its key, so a plugin source can keep it for every restart. It comes from
 /// the owner's record of the plugin, never from `publisher.pub` on disk.
@@ -63,10 +76,36 @@ impl InstalledTrust {
     }
 }
 
-impl Installer {
+/// A plugin's earlier files while it is replaced or removed, so a change that fails can be
+/// undone. Dropped without [`SetAside::finish`], they stay for [`InstallerOf::left_aside`].
+#[must_use]
+#[derive(Debug)]
+pub struct SetAside {
+    /// `plugins/<id>`.
+    current: PathBuf,
+    aside: PathBuf,
+}
+
+impl SetAside {
+    /// Deletes the earlier files when the change was `kept`, or puts them back in place of
+    /// whatever it left. What fails is logged: a plugin's files are checked before every start.
+    pub fn finish(self, kept: bool) {
+        let done = if kept {
+            remove_dir(&self.aside)
+        } else {
+            remove_dir(&self.current).and_then(|()| move_dir(&self.aside, &self.current))
+        };
+        if let Err(error) = done {
+            tracing::warn!(%error, kept, "could not clean up after changing a plugin");
+        }
+    }
+}
+
+impl<M: PackagedManifest> InstallerOf<M> {
     /// Plugins under `plugins_dir`, with [`OFFICIAL_KEY`] as the official key.
-    pub fn new(plugins_dir: impl Into<PathBuf>) -> Installer {
-        Installer {
+    pub fn new(plugins_dir: impl Into<PathBuf>) -> InstallerOf<M> {
+        InstallerOf {
+            kind: PhantomData,
             dir: plugins_dir.into(),
             official_key: OFFICIAL_KEY.to_string(),
         }
@@ -77,8 +116,9 @@ impl Installer {
     pub fn with_official_key(
         plugins_dir: impl Into<PathBuf>,
         key_text: impl Into<String>,
-    ) -> Installer {
-        Installer {
+    ) -> InstallerOf<M> {
+        InstallerOf {
+            kind: PhantomData,
             dir: plugins_dir.into(),
             official_key: key_text.into(),
         }
@@ -99,12 +139,12 @@ impl Installer {
         check_signature(message, signature_text, &self.official_key).map(|_| ())
     }
 
-    /// [`Package::verify`], with `Official` meaning this installer's official key.
+    /// [`PackageOf::verify`], with `Official` meaning this installer's official key.
     pub fn verify(
         &self,
-        package: &Package,
+        package: &PackageOf<M>,
         trust: Trust<'_>,
-    ) -> Result<VerifiedPackage, PackageError> {
+    ) -> Result<VerifiedPackageOf<M>, PackageError> {
         package.verify_with(&self.official_key, trust, TARGET)
     }
 
@@ -113,10 +153,10 @@ impl Installer {
     /// so stop it first: a folder that cannot be removed fails the install.
     pub fn install(
         &self,
-        verified: &VerifiedPackage,
+        verified: &VerifiedPackageOf<M>,
         bytes: &[u8],
-    ) -> Result<InstalledPlugin, PackageError> {
-        let package = Package::parse(bytes)?;
+    ) -> Result<InstalledPluginOf<M>, PackageError> {
+        let package = PackageOf::<M>::parse(bytes)?;
         if package.manifest_text() != verified.manifest_text
             || package.signature() != verified.signature
         {
@@ -128,8 +168,8 @@ impl Installer {
         if sha256_hex(package.executable()) != expected_sha256(manifest) {
             return Err(PackageError::ExecutableMismatch);
         }
-        let id = &manifest.id;
-        let version = &manifest.version;
+        let id = manifest.id();
+        let version = manifest.version();
         let id_dir = self.dir.join(id);
         let staging = id_dir.join(format!("{STAGING_PREFIX}{version}"));
         let final_dir = id_dir.join(version);
@@ -149,7 +189,7 @@ impl Installer {
 
         for entry in fs::read_dir(&id_dir).map_err(files("list", &id_dir))? {
             let entry = entry.map_err(files("list", &id_dir))?;
-            if entry.file_name() != version.as_str() {
+            if entry.file_name() != version {
                 let path = entry.path();
                 if path.is_dir() {
                     remove_dir(&path)?;
@@ -158,9 +198,9 @@ impl Installer {
                 }
             }
         }
-        Ok(InstalledPlugin {
-            id: id.clone(),
-            version: version.clone(),
+        Ok(InstalledPluginOf {
+            id: id.to_string(),
+            version: version.to_string(),
             dir: final_dir,
             manifest: manifest.clone(),
             publisher_key: verified.trusted_key.clone(),
@@ -168,15 +208,66 @@ impl Installer {
         })
     }
 
+    /// [`Self::install`], keeping what was installed under that id until the caller recorded the
+    /// change. When this fails the earlier files are back in place.
+    pub fn replace(
+        &self,
+        verified: &VerifiedPackageOf<M>,
+        bytes: &[u8],
+    ) -> Result<(InstalledPluginOf<M>, SetAside), PackageError> {
+        let earlier = self.set_aside(verified.manifest().id())?;
+        match self.install(verified, bytes) {
+            Ok(installed) => Ok((installed, earlier)),
+            Err(error) => {
+                earlier.finish(false);
+                Err(error)
+            }
+        }
+    }
+
+    /// Takes every installed version of `id` out of use, without deleting it yet. One that is
+    /// not installed is not an error. Files left aside by a change that was recorded must be
+    /// gone before this.
+    pub fn set_aside(&self, id: &str) -> Result<SetAside, PackageError> {
+        // The id comes from a caller, so it must not name anything outside the plugins folder.
+        if !safe_id(id) {
+            return Err(not_a_plugin(id));
+        }
+        let files = self.aside(id);
+        // Files still there are those an earlier change could not put back: they stay the ones
+        // to go back to, and what that change left in their place goes.
+        if files.aside.is_dir() {
+            remove_dir(&files.current)?;
+        } else {
+            move_dir(&files.current, &files.aside)?;
+        }
+        Ok(files)
+    }
+
+    /// The files of `id` a change set aside and never finished with.
+    pub fn left_aside(&self, id: &str) -> Option<SetAside> {
+        let files = self.aside(id);
+        (safe_id(id) && files.aside.is_dir()).then_some(files)
+    }
+
+    fn aside(&self, id: &str) -> SetAside {
+        SetAside {
+            current: self.dir.join(id),
+            aside: self.dir.join(format!("{ASIDE_PREFIX}{id}")),
+        }
+    }
+
     /// Every installed plugin whose files are readable, by id and version. An unreadable folder
     /// is logged and left out; it could never pass `verify_before_start` anyway.
-    pub fn installed(&self) -> Vec<InstalledPlugin> {
+    pub fn installed(&self) -> Vec<InstalledPluginOf<M>> {
         let mut out = Vec::new();
         for id_dir in subdirs(&self.dir) {
             for version_dir in subdirs(&id_dir) {
                 match load(&id_dir, &version_dir) {
                     Ok(Some(plugin)) => out.push(plugin),
                     Ok(None) => {}
+                    // The other kind's installer lists it.
+                    Err(PackageError::WrongKind(_)) => {}
                     Err(error) => tracing::warn!(
                         dir = %version_dir.display(),
                         %error,
@@ -194,7 +285,7 @@ impl Installer {
     /// the executable's hash. Returns the executable to start.
     pub fn verify_before_start(
         &self,
-        plugin: &InstalledPlugin,
+        plugin: &InstalledPluginOf<M>,
         trust: Trust<'_>,
     ) -> Result<PathBuf, PackageError> {
         self.verify_for_start(plugin, trust).map(|(exe, _)| exe)
@@ -203,9 +294,9 @@ impl Installer {
     /// [`Self::verify_before_start`], also returning the manifest it verified.
     pub fn verify_for_start(
         &self,
-        plugin: &InstalledPlugin,
+        plugin: &InstalledPluginOf<M>,
         trust: Trust<'_>,
-    ) -> Result<(PathBuf, Manifest), PackageError> {
+    ) -> Result<(PathBuf, M), PackageError> {
         let manifest = self.verified_manifest(plugin, trust)?;
         let exe = self
             .dir
@@ -222,9 +313,9 @@ impl Installer {
     /// the executable's hash: cheap enough to read while the server starts.
     pub fn verified_manifest(
         &self,
-        plugin: &InstalledPlugin,
+        plugin: &InstalledPluginOf<M>,
         trust: Trust<'_>,
-    ) -> Result<Manifest, PackageError> {
+    ) -> Result<M, PackageError> {
         let trusted = match trust {
             Trust::Official => self.official_key.as_str(),
             Trust::Publisher(key) => key,
@@ -237,8 +328,8 @@ impl Installer {
         let signature = String::from_utf8(read(&dir.join(SIGNATURE))?)
             .map_err(|_| PackageError::BadSignature)?;
         check_signature(&manifest_bytes, &signature, trusted)?;
-        let manifest = parse_manifest(&manifest_bytes)?;
-        if manifest.id != plugin.id || manifest.version != plugin.version {
+        let manifest: M = parse_manifest(&manifest_bytes)?;
+        if manifest.id() != plugin.id || manifest.version() != plugin.version {
             return Err(PackageError::InvalidManifest(
                 "it names another plugin than its folder".into(),
             ));
@@ -254,7 +345,7 @@ impl Installer {
         id: &str,
         version: &str,
         trust: Trust<'_>,
-    ) -> Result<(PathBuf, Manifest), PackageError> {
+    ) -> Result<(PathBuf, M), PackageError> {
         let plugin = self
             .installed()
             .into_iter()
@@ -274,23 +365,26 @@ impl Installer {
     }
 }
 
-/// The plugin in `version_dir`, or `None` for a folder being written.
-fn load(id_dir: &Path, version_dir: &Path) -> Result<Option<InstalledPlugin>, PackageError> {
+/// The plugin in `version_dir`, or `None` for a folder being written or set aside.
+fn load<M: PackagedManifest>(
+    id_dir: &Path,
+    version_dir: &Path,
+) -> Result<Option<InstalledPluginOf<M>>, PackageError> {
     let (Some(id), Some(version)) = (file_name(id_dir), file_name(version_dir)) else {
         return Ok(None);
     };
-    if version.starts_with('.') {
+    if version.starts_with('.') || id.starts_with('.') {
         return Ok(None);
     }
-    let manifest = parse_manifest(&read(&version_dir.join(MANIFEST))?)?;
-    if manifest.id != id || manifest.version != version {
+    let manifest: M = parse_manifest(&read(&version_dir.join(MANIFEST))?)?;
+    if manifest.id() != id || manifest.version() != version {
         return Err(PackageError::InvalidManifest(
             "it names another plugin than its folder".into(),
         ));
     }
     let publisher_key = String::from_utf8(read(&version_dir.join(PUBLISHER_KEY))?)
         .map_err(|_| PackageError::InvalidKey)?;
-    Ok(Some(InstalledPlugin {
+    Ok(Some(InstalledPluginOf {
         key_id: key_id(&publisher_key)?,
         id,
         version,
@@ -349,6 +443,14 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), PackageError> {
 fn remove_dir(path: &Path) -> Result<(), PackageError> {
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(files("remove", path)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Moves `from`, if it is there.
+fn move_dir(from: &Path, to: &Path) -> Result<(), PackageError> {
+    match fs::rename(from, to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(files("move", from)(e)),
         _ => Ok(()),
     }
 }

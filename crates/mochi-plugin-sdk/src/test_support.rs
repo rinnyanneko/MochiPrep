@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
+use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,11 +13,14 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use mochi_domain::{Environment, FeedState, Quote};
 use mochi_exchange::venue::VenueAdapter;
+use mochi_plugin_protocol::integration::{IntegrationError, IntegrationEvent, IntegrationRequest};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::{
     Envelope, Event, Line, Outcome, Request, VenueCall, WireError,
 };
 use mochi_plugin_protocol::PROTOCOL_VERSION;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::sync::mpsc;
@@ -72,17 +76,27 @@ pub fn venue(session: u64, call: VenueCall) -> Request {
     }
 }
 
-/// `serve` on one end of two pipes; the test holds the other ends and every line read.
-pub struct PluginPipe {
+/// A serve loop on one end of two pipes; the test holds the other ends and every line read. `R`,
+/// `V` and `E` are the protocol's requests, events and errors.
+pub struct PipeOf<R, V, E> {
     input: Option<DuplexStream>,
     output: Lines<BufReader<DuplexStream>>,
     task: JoinHandle<()>,
     seen: Arc<Mutex<Vec<String>>>,
+    protocol: PhantomData<fn(R) -> (V, E)>,
 }
 
-impl PluginPipe {
+pub type PluginPipe = PipeOf<Request, Event, WireError>;
+pub type IntegrationPipe = PipeOf<IntegrationRequest, IntegrationEvent, IntegrationError>;
+
+impl<R, V, E> PipeOf<R, V, E>
+where
+    R: Serialize,
+    V: DeserializeOwned,
+    E: DeserializeOwned + std::fmt::Debug,
+{
     /// Spawns `serve(input, output)`.
-    pub fn start<F, S>(serve: S) -> PluginPipe
+    pub fn start<F, S>(serve: S) -> Self
     where
         S: FnOnce(BufReader<DuplexStream>, DuplexStream) -> F,
         F: Future<Output = ()> + Send + 'static,
@@ -90,7 +104,8 @@ impl PluginPipe {
         let (input, plugin_input) = tokio::io::duplex(1 << 16);
         let (plugin_output, output) = tokio::io::duplex(1 << 16);
         let task = tokio::spawn(serve(BufReader::new(plugin_input), plugin_output));
-        PluginPipe {
+        PipeOf {
+            protocol: PhantomData,
             input: Some(input),
             output: BufReader::new(output).lines(),
             task,
@@ -104,13 +119,13 @@ impl PluginPipe {
         input.write_all(b"\n").await.unwrap();
     }
 
-    pub async fn send(&mut self, id: u64, request: Request) {
+    pub async fn send(&mut self, id: u64, request: R) {
         let line = serde_json::to_string(&Envelope { id, request }).unwrap();
         self.send_raw(&line).await;
     }
 
     /// The next line the plugin writes, or `None` at its end of output.
-    pub async fn next_line(&mut self) -> Option<Line> {
+    pub async fn next_line(&mut self) -> Option<Line<V, E>> {
         let line = timeout(WAIT, self.output.next_line())
             .await
             .expect("the plugin writes within the wait")
@@ -120,7 +135,7 @@ impl PluginPipe {
     }
 
     /// The reply to `id`, skipping events.
-    pub async fn reply(&mut self, id: u64) -> Outcome {
+    pub async fn reply(&mut self, id: u64) -> Outcome<E> {
         loop {
             match self.next_line().await.expect("a reply before the end") {
                 Line::Reply(reply) if reply.id == id => return reply.outcome,
@@ -130,18 +145,31 @@ impl PluginPipe {
         }
     }
 
-    pub async fn call(&mut self, id: u64, request: Request) -> Outcome {
+    pub async fn call(&mut self, id: u64, request: R) -> Outcome<E> {
         self.send(id, request).await;
         self.reply(id).await
     }
 
-    pub async fn ok(&mut self, id: u64, request: Request) -> Value {
+    pub async fn ok(&mut self, id: u64, request: R) -> Value {
         match self.call(id, request).await {
             Outcome::Ok(value) => value,
             Outcome::Err(error) => panic!("request {id} failed: {error:?}"),
         }
     }
 
+    /// Closes stdin, then waits for `serve` to return and its output to end.
+    pub async fn finish(mut self) -> Vec<String> {
+        drop(self.input.take());
+        timeout(WAIT, &mut self.task)
+            .await
+            .expect("serve returns once stdin ends")
+            .unwrap();
+        while self.next_line().await.is_some() {}
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl PluginPipe {
     /// A demo session for `credentials` (field name, value).
     pub async fn open_session(&mut self, id: u64, credentials: &[(&str, &str)]) -> u64 {
         let credentials: BTreeMap<String, String> = credentials
@@ -173,17 +201,6 @@ impl PluginPipe {
                 other => panic!("{other:?}"),
             }
         }
-    }
-
-    /// Closes stdin, then waits for `serve` to return and its output to end.
-    pub async fn finish(mut self) -> Vec<String> {
-        drop(self.input.take());
-        timeout(WAIT, &mut self.task)
-            .await
-            .expect("serve returns once stdin ends")
-            .unwrap();
-        while self.next_line().await.is_some() {}
-        self.seen.lock().unwrap().clone()
     }
 
     // ---- what every plugin answers the same way ---------------------------------------------

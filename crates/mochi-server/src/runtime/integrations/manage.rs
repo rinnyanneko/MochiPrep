@@ -1,0 +1,509 @@
+//! The owner's changes to integration plugins: install, approve, turn on and off, whom one may
+//! serve, and remove.
+//!
+//! An upload is held until the owner approves it, unless it updates an approved plugin under the
+//! same key and asks for nothing new. A third-party key needs `TRUST <KEYID>` typed; an official
+//! plugin only a confirmation, since what it may do is still the owner's choice.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use mochi_domain::{ExchangeId, Topic};
+use mochi_plugin_host::package::{safe_id, same_key, VerifiedIntegration};
+use mochi_plugin_host::{IntegrationInstaller, SetAside};
+use mochi_plugin_protocol::integration::IntegrationManifest;
+use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
+
+use super::keeper::Turn;
+use super::{
+    scope_names, set_unrecorded, unrecorded_changes, IntegrationUpload, IntegrationView,
+    PendingIntegrationView,
+};
+use crate::error::ApiError;
+use crate::runtime::plugins::{blocking, check_package, mix_refusal, no_plugins_folder};
+use crate::runtime::{internal_error, unix_ms, Runtime, RuntimeHandle};
+
+/// Users, and chats, the owner can allow per plugin.
+const ACCESS_MAX: usize = 50;
+/// Discord snowflakes and Telegram user ids both fit in 20 decimal digits.
+const USER_ID_DIGITS_MAX: usize = 20;
+const ID_MAX: usize = 64;
+/// An owner's name for someone, and what a plugin calls a place.
+pub(super) const LABEL_MAX: usize = 64;
+/// With the longest value each may hold, a config still fits the link's request buffer.
+const CONFIG_FIELDS_MAX: usize = 16;
+
+/// What to do with a checked upload.
+enum Upload {
+    Install(Box<VerifiedIntegration>, Bytes),
+    Pending(PendingIntegrationView),
+}
+
+fn is_label(text: &str) -> bool {
+    text.chars().count() <= LABEL_MAX && !text.chars().any(char::is_control)
+}
+
+/// 1 to 64 printable ASCII characters without spaces.
+pub(super) fn is_place_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= ID_MAX && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Refuses a manifest the Settings page could not show or the owner could not fill in.
+fn check_manifest(manifest: &IntegrationManifest) -> Result<(), ApiError> {
+    let fields = &manifest.config_fields;
+    let names: HashSet<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+    let ok = !manifest.name.trim().is_empty()
+        && is_label(&manifest.name)
+        && fields.len() <= CONFIG_FIELDS_MAX
+        && names.len() == fields.len()
+        && fields
+            .iter()
+            .all(|field| is_place_id(&field.name) && is_label(&field.label));
+    if ok {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(
+        "The plugin's manifest has a name or settings MochiPrep cannot use",
+    ))
+}
+
+fn check_access(access: &IntegrationAccess) -> Result<(), ApiError> {
+    if access.users.len() > ACCESS_MAX || access.chats.len() > ACCESS_MAX {
+        return Err(ApiError::bad_request(format!(
+            "Allow at most {ACCESS_MAX} users and {ACCESS_MAX} chats"
+        )));
+    }
+    let user_id = |id: &str| {
+        !id.is_empty() && id.len() <= USER_ID_DIGITS_MAX && id.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !access.users.iter().all(|user| user_id(&user.id)) {
+        return Err(ApiError::bad_request("A user id is a number"));
+    }
+    if !access.chats.iter().all(|chat| is_place_id(&chat.id)) {
+        return Err(ApiError::bad_request(
+            "A chat id is up to 64 letters, digits and signs, without spaces",
+        ));
+    }
+    let mut labels = access
+        .users
+        .iter()
+        .map(|user| &user.label)
+        .chain(access.chats.iter().map(|chat| &chat.label));
+    if !labels.all(|label| is_label(label)) {
+        return Err(ApiError::bad_request("A name is at most 64 characters"));
+    }
+    let users: HashSet<&str> = access.users.iter().map(|user| user.id.as_str()).collect();
+    let chats: HashSet<&str> = access.chats.iter().map(|chat| chat.id.as_str()).collect();
+    if users.len() != access.users.len() || chats.len() != access.chats.len() {
+        return Err(ApiError::bad_request("A user or chat is listed twice"));
+    }
+    Ok(())
+}
+
+/// What the owner granted the installed plugin, if it was this package's very key they approved.
+fn granted(record: IntegrationRecord, verified: &VerifiedIntegration) -> Option<Vec<String>> {
+    (record.approved_at.is_some() && same_key(&record.publisher_key, verified.trusted_key()))
+        .then_some(record.scopes)
+}
+
+impl Runtime {
+    /// Whether an integration holds `id`, or is being installed under it. The exchange plugins'
+    /// installer asks, since both kinds share one namespace.
+    pub(in crate::runtime) fn integration_holds(&self, id: &str) -> Result<bool, ApiError> {
+        Ok(self.integrations.changing.contains(id) || self.integration_record(id)?.is_some())
+    }
+
+    /// Refuses installing an integration under an id an exchange plugin holds.
+    fn refuse_exchange_id(&self, id: &str) -> Result<(), ApiError> {
+        // An id that cannot name an exchange is held by none.
+        let Some(exchange) = ExchangeId::new(id) else {
+            return Ok(());
+        };
+        if self.plugins_changing.contains(&exchange) || self.plugin_present(id)? {
+            return Err(ApiError::conflict(format!(
+                "An exchange plugin is already installed as {id:?}. Remove it first."
+            )));
+        }
+        Ok(())
+    }
+
+    fn integration_upload(
+        &mut self,
+        verified: VerifiedIntegration,
+        bytes: Bytes,
+    ) -> Result<Upload, ApiError> {
+        let manifest = verified.manifest();
+        check_manifest(manifest)?;
+        self.refuse_exchange_id(&manifest.id)?;
+        let record = self.integration_record(&manifest.id)?;
+        mix_refusal(
+            record.as_ref().map(|record| record.official),
+            verified.official(),
+            &manifest.name,
+        )?;
+        let scopes = scope_names(&manifest.scopes);
+        let granted = record.and_then(|record| granted(record, &verified));
+        let new_scopes: Vec<String> = scopes
+            .iter()
+            .filter(|scope| !granted.iter().flatten().any(|held| held == *scope))
+            .cloned()
+            .collect();
+        if granted.is_some() && new_scopes.is_empty() {
+            return Ok(Upload::Install(Box::new(verified), bytes));
+        }
+        let view = PendingIntegrationView {
+            token: String::new(),
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            official: verified.official(),
+            key_id: verified.key_id().to_string(),
+            publisher_key: key_line(verified.trusted_key()).to_string(),
+            domains: manifest.domains.clone(),
+            scopes,
+            new_scopes,
+        };
+        let token = self.integrations.pending.hold(verified, bytes);
+        Ok(Upload::Pending(PendingIntegrationView { token, ..view }))
+    }
+
+    /// The held upload `token` names, once the owner confirmed it. It stays held until it is
+    /// installed, so a refused install does not need another upload.
+    fn approved_integration(
+        &mut self,
+        token: &str,
+        confirmation: &str,
+    ) -> Result<(VerifiedIntegration, Bytes), ApiError> {
+        let held = self.integrations.pending.get(token)?;
+        if held.verified.official() {
+            if !confirmation.is_empty() {
+                return Err(ApiError::bad_request("An official plugin needs no phrase"));
+            }
+        } else {
+            let phrase = format!("TRUST {}", held.verified.key_id());
+            if confirmation != phrase {
+                return Err(ApiError::bad_request(format!("Type exactly: {phrase}")));
+            }
+        }
+        Ok((held.verified.clone(), held.bytes.clone()))
+    }
+
+    /// The first half of an install (`install`: its name, and whether it is official) or a
+    /// remove: refuses a mix of kinds or publishers and a change already under way, then stops
+    /// the plugin. The caller waits for the returned turn before it touches the files, and
+    /// always calls [`Self::finish_integration_change`].
+    fn begin_integration_change(
+        &mut self,
+        id: &str,
+        install: Option<(&str, bool)>,
+    ) -> Result<(Arc<IntegrationInstaller>, Turn), ApiError> {
+        let installer = self
+            .integrations
+            .installer
+            .clone()
+            .ok_or_else(no_plugins_folder)?;
+        match install {
+            Some((name, official)) => {
+                self.refuse_exchange_id(id)?;
+                let installed = self.integration_record(id)?.map(|record| record.official);
+                mix_refusal(installed, official, name)?;
+            }
+            None => {
+                self.required_integration(id)?;
+            }
+        }
+        if self.integrations.changing.contains(id) {
+            return Err(ApiError::conflict(
+                "This plugin is being changed. Try again when that is done.",
+            ));
+        }
+        // What an earlier change could not delete must not pass for this one's backup. Files that
+        // change still has to put back are: `set_aside` sees to them once the plugin stopped.
+        let unrecorded = unrecorded_changes(self.connection()).map_err(|e| self.api_error(e))?;
+        let recorded = !unrecorded.iter().any(|other| other == id);
+        if let Some(left) = installer.left_aside(id).filter(|_| recorded) {
+            left.finish(true);
+            if installer.left_aside(id).is_some() {
+                return Err(ApiError::conflict(
+                    "The plugin's earlier files could not be cleaned up. Try again in a moment.",
+                ));
+            }
+        }
+        set_unrecorded(self.connection(), id, true).map_err(|e| self.api_error(e))?;
+        self.integrations.changing.insert(id.to_string());
+        self.integrations.plugins.remove(id);
+        Ok((installer, self.integrations.stop(id)))
+    }
+
+    /// The second half: records the outcome, then loads whatever the record and the files now
+    /// say. The earlier files are deleted once that is recorded, and put back when it fails.
+    fn finish_integration_change(
+        &mut self,
+        id: &str,
+        outcome: Result<(Option<IntegrationRecord>, SetAside), String>,
+    ) -> Result<(), ApiError> {
+        self.integrations.changing.remove(id);
+        let mut before = None;
+        let written = match outcome {
+            Ok((record, earlier)) => {
+                let written = self.integration_record(id).and_then(|found| {
+                    before = found;
+                    self.record_integration_change(id, before.as_ref(), record)
+                });
+                earlier.finish(written.is_ok());
+                written
+            }
+            Err(text) => Err(ApiError::bad_request(self.redact(&text))),
+        };
+        let after = self.integration_record(id)?;
+        if let Some(record) = &after {
+            self.integrations.load(record);
+        }
+        // The store dropped a removed plugin's config with its record, and that of one replaced
+        // by another publisher, who must get neither the token nor the notifications.
+        let same_publisher = matches!((&before, &after), (Some(before), Some(after))
+            if same_key(&before.publisher_key, &after.publisher_key));
+        if written.is_ok() && !same_publisher {
+            self.integrations.configs.remove(id);
+        }
+        self.refresh_integrations();
+        self.invalidate(&[Topic::Integrations]);
+        written
+    }
+
+    /// Writes what is installed now, and with it drops the routes to a removed plugin or to
+    /// another publisher's, who never gets the old one's notifications. All of it or nothing.
+    fn record_integration_change(
+        &self,
+        id: &str,
+        before: Option<&IntegrationRecord>,
+        record: Option<IntegrationRecord>,
+    ) -> Result<(), ApiError> {
+        let same_publisher = matches!((before, &record), (Some(before), Some(after))
+            if same_key(&before.publisher_key, &after.publisher_key));
+        let transaction = self
+            .connection()
+            .unchecked_transaction()
+            .map_err(|e| self.api_error(mochi_store::StoreError::from(e)))?;
+        if !same_publisher {
+            self.forget_plugin_routes(id)?;
+        }
+        match record {
+            Some(record) => mochi_store::upsert_integration(&transaction, &record),
+            None => mochi_store::delete_integration(&transaction, id),
+        }
+        .and_then(|()| set_unrecorded(&transaction, id, false))
+        .map_err(|e| self.api_error(e))?;
+        transaction
+            .commit()
+            .map_err(|e| self.api_error(mochi_store::StoreError::from(e)))
+    }
+
+    pub fn set_integration_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<IntegrationView, ApiError> {
+        let record = IntegrationRecord {
+            enabled,
+            ..self.required_integration(id)?
+        };
+        mochi_store::upsert_integration(self.connection(), &record)
+            .map_err(|e| self.api_error(e))?;
+        self.refresh_integrations();
+        self.invalidate(&[Topic::Integrations]);
+        self.integration_view(&record)
+    }
+
+    pub fn set_integration_access(
+        &mut self,
+        id: &str,
+        access: &IntegrationAccess,
+    ) -> Result<IntegrationView, ApiError> {
+        let record = self.required_integration(id)?;
+        check_access(access)?;
+        mochi_store::set_integration_access(self.connection(), id, access)
+            .map_err(|e| self.api_error(e))?;
+        self.refresh_integrations();
+        self.invalidate(&[Topic::Integrations]);
+        self.integration_view(&record)
+    }
+
+    /// `POST /api/integrations/{id}/retry`: reads the plugin's files again and starts it as if
+    /// new, whatever it was doing.
+    pub fn retry_integration(&mut self, id: &str) -> Result<IntegrationView, ApiError> {
+        let record = self.required_integration(id)?;
+        if self.integrations.changing.contains(id) {
+            return Err(ApiError::conflict(
+                "This plugin is being changed. Try again when that is done.",
+            ));
+        }
+        self.integrations.stop(id);
+        self.integrations.load(&record);
+        self.refresh_integrations();
+        self.invalidate(&[Topic::Integrations]);
+        self.integration_view(&record)
+    }
+}
+
+impl RuntimeHandle {
+    /// `POST /api/integrations/upload`: checks the package, then installs it at once or holds it
+    /// for approval.
+    pub async fn upload_integration(&self, bytes: Bytes) -> Result<IntegrationUpload, ApiError> {
+        let installer = self
+            .call(|r| r.integrations.installer.clone())
+            .await?
+            .ok_or_else(no_plugins_folder)?;
+        let verified = blocking({
+            let bytes = bytes.clone();
+            move || check_package(&installer, &bytes)
+        })
+        .await?
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        match self
+            .call(move |r| r.integration_upload(verified, bytes))
+            .await??
+        {
+            Upload::Pending(view) => Ok(IntegrationUpload::Pending(view)),
+            Upload::Install(verified, bytes) => Ok(IntegrationUpload::Installed(
+                self.install_integration(*verified, bytes, None).await?,
+            )),
+        }
+    }
+
+    /// `POST /api/integrations/approve`: installs a held upload and grants what it asks for.
+    pub async fn approve_integration(
+        &self,
+        token: String,
+        confirmation: String,
+    ) -> Result<IntegrationView, ApiError> {
+        let (verified, bytes) = self
+            .call({
+                let token = token.clone();
+                move |r| r.approved_integration(&token, &confirmation)
+            })
+            .await??;
+        self.install_integration(verified, bytes, Some(token)).await
+    }
+
+    /// Stops the plugin, writes the package's files and records it. `held` is the approved
+    /// upload's token; without one an earlier approval of the same key stands. Runs as its own
+    /// task: a change once begun always finishes, even when the client goes away.
+    async fn install_integration(
+        &self,
+        verified: VerifiedIntegration,
+        bytes: Bytes,
+        held: Option<String>,
+    ) -> Result<IntegrationView, ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.install_integration_now(verified, bytes, held).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn install_integration_now(
+        &self,
+        verified: VerifiedIntegration,
+        bytes: Bytes,
+        held: Option<String>,
+    ) -> Result<IntegrationView, ApiError> {
+        let manifest = verified.manifest();
+        let (id, name) = (manifest.id.clone(), manifest.name.clone());
+        let scopes = scope_names(&manifest.scopes);
+        let official = verified.official();
+        let (installer, turn) = self
+            .call({
+                let (id, held) = (id.clone(), held.clone());
+                let (verified, scopes) = (verified.clone(), scopes.clone());
+                move |r| {
+                    match &held {
+                        // Another approval of the same upload may have installed it meanwhile.
+                        Some(token) => {
+                            r.integrations.pending.get(token)?;
+                        }
+                        // The owner may have removed or replaced the plugin meanwhile, and with
+                        // it the approval this install stands on.
+                        None => {
+                            let granted = r
+                                .integration_record(&id)?
+                                .and_then(|record| granted(record, &verified));
+                            if !granted.is_some_and(|held| scopes.iter().all(|s| held.contains(s)))
+                            {
+                                return Err(ApiError::conflict(
+                                    "The installed plugin changed. Upload the package again.",
+                                ));
+                            }
+                        }
+                    }
+                    r.begin_integration_change(&id, Some((&name, official)))
+                }
+            })
+            .await??;
+        // Held until the change is done: Windows cannot replace a running program.
+        let _stopped = turn.lock_owned().await;
+        let installed = blocking(move || installer.replace(&verified, &bytes))
+            .await
+            .and_then(|installed| {
+                installed.map_err(|error| ApiError::bad_request(error.to_string()))
+            })
+            .map_err(|error| error.message().to_string());
+        self.call(move |r| {
+            // An update stays off when the owner turned the plugin off.
+            let enabled = !matches!(r.integration_record(&id), Ok(Some(record)) if !record.enabled);
+            let outcome = installed.map(|(plugin, earlier)| {
+                let record = IntegrationRecord {
+                    id: plugin.id,
+                    version: plugin.version,
+                    publisher_key: plugin.publisher_key,
+                    official,
+                    enabled,
+                    approved_at: held.is_some().then(unix_ms),
+                    scopes,
+                };
+                (Some(record), earlier)
+            });
+            r.finish_integration_change(&id, outcome)?;
+            if let Some(token) = held {
+                r.integrations.pending.forget(&token);
+            }
+            let record = r.required_integration(&id)?;
+            r.integration_view(&record)
+        })
+        .await?
+    }
+
+    /// `DELETE /api/integrations/{id}`: stops the plugin, then deletes its files, its record and
+    /// its config. Runs as its own task, as an install does.
+    pub async fn remove_integration(&self, id: String) -> Result<(), ApiError> {
+        let handle = self.clone();
+        tokio::spawn(async move { handle.remove_integration_now(id).await })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    }
+
+    async fn remove_integration_now(&self, id: String) -> Result<(), ApiError> {
+        if !safe_id(&id) {
+            return Err(ApiError::not_found(format!(
+                "No integration is called {id:?}"
+            )));
+        }
+        let (installer, turn) = self
+            .call({
+                let id = id.clone();
+                move |r| r.begin_integration_change(&id, None)
+            })
+            .await??;
+        let _stopped = turn.lock_owned().await;
+        let removed = blocking({
+            let id = id.clone();
+            move || installer.set_aside(&id)
+        })
+        .await
+        .and_then(|removed| removed.map_err(|error| ApiError::bad_request(error.to_string())))
+        .map(|earlier| (None, earlier))
+        .map_err(|error| error.message().to_string());
+        self.call(move |r| r.finish_integration_change(&id, removed))
+            .await?
+    }
+}

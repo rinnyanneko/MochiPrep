@@ -1,6 +1,6 @@
 # Plugin protocol
 
-This page is for people who write an exchange plugin. Owners should read [Exchanges and exchange plugins](EXCHANGES.md).
+This page is for people who write an exchange plugin. Owners should read [Exchanges and exchange plugins](EXCHANGES.md). A plugin that posts notifications to a chat platform uses a different protocol: see [Integration plugin protocol](INTEGRATION_PROTOCOL.md).
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol`. The exact JSON shapes are in [`plugin-protocol.schema.json`](plugin-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date. The OKX plugin (`crates/mochi-exchange-okx`) is the working example, and the Bybit plugin (`crates/mochi-exchange-bybit`) is a second one: it declares no trailing stops and `attached_algo_ids: false`. The Binance plugin (`crates/mochi-exchange-binance`) is a third: it declares `attached_protection: false`, `replaces_lost_stops: true`, `trailing_spread: false` and `instruments_partial: true` (its public specs lack the leverage brackets a signed read supplies).
 

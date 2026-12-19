@@ -860,6 +860,55 @@ export interface ExchangePluginApproveRequest {
 /** The phrase that approves a third-party plugin. */
 export const pluginTrustPhrase = (keyId: string): string => `TRUST ${keyId}`;
 
+/** Whom an integration may serve. `label` is the owner's own name; `ping` is whether a ping mentions them. */
+export interface IntegrationAccess {
+  users: { id: string; label: string; ping: boolean }[];
+  chats: { id: string; label: string }[];
+}
+
+/** One installed integration plugin. A saved config value is never sent: `configured` names the fields that have one. */
+export interface InstalledIntegration {
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  enabled: boolean;
+  scopes: string[];
+  domains: string[];
+  configFields: { name: string; label: string; secret: boolean }[];
+  configured: string[];
+  access: IntegrationAccess;
+  destinations: { id: string; name: string; private: boolean; deliveries: ('on' | 'ping')[] }[];
+  state: 'disabled' | 'locked' | 'needs_config' | 'stopped' | 'starting' | 'running' | 'crashed' | 'invalid';
+  problem?: string;
+  connection?: { state: 'connected' | 'reconnecting' | 'refused'; reason?: string };
+}
+
+/** `GET /api/integrations`. */
+export interface IntegrationList {
+  installed: InstalledIntegration[];
+  locked: boolean;
+}
+
+/** An upload waiting for the owner's approval. `newScopes` are those the installed version was not granted. */
+export interface PendingIntegration {
+  token: string;
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  domains: string[];
+  scopes: string[];
+  newScopes: string[];
+}
+
+/** The answer to an upload: an update asking for nothing new installs at once, anything else waits for approval. */
+export type IntegrationUpload = { installed: InstalledIntegration } | { pending: PendingIntegration };
+
 /** Typed by the user to arm real-money orders. */
 export const ARM_PHRASE = 'TRADE REAL MONEY';
 
@@ -964,7 +1013,7 @@ export type ServerEvent =
   | { type: 'invalidate'; topics: Topic[] }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; message: string };
 
-export type Topic = 'accounts' | 'orders' | 'positions' | 'agents' | 'decisions' | 'providers' | 'arena' | 'exchange' | 'instruments' | 'news' | 'vault' | 'templates';
+export type Topic = 'accounts' | 'orders' | 'positions' | 'agents' | 'decisions' | 'providers' | 'arena' | 'exchange' | 'instruments' | 'news' | 'vault' | 'templates' | 'integrations';
 
 /** OFF: no master password, AI keys are stored unencrypted. LOCKED: secrets are sealed and not yet loaded. */
 /** `GET /api/health`. `version` is the running backend's own, so a Dev build names its Dev version. */

@@ -20,6 +20,7 @@ use mochi_vault::{open, seal, DataKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use super::integrations::PluginDestination;
 use super::notify_message::{Message, PositionChange, Wording};
 use super::notify_routing::{Delivery, EventRoute, NotifyRouting, NOTIFY_ROUTING_SETTING};
 use super::{unix_ms, Runtime};
@@ -193,6 +194,8 @@ pub struct NotificationSettings {
     /// Channels saved but not readable even unlocked (a damaged row): nothing is sent to them,
     /// and they must be removed before the master password can be turned off.
     pub unreadable: Vec<&'static str>,
+    /// Where the integration plugins can post.
+    pub plugins: Vec<PluginDestination>,
 }
 
 /// A message on its way to one channel, as configured when it was queued.
@@ -236,9 +239,9 @@ impl Notifier {
             .push_back(desktop_note(self.desktop_seq, message));
     }
 
-    fn queue(&mut self, message: Message, route: EventRoute, routing: &NotifyRouting) {
+    fn queue(&mut self, message: &Message, route: &EventRoute, routing: &NotifyRouting) {
         if route.desktop == Delivery::On {
-            self.keep_for_desktop(&message);
+            self.keep_for_desktop(message);
         }
         let channels: Vec<_> = self
             .channels
@@ -507,13 +510,14 @@ impl Runtime {
         kind: NotifyKind,
         build: impl FnOnce(&Wording, i64) -> Message,
     ) {
-        let route = self.notify_routing().route(kind);
+        let routing = self.notify_routing();
+        let route = routing.route(kind);
         if route.is_off() {
             return;
         }
         let message = build(&self.notify_wording(), unix_ms());
-        let routing = self.notify_routing();
-        self.notifier.queue(message, route, &routing);
+        self.notifier.queue(&message, route, &routing);
+        self.notify_integrations(&message, &route.plugins);
     }
 
     /// The stored words, checked as when they were saved, or English.
@@ -571,8 +575,37 @@ impl Runtime {
         let telegram_group =
             self.notifier.channels.contains_key(TELEGRAM) && !self.telegram_chat_private();
         let routing = routing.validate(!telegram_group)?;
+        let saved = self.notify_routing();
+        for (route, saved) in routing.routes().into_iter().zip(saved.routes()) {
+            self.check_plugin_routes(&route.plugins, &saved.plugins)?;
+        }
         set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &routing)
             .map_err(|e| self.api_error(e))
+    }
+
+    /// Drops the saved routes to a removed plugin, so one installed later under the same id
+    /// starts with none.
+    pub(super) fn forget_plugin_routes(&self, plugin: &str) -> Result<(), ApiError> {
+        let stored = get_setting::<serde_json::Value>(self.connection(), NOTIFY_ROUTING_SETTING)
+            .ok()
+            .flatten()
+            .and_then(NotifyRouting::from_stored);
+        let Some(routing) = stored else {
+            return Ok(());
+        };
+        let kept = routing.clone().without_plugin(plugin);
+        if kept == routing {
+            return Ok(());
+        }
+        set_setting(self.connection(), NOTIFY_ROUTING_SETTING, &kept).map_err(|e| self.api_error(e))
+    }
+
+    /// The agent-paused event, for tests.
+    #[cfg(feature = "test-seams")]
+    pub fn notify_agent_paused(&mut self, agent: &str, reason: &str) {
+        self.notify(NotifyKind::AgentPaused, |words, at| {
+            Message::agent_paused(words, agent, reason, at)
+        });
     }
 
     /// Whether the saved Telegram chat is a private chat with one person.
@@ -722,6 +755,7 @@ impl Runtime {
             routing: self.notify_routing(),
             locked,
             unreadable,
+            plugins: self.plugin_destinations()?,
         })
     }
 
@@ -867,8 +901,8 @@ mod tests {
             let name = format!("agent {n}");
             let routing = NotifyRouting::from_legacy(None);
             notifier.queue(
-                Message::agent_paused(&Wording::default(), &name, "", 0),
-                routing.agent_paused,
+                &Message::agent_paused(&Wording::default(), &name, "", 0),
+                &routing.agent_paused,
                 &routing,
             );
         }

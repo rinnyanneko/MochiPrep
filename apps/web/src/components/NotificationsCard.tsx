@@ -7,7 +7,18 @@ import { msg, t } from '@/lib/i18n';
 
 export type Delivery = 'off' | 'on' | 'ping';
 export type Destination = 'desktop' | 'discord' | 'telegram';
-export type EventRoute = Record<Destination, Delivery>;
+export type EventRoute = Record<Destination, Delivery> & {
+  /** The integration plugins' destinations, by `PluginDestination.key`. One not listed is off. */
+  plugins?: Record<string, Delivery>;
+};
+/** A place an integration plugin can post to, and how it can deliver there. */
+export interface PluginDestination {
+  key: string;
+  plugin: string;
+  name: string;
+  private: boolean;
+  deliveries: Exclude<Delivery, 'off'>[];
+}
 export type NotifyEvent = 'agentPaused' | 'syncLost' | 'reconnectFailed' | 'positionChanged' | 'signalNew' | 'ipRefused';
 
 /** Where each event goes, and whom a ping mentions. */
@@ -28,6 +39,7 @@ export interface NotificationSettings {
   locked: boolean;
   /** Saved but unreadable even unlocked (a damaged row): nothing is sent to it, and it can only be removed. */
   unreadable: ('discord' | 'telegram')[];
+  plugins: PluginDestination[];
 }
 
 export const NOTIFY_EVENT_LABELS: { key: NotifyEvent; label: string }[] = [
@@ -47,6 +59,22 @@ export function deliveryOptions(destination: Destination): Delivery[] {
 export function setDelivery(routing: NotifyRouting, event: NotifyEvent, destination: Destination, delivery: Delivery): NotifyRouting {
   return { ...routing, [event]: { ...routing[event], [destination]: delivery } };
 }
+
+/** How an event reaches a plugin's destination. */
+export const deliveryOf = (route: EventRoute, key: string): Delivery => route.plugins?.[key] ?? 'off';
+
+/** Off, what the destination offers, and what is saved now even if it no longer offers that. */
+export function pluginOptions(place: PluginDestination, current: Delivery): Delivery[] {
+  return (['off', 'on', 'ping'] as const).filter((d) => d === 'off' || d === current || place.deliveries.includes(d));
+}
+
+/** Changes one plugin destination; the routes of any not shown now stay. */
+export function setPluginDelivery(routing: NotifyRouting, event: NotifyEvent, key: string, delivery: Delivery): NotifyRouting {
+  const route = routing[event];
+  return { ...routing, [event]: { ...route, plugins: { ...route.plugins, [key]: delivery } } };
+}
+
+const placeName = (place: PluginDestination) => `${place.plugin} · ${place.name}`;
 
 /** Ids typed as a comma list, blanks dropped. The backend checks each is a number. */
 export function parsePingIds(text: string): string[] {
@@ -77,19 +105,25 @@ export class SaveGate {
 const DELIVERY_LABELS: Record<Delivery, string> = { off: msg('Off'), on: msg('On'), ping: msg('Ping') };
 
 interface TestResult {
-  channel: 'discord' | 'telegram';
+  /** `discord`, `telegram`, or a plugin destination's key. */
+  channel: string;
   ok: boolean;
   error: string | null;
 }
 
 /** One line per channel, as the test toast says it. */
-export function testSummary(results: TestResult[]): string {
-  const name = (c: TestResult['channel']) => (c === 'discord' ? 'Discord' : 'Telegram');
+export function testSummary(results: TestResult[], places: PluginDestination[] = []): string {
+  const name = (channel: string) => {
+    if (channel === 'discord') return 'Discord';
+    if (channel === 'telegram') return 'Telegram';
+    const place = places.find((p) => p.key === channel);
+    return place ? placeName(place) : channel;
+  };
   return results.map((r) => (r.ok ? t('{channel}: sent', { channel: name(r.channel) }) : t('{channel}: failed ({error})', { channel: name(r.channel), error: r.error ?? t('unknown') }))).join(' · ');
 }
 
 export function NotificationsCard() {
-  const { data, error, reload } = useQuery(() => api.get<NotificationSettings>('/settings/notifications'), [], ['vault']);
+  const { data, error, reload } = useQuery(() => api.get<NotificationSettings>('/settings/notifications'), [], ['vault', 'integrations']);
   const [discordUrl, setDiscordUrl] = useState('');
   const [token, setToken] = useState('');
   const [chatId, setChatId] = useState('');
@@ -155,6 +189,9 @@ export function NotificationsCard() {
   const change = (event: NotifyEvent, destination: Destination, delivery: Delivery) => {
     if (routing) saveRouting(setDelivery(routing, event, destination, delivery));
   };
+  const changePlugin = (event: NotifyEvent, key: string, delivery: Delivery) => {
+    if (routing) saveRouting(setPluginDelivery(routing, event, key, delivery));
+  };
   // The ping-id fields stay usable during a save: leaving one saves it, and the next one must
   // still take what is typed into it.
   const savePings = (key: 'pingDiscord' | 'pingTelegram', text: string) => {
@@ -166,7 +203,7 @@ export function NotificationsCard() {
   const test = () =>
     run(
       () => api.post<TestResult[]>('/settings/notifications/test'),
-      (results) => useApp.getState().toast(results.every((r) => r.ok) ? 'info' : 'error', testSummary(results)),
+      (results) => useApp.getState().toast(results.every((r) => r.ok) ? 'info' : 'error', testSummary(results, data?.plugins)),
     );
 
   return (
@@ -174,7 +211,7 @@ export function NotificationsCard() {
       <CardHeader
         title={t('Notifications')}
         description={t('Sends alerts to Discord or Telegram from this computer, so you hear about them away from the screen. They are sent only while MochiPrep is running and online. The webhook URL and bot token are saved like AI keys: encrypted once a master password is set, and never sent back to the browser.')}
-        action={(data?.discord || data?.telegram) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
+        action={(data?.discord || data?.telegram || !!data?.plugins.length) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
       />
       {error && <p className="px-5 pb-4 text-sm text-down">{error}</p>}
       {data?.locked && <p className="px-5 pb-3 text-xs text-warn">{t('Unlock your master password to send notifications or change channels.')}</p>}
@@ -224,11 +261,13 @@ export function NotificationsCard() {
             return (
               <div className="space-y-3">
                 <p className="text-[13px] font-semibold">{t('Send when')}</p>
+                <div className="overflow-x-auto">
                 <table className="w-full text-xs text-ink-2">
                   <thead>
                     <tr>
                       <th className="text-left font-normal text-ink-3" />
                       {destinations.map((d) => <th key={d.key} className="px-2 text-left font-normal text-ink-3">{d.name}</th>)}
+                      {data.plugins.map((p) => <th key={p.key} className="max-w-40 px-2 text-left font-normal break-words text-ink-3">{placeName(p)}</th>)}
                     </tr>
                   </thead>
                   <tbody>
@@ -248,11 +287,29 @@ export function NotificationsCard() {
                             </Select>
                           </td>
                         ))}
+                        {data.plugins.map((p) => {
+                          const value = deliveryOf(current[key], p.key);
+                          return (
+                            <td key={p.key} className="px-2 py-1">
+                              <Select
+                                aria-label={`${t(label)} · ${placeName(p)}`}
+                                className="h-7 w-24 text-xs"
+                                value={value}
+                                disabled={busy || data.locked}
+                                onChange={(e) => changePlugin(key, p.key, e.target.value as Delivery)}
+                              >
+                                {pluginOptions(p, value).map((o) => <option key={o} value={o}>{t(DELIVERY_LABELS[o])}</option>)}
+                              </Select>
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>
                 </table>
+                </div>
                 <p className="text-xs text-ink-3">{t('Ping mentions the user ids below in a channel or group. In a private Telegram chat, "On" arrives silently and "Ping" with sound.')}</p>
+                {!!data.plugins.length && <p className="text-xs text-ink-3">{t('Whom a plugin pings is set in Settings > Integrations.')}</p>}
                 <div className="flex flex-wrap gap-3">
                   {data.discord && (
                     <Field label={t('Ping these Discord user ids')} hint={t('Comma separated. Developer Mode → right-click a user → Copy User ID')} className="min-w-60 flex-1">
