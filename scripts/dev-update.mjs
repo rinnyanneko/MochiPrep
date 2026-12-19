@@ -46,7 +46,8 @@ export function buildFolder(version, commit, attempt, baseUrl) {
   if (!DEV_VERSION.test(version)) throw new Error('Invalid Dev version');
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Invalid commit SHA');
   if (!/^[1-9]\d*$/.test(attempt)) throw new Error('Invalid Dev build attempt');
-  return `${baseUrl.replace(/\/$/, '')}/${version}-${commit}-r${attempt}`;
+  // Normalized as plugins-catalog does, so the two always name the same folder.
+  return `${new URL(baseUrl).href.replace(/\/$/, '')}/${version}-${commit}-r${attempt}`;
 }
 
 export function buildDevManifest({ version, commit, attempt, baseUrl, ...input }) {

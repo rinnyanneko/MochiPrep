@@ -92,7 +92,7 @@ test('the plugins are published only with the signed catalog of this very build'
     writeFileSync(join(dir, 'plugins.json'), catalog);
     writeFileSync(join(dir, 'plugins.json.minisig'), sign(Buffer.from(catalog), signer, 'timestamp:1'));
   };
-  const run = (name) => preparePlugins(version, commit, base, dir, join(root, name), encoded);
+  const run = (name) => preparePlugins(version, commit, base.replace('.com', '.com:443'), dir, join(root, name), encoded);
 
   writeCatalog();
   run('good');
@@ -169,8 +169,8 @@ git() {
 }
 jq() {
   case "$*" in
-    *plugins*) printf '%s/package-version/plugin\\n' "$PACKAGE_BASE" ;;
-    *) printf '%s/package-version/artifact\\n' "$PACKAGE_BASE" ;;
+    *plugins*) printf '%s/package-version-r1/plugin\\n' "$PACKAGE_BASE" ;;
+    *) printf '%s/package-version-r2/artifact\\n' "$PACKAGE_BASE" ;;
   esac
 }
 curl() {
@@ -214,7 +214,9 @@ test('publishing compares immutable bytes and refreshes the feed after a push co
   assert.match(trace, /git -C feed-1 push.*[\s\S]*git init .*feed-2[\s\S]*git -C feed-2 push/);
   assert.ok(trace.indexOf('public-read') < trace.indexOf(' push '));
   // The plugins are up before the feed names them, and the two advance together.
-  assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version\/plugin\n/);
+  // The plugins go where their catalog says, here the folder of an earlier attempt.
+  assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r2\/artifact\n/);
+  assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r1\/plugin\n/);
   assert.ok(trace.lastIndexOf('upload ') < trace.indexOf(' push '));
   assert.match(trace, /add -- dev\/plugins\.json dev\/plugins\.json\.minisig/);
 });
