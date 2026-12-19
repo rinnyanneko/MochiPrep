@@ -13,7 +13,7 @@ use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_K
 use mochi_plugin_protocol::integration::{Answer, Origin};
 use mochi_server::operation_log::OperationLog;
 use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{ClosePosition, LiveFeed, ARM_PHRASE};
+use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime, ARM_PHRASE};
 use mochi_server::validate::{self, Schema};
 use mochi_store::rows;
 
@@ -235,6 +235,27 @@ impl Chat {
         armed.unwrap().unwrap();
     }
 
+    /// Holds the runtime up, so what is asked has to wait, until the sender is used; then does
+    /// `work` before anything that waits. Needs a test with more than one thread.
+    async fn busy_until<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Runtime) -> T + Send + 'static,
+    ) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+        let (begun, at_it) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let rt = self.rt().clone();
+        let at_work = tokio::spawn(async move {
+            let done = rt.call(move |r| {
+                begun.send(()).unwrap();
+                let _ = resumed.recv();
+                work(r);
+            });
+            done.await.unwrap();
+        });
+        at_it.await.unwrap();
+        (resume, at_work)
+    }
+
     async fn agent(&self) -> rows::Agent {
         let agent = self.rt().call(|r| r.require_agent("agent").unwrap());
         agent.await.unwrap()
@@ -381,16 +402,7 @@ async fn stopping_works_while_the_plugin_takes_no_answers() {
     // Nor do they get more than that by asking for what is never held up.
     let before = c.w.plugin.answers.lock().unwrap().len();
     // They all come while the runtime is at something else, so none is looked at yet.
-    let rt = c.rt().clone();
-    let (begun, at_it) = tokio::sync::oneshot::channel();
-    let at_work = tokio::spawn(async move {
-        rt.call(move |_| {
-            begun.send(()).unwrap();
-            std::thread::sleep(Duration::from_secs(1));
-        })
-        .await
-    });
-    at_it.await.unwrap();
+    let (resume, at_work) = c.busy_until(|_| {}).await;
     for _ in 0..600 {
         let stranger = Origin {
             user: "7".into(),
@@ -398,8 +410,13 @@ async fn stopping_works_while_the_plugin_takes_no_answers() {
         };
         c.send(&stranger, "stop_all");
     }
-    assert_eq!(c.ask("stop_all").await.title, "Everything is stopped");
-    at_work.await.unwrap().unwrap();
+    let stop = c.origin();
+    c.send(&stop, "stop_all");
+    // Long enough for them to get as far as the runtime.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    resume.send(()).unwrap();
+    at_work.await.unwrap();
+    assert_eq!(c.card_for(&stop).await.title, "Everything is stopped");
     assert_eq!(c.w.plugin.answers.lock().unwrap().len(), before + 1);
     c.ask("mode agent signal").await;
     assert_eq!(c.agent().await.execution_mode, "SIGNAL");
@@ -1139,23 +1156,20 @@ async fn an_armed_auto_agent_needs_confirmation() {
 }
 
 /// The check, the message and the cycle are one step: there is nothing between them to arm in.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn arming_meanwhile_asks_for_confirmation() {
     let c = Chat::new(ALL).await;
     let account = c.connect("OKX_LIVE").await;
     add_agent(c.rt(), &account, &["BTCUSDT"], "AUTO").await;
     let id = account.clone();
     // Disarmed when the command arrives, armed before it is looked at.
-    let rt = c.rt().clone();
-    let held = tokio::task::spawn_blocking(move || {
-        futures_util::future::FutureExt::now_or_never(rt.call(move |r| {
-            std::thread::sleep(Duration::from_millis(200));
-            r.arm(&id, ARM_PHRASE).unwrap();
-        }))
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let card = c.ask("tell agent buy more").await;
-    held.await.unwrap();
+    let (resume, armed) = c.busy_until(move |r| r.arm(&id, ARM_PHRASE).unwrap()).await;
+    let told = c.origin();
+    c.send(&told, "tell agent buy more");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    resume.send(()).unwrap();
+    armed.await.unwrap();
+    let card = c.card_for(&told).await;
     assert!(!card.buttons.is_empty(), "{card:?}");
     assert!(c.model.model.prompts().is_empty());
     c.end().await;
