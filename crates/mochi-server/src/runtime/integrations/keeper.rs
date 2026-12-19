@@ -1,24 +1,31 @@
 //! Keeps one enabled integration running. Its task is the only one that talks to the plugin: it
 //! starts it, hands it the owner's settings before anything else, asks where it can post,
-//! listens for its status, and passes notifications on one at a time. After a crash it does all
-//! of that again, until the supervisor gives the plugin up.
+//! listens for its status, passes notifications on one at a time, and answers what people ask
+//! through it. After a crash it does all of that again, until the supervisor gives the plugin up.
+//! A plugin that stopped answering is stopped, which counts as a crash.
 
+use std::collections::{BTreeSet, VecDeque};
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, OptionFuture};
-use futures_util::FutureExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use mochi_plugin_host::{IntegrationCallError, IntegrationLink, IntegrationSupervisor};
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest,
+    Card, CardDelivery, ConnectionState, Destination, IntegrationEvent, IntegrationRequest, Origin,
 };
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Semaphore};
+use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
+use super::commands::{self, Ask, Caller, Prompts};
 use super::config::IntegrationConfig;
 use super::manage::{is_place_id, LABEL_MAX};
 use crate::runtime::execution::WeakRuntimeHandle;
@@ -29,6 +36,13 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Notifications waiting for one plugin. Past this its new ones are dropped, as a channel's are.
 const QUEUE: usize = 64;
 const DESTINATIONS_MAX: usize = 50;
+/// Commands being answered at once. Most are refused in no time; past this, the others wait,
+/// except those that only lower risk.
+const ANSWERING_MAX: usize = 64;
+/// How many may wait. Past this they are dropped.
+const WAITING_MAX: usize = 256;
+/// Cards and answers in a row a plugin may leave unanswered before it is restarted.
+const SILENCE_MAX: usize = 3;
 /// A plugin's own text, as shown to the owner.
 const TEXT_MAX: usize = 300;
 
@@ -71,6 +85,8 @@ pub(super) enum Report {
 pub(super) struct Keeper {
     pub(super) supervisor: Arc<IntegrationSupervisor>,
     pub(super) connection: Option<ConnectionView>,
+    /// The questions people were asked through it, gone with it.
+    pub(super) prompts: Prompts,
     settings: watch::Sender<Settings>,
     /// Whom a ping mentions. Not in [`Settings`]: the plugin is only told with each card.
     pings: watch::Sender<Vec<String>>,
@@ -91,6 +107,7 @@ impl Keeper {
         pings: Vec<String>,
         turn: Turn,
         runtime: WeakRuntimeHandle,
+        timeout: Option<Duration>,
     ) -> Keeper {
         let (settings, settings_rx) = watch::channel(settings);
         let (pings, pings_rx) = watch::channel(pings);
@@ -105,11 +122,15 @@ impl Keeper {
             unsent: None,
             places: None,
             runtime,
+            timeout: timeout.unwrap_or(CALL_TIMEOUT),
+            slots: Arc::new(Semaphore::new(commands::AT_ONCE)),
+            sent: Arc::default(),
         };
         tokio::spawn(task.run(turn, stop));
         Keeper {
             supervisor,
             connection: None,
+            prompts: Prompts::default(),
             settings,
             pings,
             jobs,
@@ -155,6 +176,12 @@ struct Task {
     /// Where the plugin last said it can post, once it did.
     places: Option<Vec<Destination>>,
     runtime: WeakRuntimeHandle,
+    /// How long the plugin may take to answer.
+    timeout: Duration,
+    /// For the commands that may take a while.
+    slots: Arc<Semaphore>,
+    /// How many cards and answers it was sent: each gets the number before it.
+    sent: Arc<AtomicU64>,
 }
 
 /// What one delivery came to, with the job's `done`; the job itself when it was never sent.
@@ -166,6 +193,9 @@ type Delivered = Result<
     Box<Job>,
 >;
 type Asked = Result<Value, IntegrationCallError>;
+/// An answer being worked out and given, then its number and what came of it. `None`: none was
+/// given.
+type Answering = JoinHandle<Option<(u64, Asked)>>;
 
 impl Task {
     async fn run(mut self, turn: Turn, mut stop: oneshot::Receiver<()>) {
@@ -224,11 +254,26 @@ impl Task {
         // Whether the settings changed since it was asked: its answer is about the earlier ones.
         let mut outdated = false;
         let mut busy = false;
+        // The number of the card under way.
+        let mut card = 0;
+        let mut answering: FuturesUnordered<Answering> = FuturesUnordered::new();
+        let mut waiting: VecDeque<(Origin, Ask)> = VecDeque::new();
+        let mut unanswered = Unanswered::default();
         loop {
+            if unanswered.in_a_row >= SILENCE_MAX && !link.is_stopped() {
+                tracing::warn!(plugin = %self.id, "the plugin stopped answering");
+                link.stop().await;
+            }
             if ask_again && !asking && !link.is_stopped() {
                 ask_again = false;
                 asking = true;
-                asked = Some(ask(link.clone()).boxed()).into();
+                asked = Some(apart(ask(link.clone(), self.timeout))).into();
+            }
+            while answering.len() < ANSWERING_MAX {
+                let Some((origin, what)) = waiting.pop_front() else {
+                    break;
+                };
+                answering.extend(self.answer(link, origin, what));
             }
             tokio::select! {
                 // In this order, so a stopped plugin is never given another card: those waiting
@@ -259,6 +304,9 @@ impl Task {
                 }
                 Some(delivered) = &mut delivering, if busy => {
                     busy = false;
+                    if let Ok((_, Err(IntegrationCallError::TimedOut))) = &delivered {
+                        unanswered.add(card);
+                    }
                     self.delivered(link, delivered);
                 }
                 Some(job) = next_job(&mut self.unsent, &mut self.jobs), if !busy => match &refusal {
@@ -266,10 +314,21 @@ impl Task {
                     None => {
                         if let Some((job, users)) = self.as_wanted_now(job) {
                             busy = true;
-                            delivering = Some(deliver(link.clone(), job, users).boxed()).into();
+                            card = self.sent.fetch_add(1, Ordering::Relaxed);
+                            let sent = deliver(link.clone(), job, users, self.timeout);
+                            delivering = Some(apart(sent)).into();
                         }
                     }
                 },
+                Some(given) = answering.next(), if !answering.is_empty() => {
+                    if let Ok(Some((number, Err(error)))) = given {
+                        if error == IntegrationCallError::TimedOut {
+                            unanswered.add(number);
+                        }
+                        let reason = failure(link, &error);
+                        tracing::warn!(plugin = %self.id, %reason, "could not answer a command");
+                    }
+                }
                 event = events.recv() => match event {
                     // From a connection the earlier settings made: these were refused.
                     Ok(IntegrationEvent::Status { state, .. })
@@ -279,11 +338,62 @@ impl Task {
                         ask_again |= state == ConnectionState::Connected;
                         self.connection(link, state, reason).await;
                     }
+                    // From a connection the earlier settings made, as above.
+                    Ok(IntegrationEvent::Command { .. } | IntegrationEvent::Press { .. })
+                        if refusal.is_some() => {}
+                    // Stopping never waits for answers the plugin is slow to take.
+                    Ok(IntegrationEvent::Command { origin, name, args })
+                        if commands::only_lowers_risk(&name, &args) =>
+                    {
+                        answering.extend(self.answer(link, origin, Ask::Command { name, args }));
+                    }
+                    Ok(IntegrationEvent::Command { origin, name, args }) => {
+                        self.wait(&mut waiting, origin, Ask::Command { name, args });
+                    }
+                    Ok(IntegrationEvent::Press { origin, value }) => {
+                        self.wait(&mut waiting, origin, Ask::Press { value });
+                    }
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,
                 },
             }
         }
+    }
+
+    fn wait(&self, waiting: &mut VecDeque<(Origin, Ask)>, origin: Origin, ask: Ask) {
+        if waiting.len() < WAITING_MAX {
+            waiting.push_back((origin, ask));
+        } else {
+            tracing::warn!(plugin = %self.id, "skipped a command: too many are waiting");
+        }
+    }
+
+    /// Works out the answer to one thing asked, and gives it. `None`: what was sent is not usable.
+    fn answer(&self, link: &Arc<IntegrationLink>, origin: Origin, ask: Ask) -> Option<Answering> {
+        if !commands::is_well_formed(&origin, &ask) {
+            tracing::warn!(plugin = %self.id, "skipped a command over a limit");
+            return None;
+        }
+        let interaction = origin.interaction.clone();
+        let caller = Caller {
+            id: self.id.clone(),
+            supervisor: self.supervisor.clone(),
+            origin,
+        };
+        let (link, timeout, sent) = (link.clone(), self.timeout, self.sent.clone());
+        let worked_out = commands::answer(self.runtime.clone(), caller, ask, self.slots.clone());
+        // In a task of its own: what was begun ends, and is logged, even when the plugin stops.
+        // Its answer is then lost, never given to the next start.
+        Some(tokio::spawn(async move {
+            let (answer, _slot) = worked_out.await?;
+            let request = IntegrationRequest::Respond {
+                interaction,
+                answer,
+            };
+            let number = sent.fetch_add(1, Ordering::Relaxed);
+            let outcome = link.call_unless_stopped(request, timeout).await?;
+            Some((number, outcome))
+        }))
     }
 
     /// Sends the current settings. `Some` is why the plugin refused them: it keeps running, and
@@ -298,7 +408,7 @@ impl Task {
             users: settings.users,
             chats: settings.chats,
         };
-        match link.call(request, CALL_TIMEOUT).await {
+        match link.call(request, self.timeout).await {
             Ok(_) => None,
             Err(IntegrationCallError::Wire(error)) => {
                 let reason = shown(link, error.text());
@@ -393,9 +503,48 @@ impl Task {
     }
 }
 
-async fn ask(link: Arc<IntegrationLink>) -> Asked {
-    link.call(IntegrationRequest::Destinations, CALL_TIMEOUT)
-        .await
+async fn ask(link: Arc<IntegrationLink>, timeout: Duration) -> Asked {
+    link.call(IntegrationRequest::Destinations, timeout).await
+}
+
+/// Runs `call` in a task of its own. A plugin takes one line at a time, so one that is half
+/// written must go on while the keeper does something else, or everything after it would wait.
+fn apart<T: Send + 'static>(
+    call: impl Future<Output = T> + Send + 'static,
+) -> BoxFuture<'static, T> {
+    let task = tokio::spawn(call);
+    async move {
+        match task.await.map_err(tokio::task::JoinError::try_into_panic) {
+            Ok(outcome) => outcome,
+            Err(Ok(panic)) => std::panic::resume_unwind(panic),
+            // Only the end of everything cancels it.
+            Err(Err(_)) => std::future::pending().await,
+        }
+    }
+    .boxed()
+}
+
+/// The cards and answers a plugin left unanswered, by their number. They are known to be in
+/// another order than they were sent in: an answer it gave at once says nothing about later ones.
+#[derive(Default)]
+struct Unanswered {
+    numbers: BTreeSet<u64>,
+    /// The most that were sent one after the other.
+    in_a_row: usize,
+}
+
+impl Unanswered {
+    fn add(&mut self, number: u64) {
+        let known = |n: &u64| self.numbers.contains(n);
+        let before = (0..number).rev().take_while(known).count();
+        let after = (number + 1..).take_while(known).count();
+        self.in_a_row = self.in_a_row.max(before + 1 + after);
+        self.numbers.insert(number);
+        // Long after the others that were under way.
+        if self.numbers.len() > 2 * ANSWERING_MAX {
+            self.numbers.pop_first();
+        }
+    }
 }
 
 /// The next card to send. Nothing is lost when this is dropped before it is done.
@@ -414,14 +563,19 @@ pub(super) fn offered(place: &Destination, wanted: Option<CardDelivery>) -> Opti
         .or_else(|| place.deliveries.first().copied())
 }
 
-async fn deliver(link: Arc<IntegrationLink>, job: Job, users: Vec<String>) -> Delivered {
+async fn deliver(
+    link: Arc<IntegrationLink>,
+    job: Job,
+    users: Vec<String>,
+    timeout: Duration,
+) -> Delivered {
     let request = IntegrationRequest::Deliver {
         destination: job.destination.clone(),
         delivery: job.delivery,
         users,
         card: job.card.clone(),
     };
-    match link.call_unless_stopped(request, CALL_TIMEOUT).await {
+    match link.call_unless_stopped(request, timeout).await {
         Some(outcome) => Ok((job.done, outcome)),
         None => Err(Box::new(job)),
     }
@@ -515,24 +669,77 @@ mod tests {
         assert_eq!(usable(&link, json!([7])), Some(Vec::new()));
     }
 
-    #[tokio::test]
-    async fn a_card_for_a_plugin_already_stopped_comes_back() {
-        let link = link().await;
-        link.stop().await;
-        let job = Job {
+    fn job(title: &str) -> Job {
+        Job {
             destination: "room".into(),
             delivery: CardDelivery::On,
             card: Card {
                 color: 0,
                 mark: String::new(),
-                title: "Agent paused".into(),
+                title: title.into(),
                 fields: Vec::new(),
                 note: None,
                 at_ms: 0,
+                buttons: Vec::new(),
             },
             done: None,
-        };
-        let back = deliver(link, job, Vec::new()).await.err().unwrap();
+        }
+    }
+
+    #[test]
+    fn only_neighbours_are_unanswered_in_a_row() {
+        let mut unanswered = Unanswered::default();
+        // 1, 3 and 5 were answered, at once.
+        for number in [0, 2, 4, 6] {
+            unanswered.add(number);
+            assert_eq!(unanswered.in_a_row, 1);
+        }
+        for (number, in_a_row) in [(9, 1), (7, 2), (8, 4)] {
+            unanswered.add(number);
+            assert_eq!(unanswered.in_a_row, in_a_row);
+        }
+    }
+
+    /// A chart does not fit in the pipe at once: it goes on although nothing asks about it.
+    #[tokio::test]
+    async fn a_half_written_card_does_not_hold_up_a_stop() {
+        let source = IntegrationSource::InProcess(Arc::new(|input, mut output| {
+            Box::pin(async move {
+                let mut lines = BufReader::new(input).lines();
+                let _ = lines.next_line().await;
+                let hello = json!({ "id": 1, "outcome": { "ok": {
+                    "kind": "integration", "id": "fake", "name": "Fake", "version": "1.0.0",
+                    "protocol_version": 1, "config_fields": [], "domains": [], "scopes": []
+                } } });
+                let _ = output.write_all(format!("{hello}\n").as_bytes()).await;
+                // It reads no more.
+                std::future::pending::<()>().await;
+            })
+        }));
+        let redact = Arc::new(|text: &str| text.to_string());
+        let link = Arc::new(IntegrationLink::connect(source, redact).await.unwrap().0);
+        let big = job(&"x".repeat(1 << 20));
+        let mut sent = apart(deliver(
+            link.clone(),
+            big,
+            Vec::new(),
+            Duration::from_secs(1),
+        ));
+        assert!(futures_util::poll!(&mut sent).is_pending());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let stopped = tokio::time::timeout(Duration::from_secs(10), link.stop()).await;
+        stopped.expect("the plugin stops");
+        drop(sent);
+    }
+
+    #[tokio::test]
+    async fn a_card_for_a_plugin_already_stopped_comes_back() {
+        let link = link().await;
+        link.stop().await;
+        let back = deliver(link, job("Agent paused"), Vec::new(), CALL_TIMEOUT)
+            .await
+            .err()
+            .unwrap();
         assert_eq!(back.card.title, "Agent paused");
     }
 }

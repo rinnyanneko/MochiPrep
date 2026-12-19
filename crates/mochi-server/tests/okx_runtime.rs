@@ -22,7 +22,7 @@ use mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::agents::CycleTrigger;
-use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, ARM_PHRASE};
+use mochi_server::runtime::{live_feed::FeedResult, ClosePosition, LiveFeed, ARM_PHRASE};
 use mochi_server::validate::{self, AgentInput, OkxConnectInput, Schema};
 use mochi_server::{app, ApiError, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_vault::KdfParams;
@@ -1817,7 +1817,10 @@ async fn a_disarmed_real_account_can_still_exit_while_sync_with_okx_is_lost() {
             "BTCUSDT".into(),
             1.0,
             "exit-1".into(),
-            Some(position_id),
+            Some(ClosePosition {
+                id: position_id,
+                agreed: None,
+            }),
         )
         .await
         .unwrap();

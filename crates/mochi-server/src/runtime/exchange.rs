@@ -1010,6 +1010,14 @@ impl Runtime {
         self.invalidate(&[Topic::Exchange]);
     }
 
+    /// Disarms one account and pauses the Auto agents that could not trade any more.
+    pub fn disarm_account(&mut self, id: &str) -> Result<(), ApiError> {
+        // Cleared before the account lookup: an unreadable store must not leave it armed.
+        self.disarm(Some(id));
+        self.require_account(id)?;
+        self.pause_disarmed_auto_agents(id)
+    }
+
     /// After a disarm: an Auto agent on a disarmed real account would keep paying for AI calls
     /// whose orders are all refused, so it pauses and says why. Suggest agents place nothing and
     /// keep running.

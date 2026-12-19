@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, CardField, ConnectionState, IntegrationEnvelope, IntegrationEvent,
-    IntegrationLine, IntegrationManifest, IntegrationRequest, Scope,
+    Answer, Button, Card, CardDelivery, CardField, ConnectionState, IntegrationEnvelope,
+    IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationRequest, Origin, Scope,
 };
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::Line;
@@ -64,6 +64,7 @@ fn deliver_round_trips() {
                 }],
                 note: Some("Why".into()),
                 at_ms: 1_700_000_000_000,
+                buttons: Vec::new(),
             },
         }
     );
@@ -158,4 +159,99 @@ fn the_schema_allows_no_event_key_in_a_reply() {
         schema["$defs"]["Reply"]["not"],
         json!({ "required": ["event"] })
     );
+}
+
+fn origin() -> Origin {
+    Origin {
+        interaction: "i-1".into(),
+        user: "42".into(),
+        chat: "-100".into(),
+        private: false,
+        sent_at_ms: 1_700_000_000_000,
+    }
+}
+
+/// `line` reads as `event`, and `event` is written as `line`.
+fn is_event(line: &Value, event: IntegrationEvent) {
+    let read: IntegrationLine = serde_json::from_value(line.clone()).unwrap();
+    let event = Line::Event(event);
+    assert_eq!(read, event);
+    assert_eq!(&serde_json::to_value(&event).unwrap(), line);
+}
+
+#[test]
+fn a_command_is_an_event() {
+    let line = json!({
+        "event": "command", "interaction": "i-1", "user": "42", "chat": "-100",
+        "private": false, "sent_at_ms": 1_700_000_000_000_i64,
+        "name": "tell", "args": "momo be careful"
+    });
+    let event = IntegrationEvent::Command {
+        origin: origin(),
+        name: "tell".into(),
+        args: "momo be careful".into(),
+    };
+    is_event(&line, event);
+}
+
+#[test]
+fn a_press_is_an_event() {
+    let line = json!({
+        "event": "press", "interaction": "i-1", "user": "42", "chat": "-100",
+        "private": false, "sent_at_ms": 1_700_000_000_000_i64, "value": "confirm:abc"
+    });
+    let value = "confirm:abc".into();
+    let origin = origin();
+    is_event(&line, IntegrationEvent::Press { origin, value });
+}
+
+#[test]
+fn respond_round_trips() {
+    let card = json!({
+        "color": 1, "mark": "", "title": "Close?", "fields": [], "at_ms": 5,
+        "buttons": [{ "label": "Confirm", "value": "confirm:abc" }]
+    });
+    for answer in [
+        json!({ "kind": "card", "card": card, "image": "iVBORw0KGgo=" }),
+        json!({ "kind": "denied" }),
+    ] {
+        let line = json!({
+            "id": 9, "method": "respond", "params": { "interaction": "i-1", "answer": answer }
+        });
+        let envelope: IntegrationEnvelope = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&envelope).unwrap(), line);
+    }
+}
+
+/// Neither what someone typed, nor a code that confirms, nor a whole picture.
+#[test]
+fn debug_hides_what_was_said() {
+    let command = IntegrationEvent::Command {
+        origin: origin(),
+        name: "hunter2-name".into(),
+        args: "hunter2-args".into(),
+    };
+    let press = IntegrationEvent::Press {
+        origin: origin(),
+        value: "confirm:hunter2".into(),
+    };
+    let button = Button {
+        label: "Confirm".into(),
+        value: "confirm:hunter2".into(),
+    };
+    let answer = Answer::Card {
+        card: Card {
+            color: 0,
+            mark: String::new(),
+            title: "Close?".into(),
+            fields: Vec::new(),
+            note: None,
+            at_ms: 0,
+            buttons: vec![button],
+        },
+        image: Some("hunter2-image".into()),
+    };
+    let text = format!("{command:?} {press:?} {answer:?}");
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("args_len: 12"), "{text}");
 }

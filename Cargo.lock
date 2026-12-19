@@ -2819,6 +2819,7 @@ name = "mochi-server"
 version = "0.2.1"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "http-body-util",
  "indexmap 2.14.2",
@@ -2838,6 +2839,7 @@ dependencies = [
  "mochi-server",
  "mochi-store",
  "mochi-vault",
+ "png",
  "rand 0.8.8",
  "regex",
  "reqwest",

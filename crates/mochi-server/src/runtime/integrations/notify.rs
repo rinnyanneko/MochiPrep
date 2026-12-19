@@ -145,9 +145,11 @@ impl Runtime {
         delivery: Option<CardDelivery>,
         done: Option<oneshot::Sender<Result<(), String>>>,
     ) {
-        let allowed =
-            matches!(self.integration_record(id), Ok(Some(record)) if may_notify(&record));
-        let Some(keeper) = self.integrations.keepers.get(id).filter(|_| allowed) else {
+        let Ok(Some(record)) = self.integration_record(id) else {
+            return;
+        };
+        let keeper = self.integrations.keepers.get(id);
+        let Some(keeper) = keeper.filter(|_| may_notify(&record)) else {
             return;
         };
         let destinations = self.saved_destinations(id);
@@ -160,7 +162,7 @@ impl Runtime {
         let queued = keeper.deliver(Job {
             destination: place.to_string(),
             delivery,
-            card: message.card(),
+            card: message.card(&record.scopes),
             done,
         });
         if !queued {

@@ -9,7 +9,10 @@
 
 mod agent_cycle;
 mod agent_execution;
+pub(crate) mod arena;
 pub(crate) mod attribution;
+mod candles;
+mod chart_image;
 mod exchange;
 mod exchange_sync;
 mod execution;
@@ -18,7 +21,9 @@ pub use exchange::{
     Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
 };
 pub use exchange_pairs::PairList;
-pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
+pub use execution::{
+    ClosePosition, ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta,
+};
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
@@ -168,6 +173,9 @@ pub struct RuntimeOptions {
         std::collections::HashMap<String, mochi_plugin_host::IntegrationSource>,
     #[cfg(feature = "test-seams")]
     pub integration_restarts: Option<mochi_plugin_host::RestartPolicy>,
+    /// How long an integration may take to answer, in place of 30 seconds.
+    #[cfg(feature = "test-seams")]
+    pub integration_timeout: Option<std::time::Duration>,
     /// Holds the startup install of the OKX plugin before the step that begins it: the sender
     /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
     #[cfg(feature = "test-seams")]
@@ -211,6 +219,8 @@ impl RuntimeOptions {
             integration_sources: Default::default(),
             #[cfg(feature = "test-seams")]
             integration_restarts: None,
+            #[cfg(feature = "test-seams")]
+            integration_timeout: None,
             #[cfg(feature = "test-seams")]
             startup_install_gate: None,
             #[cfg(feature = "test-seams")]
@@ -305,7 +315,11 @@ impl RuntimeHandle {
             &integrations::unrecorded_changes(&options.db)?,
         );
         #[cfg(feature = "test-seams")]
-        integrations.set_test_sources(options.integration_sources, options.integration_restarts);
+        integrations.set_test_sources(
+            options.integration_sources,
+            options.integration_restarts,
+            options.integration_timeout,
+        );
         #[allow(unused_mut)]
         let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
         #[cfg(feature = "test-seams")]
@@ -2126,12 +2140,15 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&mut runtime))) {
             // The completion owns the reply and is dropped on unwind. Release only its
             // matching cycle so the replay barrier and later requests cannot be stranded.
+            runtime.recover_from_panic(panic.as_ref());
             if let Some((id, token)) = cycle {
                 if runtime.agents.active.get(&id) == Some(&token) {
-                    runtime.agents.active.remove(&id);
+                    let settled = catch_unwind(AssertUnwindSafe(|| runtime.abandon_cycle(&id)));
+                    if let Err(panic) = settled {
+                        runtime.recover_from_panic(panic.as_ref());
+                    }
                 }
             }
-            runtime.recover_from_panic(panic.as_ref());
         }
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| runtime.pump_replay())) {
             runtime.recover_from_panic(panic.as_ref());

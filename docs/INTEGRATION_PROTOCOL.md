@@ -1,12 +1,12 @@
 # Integration plugin protocol
 
-This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
+This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform, and passes on what its people ask there. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
 
-**Status.** This is protocol version 1. It may still change until the first official integration plugin ships, and a plugin that answers a different version is refused. Plugins receive notifications and nothing else: reading account status, changing settings and sending commands from a chat do not exist yet.
+**Status.** This is protocol version 1. It may still change until the first official integration plugin ships, and a plugin that answers a different version is refused. No official integration plugin has been released yet.
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 
-In Rust, implement the `Integration` trait of `crates/mochi-plugin-sdk` and pass it to `serve_integration`, which handles the lines below. `crates/mochi-plugin-sdk/examples/log-integration.rs` is a complete plugin that writes each notification's title to standard error instead of posting it. Any other language works too.
+In Rust, implement the `Integration` trait of `crates/mochi-plugin-sdk` and pass it to `serve_integration`, which handles the lines below. `crates/mochi-plugin-sdk/examples/log-integration.rs` is a complete plugin that writes each notification's title to standard error instead of posting it, and takes its commands from a text file instead of a chat. Any other language works too.
 
 ## Lines
 
@@ -20,6 +20,7 @@ Both directions use JSON Lines: one JSON object per line, UTF-8. Only protocol l
 | `configure` | `config`, `users`, `chats` | Take the owner's settings. `config` holds the manifest's config fields by name; `users` and `chats` are the platform ids the owner allows. Sent after every start, and again whenever the owner changes any of it. It replaces what was sent before. | `null` |
 | `destinations` | none | Where can the plugin post? Asked after each `connected` status. | a list of destinations |
 | `deliver` | `destination`, `delivery`, `users`, `card` | Post one notification. | `null` |
+| `respond` | `interaction`, `answer` | Answer a command or a pressed button, where it was given. See [Commands](#commands). | `null` |
 | `shutdown` | none | Stop cleanly, answer, then exit. | `null` |
 
 Answer `configure` once the settings are taken, without waiting for a connection. Report the connection with a `status` event.
@@ -32,7 +33,7 @@ Answer `configure` once the settings are taken, without waiting for a connection
 
 The owner sees `text`. MochiPrep masks saved secrets in it and shortens it, but do not rely on that: never put a config value in an error.
 
-**Events (plugin to MochiPrep).** There is one: `{"event": "status", "state": "...", "reason": "..."}`, sent whenever the connection to the platform changes. `state` is `connected`, `reconnecting` or `refused`; `reason` is optional and shown to the owner. Send `refused` when the platform does not accept the settings, such as a wrong token, then wait for the next `configure`. MochiPrep does not restart a plugin for that.
+**Events (plugin to MochiPrep).** `command` and `press` are described in [Commands](#commands). The other is `{"event": "status", "state": "...", "reason": "..."}`, sent whenever the connection to the platform changes. `state` is `connected`, `reconnecting` or `refused`; `reason` is optional and shown to the owner. Send `refused` when the platform does not accept the settings, such as a wrong token, then wait for the next `configure`. MochiPrep does not restart a plugin for that.
 
 ## Destinations and cards
 
@@ -43,7 +44,50 @@ A destination has an `id` that stays the same across restarts, a `name`, `privat
 
 Leave out what the platform cannot do. One that cannot post silently in a private chat offers only `ping` there. Name only destinations that belong to the allowed `users` and `chats`. The owner chooses which event goes to which destination in **Settings > Notifications**.
 
-A `card` has `color` (`0xRRGGBB` as a number), `mark` (a symbol for how urgent it is, for platforms without colours), `title`, `fields` (each a `name` and `value`), an optional `note` and `at_ms` (Unix milliseconds). Every text is plain. The plugin escapes it for its platform, and must make sure that no text in a card can mention anyone: only `users` may be mentioned.
+A `card` has `color` (`0xRRGGBB` as a number), `mark` (a symbol for how urgent it is, for platforms without colours), `title`, `fields` (each a `name` and `value`), an optional `note`, `at_ms` (Unix milliseconds) and `buttons`, often none, each a `label` and a `value` (see [Commands](#commands)). Every text is plain. The plugin escapes it for its platform, and must make sure that no text in a card can mention anyone: only `users` may be mentioned.
+
+## Commands
+
+The plugin decides nothing about a command. It says what was typed, by whom and where, and shows the answer. MochiPrep holds the list of commands, checks the sender, and runs them.
+
+```json
+{"event": "command", "interaction": "8812-77", "user": "42", "chat": "-100123", "private": false, "sent_at_ms": 1797681600000, "name": "close", "args": "Main BTCUSDT long"}
+{"event": "press", "interaction": "8812-78", "user": "42", "chat": "-100123", "private": false, "sent_at_ms": 1797681609000, "value": "confirm:5f0c..."}
+```
+
+- `interaction` is the platform's own id of this message or press. `respond` names it, and the same id never runs twice.
+- `user` and `chat` are the platform's ids of who sent it and where. Take them from the platform, never from the text. `private` says that the chat is between the bot and that person.
+- `sent_at_ms` is the platform's time of the message, not the plugin's. A command older than 2 minutes, or sent before MochiPrep started, is not run: otherwise one typed while the computer was off would close a position hours later.
+- `args` is everything after the name, as typed. Do not split or trim it.
+- `value` is the pressed button's, unchanged.
+
+Every command that is well formed gets at most one `respond`. Its `answer` is one of:
+
+- `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
+- `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
+
+A person may ask 20 times a minute. The next command or press gets a card that says so, and those after it get no answer until the minute is over.
+
+There may be no answer at all: the plugin was stopped, the same `interaction` came twice, the sender keeps going past the limit, or too many commands are waiting. Answers may come in another order than the commands.
+
+| command | scope | what it does |
+| --- | --- | --- |
+| `help` | any | Lists the commands the plugin may pass on. So does `start` without an agent, which Telegram sends when someone opens a chat. |
+| `status` | `read` | Each account's equity, today's result and whether it is armed |
+| `positions [account]` | `read` | Open positions |
+| `agents`, `agent <agent>` | `read` | The agents; one agent's result and last decisions |
+| `signals` | `read` | Suggestions waiting for the owner |
+| `chart <symbol> [timeframe] [account]` | `read` | 120 candles as an image, with the account's fills |
+| `pause <agent>`, `stop_all`, `disarm <account>`, `dismiss <signal>` | `act` | What the same buttons in the app do, at once |
+| `start <agent>`, `resume <agent>`, `close <account> <symbol> [long\|short]`, `execute <signal>` | `act_confirmed` | Asks first |
+| `tell <agent> <text>` | `instruct` | Runs one cycle of the agent with the message. Asks first when the agent could place orders on an exchange by itself (AUTO, on an armed account). |
+| `mode <agent> signal\|auto` | `settings` | `auto` asks first |
+
+Arming an account, limits, keys and adding or removing anything stay in the app.
+
+"Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. A press that is told too many commands are running does not count. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
+
+MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out, and so is everything after the name of a command that was not understood or not allowed. Attempts by anyone else are only counted, and a command that gets no answer is not logged.
 
 ## The manifest
 
@@ -66,7 +110,7 @@ The `hello` answer is the plugin's manifest:
 - `id` is lowercase and shares one namespace with exchange plugins. `okx`, `bybit` and `binance` are refused.
 - `config_fields` are the values the owner fills in, at most 16. A field with `secret: true` is never shown again once saved.
 - `domains` are the hosts the plugin talks to. The owner sees them before approving, but MochiPrep cannot enforce them.
-- `scopes` is what the plugin asks to do. `notify` (receive notifications) is the only one. An update that asks for more than the owner granted has to be approved again.
+- `scopes` is what the plugin asks to do: `notify` (receive notifications), and `read`, `act`, `act_confirmed`, `instruct` and `settings` for the [commands](#commands) above. Ask only for what the plugin needs. An update that asks for more than the owner granted has to be approved again.
 
 ## Limits
 
@@ -78,16 +122,22 @@ The `hello` answer is the plugin's manifest:
 | label, destination name | 64 characters |
 | config value | 4096 bytes of UTF-8, no control characters |
 | notifications waiting for one plugin | 64; more are dropped |
+| `interaction` | 1 to 128 printable ASCII characters, no spaces |
+| command name | 32 characters |
+| `args` | 4096 characters |
+| `value` of a button | 64 bytes, which Telegram also allows at most |
+| commands from one person | 20 a minute |
+| commands running at once | 8, not counting `act` |
 
-A destination that breaks a limit is left out; the others still count.
+A destination that breaks a limit is left out; the others still count. A command that breaks one is dropped without an answer.
 
 | request | timeout |
 | --- | --- |
 | `hello` | 10 seconds |
-| `configure`, `destinations`, `deliver` | 30 seconds |
+| `configure`, `destinations`, `deliver`, `respond` | 30 seconds |
 | `shutdown` | 5 seconds, then the process is ended |
 
-Deliveries are sent one at a time and never resent, whatever the answer.
+Deliveries are sent one at a time and never resent, whatever the answer. `respond` does not wait for them. A plugin that leaves three `deliver` or `respond` requests in a row unanswered, in the order they were sent, is restarted.
 
 ## What the plugin may rely on
 
@@ -109,4 +159,4 @@ An integration is packed and signed exactly like an exchange plugin: see [Packag
       --manifest target/log-integration.json --target x86_64-unknown-linux-gnu \
       --sign-key target/example.key --out target/log-integration.mochiplugin
 
-On Windows the program is `log-integration.exe` and the target `x86_64-pc-windows-msvc`. Upload the package in **Settings > Integrations**, fill in any token, add a chat id, then press **Send test** in **Settings > Notifications**: the result names the destination and says whether the plugin took it.
+On Windows the program is `log-integration.exe` and the target `x86_64-pc-windows-msvc`. Upload the package in **Settings > Integrations**, fill in any token and the path of an empty text file, add yourself with any number as the user id and a chat id, then press **Send test** in **Settings > Notifications**: the result names the destination and says whether the plugin took it. Add a line such as `status` to the text file, and the answer appears in a file beside it whose name ends in `.answers`.
