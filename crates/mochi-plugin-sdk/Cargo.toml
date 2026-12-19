@@ -25,4 +25,5 @@ url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util", "io-util"] }
+# `io-std` for the example plugin.
+tokio = { workspace = true, features = ["test-util", "io-util", "io-std"] }

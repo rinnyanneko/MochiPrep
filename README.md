@@ -153,6 +153,8 @@ In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear
 
 For each event, choose **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for Discord and Telegram, separately. **Ping** mentions the Discord or Telegram user ids you list, so your phone rings. In a private Telegram chat, **On** arrives silently and **Ping** with sound. Use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
 
+**Settings > Integrations** runs plugins that post these notifications to a chat platform, for example as a bot that can write to you privately. No such plugin has been released yet: this version only has what is needed to run one, and anyone who wants to write one can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md), which may still change until the first official plugin ships. An integration plugin runs as you, with no sandbox, so install only ones you trust.
+
 The desktop app also shows the same events as system notifications, with no setup and with its window closed. Turn this off, or send a test, in **Settings > General > Desktop**. If the test does not appear, check that your system allows notifications from MochiPrep. A browser without the desktop app shows none.
 
 ## News
@@ -182,7 +184,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - **Notification channels** (a Discord webhook URL or a Telegram bot token) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
-- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, OKX's replay history and OKX paper accounts; a paper account or replayed pair on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, to Discord or Telegram when you set up notifications, and to `api.ipify.org` only if you turn on the public IP lookup.
+- Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, OKX's replay history and OKX paper accounts; a paper account or replayed pair on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, to Discord or Telegram when you set up notifications, to the sites an integration plugin you installed connects to, and to `api.ipify.org` only if you turn on the public IP lookup.
 
 ## Current limits
 
@@ -215,6 +217,7 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 - [How to get API keys](docs/API_KEYS.md)
 - [Exchanges, OKX, Bybit and Binance](docs/EXCHANGES.md)
 - [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
+- [Integration plugin protocol](docs/INTEGRATION_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)
 - [The desktop launcher](docs/LAUNCHER.md)
 - [Self-hosting with Docker](docs/SELF_HOSTING.md)

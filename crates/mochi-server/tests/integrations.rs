@@ -46,11 +46,14 @@ fn config() -> Config {
     config
 }
 
+/// A card as it arrived: where, how, whom it pings, and the card.
+type Posted = (String, CardDelivery, Vec<String>, Card);
+
 /// What the in-process plugin was told, and how it should behave.
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<String>>,
-    cards: Mutex<Vec<(String, CardDelivery, Vec<String>, Card)>>,
+    cards: Mutex<Vec<Posted>>,
     status: Mutex<Option<StatusSender>>,
     destinations: Mutex<Vec<Destination>>,
     /// Why it refuses its settings.
@@ -1061,7 +1064,7 @@ impl World {
             .unwrap();
     }
 
-    async fn cards(&self, count: usize) -> Vec<(String, CardDelivery, Vec<String>, Card)> {
+    async fn cards(&self, count: usize) -> Vec<Posted> {
         until("the cards", async || {
             self.plugin.cards.lock().unwrap().len() >= count
         })

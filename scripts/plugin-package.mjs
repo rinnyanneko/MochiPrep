@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Packs an exchange plugin executable into a signed `.mochiplugin` file: one JSON object,
+// Packs an exchange or integration plugin executable into a signed `.mochiplugin` file: one JSON object,
 // `{ format: 1, manifest, signature, publisher_key, executable }`. `manifest` is the manifest text
 // the signature covers byte for byte, with `executable_sha256` and `target` added; the core
 // checks both before every start (crates/mochi-plugin-host/src/package.rs).
