@@ -4,6 +4,7 @@
 //! - `echo`: writes each request line to stderr as it came (credentials included, so the host's
 //!   masking is tested; a `track` of `LONG` also writes one over-long line) and answers it with its method, params and the names of its environment.
 //! - `crash-on-call`: exits on the first request after `hello`.
+//! - `hang-hello`: never answers, `hello` included.
 //! - `hang`: never answers after `hello`, and keeps running after its stdin ends.
 //! - `integration`: an integration plugin, with that protocol's manifest. It writes each request
 //!   line to stderr as it came and answers it with `null`.
@@ -62,7 +63,7 @@ fn main() {
             continue;
         };
         let id = &request["id"];
-        if request["method"] == "hello" {
+        if request["method"] == "hello" && scenario != "hang-hello" {
             let manifest = match scenario.as_str() {
                 "integration" => integration_manifest(),
                 _ => manifest(),

@@ -38,8 +38,10 @@ struct Enabled {
 
 /// No `Debug`: the values are secrets.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Config {
+    /// Whose plugin the owner was shown: a token meant for it must not reach another's.
+    publisher_key: String,
     values: BTreeMap<String, String>,
 }
 
@@ -138,11 +140,13 @@ async fn config(
     Path(id): Path<String>,
     input: Body<Config>,
 ) -> Result<Json<IntegrationView>, ApiError> {
-    let Json(Config { values }) =
-        input.map_err(|_| ApiError::bad_request("Fill in the plugin's settings"))?;
+    let Json(Config {
+        publisher_key,
+        values,
+    }) = input.map_err(|_| ApiError::bad_request("Fill in the plugin's settings"))?;
     let view = state
         .runtime
-        .call(move |r| r.set_integration_config(&id, values))
+        .call(move |r| r.set_integration_config(&id, &publisher_key, values))
         .await??;
     Ok(Json(view))
 }

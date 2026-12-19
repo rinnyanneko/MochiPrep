@@ -28,6 +28,8 @@ const SIGNATURE: &str = "manifest.json.minisig";
 const PUBLISHER_KEY: &str = "publisher.pub";
 /// A version folder being written; `installed` skips folders starting with a dot.
 const STAGING_PREFIX: &str = ".installing-";
+/// An id's earlier files while a change is not recorded yet; no id starts with a dot.
+const ASIDE_PREFIX: &str = ".replaced-";
 
 /// One installed plugin as its files describe it, not yet verified for a start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +72,31 @@ impl InstalledTrust {
         match self {
             InstalledTrust::Official => Trust::Official,
             InstalledTrust::Publisher(key) => Trust::Publisher(key),
+        }
+    }
+}
+
+/// A plugin's earlier files while it is replaced or removed, so a change that fails can be
+/// undone. Dropped without [`SetAside::finish`], they stay for [`InstallerOf::left_aside`].
+#[must_use]
+#[derive(Debug)]
+pub struct SetAside {
+    /// `plugins/<id>`.
+    current: PathBuf,
+    aside: PathBuf,
+}
+
+impl SetAside {
+    /// Deletes the earlier files when the change was `kept`, or puts them back in place of
+    /// whatever it left. What fails is logged: a plugin's files are checked before every start.
+    pub fn finish(self, kept: bool) {
+        let done = if kept {
+            remove_dir(&self.aside)
+        } else {
+            remove_dir(&self.current).and_then(|()| move_dir(&self.aside, &self.current))
+        };
+        if let Err(error) = done {
+            tracing::warn!(%error, kept, "could not clean up after changing a plugin");
         }
     }
 }
@@ -181,6 +208,52 @@ impl<M: PackagedManifest> InstallerOf<M> {
         })
     }
 
+    /// [`Self::install`], keeping what was installed under that id until the caller recorded the
+    /// change. When this fails the earlier files are back in place.
+    pub fn replace(
+        &self,
+        verified: &VerifiedPackageOf<M>,
+        bytes: &[u8],
+    ) -> Result<(InstalledPluginOf<M>, SetAside), PackageError> {
+        let earlier = self.set_aside(verified.manifest().id())?;
+        match self.install(verified, bytes) {
+            Ok(installed) => Ok((installed, earlier)),
+            Err(error) => {
+                earlier.finish(false);
+                Err(error)
+            }
+        }
+    }
+
+    /// Takes every installed version of `id` out of use, without deleting it yet. One that is
+    /// not installed is not an error.
+    pub fn set_aside(&self, id: &str) -> Result<SetAside, PackageError> {
+        // The id comes from a caller, so it must not name anything outside the plugins folder.
+        if !safe_id(id) {
+            return Err(not_a_plugin(id));
+        }
+        let files = self.aside(id);
+        // Without current files, those an earlier change could not put back are still the ones.
+        if files.current.is_dir() {
+            remove_dir(&files.aside)?;
+            move_dir(&files.current, &files.aside)?;
+        }
+        Ok(files)
+    }
+
+    /// The files of `id` a change set aside and never finished with.
+    pub fn left_aside(&self, id: &str) -> Option<SetAside> {
+        let files = self.aside(id);
+        (safe_id(id) && files.aside.is_dir()).then_some(files)
+    }
+
+    fn aside(&self, id: &str) -> SetAside {
+        SetAside {
+            current: self.dir.join(id),
+            aside: self.dir.join(format!("{ASIDE_PREFIX}{id}")),
+        }
+    }
+
     /// Every installed plugin whose files are readable, by id and version. An unreadable folder
     /// is logged and left out; it could never pass `verify_before_start` anyway.
     pub fn installed(&self) -> Vec<InstalledPluginOf<M>> {
@@ -289,7 +362,7 @@ impl<M: PackagedManifest> InstallerOf<M> {
     }
 }
 
-/// The plugin in `version_dir`, or `None` for a folder being written.
+/// The plugin in `version_dir`, or `None` for a folder being written or set aside.
 fn load<M: PackagedManifest>(
     id_dir: &Path,
     version_dir: &Path,
@@ -297,7 +370,7 @@ fn load<M: PackagedManifest>(
     let (Some(id), Some(version)) = (file_name(id_dir), file_name(version_dir)) else {
         return Ok(None);
     };
-    if version.starts_with('.') {
+    if version.starts_with('.') || id.starts_with('.') {
         return Ok(None);
     }
     let manifest: M = parse_manifest(&read(&version_dir.join(MANIFEST))?)?;
@@ -367,6 +440,14 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), PackageError> {
 fn remove_dir(path: &Path) -> Result<(), PackageError> {
     match fs::remove_dir_all(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(files("remove", path)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Moves `from`, if it is there.
+fn move_dir(from: &Path, to: &Path) -> Result<(), PackageError> {
+    match fs::rename(from, to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(files("move", from)(e)),
         _ => Ok(()),
     }
 }

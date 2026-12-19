@@ -75,6 +75,7 @@ impl Integrations {
         };
         for record in records {
             integrations.load(record);
+            integrations.settle(record);
         }
         integrations
     }
@@ -96,10 +97,11 @@ impl Integrations {
         self.turns.entry(id.to_string()).or_default().clone()
     }
 
-    /// Stops every plugin at once, for the end of the runtime.
+    /// Stops every plugin at once, for the end of the runtime. The turns include those of
+    /// plugins that were already stopping.
     pub(super) fn stop_all(&mut self) -> Vec<Turn> {
-        let running: Vec<String> = self.keepers.keys().cloned().collect();
-        running.iter().map(|id| self.stop(id)).collect()
+        self.keepers.clear();
+        self.turns.values().cloned().collect()
     }
 
     /// Where `record`'s plugin runs from: its files, checked again on every start.
@@ -128,6 +130,17 @@ impl Integrations {
             None => Slot::Invalid("There is no plugins folder".into()),
         };
         self.plugins.insert(record.id.clone(), slot);
+    }
+
+    /// Ends a change the last run did not finish: the files it set aside come back unless the
+    /// record already means the new ones.
+    fn settle(&mut self, record: &IntegrationRecord) {
+        let installer = self.installer.as_ref();
+        let Some(left) = installer.and_then(|installer| installer.left_aside(&record.id)) else {
+            return;
+        };
+        left.finish(self.manifest(&record.id).is_some());
+        self.load(record);
     }
 
     fn manifest(&self, id: &str) -> Option<&IntegrationManifest> {
@@ -345,13 +358,16 @@ impl Runtime {
     }
 
     /// The config a plugin runs with, once it has everything its manifest asks for. One that
-    /// asks for nothing needs none.
+    /// asks for nothing needs none, but waits for the unlock like the others.
     fn ready_config(&self, id: &str, manifest: &IntegrationManifest) -> Option<IntegrationConfig> {
+        if !matches!(self.vault_status(), Ok(status) if status != VaultStatus::Locked) {
+            return None;
+        }
         let config = self
             .integrations
             .configs
             .get(id)
-            .cloned()
+            .map(|config| config.declared(manifest))
             .unwrap_or_default();
         config.missing(manifest).is_none().then_some(config)
     }
@@ -387,6 +403,12 @@ impl Runtime {
             };
             // An access list that cannot be read allows no one.
             let access = mochi_store::integration_access(self.connection(), id).unwrap_or_default();
+            let pings = access
+                .users
+                .iter()
+                .filter(|user| user.ping)
+                .map(|user| user.id.clone())
+                .collect();
             let settings = Settings {
                 secrets: config.secrets(Some(manifest)).cloned().collect(),
                 config,
@@ -395,7 +417,7 @@ impl Runtime {
             };
             wanted.insert(id.clone());
             if let Some(keeper) = self.integrations.keepers.get(id) {
-                keeper.configure(settings);
+                keeper.configure(settings, pings);
                 continue;
             }
             let turn = self.integrations.stop(id);
@@ -404,7 +426,14 @@ impl Runtime {
                 Arc::new(|text: &str| redact_secrets(text, [])),
                 self.integrations.restarts.clone(),
             ));
-            let keeper = Keeper::start(id.clone(), supervisor, settings, turn, runtime.clone());
+            let keeper = Keeper::start(
+                id.clone(),
+                supervisor,
+                settings,
+                pings,
+                turn,
+                runtime.clone(),
+            );
             self.integrations.keepers.insert(id.clone(), keeper);
         }
         // Dropping a keeper stops its plugin.

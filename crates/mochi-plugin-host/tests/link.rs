@@ -1206,3 +1206,23 @@ async fn account_updates_wake_only_their_own_session() {
         .expect("woken by its session's update")
         .unwrap();
 }
+
+/// Giving up a start during its handshake, then shutting down, still waits for the process:
+/// Windows cannot delete a program that is running.
+#[tokio::test]
+async fn shut_down_waits_for_a_start_given_up() {
+    let dir = tempfile::tempdir().unwrap();
+    for round in 0..8 {
+        let executable = dir.path().join(format!("plugin-{round}.exe"));
+        std::fs::copy(env!("CARGO_BIN_EXE_mochi-test-plugin"), &executable).unwrap();
+        let source = PluginSource::ProcessWithArgs {
+            executable: executable.clone(),
+            args: vec!["hang-hello".into()],
+        };
+        let supervisor = Supervisor::new(source, redact(), RestartPolicy::default());
+        let start = tokio::time::timeout(Duration::from_millis(300), supervisor.link());
+        assert!(start.await.is_err());
+        supervisor.shut_down().await;
+        std::fs::remove_file(&executable).unwrap();
+    }
+}

@@ -51,6 +51,8 @@ pub enum PluginState {
 
 struct Current<P: Protocol> {
     state: PluginState,
+    /// Set as soon as its process runs, so a start given up during the handshake can still be
+    /// waited for. Handed out only while `state` is `Running`.
     link: Option<Arc<LinkOf<P>>>,
 }
 
@@ -62,7 +64,8 @@ struct Starts {
     restarts: VecDeque<Instant>,
 }
 
-/// Turns a `Starting` left by a cancelled [`SupervisorOf::link`] back into `Stopped`.
+/// Turns a `Starting` left by a cancelled [`SupervisorOf::link`] back into `Stopped`, and ends
+/// what it started.
 struct NotStarting<'a, P: Protocol>(&'a SupervisorOf<P>);
 
 impl<P: Protocol> Drop for NotStarting<'_, P> {
@@ -70,6 +73,9 @@ impl<P: Protocol> Drop for NotStarting<'_, P> {
         let mut current = self.0.current();
         if current.state == PluginState::Starting {
             current.state = PluginState::Stopped;
+            if let Some(link) = &current.link {
+                link.kill();
+            }
         }
     }
 }
@@ -125,10 +131,11 @@ impl<P: Protocol> SupervisorOf<P> {
 
     fn live_link(&self) -> Option<Arc<LinkOf<P>>> {
         let current = self.current();
+        let running = current.state == PluginState::Running;
         current
             .link
             .as_ref()
-            .filter(|link| !link.is_stopped())
+            .filter(|link| running && !link.is_stopped())
             .cloned()
     }
 
@@ -197,13 +204,9 @@ impl<P: Protocol> SupervisorOf<P> {
             }
             starts.tried = true;
             self.set_state(PluginState::Starting);
-            match LinkOf::connect(self.source.clone(), self.redact.clone()).await {
-                Ok((link, _manifest)) => {
-                    let link = Arc::new(link);
-                    *self.current() = Current {
-                        state: PluginState::Running,
-                        link: Some(link.clone()),
-                    };
+            match self.start().await {
+                Ok(link) => {
+                    self.set_state(PluginState::Running);
                     self.generation.send_modify(|generation| *generation += 1);
                     return Ok(link);
                 }
@@ -227,6 +230,19 @@ impl<P: Protocol> SupervisorOf<P> {
                 }
             }
         }
+    }
+
+    /// One start, handshake included. A plugin that fails it has ended when this returns.
+    async fn start(&self) -> Result<Arc<LinkOf<P>>, HostError> {
+        let (link, signed) = LinkOf::start(self.source.clone(), self.redact.clone()).await?;
+        let link = Arc::new(link);
+        self.current().link = Some(link.clone());
+        if let Err(error) = link.hello(signed).await {
+            link.stop().await;
+            self.current().link = None;
+            return Err(error);
+        }
+        Ok(link)
     }
 
     pub fn state(&self) -> PluginState {

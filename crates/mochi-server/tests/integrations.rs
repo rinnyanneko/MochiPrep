@@ -62,6 +62,13 @@ struct Fake {
     hung: AtomicBool,
     /// It ends as soon as it starts.
     broken: AtomicBool,
+    /// It takes a moment to end.
+    slow_stop: AtomicBool,
+    /// Its next list of destinations waits for `release`.
+    held: AtomicBool,
+    release: Notify,
+    /// The names of the settings it was given, each time.
+    fields: Mutex<Vec<Vec<String>>>,
     crash: Notify,
 }
 
@@ -96,10 +103,12 @@ impl Integration for Plugin {
     ) -> Result<(), IntegrationError> {
         let call = format!(
             "configure {} {:?} {:?}",
-            settings.config["room"].as_str(),
+            settings.config.get("room").map_or("", |room| room.as_str()),
             settings.users,
             settings.chats
         );
+        let fields = settings.config.keys().cloned().collect();
+        self.0.fields.lock().unwrap().push(fields);
         self.0.calls.lock().unwrap().push(call);
         *self.0.status.lock().unwrap() = Some(status);
         match self.0.refuse.lock().unwrap().clone() {
@@ -110,7 +119,11 @@ impl Integration for Plugin {
 
     async fn destinations(&self) -> Result<Vec<Destination>, IntegrationError> {
         self.0.calls.lock().unwrap().push("destinations".into());
-        Ok(self.0.destinations.lock().unwrap().clone())
+        let places = self.0.destinations.lock().unwrap().clone();
+        if self.0.held.swap(false, Ordering::SeqCst) {
+            self.0.release.notified().await;
+        }
+        Ok(places)
     }
 
     async fn deliver(
@@ -132,6 +145,10 @@ impl Integration for Plugin {
         self.0.calls.lock().unwrap().push("shutdown".into());
         if self.0.hung.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        if self.0.slow_stop.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            self.0.calls.lock().unwrap().push("ended".into());
         }
     }
 }
@@ -298,7 +315,18 @@ impl World {
         )
     }
 
-    async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    /// Settings are sent for the publisher installed now, unless the body names one.
+    async fn send(&self, method: &str, path: &str, mut body: Option<Value>) -> (u16, Value) {
+        if let Some(body) = body.as_mut().filter(|_| path.ends_with("/config")) {
+            if body.get("publisherKey").is_none() {
+                let key = self
+                    .records()
+                    .await
+                    .first()
+                    .map(|r| r.publisher_key.clone());
+                body["publisherKey"] = json!(key.unwrap_or_default());
+            }
+        }
         let (content_type, body) = match body {
             Some(body) => (Some("application/json"), body.to_string().into_bytes()),
             None => (None, Vec::new()),
@@ -685,6 +713,8 @@ async fn a_config_is_checked() {
         json!({ "token": SECRET, "room": "a", "other": SECRET }),
         json!({ "token": SECRET, "room": " " }),
         json!({ "token": SECRET.repeat(200), "room": "a" }),
+        // Counted in bytes, so that every field at its longest fits one request.
+        json!({ "token": SECRET, "room": "\u{1F600}".repeat(1025) }),
         json!({ "token": format!("{SECRET}\nx"), "room": "a" }),
         json!({ "token": 7, "room": SECRET }),
         json!([SECRET]),
@@ -1072,6 +1102,21 @@ impl World {
         self.plugin.cards.lock().unwrap().clone()
     }
 
+    /// Waits until the plugin's only place is a room.
+    async fn reachable_places(&self) {
+        *self.plugin.destinations.lock().unwrap() = vec![place("room", "Alerts", false)];
+        self.state_is("running").await;
+        until("its status", async || {
+            self.plugin.status.lock().unwrap().is_some()
+        })
+        .await;
+        self.plugin.say(ConnectionState::Connected, None);
+        until("its place", async || {
+            self.notifications().await["plugins"][0]["key"] == "acme/room"
+        })
+        .await;
+    }
+
     /// Runs the plugin with a room and a private chat, and the owner and one other allowed.
     async fn reachable(&self) {
         *self.plugin.destinations.lock().unwrap() = vec![
@@ -1182,11 +1227,29 @@ async fn a_delivery_the_destination_lacks_is_refused() {
         let (status, body) = w.route(json!({ bad: "on" })).await;
         assert_eq!(status, 400, "{bad}: {body}");
     }
-    // One it does not name right now is kept, and sends nothing.
-    let (status, _) = w
-        .route(json!({ "acme/gone": "on", "acme/dm": "ping" }))
-        .await;
-    assert_eq!(status, 200);
+    // Nor one it does not name: a page left open could bring back an earlier plugin's.
+    let (status, body) = w.route(json!({ "acme/gone": "on" })).await;
+    assert_eq!(status, 400, "{body}");
+    // One saved before is kept while the plugin does not name it, and sends nothing.
+    w.plugin
+        .destinations
+        .lock()
+        .unwrap()
+        .push(place("gone", "Gone", false));
+    w.plugin.say(ConnectionState::Connected, None);
+    until("the third place", async || {
+        w.notifications().await["plugins"].as_array().unwrap().len() == 3
+    })
+    .await;
+    let both = json!({ "acme/gone": "on", "acme/dm": "ping" });
+    assert_eq!(w.route(both.clone()).await.0, 200);
+    w.plugin.destinations.lock().unwrap().pop();
+    w.plugin.say(ConnectionState::Connected, None);
+    until("two places", async || {
+        w.notifications().await["plugins"].as_array().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(w.route(both).await.0, 200);
     w.agent_paused().await;
     assert_eq!(w.cards(1).await[0].0, "dm");
     let routing = w.notifications().await["routing"].clone();
@@ -1316,7 +1379,7 @@ async fn cards_not_yet_sent_wait_for_the_restart() {
     }
 }
 
-/// Someone the owner removed is not pinged by a card that was already waiting.
+/// A card that was already waiting pings whom the owner marks by the time it goes out.
 #[tokio::test]
 async fn a_waiting_card_does_not_ping_someone_removed_since() {
     let w = world();
@@ -1331,7 +1394,7 @@ async fn a_waiting_card_does_not_ping_someone_removed_since() {
         .await;
     w.plugin.hung.store(false, Ordering::SeqCst);
     w.plugin.crash.notify_one();
-    assert_eq!(w.cards(2).await[1].2, Vec::<String>::new());
+    assert_eq!(w.cards(2).await[1].2, ["43"]);
     w.shutdown().await;
 }
 
@@ -1366,5 +1429,289 @@ async fn a_crash_after_a_delivery_is_restarted() {
     let sent = w.plugin.cards.lock().unwrap().len();
     w.agent_paused().await;
     assert_eq!(w.cards(sent + 1).await[sent].0, "room");
+    w.shutdown().await;
+}
+
+/// What a page opened before the plugin was replaced still holds never reaches the new publisher.
+#[tokio::test]
+async fn a_page_from_before_another_publisher_changes_nothing() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    let old_routing = w.notifications().await["routing"].clone();
+    let old_key = w.view().await["publisherKey"].clone();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "2.0.0")).await;
+
+    let mut stale = values();
+    stale["publisherKey"] = old_key;
+    let (status, body) = w.send("PUT", CONFIG, Some(stale)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(w.view().await["configured"], json!([]));
+    assert_eq!(w.send("PUT", ROUTING, Some(old_routing)).await.0, 400);
+    let routing = w.notifications().await["routing"].clone();
+    assert_eq!(routing["agentPaused"].get("plugins"), None);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_field_at_its_longest_fits_one_request() {
+    let w = world();
+    let key = TestKey::generate();
+    let mut manifest = manifest("1.0.0", &["notify"]);
+    let name = |n: usize| format!("{n:0>64}");
+    manifest["config_fields"] = (0..16)
+        .map(|n| json!({ "name": name(n), "label": "Text", "secret": true }))
+        .collect();
+    w.install(&key, sign(&key, &manifest)).await;
+    // Each backslash is two bytes of JSON, the most a character that is allowed can grow.
+    let values: serde_json::Map<String, Value> = (0..16)
+        .map(|n| (name(n), json!("\\".repeat(4096))))
+        .collect();
+    w.ok("PUT", CONFIG, Some(json!({ "values": values }))).await;
+    w.state_is("running").await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_plugin_without_settings_waits_for_the_unlock_too() {
+    let w = world();
+    let key = TestKey::generate();
+    let mut manifest = manifest("1.0.0", &["notify"]);
+    manifest["config_fields"] = json!([]);
+    w.install(&key, sign(&key, &manifest)).await;
+    w.state_is("running").await;
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    let w = w.restart().await;
+    let before = w.plugin.count("start");
+    assert_eq!(w.view().await["state"], "locked");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.plugin.count("start"), before);
+    let runtime = w.state.runtime.clone();
+    runtime.unlock(PASSWORD.into()).await.unwrap();
+    w.state_is("running").await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_setting_an_update_dropped_is_not_sent() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    w.state_is("running").await;
+    let mut next = manifest("1.1.0", &["notify"]);
+    next["config_fields"] = json!([{ "name": "room", "label": "Room", "secret": false }]);
+    let (status, body) = w.upload(sign(&key, &next)).await;
+    assert_eq!(status, 200, "{body}");
+    until("configured again", async || {
+        w.plugin.count("configure general") == 2
+    })
+    .await;
+    assert_eq!(
+        *w.plugin.fields.lock().unwrap(),
+        [vec!["room", "token"], vec!["room"]]
+    );
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_recorded_leaves_the_plugin_as_it_was() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    w.reachable_places().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    w.db(|conn| {
+        conn.execute_batch(
+            "CREATE TRIGGER no_update BEFORE UPDATE OF version ON integration_plugins
+               BEGIN SELECT RAISE(FAIL, 'refused'); END;
+             CREATE TRIGGER no_delete BEFORE DELETE ON integration_plugins
+               BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+        )
+        .unwrap();
+    })
+    .await;
+    let other = TestKey::generate();
+    let (_, pending) = w.upload(package(&other, "1.0.0")).await;
+    let phrase = format!("TRUST {}", other.key_id());
+    let attempts = [
+        w.upload(package(&key, "1.1.0")).await,
+        // The same version from another publisher, whose files would fail the old key's check.
+        w.approve(&pending["pending"]["token"], &phrase).await,
+        w.send("DELETE", "/api/integrations/acme", None).await,
+    ];
+    for (status, body) in attempts {
+        assert_ne!(status, 200, "{body}");
+    }
+    assert_eq!(w.view().await["version"], "1.0.0");
+    w.state_is("running").await;
+    let routing = w.notifications().await["routing"].clone();
+    assert_eq!(routing["agentPaused"]["plugins"]["acme/room"], "on");
+    // Nothing of the failed changes is left beside it.
+    let folders = || {
+        let entries = std::fs::read_dir(w.plugins()).unwrap();
+        let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(folders(), ["acme"]);
+    w.db(|conn| {
+        conn.execute_batch("DROP TRIGGER no_update; DROP TRIGGER no_delete;")
+            .unwrap();
+    })
+    .await;
+    let (status, body) = w.upload(package(&key, "1.1.0")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(folders(), ["acme"]);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_plugin_already_stopping() {
+    let w = world();
+    w.running().await;
+    w.plugin.slow_stop.store(true, Ordering::SeqCst);
+    w.enable(false).await;
+    until("told to stop", async || w.plugin.count("shutdown") == 1).await;
+    let plugin = w.plugin.clone();
+    w.shutdown().await;
+    assert_eq!(plugin.count("ended"), 1);
+}
+
+#[tokio::test]
+async fn places_found_with_earlier_settings_are_not_shown() {
+    let w = world();
+    *w.plugin.destinations.lock().unwrap() = vec![place("a", "Room A", false)];
+    w.plugin.held.store(true, Ordering::SeqCst);
+    w.running().await;
+    *w.plugin.destinations.lock().unwrap() = vec![place("b", "Room B", false)];
+    let access = json!({ "users": [], "chats": [{ "id": "b", "label": "" }] });
+    w.ok("PUT", "/api/integrations/acme/access", Some(access))
+        .await;
+    until("the new list", async || w.plugin.count("configure") == 2).await;
+    // The second answer is held too, so what the first one led to can be seen.
+    w.plugin.held.store(true, Ordering::SeqCst);
+    w.plugin.release.notify_one();
+    until("asked again", async || w.plugin.count("destinations") == 2).await;
+    assert_eq!(w.view().await["destinations"], json!([]));
+    w.plugin.release.notify_one();
+    until("room b", async || {
+        w.view().await["destinations"][0]["id"] == "b"
+    })
+    .await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_waiting_card_does_not_ping_someone_unmarked_since() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "ping" })).await.0, 200);
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    w.agent_paused().await;
+    w.agent_paused().await;
+    assert_eq!(w.cards(1).await[0].2, ["42"]);
+    let access = json!({
+        "users": [
+            { "id": "42", "label": "Me", "ping": false },
+            { "id": "43", "label": "Friend", "ping": false }
+        ],
+        "chats": []
+    });
+    w.ok("PUT", "/api/integrations/acme/access", Some(access))
+        .await;
+    w.plugin.hung.store(false, Ordering::SeqCst);
+    w.plugin.crash.notify_one();
+    assert_eq!(w.cards(2).await[1].2, Vec::<String>::new());
+    w.shutdown().await;
+}
+
+/// A waiting card goes out the way its place offers by then, and not at all once it is gone.
+#[tokio::test]
+async fn a_waiting_card_follows_what_its_place_offers() {
+    let w = world();
+    w.reachable().await;
+    let routes = json!({ "acme/dm": "ping", "acme/room": "ping" });
+    assert_eq!(w.route(routes).await.0, 200);
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    w.agent_paused().await;
+    w.agent_paused().await;
+    // The first to the private chat is being sent; three more wait.
+    assert_eq!(w.cards(1).await[0].0, "dm");
+    *w.plugin.destinations.lock().unwrap() = vec![Destination {
+        deliveries: BTreeSet::from([CardDelivery::On]),
+        ..place("room", "Alerts", false)
+    }];
+    w.plugin.say(ConnectionState::Connected, None);
+    until("its new places", async || {
+        w.notifications().await["plugins"].as_array().unwrap().len() == 1
+    })
+    .await;
+    w.plugin.hung.store(false, Ordering::SeqCst);
+    w.plugin.crash.notify_one();
+    w.cards(3).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let cards = w.cards(3).await;
+    let sent: Vec<_> = cards[1..]
+        .iter()
+        .map(|(place, delivery, users, _)| (place.as_str(), *delivery, users.len()))
+        .collect();
+    assert_eq!(sent, [("room", CardDelivery::On, 0); 2]);
+    w.shutdown().await;
+}
+
+const TEST: &str = "/api/settings/notifications/test";
+
+#[tokio::test]
+async fn a_test_given_up_is_not_sent_later() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    w.agent_paused().await;
+    w.cards(1).await;
+    let test = w.send("POST", TEST, None);
+    assert!(tokio::time::timeout(Duration::from_millis(300), test)
+        .await
+        .is_err());
+    w.agent_paused().await;
+    w.plugin.hung.store(false, Ordering::SeqCst);
+    w.plugin.crash.notify_one();
+    let cards = w.cards(2).await;
+    assert_eq!(cards[1].3.title, "Agent paused");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_test_says_when_the_queue_is_full() {
+    let w = world();
+    w.reachable().await;
+    assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
+    w.plugin.hung.store(true, Ordering::SeqCst);
+    for _ in 0..70 {
+        w.agent_paused().await;
+    }
+    let results = w.ok("POST", TEST, None).await;
+    for result in results.as_array().unwrap() {
+        assert_eq!(result["error"], "too many notifications are waiting");
+    }
+    w.shutdown().await;
+}
+
+/// The server ended after it set the old files aside and before it recorded the change.
+#[tokio::test]
+async fn a_change_cut_short_is_undone_at_the_next_start() {
+    let w = world();
+    w.running().await;
+    w.state.runtime.shutdown().await;
+    let (files, aside) = (w.plugins().join("acme"), w.plugins().join(".replaced-acme"));
+    std::fs::rename(&files, &aside).unwrap();
+    std::fs::create_dir_all(files.join("2.0.0")).unwrap();
+    let w = w.restart().await;
+    w.state_is("running").await;
+    assert!(files.join("1.0.0").is_dir() && !files.join("2.0.0").exists());
+    assert!(!aside.exists());
     w.shutdown().await;
 }

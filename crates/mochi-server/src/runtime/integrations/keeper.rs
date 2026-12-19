@@ -15,6 +15,7 @@ use mochi_plugin_protocol::integration::{
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 use zeroize::Zeroizing;
 
@@ -45,8 +46,6 @@ pub(super) struct Settings {
 pub(in crate::runtime) struct Job {
     pub(in crate::runtime) destination: String,
     pub(in crate::runtime) delivery: CardDelivery,
-    /// Whom a ping mentions.
-    pub(in crate::runtime) users: Vec<String>,
     pub(in crate::runtime) card: Card,
     /// Told how it went, for a test notification.
     pub(in crate::runtime) done: Option<oneshot::Sender<Result<(), String>>>,
@@ -73,6 +72,8 @@ pub(super) struct Keeper {
     pub(super) supervisor: Arc<IntegrationSupervisor>,
     pub(super) connection: Option<ConnectionView>,
     settings: watch::Sender<Settings>,
+    /// Whom a ping mentions. Not in [`Settings`]: the plugin is only told with each card.
+    pings: watch::Sender<Vec<String>>,
     jobs: mpsc::Sender<Job>,
     /// Never sent on: the task stops once it is dropped.
     _running: oneshot::Sender<()>,
@@ -87,17 +88,22 @@ impl Keeper {
         id: String,
         supervisor: Arc<IntegrationSupervisor>,
         settings: Settings,
+        pings: Vec<String>,
         turn: Turn,
         runtime: WeakRuntimeHandle,
     ) -> Keeper {
         let (settings, settings_rx) = watch::channel(settings);
+        let (pings, pings_rx) = watch::channel(pings);
         let (jobs, jobs_rx) = mpsc::channel(QUEUE);
         let (running, stop) = oneshot::channel();
         let task = Task {
             id,
             supervisor: supervisor.clone(),
             settings: settings_rx,
+            pings: pings_rx,
             jobs: jobs_rx,
+            unsent: None,
+            places: None,
             runtime,
         };
         tokio::spawn(task.run(turn, stop));
@@ -105,13 +111,15 @@ impl Keeper {
             supervisor,
             connection: None,
             settings,
+            pings,
             jobs,
             _running: running,
         }
     }
 
     /// Hands the plugin new settings, if they are new.
-    pub(super) fn configure(&self, settings: Settings) {
+    pub(super) fn configure(&self, settings: Settings, pings: Vec<String>) {
+        self.pings.send_replace(pings);
         self.settings.send_if_modified(|current| {
             let changed = *current != settings;
             if changed {
@@ -123,7 +131,16 @@ impl Keeper {
 
     /// Queues `job`; `false` when the queue is full or the plugin was given up.
     pub(super) fn deliver(&self, job: Job) -> bool {
-        self.jobs.try_send(job).is_ok()
+        let Err(error) = self.jobs.try_send(job) else {
+            return true;
+        };
+        if let TrySendError::Full(Job {
+            done: Some(done), ..
+        }) = error
+        {
+            let _ = done.send(Err("too many notifications are waiting".into()));
+        }
+        false
     }
 }
 
@@ -131,15 +148,23 @@ struct Task {
     id: String,
     supervisor: Arc<IntegrationSupervisor>,
     settings: watch::Receiver<Settings>,
+    pings: watch::Receiver<Vec<String>>,
     jobs: mpsc::Receiver<Job>,
+    /// Taken from `jobs`, but the plugin stopped before it was sent: the next one gets it first.
+    unsent: Option<Job>,
+    /// Where the plugin last said it can post, once it did.
+    places: Option<Vec<Destination>>,
     runtime: WeakRuntimeHandle,
 }
 
-/// What one delivery came to, with the job's `done`.
-type Delivered = (
-    Option<oneshot::Sender<Result<(), String>>>,
-    Result<Value, IntegrationCallError>,
-);
+/// What one delivery came to, with the job's `done`; the job itself when it was never sent.
+type Delivered = Result<
+    (
+        Option<oneshot::Sender<Result<(), String>>>,
+        Result<Value, IntegrationCallError>,
+    ),
+    Box<Job>,
+>;
 type Asked = Result<Value, IntegrationCallError>;
 
 impl Task {
@@ -156,7 +181,7 @@ impl Task {
                 // Crashed or invalid: left as it is until the owner retries.
                 self.report(Report::State).await;
                 self.jobs.close();
-                let mut dropped = 0;
+                let mut dropped = usize::from(self.unsent.take().is_some());
                 while self.jobs.try_recv().is_ok() {
                     dropped += 1;
                 }
@@ -196,6 +221,8 @@ impl Task {
         let mut ask_again = refusal.is_none();
         let mut delivering: OptionFuture<BoxFuture<'static, Delivered>> = None.into();
         let mut asking = false;
+        // Whether the settings changed since it was asked: its answer is about the earlier ones.
+        let mut outdated = false;
         let mut busy = false;
         loop {
             if ask_again && !asking && !link.is_stopped() {
@@ -210,8 +237,8 @@ impl Task {
                 () = link.stopped() => {
                     // Only one under way: a finished one must not be polled again.
                     if busy {
-                        if let Some((done, outcome)) = (&mut delivering).await {
-                            self.delivered(link, done, outcome);
+                        if let Some(delivered) = (&mut delivering).await {
+                            self.delivered(link, delivered);
                         }
                     }
                     return;
@@ -220,25 +247,27 @@ impl Task {
                     if changed.is_err() {
                         return;
                     }
+                    outdated |= asking;
                     refusal = self.configure(link).await;
                     ask_again = refusal.is_none();
                 }
                 Some(answer) = &mut asked, if asking => {
                     asking = false;
-                    self.destinations(link, answer).await;
+                    if !std::mem::take(&mut outdated) {
+                        self.destinations(link, answer).await;
+                    }
                 }
-                Some((done, outcome)) = &mut delivering, if busy => {
+                Some(delivered) = &mut delivering, if busy => {
                     busy = false;
-                    self.delivered(link, done, outcome);
+                    self.delivered(link, delivered);
                 }
-                Some(mut job) = self.jobs.recv(), if !busy => match &refusal {
+                Some(job) = next_job(&mut self.unsent, &mut self.jobs), if !busy => match &refusal {
                     Some(text) => self.tell(job.done, Err(text.clone())),
                     None => {
-                        // The owner may have removed someone while it waited.
-                        let allowed = self.settings.borrow().users.clone();
-                        job.users.retain(|user| allowed.contains(user));
-                        busy = true;
-                        delivering = Some(deliver(link.clone(), job).boxed()).into();
+                        if let Some((job, users)) = self.as_wanted_now(job) {
+                            busy = true;
+                            delivering = Some(deliver(link.clone(), job, users).boxed()).into();
+                        }
                     }
                 },
                 event = events.recv() => match event {
@@ -299,30 +328,51 @@ impl Task {
             .await;
     }
 
-    async fn destinations(&self, link: &IntegrationLink, answer: Asked) {
-        match answer {
-            Ok(value) => {
-                let destinations = usable(link, value);
+    async fn destinations(&mut self, link: &IntegrationLink, answer: Asked) {
+        let reason = match answer.map(|value| usable(link, value)) {
+            Ok(Some(destinations)) => {
+                self.places = Some(destinations.clone());
                 self.report(Report::Destinations(destinations)).await;
+                return;
             }
-            // Those it named before stay: they come back with the next answer.
-            Err(error) => tracing::warn!(
-                plugin = %self.id,
-                reason = %failure(link, &error),
-                "could not ask the plugin where it can post"
-            ),
-        }
+            Ok(None) => "its answer is not a list".into(),
+            Err(error) => failure(link, &error),
+        };
+        // Those it named before stay: they come back with the next answer.
+        tracing::warn!(plugin = %self.id, %reason, "could not ask the plugin where it can post");
     }
 
-    fn delivered(
-        &self,
-        link: &IntegrationLink,
-        done: Option<oneshot::Sender<Result<(), String>>>,
-        outcome: Result<Value, IntegrationCallError>,
-    ) {
-        // Never sent again: it may have arrived.
-        let outcome = outcome.map(|_| ()).map_err(|error| failure(link, &error));
-        self.tell(done, outcome);
+    /// `job` as it should go out now, with whom it pings: the owner's choices and what the place
+    /// offers may have changed while it waited. `None` when it should not be sent any more.
+    fn as_wanted_now(&self, mut job: Job) -> Option<(Job, Vec<String>)> {
+        // Whoever asked for this test was already told it timed out.
+        if job.done.as_ref().is_some_and(|done| done.is_closed()) {
+            return None;
+        }
+        if let Some(places) = &self.places {
+            let place = places.iter().find(|place| place.id == job.destination);
+            let Some(delivery) = place.and_then(|place| offered(place, Some(job.delivery))) else {
+                self.tell(job.done, Err("the plugin can no longer post there".into()));
+                return None;
+            };
+            job.delivery = delivery;
+        }
+        let users = match job.delivery {
+            CardDelivery::On => Vec::new(),
+            CardDelivery::Ping => self.pings.borrow().clone(),
+        };
+        Some((job, users))
+    }
+
+    fn delivered(&mut self, link: &IntegrationLink, delivered: Delivered) {
+        match delivered {
+            // Never sent again: it may have arrived.
+            Ok((done, outcome)) => {
+                let outcome = outcome.map(|_| ()).map_err(|error| failure(link, &error));
+                self.tell(done, outcome);
+            }
+            Err(job) => self.unsent = Some(*job),
+        }
     }
 
     fn tell(&self, done: Option<oneshot::Sender<Result<(), String>>>, outcome: Result<(), String>) {
@@ -348,14 +398,33 @@ async fn ask(link: Arc<IntegrationLink>) -> Asked {
         .await
 }
 
-async fn deliver(link: Arc<IntegrationLink>, job: Job) -> Delivered {
+/// The next card to send. Nothing is lost when this is dropped before it is done.
+async fn next_job(unsent: &mut Option<Job>, jobs: &mut mpsc::Receiver<Job>) -> Option<Job> {
+    match unsent.take() {
+        Some(job) => Some(job),
+        None => jobs.recv().await,
+    }
+}
+
+/// How a card for `place` goes out: the delivery wanted, or one it has when it does not offer
+/// that (any more), since an alert is never lost over how loud it is.
+pub(super) fn offered(place: &Destination, wanted: Option<CardDelivery>) -> Option<CardDelivery> {
+    wanted
+        .filter(|delivery| place.deliveries.contains(delivery))
+        .or_else(|| place.deliveries.first().copied())
+}
+
+async fn deliver(link: Arc<IntegrationLink>, job: Job, users: Vec<String>) -> Delivered {
+    if link.is_stopped() {
+        return Err(Box::new(job));
+    }
     let request = IntegrationRequest::Deliver {
         destination: job.destination,
         delivery: job.delivery,
-        users: job.users,
+        users,
         card: job.card,
     };
-    (job.done, link.call(request, CALL_TIMEOUT).await)
+    Ok((job.done, link.call(request, CALL_TIMEOUT).await))
 }
 
 /// A plugin's text on one line, without secrets and not too long.
@@ -380,10 +449,11 @@ fn failure(link: &IntegrationLink, error: &IntegrationCallError) -> String {
     }
 }
 
-/// The destinations in the plugin's answer that can be offered; a bad one is left out.
-fn usable(link: &IntegrationLink, answer: Value) -> Vec<Destination> {
+/// The destinations in the plugin's answer that can be offered; a bad one is left out. `None`
+/// when the answer is not a list at all, which says nothing about where it can post.
+fn usable(link: &IntegrationLink, answer: Value) -> Option<Vec<Destination>> {
     let Value::Array(entries) = answer else {
-        return Vec::new();
+        return None;
     };
     let mut destinations: Vec<Destination> = Vec::new();
     for entry in entries {
@@ -407,5 +477,62 @@ fn usable(link: &IntegrationLink, answer: Value) -> Vec<Destination> {
         }
         destinations.push(destination);
     }
-    destinations
+    Some(destinations)
+}
+
+#[cfg(test)]
+mod tests {
+    use mochi_plugin_host::IntegrationSource;
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use super::*;
+
+    /// A plugin that answers `hello` and nothing else.
+    async fn link() -> Arc<IntegrationLink> {
+        let source = IntegrationSource::InProcess(Arc::new(|input, mut output| {
+            Box::pin(async move {
+                let mut lines = BufReader::new(input).lines();
+                while let Ok(Some(_)) = lines.next_line().await {
+                    let hello = json!({ "id": 1, "outcome": { "ok": {
+                        "kind": "integration", "id": "fake", "name": "Fake", "version": "1.0.0",
+                        "protocol_version": 1, "config_fields": [], "domains": [], "scopes": []
+                    } } });
+                    let _ = output.write_all(format!("{hello}\n").as_bytes()).await;
+                }
+            })
+        }));
+        let redact = Arc::new(|text: &str| text.to_string());
+        Arc::new(IntegrationLink::connect(source, redact).await.unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_no_list_is_not_an_empty_one() {
+        let link = link().await;
+        assert_eq!(usable(&link, Value::Null), None);
+        assert_eq!(usable(&link, json!({})), None);
+        assert_eq!(usable(&link, json!([])), Some(Vec::new()));
+        assert_eq!(usable(&link, json!([7])), Some(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_card_for_a_plugin_already_stopped_comes_back() {
+        let link = link().await;
+        link.stop().await;
+        let job = Job {
+            destination: "room".into(),
+            delivery: CardDelivery::On,
+            card: Card {
+                color: 0,
+                mark: String::new(),
+                title: "Agent paused".into(),
+                fields: Vec::new(),
+                note: None,
+                at_ms: 0,
+            },
+            done: None,
+        };
+        let back = deliver(link, job, Vec::new()).await.err().unwrap();
+        assert_eq!(back.card.title, "Agent paused");
+    }
 }

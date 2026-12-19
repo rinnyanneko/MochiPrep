@@ -470,6 +470,17 @@ impl<P: Protocol> LinkOf<P> {
         source: SourceOf<P>,
         redact: Redact,
     ) -> Result<(LinkOf<P>, P::Manifest), HostError> {
+        let (link, signed) = Self::start(source, redact).await?;
+        let manifest = link.hello(signed).await?;
+        Ok((link, manifest))
+    }
+
+    /// Starts the plugin, without a word to it yet. Also returns an installed plugin's verified
+    /// manifest, for [`Self::hello`].
+    pub(crate) async fn start(
+        source: SourceOf<P>,
+        redact: Redact,
+    ) -> Result<(LinkOf<P>, Option<P::Manifest>), HostError> {
         let shared = Arc::new(Shared {
             pending: StdMutex::new(Some(HashMap::new())),
             stopped: watch::Sender::new(false),
@@ -539,13 +550,15 @@ impl<P: Protocol> LinkOf<P> {
             pid,
             tasks,
         };
-        let manifest = link.hello(signed).await?;
-        Ok((link, manifest))
+        Ok((link, signed))
     }
 
     /// The handshake. With `signed`, the verified manifest of an installed plugin, a plugin
     /// whose `hello` names another id is refused, and `signed` is the manifest returned.
-    async fn hello(&self, signed: Option<P::Manifest>) -> Result<P::Manifest, HostError> {
+    pub(crate) async fn hello(
+        &self,
+        signed: Option<P::Manifest>,
+    ) -> Result<P::Manifest, HostError> {
         let value = self
             .call(P::hello(), HELLO_TIMEOUT)
             .await
@@ -721,6 +734,11 @@ impl<P: Protocol> LinkOf<P> {
         for task in &self.tasks {
             task.abort();
         }
+    }
+
+    /// Ends the plugin without waiting for its process to exit; [`Self::stop`] still can.
+    pub(crate) fn kill(&self) {
+        self.shared.fail();
     }
 
     /// Stops the plugin and waits until its process has exited, which releases its executable.

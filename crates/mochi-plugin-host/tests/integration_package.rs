@@ -178,3 +178,15 @@ fn an_integration_checks_its_own_protocol_version() {
         }
     );
 }
+
+/// Files that could not be put back after a failed change are still the only good ones.
+#[test]
+fn files_left_aside_survive_the_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let installer = IntegrationInstaller::new(dir.path());
+    let (files, aside) = (dir.path().join("acme"), dir.path().join(".replaced-acme"));
+    std::fs::create_dir_all(aside.join("1.0.0")).unwrap();
+    installer.set_aside("acme").unwrap().finish(false);
+    assert!(files.join("1.0.0").is_dir());
+    assert!(!aside.exists());
+}

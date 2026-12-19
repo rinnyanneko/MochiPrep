@@ -93,7 +93,9 @@ describe('Integrations card', () => {
     const room = /<input[^>]*aria-label="Room"[^>]*>/.exec(text)![0];
     expect(room).toContain('type="text"');
     expect(room).not.toContain('Saved');
-    expect(typedValues({ token: '  ', room: ' lobby ' })).toEqual({ room: 'lobby' });
+    expect(typedValues({ token: '  ', room: ' lobby ' }, plugin.configFields)).toEqual({ room: 'lobby' });
+    // Typed before an update dropped the field: the backend would refuse the whole save.
+    expect(typedValues({ token: 'abc', room: 'lobby' }, plugin.configFields.slice(0, 1))).toEqual({ token: 'abc' });
   });
 
   it('shows why a plugin is not connected', () => {

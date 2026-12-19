@@ -149,3 +149,13 @@ fn integration_schema_file_is_current() {
         "run with MOCHI_UPDATE_SCHEMA=1"
     );
 }
+
+/// An object with an `event` key is always read as an event, so no reply may have one.
+#[test]
+fn the_schema_allows_no_event_key_in_a_reply() {
+    let schema = serde_json::to_value(schemars::schema_for!(IntegrationLine)).unwrap();
+    assert_eq!(
+        schema["$defs"]["Reply"]["not"],
+        json!({ "required": ["event"] })
+    );
+}

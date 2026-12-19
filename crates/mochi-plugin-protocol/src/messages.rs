@@ -120,9 +120,10 @@ pub enum VenueCall {
     },
 }
 
-/// The plugin's answer to the [`Envelope`] with the same `id`.
+/// The plugin's answer to the [`Envelope`] with the same `id`. It has no `event` key: a line with
+/// one is read as an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[schemars(rename = "Reply")]
+#[schemars(rename = "Reply", extend("not" = { "required": ["event"] }))]
 pub struct Reply<E = WireError> {
     pub id: u64,
     pub outcome: Outcome<E>,

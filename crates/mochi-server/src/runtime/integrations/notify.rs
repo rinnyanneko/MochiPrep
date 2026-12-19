@@ -7,7 +7,7 @@ use mochi_store::IntegrationRecord;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-use super::keeper::Job;
+use super::keeper::{offered, Job};
 use crate::error::ApiError;
 use crate::runtime::notify_message::Message;
 use crate::runtime::notify_routing::{plugin_key, Delivery};
@@ -65,9 +65,9 @@ impl Runtime {
         Ok(places)
     }
 
-    /// Refuses a route to a plugin that is not installed, or a delivery its destination does not
-    /// offer. One to a place the plugin does not name right now stays: it may come back. So does
-    /// one `saved` before, or a place that now offers less would block every other change.
+    /// Refuses a route to a place no installed plugin names, or a delivery it does not offer: a
+    /// page opened before a plugin was replaced must not route to its successor. One `saved`
+    /// before stays: the place may come back, and it must not block every other change.
     pub(in crate::runtime) fn check_plugin_routes(
         &self,
         routes: &BTreeMap<String, Delivery>,
@@ -84,17 +84,20 @@ impl Runtime {
             };
             self.required_integration(id)
                 .map_err(|_| ApiError::bad_request(format!("No integration is called {id:?}")))?;
-            let offered = self
-                .saved_destinations(id)
-                .into_iter()
-                .find(|destination| destination.id == place);
-            if let (Some(offered), Some(delivery)) = (offered, card_delivery(*delivery)) {
-                if !offered.deliveries.contains(&delivery) {
-                    return Err(ApiError::bad_request(format!(
-                        "{} cannot be notified that way",
-                        offered.name
-                    )));
-                }
+            let Some(delivery) = card_delivery(*delivery) else {
+                continue;
+            };
+            let destinations = self.saved_destinations(id);
+            let Some(destination) = destinations.iter().find(|d| d.id == place) else {
+                return Err(ApiError::bad_request(format!(
+                    "The plugin {id:?} does not say it can post to {place:?}"
+                )));
+            };
+            if !destination.deliveries.contains(&delivery) {
+                return Err(ApiError::bad_request(format!(
+                    "{} cannot be notified that way",
+                    destination.name
+                )));
             }
         }
         Ok(())
@@ -151,26 +154,12 @@ impl Runtime {
         let Some(destination) = destinations.iter().find(|d| d.id == place) else {
             return;
         };
-        let Some(delivery) = delivery
-            .filter(|delivery| destination.deliveries.contains(delivery))
-            .or_else(|| destination.deliveries.first().copied())
-        else {
+        let Some(delivery) = offered(destination, delivery) else {
             return;
-        };
-        let users = match delivery {
-            CardDelivery::On => Vec::new(),
-            CardDelivery::Ping => mochi_store::integration_access(self.connection(), id)
-                .unwrap_or_default()
-                .users
-                .into_iter()
-                .filter(|user| user.ping)
-                .map(|user| user.id)
-                .collect(),
         };
         let queued = keeper.deliver(Job {
             destination: place.to_string(),
             delivery,
-            users,
             card: message.card(),
             done,
         });

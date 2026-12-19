@@ -33,9 +33,9 @@ const CONNECTION: Record<NonNullable<InstalledIntegration['connection']>['state'
 const SCOPE: Record<string, string> = { notify: msg('Send your notifications') };
 const scopeText = (scope: string) => (Object.hasOwn(SCOPE, scope) ? t(SCOPE[scope]!) : scope);
 
-/** The fields with something typed in: an empty one keeps what is saved, which the page never sees. */
-export function typedValues(draft: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(draft).map(([name, value]) => [name, value.trim()] as const).filter(([, value]) => value));
+/** The fields with something typed in: an empty one keeps what is saved, which the page never sees. One an update dropped is left out. */
+export function typedValues(draft: Record<string, string>, fields: InstalledIntegration['configFields']): Record<string, string> {
+  return Object.fromEntries(fields.map(({ name }) => [name, (draft[name] ?? '').trim()] as const).filter(([, value]) => value));
 }
 
 /** The list as it is saved: trimmed, without rows left wholly empty. One with a name but no id stays, so the backend says what is missing. */
@@ -90,7 +90,7 @@ export function AccessEditor({ access, busy, onSave }: Readonly<{ access: Integr
 /** What the plugin asks for, such as a bot token. A saved value never reaches this page. */
 function ConfigForm({ plugin, disabled, onSave }: Readonly<{ plugin: InstalledIntegration; disabled: boolean; onSave(values: Record<string, string>): Promise<boolean> }>) {
   const [draft, setDraft] = useState<Record<string, string>>({});
-  const values = typedValues(draft);
+  const values = typedValues(draft, plugin.configFields);
   const save = async () => {
     if (await onSave(values)) setDraft({});
   };
@@ -121,7 +121,7 @@ interface ViewProps {
   onEnable(id: string, enabled: boolean): void;
   onRetry(id: string): void;
   onRemove(plugin: InstalledIntegration): void;
-  onConfigure(id: string, values: Record<string, string>): Promise<boolean>;
+  onConfigure(plugin: InstalledIntegration, values: Record<string, string>): Promise<boolean>;
   onAccess(id: string, access: IntegrationAccess): Promise<boolean>;
 }
 
@@ -159,7 +159,8 @@ export function IntegrationsView({ list, busy, onEnable, onRetry, onRemove, onCo
               <div>{t('Says it connects to: {domains}', { domains: plugin.domains.length ? plugin.domains.join(', ') : t('no sites') })}</div>
             </div>
             {!plugin.official && <PluginKey plugin={plugin} />}
-            <ConfigForm plugin={plugin} disabled={busy || list.locked} onSave={(values) => onConfigure(plugin.id, values)} />
+            {/* A token typed for one publisher is never left standing in another's form. */}
+            <ConfigForm key={plugin.publisherKey} plugin={plugin} disabled={busy || list.locked} onSave={(values) => onConfigure(plugin, values)} />
             {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
             <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} onSave={(access) => onAccess(plugin.id, access)} />
           </div>
@@ -248,8 +249,8 @@ export function IntegrationsCard() {
   const retry = async (id: string) => {
     if (await run(() => api.post(at(id, '/retry')))) toast('info', t('Plugin restarted.'));
   };
-  const configure = async (id: string, values: Record<string, string>) => {
-    const saved = await run(() => api.put(at(id, '/config'), { values }));
+  const configure = async ({ id, publisherKey }: InstalledIntegration, values: Record<string, string>) => {
+    const saved = await run(() => api.put(at(id, '/config'), { publisherKey, values }));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };

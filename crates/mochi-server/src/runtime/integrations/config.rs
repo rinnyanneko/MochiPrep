@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use mochi_domain::{Topic, VaultStatus};
+use mochi_plugin_host::package::same_key;
 use mochi_plugin_protocol::integration::IntegrationManifest;
 use mochi_vault::{open, seal, DataKey};
 use zeroize::Zeroizing;
@@ -14,7 +15,7 @@ use super::IntegrationView;
 use crate::error::ApiError;
 use crate::runtime::{unix_ms, Runtime};
 
-/// Characters one value may have.
+/// Bytes one value may have, so that every field at its longest fits one request.
 const VALUE_MAX: usize = 4096;
 
 /// One integration's config: field name to value. Wiped when dropped.
@@ -50,6 +51,15 @@ impl IntegrationConfig {
             .iter()
             .map(|(name, value)| (name.clone(), value.to_string()))
             .collect()
+    }
+
+    /// Only what `manifest` asks for: what an update dropped is not sent any more.
+    pub(super) fn declared(&self, manifest: &IntegrationManifest) -> Self {
+        let mut config = self.clone();
+        config
+            .0
+            .retain(|name, _| manifest.config_fields.iter().any(|f| &f.name == name));
+        config
     }
 
     /// The label of the first field `manifest` needs that has no value.
@@ -104,14 +114,21 @@ fn context(id: &str) -> String {
 
 impl Runtime {
     /// Saves what the owner filled in, sealed if a master password is set. A field left out keeps
-    /// its saved value. Refused while locked, since it could not be sealed.
+    /// its saved value. Refused while locked, since it could not be sealed, and when the plugin
+    /// is no longer `publisher`'s.
     pub fn set_integration_config(
         &mut self,
         id: &str,
+        publisher: &str,
         values: BTreeMap<String, String>,
     ) -> Result<IntegrationView, ApiError> {
         let given = IntegrationConfig::from(values);
         let record = self.required_integration(id)?;
+        if !same_key(&record.publisher_key, publisher) {
+            return Err(ApiError::conflict(
+                "Another publisher's plugin is installed now. Check it before you fill in its settings.",
+            ));
+        }
         let vault = self.vault_status()?;
         if vault == VaultStatus::Locked {
             return Err(ApiError::bad_request(
@@ -129,7 +146,7 @@ impl Runtime {
             if value.is_empty() {
                 return Err(ApiError::bad_request(format!("{} is missing", field.label)));
             }
-            if value.chars().count() > VALUE_MAX || value.chars().any(char::is_control) {
+            if value.len() > VALUE_MAX || value.chars().any(char::is_control) {
                 return Err(ApiError::bad_request(format!(
                     "{} is too long or has characters that cannot be used",
                     field.label

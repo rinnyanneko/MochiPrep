@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use mochi_domain::{ExchangeId, Topic};
 use mochi_plugin_host::package::{safe_id, same_key, VerifiedIntegration};
-use mochi_plugin_host::IntegrationInstaller;
+use mochi_plugin_host::{IntegrationInstaller, SetAside};
 use mochi_plugin_protocol::integration::IntegrationManifest;
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
 
@@ -220,16 +220,23 @@ impl Runtime {
     }
 
     /// The second half: records the outcome, then loads whatever the record and the files now
-    /// say, so a failed change leaves the earlier plugin when its files are intact.
+    /// say. The earlier files are deleted once that is recorded, and put back when it fails.
     fn finish_integration_change(
         &mut self,
         id: &str,
-        outcome: Result<Option<IntegrationRecord>, String>,
+        outcome: Result<(Option<IntegrationRecord>, SetAside), String>,
     ) -> Result<(), ApiError> {
         self.integrations.changing.remove(id);
-        let before = self.integration_record(id)?;
+        let mut before = None;
         let written = match outcome {
-            Ok(record) => self.record_integration_change(id, before.as_ref(), record),
+            Ok((record, earlier)) => {
+                let written = self.integration_record(id).and_then(|found| {
+                    before = found;
+                    self.record_integration_change(id, before.as_ref(), record)
+                });
+                earlier.finish(written.is_ok());
+                written
+            }
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
         let after = self.integration_record(id)?;
@@ -240,7 +247,7 @@ impl Runtime {
         // by another publisher, who must get neither the token nor the notifications.
         let same_publisher = matches!((&before, &after), (Some(before), Some(after))
             if same_key(&before.publisher_key, &after.publisher_key));
-        if !same_publisher {
+        if written.is_ok() && !same_publisher {
             self.integrations.configs.remove(id);
         }
         self.refresh_integrations();
@@ -248,9 +255,8 @@ impl Runtime {
         written
     }
 
-    /// Writes what is installed now. The routes to a removed plugin, or to another publisher's,
-    /// go first: if that fails nothing is recorded, and the new one never gets the old one's
-    /// notifications.
+    /// Writes what is installed now, and with it drops the routes to a removed plugin or to
+    /// another publisher's, who never gets the old one's notifications. All of it or nothing.
     fn record_integration_change(
         &self,
         id: &str,
@@ -259,14 +265,21 @@ impl Runtime {
     ) -> Result<(), ApiError> {
         let same_publisher = matches!((before, &record), (Some(before), Some(after))
             if same_key(&before.publisher_key, &after.publisher_key));
+        let transaction = self
+            .connection()
+            .unchecked_transaction()
+            .map_err(|e| self.api_error(mochi_store::StoreError::from(e)))?;
         if !same_publisher {
             self.forget_plugin_routes(id)?;
         }
         match record {
-            Some(record) => mochi_store::upsert_integration(self.connection(), &record),
-            None => mochi_store::delete_integration(self.connection(), id),
+            Some(record) => mochi_store::upsert_integration(&transaction, &record),
+            None => mochi_store::delete_integration(&transaction, id),
         }
-        .map_err(|e| self.api_error(e))
+        .map_err(|e| self.api_error(e))?;
+        transaction
+            .commit()
+            .map_err(|e| self.api_error(mochi_store::StoreError::from(e)))
     }
 
     pub fn set_integration_enabled(
@@ -411,7 +424,7 @@ impl RuntimeHandle {
             .await??;
         // Held until the change is done: Windows cannot replace a running program.
         let _stopped = turn.lock_owned().await;
-        let installed = blocking(move || installer.install(&verified, &bytes))
+        let installed = blocking(move || installer.replace(&verified, &bytes))
             .await
             .and_then(|installed| {
                 installed.map_err(|error| ApiError::bad_request(error.to_string()))
@@ -420,8 +433,8 @@ impl RuntimeHandle {
         self.call(move |r| {
             // An update stays off when the owner turned the plugin off.
             let enabled = !matches!(r.integration_record(&id), Ok(Some(record)) if !record.enabled);
-            let outcome = installed.map(|plugin| {
-                Some(IntegrationRecord {
+            let outcome = installed.map(|(plugin, earlier)| {
+                let record = IntegrationRecord {
                     id: plugin.id,
                     version: plugin.version,
                     publisher_key: plugin.publisher_key,
@@ -429,7 +442,8 @@ impl RuntimeHandle {
                     enabled,
                     approved_at: held.is_some().then(unix_ms),
                     scopes,
-                })
+                };
+                (Some(record), earlier)
             });
             r.finish_integration_change(&id, outcome)?;
             if let Some(token) = held {
@@ -465,11 +479,11 @@ impl RuntimeHandle {
         let _stopped = turn.lock_owned().await;
         let removed = blocking({
             let id = id.clone();
-            move || installer.remove(&id)
+            move || installer.set_aside(&id)
         })
         .await
         .and_then(|removed| removed.map_err(|error| ApiError::bad_request(error.to_string())))
-        .map(|()| None)
+        .map(|earlier| (None, earlier))
         .map_err(|error| error.message().to_string());
         self.call(move |r| r.finish_integration_change(&id, removed))
             .await?

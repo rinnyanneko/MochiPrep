@@ -76,7 +76,7 @@ The `hello` answer is the plugin's manifest:
 | user id | 1 to 20 decimal digits |
 | chat id, destination id | 1 to 64 printable ASCII characters, no spaces |
 | label, destination name | 64 characters |
-| config value | 4096 characters, no control characters |
+| config value | 4096 bytes of UTF-8, no control characters |
 | notifications waiting for one plugin | 64; more are dropped |
 
 A destination that breaks a limit is left out; the others still count.

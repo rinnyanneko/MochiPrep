@@ -24,6 +24,7 @@ pub mod venue;
 
 pub use install::{
     InstalledIntegration, InstalledPlugin, InstalledTrust, Installer, IntegrationInstaller,
+    SetAside,
 };
 pub use link::{
     CallError, HostError, IntegrationCallError, IntegrationLink, IntegrationSource, PluginLink,
