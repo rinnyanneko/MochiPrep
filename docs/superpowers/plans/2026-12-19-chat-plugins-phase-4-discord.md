@@ -1,10 +1,10 @@
-# Chat plugins, phase 4: the Discord plugin — Implementation Plan
+# Chat plugins, phase 4: plugin settings pages and the Discord plugin — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The owner installs an official Discord plugin from Settings, gives it a bot token, and then gets notifications and uses every chat command from Discord.
+**Goal:** Each integration plugin has a settings page of its own, made of what the plugin declares. The owner installs an official Discord plugin from Settings, gives it a bot token, and then gets notifications and uses every chat command from Discord.
 
-**Architecture:** A new program, `mochi-integration-discord`, implements the SDK's `Integration` trait. It keeps one gateway connection for slash commands and button presses, and posts through Discord's REST API. It decides nothing about a command: the core's command table does, as in phase 3. The core gains a second signed catalog, `integrations.json`, with an Install button.
+**Architecture:** A plugin's signed manifest declares its settings (text, number, switch, choice, with headings, help and translations), and MochiPrep draws and checks them; a plugin never supplies a page. A new program, `mochi-integration-discord`, implements the SDK's `Integration` trait. It keeps one gateway connection for slash commands and button presses, and posts through Discord's REST API. It decides nothing about a command: the core's command table does, as in phase 3. The core gains a second signed catalog, `integrations.json`, with an Install button.
 
 **Tech Stack:** Rust (tokio, reqwest, tokio-tungstenite, serde_json), Node release scripts, React + vitest.
 
@@ -22,6 +22,8 @@
 6. **The plugin checks the bot's place by itself.** If the bot is in no server, its status says so with the invite link; if it cannot see an allowed channel, the status names it. Both are checked again every 60 seconds until they are right.
 7. **The built-in webhook keeps its own ping list.** It works without the plugin, and sharing would change what current setups send. This settles what phase 2 left open.
 8. **A catalog install is an upload.** It goes through the same checks and the same approval dialog, which for an official plugin is one click.
+9. **A plugin declares its settings; MochiPrep draws them** (owner, 2026-12-20). A page of the plugin's own was not chosen: embedding one means loosening `frame-src 'none'`, and it could imitate MochiPrep and ask for the master password.
+10. **Discord's own options:** "Answer only to me in channels" (off, so the owner's earlier choice that everyone in an allowed channel sees the answers stays the default) and the timeframe `/chart` uses when none is given.
 
 ## Commands on Discord
 
@@ -46,11 +48,12 @@
 - The token, interaction tokens, request addresses, message texts and Discord's raw answers never reach a log, a status or an error text.
 - `allowed_mentions` is in every message: `{"parse": []}`, with `users` only for a ping. Every text from a card is escaped.
 - A message is never sent again after an unknown outcome (timeout, lost connection, 5xx): answer `unknown`. A 429 is a definite refusal: wait its `retry_after` and send once more if that is at most 10 seconds, else answer `refused`.
-- Intents: 0. The documentation says `INTERACTION_CREATE` needs none but not that 0 is accepted; the live check in Task 8 proves it. If Discord closes with 4013, use `GUILDS` (1).
+- Intents: 0. The documentation says `INTERACTION_CREATE` needs none but not that 0 is accepted; the live check in Task 9 proves it. If Discord closes with 4013, use `GUILDS` (1).
 - Discord allows 1000 identifies a day: at most 10 in an hour at normal backoff, after that one per 2 minutes.
 - Embed limits after escaping, counted in UTF-16 units: title 256, field name 256, value 1024, description 4096, 25 fields, 6000 in all. Button label 80, `custom_id` 100, 5 buttons per row.
 - The plugin process stays under the 20 MiB gate of `PLUGIN_GATE_MIB`, measured on Windows x86_64.
-- The wire protocol and its schema do not change, nor does `plugins.json`, which released builds read.
+- The integration protocol changes only in the manifest (Task 1) and stays version 1: no official integration has shipped. The exchange protocol, its schema and `plugins.json`, which released builds read, do not change.
+- A secret's value never leaves the core except to its plugin. Every text a plugin declares is shown as plain text, inside the plugin's own part of its page.
 - CI never talks to Discord. Tests wait for a signal or a message, never for a fixed time, and never block a runtime thread.
 - Interface text goes through `t`/`msg`, with entries in `zh-Hant`, `zh-Hans` and `ja`.
 - Before the PR: CodeRabbit CLI against `dev`, fix valid findings; the GitHub login is `rinnyanneko`; PR targets `dev`; do not merge.
@@ -58,21 +61,91 @@
 
 ## Review Focus
 
-1. The gateway drops and resumes, and Discord replays an old command: it is not run → Task 5, `a_command_discord_no_longer_waits_for_is_not_relayed`.
-2. A long answer full of `*` and `_` doubles in length when escaped: Discord must still accept it, and no escape may be cut in half → Task 1, `an_escaped_card_still_fits`.
-3. The owner saves the access list while commands are open: the connection and the open answers survive → Task 5, `a_new_access_list_keeps_open_answers`.
-4. Discord refuses the token for good: no retry loop, and a corrected token works without a restart → Task 3, `a_refused_token_stops_and_says_so`; Task 4, `a_wrong_token_is_refused_and_a_new_one_works`.
-5. The core never answers (rate limit, plugin queue full): "thinking…" does not stay behind → Task 5, `an_unanswered_command_is_cleaned_up`.
+1. The gateway drops and resumes, and Discord replays an old command: it is not run → Task 6, `a_command_discord_no_longer_waits_for_is_not_relayed`.
+2. A long answer full of `*` and `_` doubles in length when escaped: Discord must still accept it, and no escape may be cut in half → Task 2, `an_escaped_card_still_fits`.
+3. The owner saves the access list while commands are open: the connection and the open answers survive → Task 6, `a_new_access_list_keeps_open_answers`.
+4. Discord refuses the token for good: no retry loop, and a corrected token works without a restart → Task 4, `a_refused_token_stops_and_says_so`; Task 5, `a_wrong_token_is_refused_and_a_new_one_works`.
+5. An update declares a saved secret as not secret: its value is not shown or written to a log → Task 1, `a_secret_never_becomes_readable`.
+6. The core never answers (rate limit, plugin queue full): "thinking…" does not stay behind → Task 6, `an_unanswered_command_is_cleaned_up`.
 
 ---
 
-### Task 1: The crate, the manifest, the cards and the command list
+### Task 1: A settings page for each plugin
+
+**Files:**
+- Modify: `crates/mochi-plugin-protocol/src/integration.rs`, `tests/integration_wire.rs`, `docs/integration-protocol.schema.json` (generated), `docs/INTEGRATION_PROTOCOL.md`, `crates/mochi-plugin-sdk/examples/log-integration.rs`, `crates/mochi-server/src/runtime/integrations/{config,manage,mod}.rs`, `packages/shared/src/domain.ts`, `apps/web/src/components/IntegrationsCard.tsx`, `apps/web/src/locales/*.json`
+- Create: `apps/web/src/components/IntegrationPage.tsx`, `apps/web/test/integration-page.test.tsx`
+- Test: `crates/mochi-server/tests/integrations.rs`
+
+**Interfaces:**
+- `ConfigField` gains these, all optional in JSON, so a phase 2 manifest reads as before:
+
+```rust
+#[serde(rename = "type")] pub kind: FieldKind,   // text (default) | number | toggle | select
+pub optional: bool,                // may stay empty; only for text and number
+pub default: Option<String>,       // needed for toggle and select, refused for a secret
+pub help: Option<String>,          // under the field
+pub section: Option<String>,       // a heading; starts a group at this field
+pub options: Vec<FieldOption>,     // select only: { value, label }
+pub min: Option<i64>, pub max: Option<i64>,   // number only
+```
+
+- `IntegrationManifest` gains `translations: BTreeMap<String, BTreeMap<String, String>>`: locale (`zh-Hant`, `zh-Hans`, `ja`) → the English text → its translation. It covers labels, help, sections and option labels. A missing one is shown in English.
+- Values stay strings on the wire, so `configure` does not change: a toggle is `true` or `false`, a number a whole decimal number. The core sends a default for what the owner never set, or for a saved value the manifest no longer allows.
+- `IntegrationView.configFields` carries the new fields, plus `translations` and `values`: the saved values of fields that are **not** secret. `configured` stays, for secrets.
+- `PUT /api/integrations/{id}/config`: an empty value clears an optional field. A value of the wrong kind, outside `min` and `max`, or not among the options is a 400 that names the field's label.
+
+Limits, checked before approval: 16 fields, labels, headings and option labels 64 characters, help 300, 2 to 20 options, option values 1 to 64 printable ASCII characters, translations only for texts the manifest has, no control characters anywhere. A default must be a value its field accepts. `secret` goes only with `text`.
+
+**The pages:**
+- **Settings > Integrations** lists the plugins: name, version, state, connection, a warning when something is needed, and **Settings**, which opens the plugin's page. Upload, and from Task 7 the official ones to install, stay here.
+- A plugin's page has a way back and these parts, in this order: state with on/off and Retry; **Plugin settings**, the declared fields with one Save; **People** and **Chats**; permissions, sites, publisher key and Remove. Only the second part shows texts from the plugin, and for a third-party plugin it says so.
+- Going back or to another tab keeps what was typed and not saved.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+// integration_wire.rs
+#[test] fn a_phase_2_manifest_reads_as_before() {}      // and encodes to the same JSON
+#[test] fn a_field_of_each_kind_round_trips() {}
+// config.rs, manage.rs (unit)
+#[test] fn defaults_are_sent_until_the_owner_chooses() {}
+#[test] fn a_value_no_longer_offered_falls_back_to_the_default() {}
+#[test] fn only_a_required_field_without_a_default_is_missing() {}
+#[test] fn a_manifest_with_unusable_settings_is_refused() {}   // each limit above, a default of the wrong kind, min > max,
+                                                               // a secret toggle, a translation of a text it does not have
+// tests/integrations.rs
+#[tokio::test] async fn plain_settings_are_shown_and_secrets_are_not() {}   // in the list, after a save and after a restart
+#[tokio::test] async fn a_wrong_value_is_refused_and_nothing_is_saved() {}
+#[tokio::test] async fn an_optional_setting_can_be_cleared() {}
+#[tokio::test] async fn a_secret_never_becomes_readable() {}   // 1.0 secret, 1.1 not: the saved value is dropped, and no answer has it
+#[tokio::test] async fn settings_are_not_shown_while_locked() {}
+```
+```ts
+// integration-page.test.tsx
+it('draws every kind of field with its saved value or default')
+it('saves only what changed, and never sends an untouched secret')
+it('shows the translation for the language in use, else English')
+it('shows a plugin text as text, not as a link or markup')
+it('keeps what was typed when going back to the list')
+it('keeps access, permissions and removal outside the plugin part')
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-plugin-protocol -p mochi-server --test integration_wire --test integrations` and `pnpm test -- integration`. Expected: does not compile; FAIL.
+- [ ] **Step 3:** Implement. Regenerate the schema with `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol`. The example plugin declares a toggle, "Log the fields too".
+- [ ] **Step 4:** Run both again, the whole `cargo test -p mochi-server -p mochi-plugin-protocol -p mochi-plugin-sdk -p mochi-plugin-host`, `pnpm test`, `pnpm typecheck`, and `git diff --exit-code docs/plugin-protocol.schema.json`. Expected: pass, no diff.
+- [ ] **Step 5:** Look at the page with the example plugin installed, in a narrow and a wide window and in zh-Hant.
+- [ ] **Step 6:** Commit: `Give each integration plugin a settings page`.
+
+---
+
+### Task 2: The crate, the manifest, the cards and the command list
 
 **Files:**
 - Create: `crates/mochi-integration-discord/{Cargo.toml,manifest.json}`, `src/{lib.rs,message.rs,commands.rs}`
 
 **Interfaces:**
-- `manifest.json`: kind `integration`, id `discord`, name `Discord`, the workspace version, protocol 1, one config field `token` ("Bot token", secret), domains `discord.com` and `gateway.discord.gg`, all six scopes. `lib.rs` reads it with `include_str!`.
+- `manifest.json`: kind `integration`, id `discord`, name `Discord`, the workspace version, protocol 1, config fields `token` ("Bot token", secret, with help saying where in the Developer Portal it is), `private_answers` (toggle, default `false`, "Answer only to me in channels") and `timeframe` (select `1m` to `4h`, default `1h`, "Chart timeframe"), all translated; domains `discord.com` and `gateway.discord.gg`, all six scopes. `lib.rs` reads it with `include_str!`.
 - Produces:
 
 ```rust
@@ -83,7 +156,8 @@ pub fn body(card: &Card, ping: Ping<'_>, image: bool) -> Value;
 pub const IMAGE_NAME: &str = "chart.png";
 // commands.rs
 pub fn definitions() -> Value;                              // the body of the bulk overwrite
-pub fn args(data: &Value) -> Option<(String, String)>;      // an interaction's `data` → (name, args)
+/// An interaction's `data` → (name, args). `timeframe` goes into a `chart` that names none.
+pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)>;
 ```
 
 Each definition has `type` 1, `contexts` `[0, 1]`, `integration_types` `[0]` and `default_member_permissions` `"0"`. `mark` is left out, since an embed has a colour, as in `Message::discord`.
@@ -104,6 +178,7 @@ Each definition has `type` 1, `contexts` `[0, 1]`, `integration_types` `[0]` and
 #[test] fn every_command_is_defined() {}        // the 17 names of the table above, required options first
 #[test] fn definitions_fit_discord() {}         // names ^[a-z_]{1,32}$, every description and translation 1..=100 characters
 #[test] fn options_are_joined_in_order() {}     // close with side, symbol, account in any order → "My Main BTCUSDT long"
+#[test] fn a_chart_gets_the_chosen_timeframe() {}   // "BTC" + account "Main" → "BTC 4h Main"; one that was given stays
 #[test] fn an_unknown_option_shape_is_refused() {}  // a nested option or a number value → None
 // lib.rs
 #[test] fn the_manifest_is_valid() {}           // parses as IntegrationManifest, version == CARGO_PKG_VERSION
@@ -116,7 +191,7 @@ Each definition has `type` 1, `contexts` `[0, 1]`, `integration_types` `[0]` and
 
 ---
 
-### Task 2: The REST client and a fake Discord
+### Task 3: The REST client and a fake Discord
 
 **Files:**
 - Create: `crates/mochi-integration-discord/src/{rest.rs,fake.rs}` (`fake` behind the feature of that name), `tests/rest.rs`
@@ -166,7 +241,7 @@ Each call has a 10 second limit, `acknowledge` 2.5 seconds. `fake::FakeDiscord` 
 
 ---
 
-### Task 3: The gateway
+### Task 4: The gateway
 
 **Files:**
 - Create: `crates/mochi-integration-discord/src/gateway.rs`, `tests/gateway.rs`
@@ -206,7 +281,7 @@ Behaviour the tests do not fix by themselves:
 
 ---
 
-### Task 4: Settings, destinations and notifications
+### Task 5: Settings, destinations and notifications
 
 **Files:**
 - Create: `crates/mochi-integration-discord/src/{plugin.rs,main.rs}`, `tests/serve.rs`
@@ -247,7 +322,7 @@ A channel without a `guild_id`, or one Discord answers 403 or 404 for, is left o
 
 ---
 
-### Task 5: Commands and answers
+### Task 6: Commands and answers
 
 **Files:**
 - Create: `crates/mochi-integration-discord/src/interactions.rs`, `tests/commands.rs`
@@ -264,7 +339,7 @@ pub struct Open { /* id → token */ }
 ```
 
 - `origin.user` is `member.user.id` in a server and `user.id` in a private chat. `private` is true only when `context` is 1 and there is no `guild_id`. `sent_at_ms` is `(id >> 22) + 1420070400000`, never the plugin's clock.
-- Listed user in a private chat or an allowed channel: acknowledge with type 5, and once Discord accepted, put it in `Open` and send the `command` or `press` event. On any failure, nothing is sent.
+- Listed user in a private chat or an allowed channel: acknowledge with type 5, and once Discord accepted, put it in `Open` and send the `command` or `press` event. On any failure, nothing is sent. With `private_answers` on, the acknowledgement in a channel carries flag 64, so only that person sees the answer.
 - Anyone else: type 4 with flag 64 (ephemeral) and "Not available" in the reader's locale (en, zh-TW, zh-CN, ja). A listed user in another channel: "This channel is not on MochiPrep's list. Its id is <id>."
 - `respond`: a card edits the placeholder, with its image and buttons. `Denied` (the owner removed them meanwhile) deletes the placeholder and sends the ephemeral text. An interaction not in `Open` is `Invalid`. One given up after 14 minutes has its placeholder deleted.
 
@@ -278,6 +353,7 @@ pub struct Open { /* id → token */ }
 #[tokio::test] async fn a_private_chat_needs_no_channel() {}
 #[tokio::test] async fn a_press_keeps_its_card() {}                  // type 5, value unchanged, the pressed message not edited
 #[tokio::test] async fn an_answer_replaces_the_placeholder() {}      // with image and buttons; a second respond is Invalid
+#[tokio::test] async fn private_answers_are_ephemeral_in_channels() {}   // flag 64 there, none in a private chat, none when off
 #[tokio::test] async fn an_answer_mentions_no_one() {}               // allowed_mentions parse []
 #[tokio::test] async fn a_new_access_list_keeps_open_answers() {}    // configure between the command and its respond
 #[tokio::test] async fn a_late_denial_shows_nothing_in_public() {}
@@ -293,7 +369,7 @@ pub struct Open { /* id → token */ }
 
 ---
 
-### Task 6: The official catalog of integrations
+### Task 7: The official catalog of integrations
 
 **Files:**
 - Modify: `scripts/plugins-catalog.mjs` and its test, `.github/workflows/{build,release}.yml`, `crates/mochi-server/src/runtime/{catalog.rs,mod.rs}`, `runtime/integrations/{mod,manage}.rs`, `routes/integrations.rs`, `src/main.rs`
@@ -332,15 +408,15 @@ test('an incomplete set of targets is refused')   // for --kind integration
 
 ---
 
-### Task 7: Settings and the owner's guide
+### Task 8: Settings and the owner's guide
 
 **Files:**
-- Modify: `packages/shared` (the `IntegrationList` type), `apps/web/src/components/IntegrationsCard.tsx`, `apps/web/test/integrations-card.test.tsx`, `apps/web/src/locales/*.json`
+- Modify: `packages/shared` (the `IntegrationList` type), `apps/web/src/components/{IntegrationsCard,IntegrationPage}.tsx`, `apps/web/test/{integrations-card,integration-page}.test.tsx`, `apps/web/src/locales/*.json`
 - Create: `docs/DISCORD.md`
 
 **What the page gains:**
 - A row per offered integration that is not installed, with **Install**; **Update** on an installed official one when the catalog has another version, as `ExchangesCard` does. Both open the existing approval dialog when the answer is pending. A catalog error is shown as it is there.
-- For `discord`, short steps where they are needed: at the token, "Discord Developer Portal > your application > Bot > Reset Token"; at **People**, "In Discord turn on Developer Mode, then right-click your name > Copy User ID"; and a link to the guide.
+- On the official Discord plugin's page, MochiPrep's own help at **People**: "In Discord turn on Developer Mode, then right-click your name > Copy User ID", and a link to the guide. Where the token is comes from the plugin's manifest.
 - An `https://discord.com/oauth2/authorize?` address in a connection reason is a link that opens in a new tab (`rel="noreferrer"`); any other text stays text.
 
 `docs/DISCORD.md` (for the owner, not developers): create the application and bot, copy the token, install and approve the plugin, invite the bot, add yourself and a channel, choose notifications, the commands, what others in the channel see, private answers through a private chat, who can see the commands (`default_member_permissions`, and how a server admin opens them to others), and removing the bot and resetting a leaked token.
@@ -352,17 +428,17 @@ it('offers an official integration and asks before installing it')
 it('offers an update only when the version differs')
 it('shows why the catalog could not be read')
 it('links the invite address and nothing else in a reason')
-it('explains where the Discord token and user id come from')
+it('explains where a Discord user id comes from, only for the official plugin')
 ```
 
-- [ ] **Step 2:** Run `pnpm test -- integrations-card`. Expected: FAIL.
+- [ ] **Step 2:** Run `pnpm test -- integration`. Expected: FAIL.
 - [ ] **Step 3:** Implement, with the three translations.
 - [ ] **Step 4:** Run `pnpm test` and `pnpm typecheck`. Expected: pass, `catalog.test.ts` included.
 - [ ] **Step 5:** Commit: `Install Discord from Settings, with the steps to set it up`.
 
 ---
 
-### Task 8: The whole way through, the documents and the PR
+### Task 9: The whole way through, the documents and the PR
 
 **Files:**
 - Create: `crates/mochi-server/tests/discord_plugin.rs`

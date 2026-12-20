@@ -389,3 +389,13 @@ Where this differs from the text above, this section holds.
 - Discord's slash commands have an option per argument, joined into the protocol's one `args`.
 - An official integration can be installed from Settings. The core downloads it, checks it like an
   upload, and asks for approval in the same dialog.
+- Each integration has its own settings page (owner, 2026-12-20). The plugin's manifest declares its
+  settings: text, number, switch and choice fields with headings, help, defaults and translations.
+  MochiPrep draws and checks them; a plugin never supplies a page or markup. Considered and not
+  chosen: a page of the plugin's embedded in the app (it would need `frame-src` loosened and could
+  imitate MochiPrep), and one the plugin serves itself (each would need its own sign-in, and it
+  cannot be reached remotely).
+- Values of settings that are not secret are shown to the owner again. A secret's never is, not even
+  after an update that calls the field not secret: its saved value is dropped then.
+- The Discord plugin can be set to answer only the person who asked. It is off at first, so the
+  earlier choice that a whole allowed channel sees the answers still holds.
