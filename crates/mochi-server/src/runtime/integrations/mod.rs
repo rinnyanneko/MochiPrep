@@ -167,13 +167,17 @@ impl Integrations {
     }
 
     /// Ends a change the last run did not finish: the files it set aside come back when the
-    /// change was `unrecorded`, or the record does not mean the files in their place.
+    /// change was `unrecorded`, or the record does not mean the files in their place. Whether this
+    /// build may run them does not matter: another build may.
     fn settle(&mut self, record: &IntegrationRecord, unrecorded: bool) {
         let installer = self.installer.as_ref();
         let Some(left) = installer.and_then(|installer| installer.left_aside(&record.id)) else {
             return;
         };
-        left.finish(!unrecorded && self.manifest(&record.id).is_some());
+        let in_place = installer.is_some_and(|installer| {
+            installer.holds(&record.id, &record.version, &record.publisher_key)
+        });
+        left.finish(!unrecorded && in_place);
         self.load(record);
     }
 
@@ -190,6 +194,9 @@ fn check_files(installer: &IntegrationInstaller, record: &IntegrationRecord) -> 
         return Slot::Invalid(
             "Its publisher key changed. Upload it again to approve the new key.".into(),
         );
+    }
+    if record.official && !installer.is_official_key(&record.publisher_key) {
+        return Slot::Invalid(super::plugins::UNACCEPTED_KEY.into());
     }
     let installed = installer.installed();
     let mut same_id = installed.iter().filter(|plugin| plugin.id == record.id);
@@ -211,13 +218,10 @@ fn check_files(installer: &IntegrationInstaller, record: &IntegrationRecord) -> 
     }
 }
 
-/// The key a plugin's files are checked with: from the owner's record only.
+/// The key a plugin's files are checked with: from the owner's record only. For an official one
+/// too, since files signed by another official key are not the plugin the owner installed.
 fn trust_of(record: &IntegrationRecord) -> InstalledTrust {
-    if record.official {
-        InstalledTrust::Official
-    } else {
-        InstalledTrust::Publisher(record.publisher_key.clone())
-    }
+    InstalledTrust::Publisher(record.publisher_key.clone())
 }
 
 /// Scopes as the API and the records name them.

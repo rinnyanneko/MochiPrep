@@ -13,12 +13,17 @@ if [[ "${BASE%/}" != "$forgejo_base" ]]; then
   exit 1
 fi
 manifest_path="$CHANNEL/latest.json"
-# The Dev channel's exchange plugins advance with its app: a feed without them would leave Dev
+# The Dev channel's plugins advance with its app: a feed without them would leave Dev
 # builds with the plugins of another version. Stable's are assets of the GitHub release.
 plugins=plugin-publication
-if [[ "$CHANNEL" == dev && ! ( -f "$plugins/plugins.json" && -f "$plugins/plugins.json.minisig" ) ]]; then
-  echo "::error::The Dev plugin catalog is missing."
-  exit 1
+catalogs=(plugins.json plugins.json.minisig integrations.json integrations.json.minisig)
+if [[ "$CHANNEL" == dev ]]; then
+  for name in "${catalogs[@]}"; do
+    if [[ ! -f "$plugins/$name" ]]; then
+      echo "::error::The Dev plugin catalog $name is missing."
+      exit 1
+    fi
+  done
 fi
 
 require_current() {
@@ -77,8 +82,8 @@ for item in publication/*; do
   upload "$item" "$asset_base/$name"
 done
 if [[ "$CHANNEL" == dev ]]; then
-  # Where the signed catalog says they are, which may be an earlier attempt's folder.
-  jq -er '.plugins[].targets[].url' "$plugins/plugins.json" > plugin-urls
+  # Where the signed catalogs say they are, which may be an earlier attempt's folder.
+  jq -er '.plugins[].targets[].url' "$plugins/plugins.json" "$plugins/integrations.json" > plugin-urls
   while IFS= read -r url; do
     [[ "$url" == "${PACKAGE_BASE%/}/"* ]]
     upload "$plugins/${url##*/}" "$url"
@@ -96,8 +101,8 @@ for retry in 1 2 3; do
   git -C "$checkout" add -- "$manifest_path"
   # In the same commit, so the app and the plugins it finds are always of one build.
   if [[ "$CHANNEL" == dev ]]; then
-    cp "$plugins/plugins.json" "$plugins/plugins.json.minisig" "$checkout/$CHANNEL/"
-    git -C "$checkout" add -- "$CHANNEL/plugins.json" "$CHANNEL/plugins.json.minisig"
+    cp "${catalogs[@]/#/$plugins/}" "$checkout/$CHANNEL/"
+    git -C "$checkout" add -- "${catalogs[@]/#/$CHANNEL/}"
   fi
   git -C "$checkout" -c user.name='MochiPrep update CI' -c user.email='actions@users.noreply.github.com' \
     commit --quiet -m "Advance the MochiPrep $CHANNEL update feed"

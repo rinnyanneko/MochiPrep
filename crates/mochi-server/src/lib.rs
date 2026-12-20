@@ -20,17 +20,17 @@ pub(crate) fn dev_plugin_key() -> Option<String> {
     dev_key(VERSION, option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY"))
 }
 
-/// The Dev channel's plugin catalog, beside its update manifest. `None` in any build that does not
-/// also take the key that signs it.
-pub(crate) fn dev_catalog_url() -> Option<String> {
+/// The Dev channel's plugin catalog `file`, beside its update manifest. `None` in any build that
+/// does not also take the key that signs it.
+pub(crate) fn dev_catalog_url(file: &str) -> Option<String> {
     dev_plugin_key()?;
-    catalog_under(option_env!("MOCHIPREP_UPDATE_FEED_BASE"))
+    catalog_under(option_env!("MOCHIPREP_UPDATE_FEED_BASE"), file)
 }
 
-fn catalog_under(base: Option<&str>) -> Option<String> {
+fn catalog_under(base: Option<&str>, file: &str) -> Option<String> {
     let base = base?.trim().trim_end_matches('/');
     base.starts_with("https://")
-        .then(|| format!("{base}/dev/plugins.json"))
+        .then(|| format!("{base}/dev/{file}"))
 }
 
 /// `key` is a Tauri public key: base64 of the minisign key text. One that does not decode is
@@ -193,11 +193,14 @@ mod dev_key_tests {
 
     #[test]
     fn the_dev_catalog_is_beside_the_dev_update_manifest() {
-        let url = Some("https://feed.example/raw/dev/plugins.json".to_string());
-        assert_eq!(catalog_under(Some("https://feed.example/raw")), url);
-        assert_eq!(catalog_under(Some("https://feed.example/raw/")), url);
+        for file in ["plugins.json", "integrations.json"] {
+            let url = Some(format!("https://feed.example/raw/dev/{file}"));
+            for base in ["https://feed.example/raw", "https://feed.example/raw/"] {
+                assert_eq!(catalog_under(Some(base), file), url);
+            }
+        }
         for bad in [None, Some(""), Some("http://feed.example/raw")] {
-            assert_eq!(catalog_under(bad), None, "{bad:?}");
+            assert_eq!(catalog_under(bad, "plugins.json"), None, "{bad:?}");
         }
     }
 }

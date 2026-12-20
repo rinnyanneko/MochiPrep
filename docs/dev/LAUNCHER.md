@@ -161,14 +161,15 @@ when the release list or the workflow run number moves backwards. The build comp
   built between 2026-12-09 (when `MOCHIPREP_UPDATE_FEED_BASE` was set) and 0.2.1 do: a Linux
   install of one fails to update and must install 0.2.1 or later by hand. The GitHub release
   keeps each bundle whole.
-- The Dev feed also carries the exchange plugins of the same build. Each build leg signs its three
-  plugins with the Dev key, at the Dev version. The `plugins` job lists them in `plugins.json` and
-  signs that list in `dev-updater-build`. The publisher checks both again, uploads the plugins to
-  `mochiprep-dev`, and puts `dev/plugins.json` and its `.minisig` on `update-feed` in the same
-  commit as `dev/latest.json`. A target without a plugin stops the whole update.
-- A Dev backend reads that list and takes the Dev key as official beside the release key. Both are
+- The Dev feed also carries the plugins of the same build. Each build leg signs its plugins with the
+  Dev key, at the Dev version. The `plugins` job lists the exchange plugins in `plugins.json` and
+  the Discord plugin in `integrations.json`, and signs both lists in `dev-updater-build`. The
+  publisher checks all of it again, uploads the plugins to `mochiprep-dev`, and puts the two lists
+  and their `.minisig` files under `dev/` on `update-feed` in the same commit as `dev/latest.json`.
+  A target without a plugin stops the whole update.
+- A Dev backend reads those lists and takes the Dev key as official beside the release key. Both are
   compiled in, only when `MOCHIPREP_BUILD_VERSION` is a Dev version. A Stable backend reads the
-  GitHub release's list and refuses plugins signed with the Dev key. An installed plugin never
+  GitHub release's lists and refuses plugins signed with the Dev key. An installed plugin never
   updates by itself: see "Updating a plugin" in `docs/EXCHANGES.md`.
 
 ### Production transition
@@ -202,12 +203,12 @@ GitHub or Forgejo Dev manifest. Packages younger than seven days are also kept. 
 usage before enabling Dev and during rollout.
 
 For a cleanup, pause Dev publication, let in-flight runs finish, then synchronize the mirror.
-Read both Dev manifests and both `dev/plugins.json` files, and record the package version from
+Read both Dev manifests and both copies of `dev/plugins.json` and `dev/integrations.json`, and record the package version from
 each platform and plugin URL: a re-run of the publisher alone can leave the plugins in the folder
 of an earlier attempt. If a live file cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
 Generic type and full `package/version` matching. Set **Keep the most recent** to 5,
 **Remove versions older than** to 7 days, and **Remove versions matching** to `mochiprep-dev/.+`.
-Set **Keep versions matching** to the full package/version strings read from all four files,
+Set **Keep versions matching** to the full package/version strings read from all six files,
 escaping dots and joining distinct entries with `|`. Preview the candidates before deleting
 them. Only allow the rule to run while publishing is paused and the keep list is current.
 Disable it before resuming Dev. This also makes incomplete uploads eligible after the grace period.

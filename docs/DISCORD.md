@@ -66,6 +66,7 @@ You can give 20 commands a minute. A command that reaches MochiPrep too late is 
 - **"Discord does not accept this bot token"**: the token is wrong or was reset. Copy a new one from the Developer Portal and save it again.
 - **"The bot cannot see the channel ..."**: the id is wrong, or the channel is private and the bot was not let in.
 - **No commands appear**: restart Discord, and check that you are an administrator of the server or were allowed to use them.
+- **It says its key is not accepted**: you changed between a Dev and a Stable version of MochiPrep, which sign the plugin with different keys. Press **Update to ...** beside Discord in **Settings > Integrations** and approve it. The token and the lists stay.
 - **The token leaked**: press **Reset Token** in the Developer Portal. The old one stops working at once. Then save the new one in MochiPrep.
 
 To stop using the bot, press **Remove plugin** on its page, which deletes the saved token, and delete the application in the Developer Portal.

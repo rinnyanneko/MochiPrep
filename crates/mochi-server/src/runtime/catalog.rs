@@ -131,13 +131,15 @@ struct Inner {
 impl Catalog {
     /// The catalog of this build's channel: the Dev one in a Dev build, else [`CATALOG_URL`].
     pub fn official() -> Catalog {
-        let url = crate::dev_catalog_url().unwrap_or_else(|| CATALOG_URL.to_string());
+        let url = crate::dev_catalog_url("plugins.json").unwrap_or_else(|| CATALOG_URL.to_string());
         Catalog::build(url, false)
     }
 
-    /// The release catalog of integration plugins, [`INTEGRATION_CATALOG_URL`].
+    /// As [`Catalog::official`], of integration plugins: else [`INTEGRATION_CATALOG_URL`].
     pub fn integrations() -> Catalog {
-        Catalog::build(INTEGRATION_CATALOG_URL.to_string(), false)
+        let url = crate::dev_catalog_url("integrations.json")
+            .unwrap_or_else(|| INTEGRATION_CATALOG_URL.to_string());
+        Catalog::build(url, false)
     }
 
     /// A test's catalog at `url`, which may also be `http://` on a loopback address, as may the

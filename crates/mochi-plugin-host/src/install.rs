@@ -304,6 +304,16 @@ impl<M: PackagedManifest> InstallerOf<M> {
         out
     }
 
+    /// Whether `version` of `id` is installed and says it is signed by `key_text`. Nothing is
+    /// verified: this tells which plugin the files are, not whether they may run.
+    pub fn holds(&self, id: &str, version: &str, key_text: &str) -> bool {
+        self.installed().iter().any(|plugin| {
+            plugin.id == id
+                && plugin.version == version
+                && same_key(&plugin.publisher_key, key_text)
+        })
+    }
+
     /// Re-reads the plugin's files and checks them again: the signature over `manifest.json`
     /// under `trust`, that the manifest is the one for this folder, the target and protocol, and
     /// the executable's hash. Returns the executable to start.

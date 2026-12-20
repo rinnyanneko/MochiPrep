@@ -355,7 +355,7 @@ impl Runtime {
         // The store dropped a removed plugin's config with its record, and that of one replaced
         // by another publisher, who must get neither the token nor the notifications.
         let same_publisher = matches!((&before, &after), (Some(before), Some(after))
-            if same_key(&before.publisher_key, &after.publisher_key));
+            if before.same_publisher(after));
         if written.is_ok() && !same_publisher {
             self.integrations.configs.remove(id);
         }
@@ -373,7 +373,7 @@ impl Runtime {
         record: Option<IntegrationRecord>,
     ) -> Result<(), ApiError> {
         let same_publisher = matches!((before, &record), (Some(before), Some(after))
-            if same_key(&before.publisher_key, &after.publisher_key));
+            if before.same_publisher(after));
         let transaction = self
             .connection()
             .unchecked_transaction()

@@ -47,6 +47,17 @@ async fn world(online: bool) -> World {
     let official = TestKey::generate();
     let files = Files::default();
     let addr = start_server(files.clone()).await;
+    World {
+        state: state(&dir, addr, &official, online),
+        files,
+        official,
+        addr,
+        dir,
+    }
+}
+
+/// A server over the data in `dir`, as a build that takes `official` as the official key.
+fn state(dir: &TempDir, addr: SocketAddr, official: &TestKey, online: bool) -> AppState {
     let db = mochi_store::open_database(&dir.path().join("state.sqlite")).unwrap();
     let mut options = RuntimeOptions::new(db);
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 10);
@@ -60,13 +71,7 @@ async fn world(online: bool) -> World {
     let mut config = config_from(|_| None);
     config.data_dir = ".".into();
     let runtime = RuntimeHandle::start(options).unwrap();
-    World {
-        state: AppState::new(Arc::new(config), runtime),
-        files,
-        official,
-        addr,
-        dir,
-    }
+    AppState::new(Arc::new(config), runtime)
 }
 
 /// The real plugin's manifest. The executable is not a program: these tests only install it.
@@ -218,6 +223,58 @@ async fn an_update_with_the_same_scopes_needs_no_approval() {
     assert_eq!(body["installed"]["version"], "9.9.10");
     // The install read the catalog again, so the list offers no older one.
     assert_eq!(w.catalog().await["available"][0]["version"], "9.9.10");
+    w.state.runtime.shutdown().await;
+}
+
+/// As after a switch from Dev to Stable: the plugin signed for the other channel does not run,
+/// and the catalog's takes its place with everything the owner set.
+#[tokio::test]
+async fn the_other_channels_plugin_is_replaced_and_keeps_its_settings() {
+    let w = world(true).await;
+    w.publish_official("9.9.10-dev.1");
+    let (_, body) = w.install("discord").await;
+    assert_eq!(w.approve(&body["pending"]).await.0, 200);
+    let key = w.installed().await[0]["publisherKey"].clone();
+    let access = json!({ "users": [{ "id": "42", "label": "Me", "ping": true }], "chats": [] });
+    for (path, body) in [
+        (
+            "config",
+            json!({ "publisherKey": key, "values": { "token": "not a real token" } }),
+        ),
+        ("access", access.clone()),
+    ] {
+        let path = format!("/api/integrations/discord/{path}");
+        let (status, answer) = w.send("PUT", &path, Some(body)).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+    }
+    w.state.runtime.shutdown().await;
+    // The run that installed it ended before it deleted the files it had replaced.
+    let plugins = w.dir.path().join("plugins");
+    std::fs::create_dir_all(plugins.join(".replaced-discord/1.0.0")).unwrap();
+
+    let stable = TestKey::generate();
+    let w = World {
+        state: state(&w.dir, w.addr, &stable, true),
+        official: stable,
+        ..w
+    };
+    w.publish_official(VERSION);
+    let plugin = w.installed().await[0].clone();
+    assert_eq!(plugin["state"], "invalid");
+    let problem = plugin["problem"].as_str().unwrap();
+    assert!(problem.contains("does not accept"), "{problem}");
+    assert!(plugins.join("discord/9.9.10-dev.1").is_dir());
+    assert!(!plugins.join(".replaced-discord").exists());
+
+    // Another key than the one approved, so it asks again.
+    let (status, body) = w.install("discord").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.approve(&body["pending"]).await.0, 200);
+    let plugin = w.installed().await[0].clone();
+    assert_eq!(plugin["version"], VERSION);
+    assert_ne!(plugin["state"], "invalid");
+    assert_eq!(plugin["configured"], json!(["token"]));
+    assert_eq!(plugin["access"], access);
     w.state.runtime.shutdown().await;
 }
 

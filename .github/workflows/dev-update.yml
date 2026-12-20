@@ -62,7 +62,7 @@ jobs:
     # a Dev version is set.
     secrets: inherit
 
-  # The Dev channel's plugin catalog: written once every leg has signed its packages, and signed
+  # The Dev channel's plugin catalogs: written once every leg has signed its packages, and signed
   # here, so the publishing job never holds the signing key.
   plugins:
     needs: [prepare, build]
@@ -88,18 +88,21 @@ jobs:
           path: plugin-packages
           merge-multiple: true
       # Fails unless every target's package is there, at this version, signed by the Dev key.
-      - name: Write the catalog
+      - name: Write the catalogs
         run: |
           folder=$(node scripts/dev-update.mjs folder "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$PACKAGE_BASE")
           node scripts/plugins-catalog.mjs --dev-version "$VERSION" --base-url "$folder" --packages plugin-packages --out plugin-packages/plugins.json
-      - name: Sign the catalog
+          node scripts/plugins-catalog.mjs --kind integration --dev-version "$VERSION" --base-url "$folder" --packages plugin-packages --out plugin-packages/integrations.json
+      - name: Sign the catalogs
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DEV_TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm tauri signer sign plugin-packages/plugins.json
-          node scripts/plugins-catalog.mjs --dev-version "$VERSION" --catalog plugin-packages/plugins.json \
-            --tauri-sig plugin-packages/plugins.json.sig --out plugin-packages/plugins.json.minisig
+          for catalog in plugin-packages/plugins.json plugin-packages/integrations.json; do
+            pnpm tauri signer sign "$catalog"
+            node scripts/plugins-catalog.mjs --dev-version "$VERSION" --catalog "$catalog" \
+              --tauri-sig "$catalog.sig" --out "$catalog.minisig"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: dev-plugins

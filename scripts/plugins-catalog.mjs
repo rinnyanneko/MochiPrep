@@ -34,6 +34,9 @@ export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
 /** As PLUGIN_IDS, of the integration catalog. */
 export const INTEGRATION_IDS = ['discord'];
 
+/** The catalog file of each kind. */
+export const CATALOG_FILES = { exchange: 'plugins.json', integration: 'integrations.json' };
+
 /** The plugins a catalog of `kind` lists. */
 export function idsOfKind(kind) {
   if (kind === 'exchange') return PLUGIN_IDS;

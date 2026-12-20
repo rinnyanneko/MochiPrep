@@ -103,12 +103,9 @@ jobs:
           mkdir -p plugin-unsigned
           for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
             id=${crate##*-}
-            # Only the exchange plugins have a Dev channel, and so a Dev version.
-            version=
-            if [[ "$crate" == mochi-exchange-* ]]; then version=$DEV_VERSION; fi
             node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}" \
               --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }} \
-              ${version:+--dev-version "$version"} --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
+              ${DEV_VERSION:+--dev-version "$DEV_VERSION"} --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
           done
       # The numbers are for reference (the gate is checked on Windows x86_64 before a release), so
       # a flaky run must not block a release; in CI it still fails loudly.
@@ -136,8 +133,7 @@ jobs:
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
       # before it packs. The text depends only on the executable, the manifest, the target and the
-      # Dev version. A Dev build is signed with the Dev key, as its bundles are, and signs no
-      # integration plugin: the Dev channel publishes exchange plugins only.
+      # Dev version. A Dev build is signed with the Dev key, as its bundles are.
       - name: Sign official plugins
         if: ${{ inputs.upload-release || inputs.dev-version != '' }}
         shell: bash
@@ -148,9 +144,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
         run: |
           mkdir -p plugin-signed
-          crates=(mochi-exchange-{okx,bybit,binance})
-          if [[ -z "$DEV_VERSION" ]]; then crates+=(mochi-integration-discord); fi
-          for crate in "${crates[@]}"; do
+          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
             id=${crate##*-}
             plugin=(--exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}"
               --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }}

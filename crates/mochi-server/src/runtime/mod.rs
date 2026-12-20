@@ -307,14 +307,12 @@ impl RuntimeHandle {
                 );
             }
             let mut exchanges = Installer::new(&dir);
-            // Exchange plugins only: no integration is published for the Dev channel.
+            let mut integrations = IntegrationInstaller::new(&dir);
             if let Some(key) = crate::dev_plugin_key() {
-                exchanges = exchanges.also_official(key);
+                exchanges = exchanges.also_official(&key);
+                integrations = integrations.also_official(key);
             }
-            (
-                Arc::new(exchanges),
-                Arc::new(IntegrationInstaller::new(&dir)),
-            )
+            (Arc::new(exchanges), Arc::new(integrations))
         });
         let (installer, integration_installer) = installers.unzip();
         #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]

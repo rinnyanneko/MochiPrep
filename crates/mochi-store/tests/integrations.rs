@@ -86,6 +86,30 @@ fn a_new_key_drops_the_old_whitelist_and_config() {
     }
 }
 
+/// The release and the Dev channel sign with different keys, and both are MochiPrep's.
+#[test]
+fn official_plugins_keep_the_whitelist_and_config_under_another_official_key() {
+    for (before, after, kept) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let conn = installed("comment\nkey one");
+        let mut first = record("1.1.0", "comment\nkey one");
+        first.official = before;
+        upsert_integration(&conn, &first).unwrap();
+        let mut second = record("1.2.0", "comment\nkey two");
+        second.official = after;
+        upsert_integration(&conn, &second).unwrap();
+        let access_after = integration_access(&conn, "acme").unwrap();
+        assert_eq!(access_after == access(), kept, "{before} to {after}");
+        let configs = saved_integration_config_ids(&conn).unwrap();
+        assert_eq!(configs == ["acme"], kept, "{before} to {after}");
+        // An approval was for the key it named.
+        assert_eq!(integrations(&conn).unwrap()[0].approved_at, None);
+    }
+}
+
 #[test]
 fn the_same_key_keeps_the_whitelist_and_config() {
     let conn = installed("comment\nkey one");

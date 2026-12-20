@@ -994,5 +994,6 @@
   "Install version {version}": "安装版本 {version}",
   "Update {name}?": "更新 {name}？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "此交易所的交易对由 {name} 插件 {installed} 读取。上方有版本 {version} 可安装，可能会列出更多交易对。",
+  "The Discord plugin from Dev stops too, and sends no notifications until you install the Stable one in Settings > Integrations.": "Dev 版的 Discord 插件也会停止，在你到“设置 > 集成”安装稳定版之前不会发送通知。",
   "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "稳定版不接受 Dev 版的交易所插件。安装稳定版后，交易所账户会保持断开连接，也无法通过 MochiPrep 平仓，直到你在“设置 > 交易所”安装稳定版的插件。"
 }

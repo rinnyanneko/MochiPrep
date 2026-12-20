@@ -16,8 +16,7 @@ use mochi_plugin_protocol::integration::IntegrationManifest;
 
 /// What the plugin declares. The package is signed over the same file.
 pub fn manifest() -> IntegrationManifest {
-    serde_json::from_str(include_str!("../manifest.json"))
-        .expect("the manifest is checked by a test")
+    mochi_plugin_sdk::built_manifest(include_str!("../manifest.json"))
 }
 
 #[cfg(test)]
