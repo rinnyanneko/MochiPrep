@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::Request;
+use futures_util::FutureExt;
 use http_body_util::BodyExt;
 use mochi_plugin_host::package::TARGET;
 use mochi_plugin_host::test_signer::{package_bytes, TestKey};
@@ -267,6 +268,25 @@ async fn a_second_install_waits_for_the_first() {
     assert_eq!(status, 200, "{body}");
     // Once it is done, another may begin.
     assert_eq!(w.install("discord").await.0, 200);
+}
+
+/// The browser goes away right after asking.
+#[tokio::test]
+async fn an_abandoned_install_does_not_block_the_next() {
+    let w = world(true).await;
+    w.publish_official(VERSION);
+    let abandoned = w.state.runtime.download_integration("discord".into());
+    assert!(abandoned.now_or_never().is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (status, body) = w.install("discord").await;
+        if status == 200 {
+            break;
+        }
+        assert_eq!(status, 409, "{body}");
+        assert!(std::time::Instant::now() < deadline, "still blocked");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]

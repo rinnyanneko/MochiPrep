@@ -236,26 +236,13 @@ impl Integration for Discord {
             .take(&interaction)
             .zip(bot.app.get())
             .ok_or_else(|| invalid("Nobody waits for this answer"))?;
-        match answer {
-            Answer::Card { card, image } => {
-                let png = image
-                    .map(|image| STANDARD.decode(image))
-                    .transpose()
-                    .map_err(|_| invalid("The image cannot be read"))?;
-                let message = body(&card, Ping::None, png.is_some());
-                bot.rest
-                    .edit_answer(app, &waiting.token, &message, png)
-                    .await?;
-            }
-            Answer::Denied => {
-                // Everyone can see "thinking…", and no one but them may see this.
-                bot.rest.delete_answer(app, &waiting.token).await?;
-                let text = interactions::not_available(&waiting.locale);
-                let text = interactions::private_text(text);
-                bot.rest.follow_up(app, &waiting.token, &text).await?;
-            }
+        let result = bot.say(app, &waiting, answer).await;
+        // "Thinking…" is still there, so it is cleaned up when the time is over. Not after an
+        // unknown outcome, when that might remove the answer.
+        if !matches!(result, Ok(()) | Err(IntegrationError::Unknown { .. })) {
+            lock(&bot.open).add(interaction, waiting);
         }
-        Ok(())
+        result
     }
 
     async fn shutdown(&self) {
@@ -264,6 +251,33 @@ impl Integration for Discord {
 }
 
 impl Bot {
+    async fn say(
+        &self,
+        app: &str,
+        waiting: &Waiting,
+        answer: Answer,
+    ) -> Result<(), IntegrationError> {
+        match answer {
+            Answer::Card { card, image } => {
+                let png = image
+                    .map(|image| STANDARD.decode(image))
+                    .transpose()
+                    .map_err(|_| invalid("The image cannot be read"))?;
+                let message = body(&card, Ping::None, png.is_some());
+                let edit = self.rest.edit_answer(app, &waiting.token, &message, png);
+                edit.await?;
+            }
+            Answer::Denied => {
+                // Everyone can see "thinking…", and no one but them may see this.
+                self.rest.delete_answer(app, &waiting.token).await?;
+                let text = interactions::not_available(&waiting.locale);
+                let text = interactions::private_text(text);
+                self.rest.follow_up(app, &waiting.token, &text).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn dm(&self, user: &str) -> Result<Arc<Dm>, Failure> {
         if let Some(dm) = lock(&self.dms).get(user) {
             return Ok(dm.clone());

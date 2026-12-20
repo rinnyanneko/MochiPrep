@@ -326,7 +326,9 @@ pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)> {
             None => None,
         })
         .collect();
-    Some((name.into(), joined.join(" ")))
+    // On a line of its own, the message cannot be taken for more of the agent's name.
+    let between = if name == "tell" { "\n" } else { " " };
+    Some((name.into(), joined.join(between)))
 }
 
 #[cfg(test)]
@@ -429,6 +431,13 @@ mod tests {
         assert_eq!(read("status", &[]).unwrap(), "");
         let bare = json!({ "name": "status", "type": 1 });
         assert_eq!(args(&bare, "4h").unwrap(), ("status".into(), String::new()));
+    }
+
+    /// With an agent "Momo" and an agent "Momo buy", a space would not tell them apart.
+    #[test]
+    fn a_message_starts_on_a_line_of_its_own() {
+        let tell = [("agent", "Momo"), ("text", "buy less")];
+        assert_eq!(read("tell", &tell).unwrap(), "Momo\nbuy less");
     }
 
     #[test]

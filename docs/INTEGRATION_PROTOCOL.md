@@ -58,7 +58,7 @@ The plugin decides nothing about a command. It says what was typed, by whom and 
 - `interaction` is the platform's own id of this message or press. `respond` names it, and the same id never runs twice.
 - `user` and `chat` are the platform's ids of who sent it and where. Take them from the platform, never from the text. `private` says that the chat is between the bot and that person.
 - `sent_at_ms` is the platform's time of the message, not the plugin's. A command older than 2 minutes, or sent before MochiPrep started, is not run: otherwise one typed while the computer was off would close a position hours later.
-- `args` is everything after the name, as typed. Do not split or trim it.
+- `args` is everything after the name, as typed. Do not split or trim it. A plugin that asks for the agent and the message of a `tell` apart joins them with a line break, which ends the name: with a space, an agent called "Momo buy" would get the "buy less" meant for "Momo".
 - `value` is the pressed button's, unchanged.
 
 Every command that is well formed gets at most one `respond` each time it is handed over, and never runs twice. Handed over again soon, it gets none; much later, it may be refused as too old. The `answer` is one of:

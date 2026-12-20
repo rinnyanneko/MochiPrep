@@ -499,6 +499,8 @@ mod tests {
         };
         assert_eq!(told("tell Bot 2 hi"), ("agent_2".into(), "hi".into()));
         assert_eq!(told("tell Bot 22 hi"), ("agent_1".into(), "22 hi".into()));
+        // A new line ends the name.
+        assert_eq!(told("tell Bot\n2 hi"), ("agent_1".into(), "2 hi".into()));
         assert!(matches!(
             read("tell Botty hi"),
             Err(Misread::NotFound { .. })

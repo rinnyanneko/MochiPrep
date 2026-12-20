@@ -107,11 +107,18 @@ function pluginText({ translations }: InstalledIntegration, text: string): strin
 const savedValue = ({ values }: InstalledIntegration, field: IntegrationConfigField): string =>
   (Object.hasOwn(values, field.name) ? values[field.name] : undefined) ?? (field.type === 'toggle' || field.type === 'select' ? (field.default ?? '') : '');
 
+/** What was typed into a field, if anything. A plugin may name one `constructor`. */
+const typed = (draft: Record<string, string>, name: string): string | undefined => (Object.hasOwn(draft, name) ? draft[name] : undefined);
+
+/** The draft but for one field. */
+export const without = (draft: Record<string, string>, name: string): Record<string, string> =>
+  Object.fromEntries(Object.entries(draft).filter(([field]) => field !== name));
+
 /** What to send: the fields that now differ. An empty secret keeps what is saved, which the page never sees. One an update dropped is left out. */
 export function changedValues(draft: Record<string, string>, plugin: InstalledIntegration): Record<string, string> {
   const changed: Record<string, string> = {};
   for (const field of plugin.configFields) {
-    const value = draft[field.name]?.trim();
+    const value = typed(draft, field.name)?.trim();
     if (value !== undefined && value !== savedValue(plugin, field)) changed[field.name] = value;
   }
   return changed;
@@ -180,6 +187,9 @@ function PluginSettings({ plugin, disabled, onSave }: Readonly<{ plugin: Install
   const save = async () => {
     if (await onSave(changed)) setDraft({});
   };
+  const clear = async (name: string) => {
+    if (await onSave({ [name]: '' })) setDraft((now) => without(now, name));
+  };
   if (!plugin.configFields.length) return null;
   return (
     <section data-testid="integration-config">
@@ -194,10 +204,10 @@ function PluginSettings({ plugin, disabled, onSave }: Readonly<{ plugin: Install
             <Setting
               plugin={plugin}
               field={field}
-              value={draft[field.name] ?? savedValue(plugin, field)}
+              value={typed(draft, field.name) ?? savedValue(plugin, field)}
               disabled={disabled}
               onChange={(value) => setDraft({ ...draft, [field.name]: value })}
-              onClear={() => void onSave({ [field.name]: '' })}
+              onClear={() => void clear(field.name)}
             />
           </div>
         ))}

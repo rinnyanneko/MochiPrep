@@ -488,14 +488,13 @@ impl RuntimeHandle {
     /// `POST /api/integrations/install`: downloads the official plugin `id`, then goes on as
     /// with an upload of it. Runs as its own task, so it always ends what it began.
     pub async fn download_integration(&self, id: String) -> Result<IntegrationUpload, ApiError> {
-        let (catalog, installer) = self
-            .call({
-                let id = id.clone();
-                move |r| r.begin_download(&id)
-            })
-            .await??;
         let handle = self.clone();
         tokio::spawn(async move {
+            let begin = handle.call({
+                let id = id.clone();
+                move |r| r.begin_download(&id)
+            });
+            let (catalog, installer) = begin.await??;
             let download = async {
                 let (verified, bytes) = catalog.fetch(installer, &id, None).await?;
                 handle.take_integration(verified, bytes).await

@@ -271,6 +271,23 @@ async fn an_unanswered_command_is_cleaned_up() {
 }
 
 #[tokio::test]
+async fn a_refused_answer_is_cleaned_up_too() {
+    let fake = FakeDiscord::start().await;
+    let mut options = options(&fake);
+    options.keep = Duration::from_millis(500);
+    let mut plugin = Plugin::start(options);
+    plugin.configure(&["42"], &["500"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let refused = Reply::Status(400, json!({ "code": 50035 }));
+    fake.answer(&format!("PATCH {ORIGINAL}"), refused);
+    fake.dispatch(EVENT, command(ID, json!({})));
+    relayed(&mut plugin).await;
+    let failed = plugin.respond(ID, answer()).await;
+    assert!(matches!(failed, Err(IntegrationError::Refused { .. })));
+    fake.request(&format!("DELETE {ORIGINAL}"), 1).await;
+}
+
+#[tokio::test]
 async fn a_slow_acknowledgement_delays_no_other() {
     let fake = FakeDiscord::start().await;
     let mut plugin = Plugin::connected(&fake).await;

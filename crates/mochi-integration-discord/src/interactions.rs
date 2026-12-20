@@ -121,7 +121,7 @@ impl Open {
         self.0.insert(id, waiting);
     }
 
-    /// Each is answered once.
+    /// Each is answered once, so it is added again only when its answer was refused.
     pub fn take(&mut self, id: &str) -> Option<Waiting> {
         self.0.remove(id)
     }

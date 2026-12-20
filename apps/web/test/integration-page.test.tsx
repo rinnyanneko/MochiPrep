@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledIntegration } from '@mochiprep/shared';
 import { IntegrationsView } from '../src/components/IntegrationsCard';
-import { AccessEditor, IntegrationPage, changedValues, cleanAccess } from '../src/components/IntegrationPage';
+import { AccessEditor, IntegrationPage, changedValues, cleanAccess, without } from '../src/components/IntegrationPage';
 import { activate } from '../src/lib/i18n';
 
 // The store reads the page from the URL when it loads.
@@ -77,6 +77,17 @@ describe("an integration plugin's page", () => {
     expect(changedValues({ room: '', limit: ' ' }, saved)).toEqual({ room: '', limit: '' });
     // Typed before an update dropped the field: the backend would refuse the whole save.
     expect(changedValues({ token: 'abc', room: 'hall' }, { ...saved, configFields: plugin.configFields.slice(0, 1) })).toEqual({ token: 'abc' });
+  });
+
+  it('takes a field named like something every object has', () => {
+    const configFields = [{ name: 'constructor', label: 'Builder', secret: false }];
+    expect(input(page({ configFields }), 'Builder')).toContain('value=""');
+    expect(changedValues({ constructor: 'me' } as unknown as Record<string, string>, { ...plugin, configFields })).toEqual({ constructor: 'me' });
+  });
+
+  it('forgets what was typed in a cleared field only', () => {
+    expect(without({ token: 'abc', room: 'hall' }, 'token')).toEqual({ room: 'hall' });
+    expect(without({ room: 'hall' }, 'token')).toEqual({ room: 'hall' });
   });
 
   it('offers to clear only a saved secret that may stay empty', () => {

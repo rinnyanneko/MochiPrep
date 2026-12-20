@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -121,8 +121,11 @@ impl FakeDiscord {
         let task = tokio::spawn({
             let inner = inner.clone();
             async move {
+                // Ends with this task, so nothing outlives the fake.
+                let mut open = JoinSet::new();
                 while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(serve(inner.clone(), stream));
+                    while open.try_join_next().is_some() {}
+                    open.spawn(serve(inner.clone(), stream));
                 }
             }
         });
