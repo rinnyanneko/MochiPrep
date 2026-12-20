@@ -116,12 +116,13 @@ export const without = (draft: Record<string, string>, name: string): Record<str
 
 /** What to send: the fields that now differ. An empty secret keeps what is saved, which the page never sees. One an update dropped is left out. */
 export function changedValues(draft: Record<string, string>, plugin: InstalledIntegration): Record<string, string> {
-  const changed: Record<string, string> = {};
-  for (const field of plugin.configFields) {
-    const value = typed(draft, field.name)?.trim();
-    if (value !== undefined && value !== savedValue(plugin, field)) changed[field.name] = value;
-  }
-  return changed;
+  // From entries, since assigning to `__proto__`, a name a plugin may use, adds no field.
+  return Object.fromEntries(
+    plugin.configFields.flatMap((field) => {
+      const value = typed(draft, field.name)?.trim();
+      return value !== undefined && value !== savedValue(plugin, field) ? [[field.name, value]] : [];
+    }),
+  );
 }
 
 interface SettingProps {

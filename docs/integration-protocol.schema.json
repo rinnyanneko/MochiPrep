@@ -680,7 +680,7 @@
             "$ref": "#/$defs/FieldKind"
           },
           "optional": {
-            "description": "It may stay empty, and is then left out of `configure`. Only for text and numbers.",
+            "description": "It may stay empty, and is then left out of `configure` unless it has a default. Only for\ntext and numbers.",
             "type": "boolean"
           },
           "default": {

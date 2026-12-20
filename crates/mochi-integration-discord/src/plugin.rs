@@ -34,6 +34,9 @@ const NAME_MAX: usize = 64;
 /// Discord says that it failed and it never runs.
 const OPEN_MAX: usize = 1000;
 const COMMANDS_FAILED: &str = "Commands could not be set up. Trying again.";
+/// Said so that it is looked at again: only a look without a problem is the last.
+const SERVERS_UNKNOWN: &str =
+    "Discord did not say whether the bot is in a server. Trying again soon.";
 
 /// Where Discord is, and how long things take. Only tests change any of it.
 #[derive(Clone)]
@@ -196,7 +199,14 @@ impl Integration for Discord {
     }
 
     async fn destinations(&self) -> Result<Vec<Destination>, IntegrationError> {
-        Ok(lock(&self.shared.places).clone())
+        // Discord may not have been looked at since the owner took one off the list.
+        let choices = self.shared.choices();
+        let mut places = lock(&self.shared.places).clone();
+        places.retain(|place| match place.id.strip_prefix("dm:") {
+            Some(user) => choices.users.iter().any(|allowed| allowed == user),
+            None => choices.chats.contains(&place.id),
+        });
+        Ok(places)
     }
 
     async fn deliver(
@@ -416,7 +426,11 @@ impl Work {
         if !commands_set {
             problems.push(COMMANDS_FAILED.to_string());
         }
-        let alone = rest.in_a_server().await == Ok(false);
+        let in_a_server = rest.in_a_server().await;
+        if in_a_server.is_err() {
+            problems.push(SERVERS_UNKNOWN.to_string());
+        }
+        let alone = in_a_server == Ok(false);
         if alone {
             problems.push(format!(
                 "The bot is in no server yet. Add it with this link: \

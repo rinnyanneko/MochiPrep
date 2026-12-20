@@ -83,6 +83,9 @@ describe("an integration plugin's page", () => {
     const configFields = [{ name: 'constructor', label: 'Builder', secret: false }];
     expect(input(page({ configFields }), 'Builder')).toContain('value=""');
     expect(changedValues({ constructor: 'me' } as unknown as Record<string, string>, { ...plugin, configFields })).toEqual({ constructor: 'me' });
+    const proto = [{ name: '__proto__', label: 'Origin', secret: false }];
+    const changed = changedValues(Object.fromEntries([['__proto__', 'me']]), { ...plugin, configFields: proto });
+    expect(JSON.stringify(changed)).toBe('{"__proto__":"me"}');
   });
 
   it('forgets what was typed in a cleared field only', () => {

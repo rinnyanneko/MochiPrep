@@ -135,9 +135,15 @@ export function IntegrationApproval({ pending, phrase, busy, onPhrase, onApprove
   );
 }
 
+/** The list with one plugin as the backend just answered it. */
+export const withInstalled = (list: IntegrationList, changed: InstalledIntegration): IntegrationList => ({
+  ...list,
+  installed: list.installed.map((plugin) => (plugin.id === changed.id ? changed : plugin)),
+});
+
 export function IntegrationsCard() {
   const toast = useApp((s) => s.toast);
-  const { data: list, error, reload } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
+  const { data: list, error, reload, update } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
   // On its own: the download may be slow, and the installed plugins must not wait for it.
   const { data: catalog, reload: reloadCatalog } = useQuery(() => api.get<PluginCatalog>('/integrations/catalog'), []);
   const [busy, setBusy] = useState(false);
@@ -158,18 +164,24 @@ export function IntegrationsCard() {
     reload();
     return !!result;
   };
+  /** An action answered with the plugin as it now is. Shown at once, since the reload may be slow or fail. */
+  const change = (action: () => Promise<InstalledIntegration>) =>
+    run(async () => {
+      const changed = await action();
+      update((now) => withInstalled(now, changed));
+    });
   const at = (id: string, what: string) => `/integrations/${encodeURIComponent(id)}${what}`;
 
   const retry = async (id: string) => {
     if (await run(() => api.post(at(id, '/retry')))) toast('info', t('Plugin restarted.'));
   };
   const configure = async ({ id, publisherKey }: InstalledIntegration, values: Record<string, string>) => {
-    const saved = await run(() => api.put(at(id, '/config'), { publisherKey, values }));
+    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/config'), { publisherKey, values }));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };
   const saveAccess = async (id: string, access: IntegrationAccess) => {
-    const saved = await run(() => api.put(at(id, '/access'), access));
+    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/access'), access));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };
@@ -248,7 +260,7 @@ export function IntegrationsCard() {
           open={open}
           onOpen={setOpen}
           onInstall={(id) => void install(id)}
-          onEnable={(id, enabled) => void run(() => api.put(at(id, '/enabled'), { enabled }))}
+          onEnable={(id, enabled) => void change(() => api.put<InstalledIntegration>(at(id, '/enabled'), { enabled }))}
           onRetry={retry}
           onRemove={setRemoving}
           onConfigure={configure}

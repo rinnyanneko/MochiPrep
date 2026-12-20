@@ -176,6 +176,7 @@ async fn the_catalog_offers_official_integrations() {
     }
     assert_eq!(w.files.asked_for(CATALOG), 1);
     assert_eq!(w.files.asked_for(PACKAGE), 0);
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -202,6 +203,7 @@ async fn an_install_waits_for_approval_then_runs() {
     assert_eq!(installed[0]["official"], true);
     assert_eq!(installed[0]["enabled"], true);
     assert!(w.dir.path().join("plugins/discord").join(VERSION).is_dir());
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -216,6 +218,7 @@ async fn an_update_with_the_same_scopes_needs_no_approval() {
     assert_eq!(body["installed"]["version"], "9.9.10");
     // The install read the catalog again, so the list offers no older one.
     assert_eq!(w.catalog().await["available"][0]["version"], "9.9.10");
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -225,6 +228,7 @@ async fn a_package_not_signed_by_mochiprep_is_refused() {
     w.publish(VERSION, package(&other, &manifest(VERSION)));
     let error = "The plugin is signed by a different key than the one trusted";
     w.refuses("discord", error).await;
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -241,6 +245,7 @@ async fn a_package_holding_another_plugin_is_refused() {
     w.publish(VERSION, package(&w.official, &exchange));
     let error = "This is an exchange plugin. Install it in Settings > Exchanges.";
     w.refuses("discord", error).await;
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -251,6 +256,7 @@ async fn a_plugin_that_is_not_offered_is_refused() {
     w.refuses("telegram", error).await;
     w.refuses("../discord", "That is not a plugin id").await;
     assert_eq!(w.files.asked_for(PACKAGE), 0);
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -268,6 +274,7 @@ async fn a_second_install_waits_for_the_first() {
     assert_eq!(status, 200, "{body}");
     // Once it is done, another may begin.
     assert_eq!(w.install("discord").await.0, 200);
+    w.state.runtime.shutdown().await;
 }
 
 /// The browser goes away right after asking.
@@ -287,6 +294,7 @@ async fn an_abandoned_install_does_not_block_the_next() {
         assert!(std::time::Instant::now() < deadline, "still blocked");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    w.state.runtime.shutdown().await;
 }
 
 #[tokio::test]
@@ -296,6 +304,7 @@ async fn offline_there_is_no_catalog() {
     assert_eq!(w.catalog().await, offline);
     w.refuses("discord", CATALOG_OFFLINE_TEXT).await;
     assert_eq!(w.files.asked_any(), 0);
+    w.state.runtime.shutdown().await;
 }
 
 /// A catalog that is slow, or fails, holds up nothing else on the page.
@@ -311,4 +320,5 @@ async fn the_installed_list_never_waits_for_the_catalog() {
     let (catalog, ()) = tokio::join!(w.catalog(), list);
     let error = "Could not download the plugin catalog: the server answered 404 Not Found";
     assert_eq!(catalog, json!({ "available": [], "error": error }));
+    w.state.runtime.shutdown().await;
 }

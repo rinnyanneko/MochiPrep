@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { InstalledIntegration, IntegrationList, PendingIntegration, PluginCatalog } from '@mochiprep/shared';
-import { FULL_ACCESS_WARNING, IntegrationApproval, IntegrationsView } from '../src/components/IntegrationsCard';
+import { FULL_ACCESS_WARNING, IntegrationApproval, IntegrationsView, withInstalled } from '../src/components/IntegrationsCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -54,6 +54,14 @@ const approval = (over: Partial<PendingIntegration>, phrase = '') =>
 const approveButton = (text: string) => /<button[^>]*>(?:(?!<\/button>).)*Approve plugin<\/button>/s.exec(text)![0];
 
 describe('Integrations card', () => {
+  it('shows an answered change without reading the list again', () => {
+    const other = { ...plugin, id: 'other' };
+    const saved = { ...plugin, values: { room: 'lobby' } };
+    expect(withInstalled({ installed: [other, plugin], locked: false }, saved)).toEqual({ installed: [other, saved], locked: false });
+    // Removed meanwhile: an answer does not bring it back.
+    expect(withInstalled({ installed: [other], locked: false }, saved)).toEqual({ installed: [other], locked: false });
+  });
+
   it('says the plugin has full local access before approval', () => {
     for (const official of [true, false]) {
       const text = approval({ official });

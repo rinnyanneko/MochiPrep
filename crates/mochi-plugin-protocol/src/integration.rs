@@ -83,7 +83,8 @@ pub struct ConfigField {
     pub secret: bool,
     #[serde(default, rename = "type", skip_serializing_if = "is_default")]
     pub kind: FieldKind,
-    /// It may stay empty, and is then left out of `configure`. Only for text and numbers.
+    /// It may stay empty, and is then left out of `configure` unless it has a default. Only for
+    /// text and numbers.
     #[serde(default, skip_serializing_if = "is_default")]
     pub optional: bool,
     /// Sent until the owner chooses. Required for a toggle and a select, not for a secret.

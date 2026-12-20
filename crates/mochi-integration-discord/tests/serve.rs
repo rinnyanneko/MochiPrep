@@ -149,6 +149,19 @@ async fn a_new_access_list_keeps_the_connection() {
     assert_eq!(fake.requests("PUT").len(), 1);
 }
 
+/// MochiPrep asks for the places right after it sends a list, before Discord was looked at again.
+#[tokio::test]
+async fn a_place_taken_off_the_list_is_gone_at_once() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    fake.answer("GET /channels/501", Reply::Held);
+    plugin.configure(&["42"], &["501"]).await;
+    assert_eq!(ids(&mut plugin).await, ["dm:42"]);
+    plugin.configure(&[], &["501"]).await;
+    assert!(ids(&mut plugin).await.is_empty());
+    fake.release();
+}
+
 /// A look that began before the list changed must not report the places of the old one.
 #[tokio::test]
 async fn places_of_an_earlier_list_are_not_reported() {
@@ -201,6 +214,20 @@ async fn a_bot_in_no_server_shows_its_invite_link() {
     }
     assert_eq!(plugin.status().await, (ConnectionState::Connected, None));
     assert_eq!(ids(&mut plugin).await, ["dm:42", "500"]);
+}
+
+/// With empty lists nothing else is wrong, so nothing else would make it look again.
+#[tokio::test]
+async fn a_server_check_that_failed_is_done_again() {
+    let fake = FakeDiscord::start().await;
+    fake.state().guilds = 0;
+    fake.answer("GET /users/@me/guilds", Reply::Status(500, json!({})));
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&[], &[]).await;
+    let reason = plugin.until(ConnectionState::Connected).await.unwrap();
+    assert!(!reason.contains("https://"), "{reason}");
+    let (_, reason) = plugin.status().await;
+    assert!(reason.unwrap().contains("https://discord.com/oauth2/"));
 }
 
 #[tokio::test]

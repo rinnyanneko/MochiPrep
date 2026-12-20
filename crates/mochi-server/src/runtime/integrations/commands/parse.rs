@@ -240,8 +240,23 @@ fn close(args: &str, known: &Known) -> Result<Command, Misread> {
     })
 }
 
-/// The agent whose name, the longest that fits, starts `args`; the rest is for it, as typed.
+/// Ends the agent's name in the arguments of `tell`, from a plugin that asked for it apart.
+const MARK: char = '\u{1f}';
+
+/// The agent before a [`MARK`], or else the one whose name, the longest that fits, starts `args`;
+/// the rest is for it, as typed.
 fn tell(args: &str, known: &Known) -> Result<Command, Misread> {
+    if let Some((agent, text)) = args.split_once(MARK) {
+        let agent = find(Kind::Agent, &known.agents, agent.trim())?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Misread::Usage);
+        }
+        return Ok(Command::Tell {
+            agent,
+            text: text.to_string(),
+        });
+    }
     let mut best: Option<(usize, Vec<&Named>)> = None;
     for agent in &known.agents {
         for called in [&agent.name, &agent.id] {
@@ -505,6 +520,39 @@ mod tests {
             read("tell Botty hi"),
             Err(Misread::NotFound { .. })
         ));
+    }
+
+    /// What a plugin asked for apart stays apart, whatever the other agents are called.
+    #[test]
+    fn a_marked_agent_is_taken_whole() {
+        let known = Known {
+            agents: vec![
+                named("agent_1", "Bot", ""),
+                named("agent_2", "Bot\n2", ""),
+                named("agent_3", "Bot two", ""),
+            ],
+            ..Known::default()
+        };
+        let tell = |args: &str| match parse("tell", args, &known) {
+            Ok(Command::Tell { agent, text }) => (agent, text),
+            other => panic!("{args:?}: {other:?}"),
+        };
+        for (args, agent, text) in [
+            ("bot\u{1f}2 hi", "agent_1", "2 hi"),
+            ("Bot\n2\u{1f}hi", "agent_2", "hi"),
+            ("Bot\u{1f} two\nhi ", "agent_1", "two\nhi"),
+            ("agent_3\u{1f}hi", "agent_3", "hi"),
+        ] {
+            assert_eq!(tell(args), (agent.into(), text.into()), "{args:?}");
+        }
+        // A mistyped name never reaches the agent called like its first word.
+        assert!(matches!(
+            parse("tell", "Bot tow\u{1f}hi", &known),
+            Err(Misread::NotFound { .. })
+        ));
+        for empty in ["Bot\u{1f} ", "\u{1f}hi"] {
+            assert!(matches!(parse("tell", empty, &known), Err(Misread::Usage)));
+        }
     }
 
     #[test]

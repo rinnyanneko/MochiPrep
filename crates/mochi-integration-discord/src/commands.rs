@@ -302,6 +302,9 @@ fn definition(choice: &Choice) -> Value {
     described(option, text)
 }
 
+/// Ends the agent's name in the arguments of `tell`.
+const MARK: char = '\u{1f}';
+
 /// The name and the joined options of an interaction's `data`. A chart that names no timeframe
 /// gets `timeframe`. `None` for anything but a command defined here, filled in as defined.
 pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)> {
@@ -318,6 +321,12 @@ pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)> {
             given.insert(known.into(), value.into());
         }
     }
+    if name == "tell" {
+        // Marked off, the message cannot be taken for more of the agent's name.
+        let agent = given.get("agent")?.as_str()?.replace(MARK, " ");
+        let text = given.get("text")?.as_str()?;
+        return Some((name.into(), format!("{agent}{MARK}{text}")));
+    }
     let joined: Vec<&str> = options
         .iter()
         .filter_map(|option| match given.get(option.name) {
@@ -326,9 +335,7 @@ pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)> {
             None => None,
         })
         .collect();
-    // On a line of its own, the message cannot be taken for more of the agent's name.
-    let between = if name == "tell" { "\n" } else { " " };
-    Some((name.into(), joined.join(between)))
+    Some((name.into(), joined.join(" ")))
 }
 
 #[cfg(test)]
@@ -435,9 +442,12 @@ mod tests {
 
     /// With an agent "Momo" and an agent "Momo buy", a space would not tell them apart.
     #[test]
-    fn a_message_starts_on_a_line_of_its_own() {
+    fn a_message_is_marked_off_from_the_agent() {
         let tell = [("agent", "Momo"), ("text", "buy less")];
-        assert_eq!(read("tell", &tell).unwrap(), "Momo\nbuy less");
+        assert_eq!(read("tell", &tell).unwrap(), "Momo\u{1f}buy less");
+        // The first mark is the one that counts, so a name cannot bring its own.
+        let tell = [("agent", "Mo\u{1f}mo"), ("text", "a\u{1f}b")];
+        assert_eq!(read("tell", &tell).unwrap(), "Mo mo\u{1f}a\u{1f}b");
     }
 
     #[test]

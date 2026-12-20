@@ -498,7 +498,9 @@ export function useQuery<T>(fetcher: () => Promise<T>, deps: unknown[], topics: 
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [...deps, versions]);
-  return { data, error, reload: load };
+  /** Shows what an action answered, until the next load. */
+  const update = useCallback((change: (data: T) => T) => setData((now) => now && change(now)), []);
+  return { data, error, reload: load, update };
 }
 
 /** Runs an action, turns failure into a toast, and reports whether it succeeded. */
