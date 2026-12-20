@@ -323,7 +323,10 @@ pub fn args(data: &Value, timeframe: &str) -> Option<(String, String)> {
     }
     if name == "tell" {
         // Marked off, the message cannot be taken for more of the agent's name.
-        let agent = given.get("agent")?.as_str()?.replace(MARK, " ");
+        let agent = given.get("agent")?.as_str()?;
+        if agent.contains(MARK) {
+            return None;
+        }
         let text = given.get("text")?.as_str()?;
         return Some((name.into(), format!("{agent}{MARK}{text}")));
     }
@@ -445,9 +448,12 @@ mod tests {
     fn a_message_is_marked_off_from_the_agent() {
         let tell = [("agent", "Momo"), ("text", "buy less")];
         assert_eq!(read("tell", &tell).unwrap(), "Momo\u{1f}buy less");
-        // The first mark is the one that counts, so a name cannot bring its own.
-        let tell = [("agent", "Mo\u{1f}mo"), ("text", "a\u{1f}b")];
-        assert_eq!(read("tell", &tell).unwrap(), "Mo mo\u{1f}a\u{1f}b");
+        // The first mark is the one that counts, so the message may have its own.
+        let tell = [("agent", "Momo"), ("text", "a\u{1f}b")];
+        assert_eq!(read("tell", &tell).unwrap(), "Momo\u{1f}a\u{1f}b");
+        // A name may not: cut or changed, it could be another agent's.
+        let tell = [("agent", "Mo\u{1f}mo"), ("text", "hi")];
+        assert_eq!(read("tell", &tell), None);
     }
 
     #[test]
