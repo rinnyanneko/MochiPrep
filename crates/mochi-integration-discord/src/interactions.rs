@@ -109,7 +109,7 @@ pub struct Waiting {
     pub token: Zeroizing<String>,
     pub locale: String,
     /// Dropped with this, which ends the wait for it to run out.
-    pub _answered: oneshot::Sender<()>,
+    pub answered: oneshot::Sender<()>,
 }
 
 /// The interactions waiting for an answer, by id.
@@ -121,9 +121,18 @@ impl Open {
         self.0.insert(id, waiting);
     }
 
-    /// Each is answered once, so it is added again only when its answer was refused.
+    /// Each is answered once, so it is put back only when its answer was refused.
     pub fn take(&mut self, id: &str) -> Option<Waiting> {
         self.0.remove(id)
+    }
+
+    /// Waits on, or returns it when its time is over and nobody would clean it up.
+    pub fn put_back(&mut self, id: String, waiting: Waiting) -> Option<Waiting> {
+        if waiting.answered.is_closed() {
+            return Some(waiting);
+        }
+        self.add(id, waiting);
+        None
     }
 }
 

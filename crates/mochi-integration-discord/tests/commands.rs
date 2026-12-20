@@ -287,6 +287,25 @@ async fn a_refused_answer_is_cleaned_up_too() {
     fake.request(&format!("DELETE {ORIGINAL}"), 1).await;
 }
 
+/// The time is over while the answer is on its way.
+#[tokio::test]
+async fn an_answer_refused_too_late_is_cleaned_up_at_once() {
+    let fake = FakeDiscord::start().await;
+    let mut options = options(&fake);
+    options.keep = Duration::from_millis(50);
+    let mut plugin = Plugin::start(options);
+    plugin.configure(&["42"], &["500"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let edit = format!("PATCH {ORIGINAL}");
+    fake.answer(&edit, Reply::Status(429, json!({ "retry_after": 0.5 })));
+    fake.answer(&edit, Reply::Status(400, json!({ "code": 50035 })));
+    fake.dispatch(EVENT, command(ID, json!({})));
+    relayed(&mut plugin).await;
+    let failed = plugin.respond(ID, answer()).await;
+    assert!(matches!(failed, Err(IntegrationError::Refused { .. })));
+    fake.request(&format!("DELETE {ORIGINAL}"), 1).await;
+}
+
 #[tokio::test]
 async fn a_slow_acknowledgement_delays_no_other() {
     let fake = FakeDiscord::start().await;

@@ -240,7 +240,10 @@ impl Integration for Discord {
         // "Thinking…" is still there, so it is cleaned up when the time is over. Not after an
         // unknown outcome, when that might remove the answer.
         if !matches!(result, Ok(()) | Err(IntegrationError::Unknown { .. })) {
-            lock(&bot.open).add(interaction, waiting);
+            let late = lock(&bot.open).put_back(interaction, waiting);
+            if let Some(waiting) = late {
+                let _ = bot.rest.delete_answer(app, &waiting.token).await;
+            }
         }
         result
     }
@@ -486,7 +489,7 @@ impl Work {
         let waiting = Waiting {
             token,
             locale,
-            _answered: answered,
+            answered,
         };
         lock(&self.bot.open).add(id.clone(), waiting);
         match asked {
