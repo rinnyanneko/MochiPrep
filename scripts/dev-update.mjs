@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { verify } from './minisign.mjs';
 import { DEV_VERSION } from './plugin-package.mjs';
-import { PLUGIN_IDS, buildCatalog, packageAssetName, readPackages } from './plugins-catalog.mjs';
+import { CATALOG_FILES, buildCatalog, idsOfKind, packageAssetName, readPackages } from './plugins-catalog.mjs';
 import { KNOWN_TRIPLES } from './triples.mjs';
 import { splitLarge } from './update-parts.mjs';
 import { manifest, updaterBundles, versionOfTag } from './updater-manifest.mjs';
@@ -101,15 +101,12 @@ export function prepare(version, commit, attempt, baseUrl, directory, out, publi
   writeFileSync(join(out, 'latest.json'), JSON.stringify(result, null, 2) + '\n');
 }
 
-/**
- * Copies the plugin packages and their signed catalog from `directory` to `out`, once the catalog
- * is the one these packages make: signed by the Dev key, complete, and of this very build.
- */
-export function preparePlugins(version, commit, baseUrl, directory, out, publicKey) {
-  const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
-  const catalog = readFileSync(join(directory, 'plugins.json'), 'utf8');
-  if (!verify(Buffer.from(catalog), readFileSync(join(directory, 'plugins.json.minisig'), 'utf8'), key)) {
-    throw new Error('plugins.json does not verify with the configured Dev updater key');
+/** Checks the catalog of `kind` in `directory`, and returns the files to publish with it. */
+function checkedPlugins(kind, { version, commit, baseUrl, directory, key }) {
+  const file = CATALOG_FILES[kind];
+  const catalog = readFileSync(join(directory, file), 'utf8');
+  if (!verify(Buffer.from(catalog), readFileSync(join(directory, `${file}.minisig`), 'utf8'), key)) {
+    throw new Error(`${file} does not verify with the configured Dev updater key`);
   }
   // The catalog may be of an earlier attempt of this run than the one publishing it, as when only
   // the publishing job is run again. Its own folder is then where its packages belong.
@@ -117,17 +114,26 @@ export function preparePlugins(version, commit, baseUrl, directory, out, publicK
   const folder = first.slice(0, first.lastIndexOf('/'));
   const attempt = /-r(\d+)$/.exec(folder)?.[1] ?? '';
   if (folder !== buildFolder(version, commit, attempt, baseUrl)) {
-    throw new Error('plugins.json is not of this build');
+    throw new Error(`${file} is not of this build`);
   }
-  const packages = readPackages(directory);
-  if (buildCatalog({ baseUrl: folder, devVersion: version, packages, officialKey: key }) !== catalog) {
-    throw new Error('plugins.json does not list these packages');
+  const packages = readPackages(directory, kind);
+  if (buildCatalog({ kind, baseUrl: folder, devVersion: version, packages, officialKey: key }) !== catalog) {
+    throw new Error(`${file} does not list these packages`);
   }
+  const names = idsOfKind(kind).flatMap((id) => KNOWN_TRIPLES.map((triple) => packageAssetName(triple, id)));
+  return [file, `${file}.minisig`, ...names];
+}
+
+/**
+ * Copies the plugin packages and their signed catalogs from `directory` to `out`, once each catalog
+ * is the one these packages make: signed by the Dev key, complete, and of this very build.
+ */
+export function preparePlugins(version, commit, baseUrl, directory, out, publicKey) {
+  const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
+  const names = Object.keys(CATALOG_FILES)
+    .flatMap((kind) => checkedPlugins(kind, { version, commit, baseUrl, directory, key }));
   mkdirSync(out, { recursive: true });
-  const names = PLUGIN_IDS.flatMap((id) => KNOWN_TRIPLES.map((triple) => packageAssetName(triple, id)));
-  for (const name of ['plugins.json', 'plugins.json.minisig', ...names]) {
-    copyFileSync(join(directory, name), join(out, name));
-  }
+  for (const name of names) copyFileSync(join(directory, name), join(out, name));
 }
 
 // Positive only when the next manifest is a newer Dev build of a different commit.

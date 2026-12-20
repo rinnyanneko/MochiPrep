@@ -31,6 +31,17 @@ impl IntegrationRecord {
     pub fn needs_approval(&self) -> bool {
         !self.official && self.approved_at.is_none()
     }
+
+    /// Whether `other` is from the same publisher, who may keep this one's config and access:
+    /// signed by the same key, or both official, since each release channel has a key of its own.
+    /// Keys compare by the key line only, as in `upsert_plugin`.
+    pub fn same_publisher(&self, other: &IntegrationRecord) -> bool {
+        (self.official && other.official) || same_key(self, other)
+    }
+}
+
+fn same_key(a: &IntegrationRecord, b: &IntegrationRecord) -> bool {
+    key_line(&a.publisher_key) == key_line(&b.publisher_key)
 }
 
 /// Someone on the platform the owner allows.
@@ -88,25 +99,25 @@ pub fn integrations(conn: &Connection) -> Result<Vec<IntegrationRecord>, StoreEr
     .collect()
 }
 
-/// Records an integration, or replaces the record for its id. An update signed by the same key
-/// keeps the earlier approval (when the new record has none), the access and the config. Another
-/// key is another publisher, who must not receive the earlier one's bot token, so all of it is
-/// dropped. "The same key" compares the key line only, as `upsert_plugin` does.
+/// Records an integration, or replaces the record for its id. An update by the same publisher
+/// ([`IntegrationRecord::same_publisher`]) keeps the access and the config, and one signed by the
+/// same key the earlier approval too (when the new record has none). Another publisher must not
+/// receive the earlier one's bot token, so all of it is dropped.
 pub fn upsert_integration(conn: &Connection, record: &IntegrationRecord) -> Result<(), StoreError> {
     let scopes = serde_json::to_string(&record.scopes)?;
     grouped(conn, |conn| {
-        let stored: Option<(String, Option<i64>)> = conn
-            .query_row(
-                "SELECT publisher_key, approved_at FROM integration_plugins WHERE id=?",
-                [&record.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let same = stored.filter(|(key, _)| key_line(key) == key_line(&record.publisher_key));
-        if same.is_none() {
+        let stored = integrations(conn)?
+            .into_iter()
+            .find(|stored| stored.id == record.id);
+        if !stored
+            .as_ref()
+            .is_some_and(|stored| stored.same_publisher(record))
+        {
             delete_rows(conn, &record.id)?;
         }
-        let approved_at = record.approved_at.or(same.and_then(|(_, at)| at));
+        let approved_at = record.approved_at.or(stored
+            .filter(|stored| same_key(stored, record))
+            .and_then(|stored| stored.approved_at));
         conn.execute(
             "INSERT INTO integration_plugins
                (id,version,publisher_key,official,enabled,approved_at,scopes)

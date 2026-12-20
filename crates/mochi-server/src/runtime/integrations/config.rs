@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 
 use mochi_domain::{Topic, VaultStatus};
-use mochi_plugin_protocol::integration::IntegrationManifest;
+use mochi_plugin_protocol::integration::{ConfigField, FieldKind, IntegrationManifest};
 use mochi_store::key_line;
 use mochi_vault::{open, seal, DataKey};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::IntegrationView;
@@ -18,9 +20,25 @@ use crate::runtime::{unix_ms, Runtime};
 /// Bytes one value may have, so that every field at its longest fits one request.
 const VALUE_MAX: usize = 4096;
 
-/// One integration's config: field name to value. Wiped when dropped.
+/// One value, and whether its field was secret when it was saved. Wiped when dropped.
+#[derive(Clone, PartialEq, Eq)]
+struct Saved {
+    secret: bool,
+    value: Zeroizing<String>,
+}
+
+/// How a value is stored: a secret as plain text, any other as `{"plain": …}`. What is not marked
+/// counts as secret, so no later manifest can make it readable.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Secret(String),
+    Plain { plain: String },
+}
+
+/// One integration's config: field name to value.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(in crate::runtime) struct IntegrationConfig(BTreeMap<String, Zeroizing<String>>);
+pub(in crate::runtime) struct IntegrationConfig(BTreeMap<String, Saved>);
 
 /// Names only: a `{:?}` in a log or an error must not print a token.
 impl std::fmt::Debug for IntegrationConfig {
@@ -31,80 +49,150 @@ impl std::fmt::Debug for IntegrationConfig {
 
 impl IntegrationConfig {
     fn parse(text: &str) -> Option<Self> {
-        serde_json::from_str::<BTreeMap<String, String>>(text)
-            .ok()
-            .map(Self::from)
+        let stored: BTreeMap<String, Stored> = serde_json::from_str(text).ok()?;
+        let saved = stored.into_iter().map(|(name, stored)| {
+            let (secret, value) = match stored {
+                Stored::Secret(value) => (true, value),
+                Stored::Plain { plain } => (false, plain),
+            };
+            let value = Zeroizing::new(value);
+            (name, Saved { secret, value })
+        });
+        Some(IntegrationConfig(saved.collect()))
     }
 
     fn text(&self) -> Zeroizing<String> {
-        let values: BTreeMap<&str, &str> = self
+        let stored: BTreeMap<&str, serde_json::Value> = self
             .0
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .map(|(name, saved)| {
+                let value = saved.value.as_str();
+                let stored = if saved.secret {
+                    json!(value)
+                } else {
+                    json!({ "plain": value })
+                };
+                (name.as_str(), stored)
+            })
             .collect();
-        Zeroizing::new(serde_json::to_string(&values).expect("a map of strings is JSON"))
+        Zeroizing::new(serde_json::to_string(&stored).expect("a map of strings is JSON"))
     }
 
     /// The values as `configure` carries them; the link wipes them once written.
     pub(super) fn plain(&self) -> BTreeMap<String, String> {
         self.0
             .iter()
-            .map(|(name, value)| (name.clone(), value.to_string()))
+            .map(|(name, saved)| (name.clone(), saved.value.to_string()))
             .collect()
     }
 
-    /// Only what `manifest` asks for: what an update dropped is not sent any more.
-    pub(super) fn declared(&self, manifest: &IntegrationManifest) -> Self {
-        let mut config = self.clone();
-        config
-            .0
-            .retain(|name, _| manifest.config_fields.iter().any(|f| &f.name == name));
-        config
+    /// The saved value of `field`, unless this version of the plugin cannot have it: one it would
+    /// not accept, or one saved as a secret that the field would now show.
+    fn usable(&self, field: &ConfigField) -> Option<&Saved> {
+        self.0
+            .get(&field.name)
+            .filter(|saved| (field.secret || !saved.secret) && accepts(field, &saved.value))
     }
 
-    /// The label of the first field `manifest` needs that has no value.
+    /// What the plugin runs with: the usable values of what `manifest` asks for, and its
+    /// defaults for the rest.
+    pub(super) fn in_use(&self, manifest: &IntegrationManifest) -> Self {
+        let values = manifest.config_fields.iter().filter_map(|field| {
+            let saved = self.usable(field).cloned().or_else(|| {
+                let value = Zeroizing::new(field.default.clone()?);
+                Some(Saved {
+                    secret: field.secret,
+                    value,
+                })
+            })?;
+            Some((field.name.clone(), saved))
+        });
+        IntegrationConfig(values.collect())
+    }
+
+    /// The label of the first field `manifest` needs that has no value here. Asked of
+    /// [`Self::in_use`], where defaults count.
     pub(super) fn missing<'m>(&self, manifest: &'m IntegrationManifest) -> Option<&'m str> {
         manifest
             .config_fields
             .iter()
-            .find(|field| !self.0.contains_key(&field.name))
+            .find(|field| !field.optional && !self.0.contains_key(&field.name))
             .map(|field| field.label.as_str())
     }
 
-    /// The fields of `manifest` that have a value, by name.
+    /// The fields of `manifest` with a usable saved value, by name.
     pub(super) fn configured(&self, manifest: &IntegrationManifest) -> Vec<String> {
-        let known = |name: &&String| manifest.config_fields.iter().any(|f| &f.name == *name);
-        self.0.keys().filter(known).cloned().collect()
+        let fields = manifest.config_fields.iter();
+        let mut names: Vec<String> = fields
+            .filter(|field| self.usable(field).is_some())
+            .map(|field| field.name.clone())
+            .collect();
+        names.sort();
+        names
     }
 
-    /// The values that must never appear in a text leaving the runtime. Without the manifest
-    /// nothing says which are secret, so all of them.
+    /// The values the owner may see again: those that are not secret.
+    pub(super) fn shown(&self, manifest: &IntegrationManifest) -> BTreeMap<String, String> {
+        let fields = manifest.config_fields.iter().filter(|field| !field.secret);
+        fields
+            .filter_map(|field| Some((field.name.clone(), self.usable(field)?.value.to_string())))
+            .collect()
+    }
+
+    /// The values that must never appear in a text leaving the runtime: what was saved as a
+    /// secret, or is one now. Without the manifest nothing says the latter, so all of them.
     pub(super) fn secrets<'a>(
         &'a self,
         manifest: Option<&'a IntegrationManifest>,
     ) -> impl Iterator<Item = &'a Zeroizing<String>> + 'a {
         self.0
             .iter()
-            .filter(move |(name, _)| {
-                manifest.is_none_or(|manifest| {
-                    !manifest
-                        .config_fields
-                        .iter()
-                        .any(|field| &&field.name == name && !field.secret)
-                })
+            .filter(move |(name, saved)| {
+                saved.secret
+                    || manifest.is_none_or(|manifest| {
+                        !manifest
+                            .config_fields
+                            .iter()
+                            .any(|field| &&field.name == name && !field.secret)
+                    })
             })
-            .map(|(_, value)| value)
+            .map(|(_, saved)| &saved.value)
     }
 }
 
-impl From<BTreeMap<String, String>> for IntegrationConfig {
-    fn from(values: BTreeMap<String, String>) -> Self {
-        IntegrationConfig(
-            values
-                .into_iter()
-                .map(|(name, value)| (name, Zeroizing::new(value)))
-                .collect(),
-        )
+/// Whether `value` can be the value of `field`.
+pub(super) fn accepts(field: &ConfigField, value: &str) -> bool {
+    match field.kind {
+        FieldKind::Text => {
+            !value.is_empty()
+                && value.trim() == value
+                && value.len() <= VALUE_MAX
+                && !value.chars().any(char::is_control)
+        }
+        FieldKind::Number => value.parse::<i64>().is_ok_and(|number| {
+            // Written one way only, so the plugin never meets `+5` or `007`.
+            number.to_string() == value
+                && field.min.is_none_or(|min| min <= number)
+                && field.max.is_none_or(|max| number <= max)
+        }),
+        FieldKind::Toggle => matches!(value, "true" | "false"),
+        FieldKind::Select => field.options.iter().any(|option| option.value == value),
+    }
+}
+
+/// What to say about a value `field` does not accept.
+fn refusal(field: &ConfigField) -> String {
+    let label = &field.label;
+    match field.kind {
+        FieldKind::Text => format!("{label} is too long or has characters that cannot be used"),
+        FieldKind::Number => match (field.min, field.max) {
+            (Some(min), Some(max)) => format!("{label} must be a whole number from {min} to {max}"),
+            (Some(min), None) => format!("{label} must be a whole number, {min} or more"),
+            (None, Some(max)) => format!("{label} must be a whole number, {max} or less"),
+            (None, None) => format!("{label} must be a whole number"),
+        },
+        FieldKind::Toggle => format!("{label} must be on or off"),
+        FieldKind::Select => format!("{label} must be one of its choices"),
     }
 }
 
@@ -114,7 +202,7 @@ fn context(id: &str) -> String {
 
 impl Runtime {
     /// Saves what the owner filled in, sealed if a master password is set. A field left out keeps
-    /// its saved value. Refused while locked, since it could not be sealed, and when the plugin
+    /// its saved value, and an empty one that is optional or has a default is cleared. Refused while locked, since it could not be sealed, and when the plugin
     /// is no longer `publisher`'s.
     pub fn set_integration_config(
         &mut self,
@@ -122,7 +210,10 @@ impl Runtime {
         publisher: &str,
         values: BTreeMap<String, String>,
     ) -> Result<IntegrationView, ApiError> {
-        let given = IntegrationConfig::from(values);
+        let given: BTreeMap<String, Zeroizing<String>> = values
+            .into_iter()
+            .map(|(name, value)| (name, Zeroizing::new(value)))
+            .collect();
         let record = self.required_integration(id)?;
         // The page only ever gets the key line, without the comment above it.
         if key_line(&record.publisher_key) != key_line(publisher) {
@@ -139,34 +230,38 @@ impl Runtime {
         let manifest = self.integrations.manifest(id).ok_or_else(|| {
             ApiError::conflict("This plugin cannot be read, so its settings cannot be saved")
         })?;
-        for (name, value) in &given.0 {
+        for (name, value) in &given {
             let Some(field) = manifest.config_fields.iter().find(|f| &f.name == name) else {
                 return Err(ApiError::bad_request("The plugin has no such setting"));
             };
             let value = value.trim();
+            if value.is_empty() && (field.optional || field.default.is_some()) {
+                continue;
+            }
             if value.is_empty() {
                 return Err(ApiError::bad_request(format!("{} is missing", field.label)));
             }
-            if value.len() > VALUE_MAX || value.chars().any(char::is_control) {
-                return Err(ApiError::bad_request(format!(
-                    "{} is too long or has characters that cannot be used",
-                    field.label
-                )));
+            if !accepts(field, value) {
+                return Err(ApiError::bad_request(refusal(field)));
             }
         }
         // Only what this version asks for: a field it dropped is not kept around.
         let mut config = IntegrationConfig::default();
         let saved = self.integrations.configs.get(id);
         for field in &manifest.config_fields {
-            let value = match given.0.get(&field.name) {
-                Some(value) => Some(Zeroizing::new(value.trim().to_string())),
-                None => saved.and_then(|saved| saved.0.get(&field.name)).cloned(),
+            let value = match given.get(&field.name).map(|value| value.trim()) {
+                Some("") => None,
+                Some(value) => Some(Zeroizing::new(value.to_string())),
+                None => saved
+                    .and_then(|saved| saved.usable(field))
+                    .map(|saved| saved.value.clone()),
             };
             if let Some(value) = value {
-                config.0.insert(field.name.clone(), value);
+                let secret = field.secret;
+                config.0.insert(field.name.clone(), Saved { secret, value });
             }
         }
-        if let Some(label) = config.missing(manifest) {
+        if let Some(label) = config.in_use(manifest).missing(manifest) {
             return Err(ApiError::bad_request(format!("{label} is missing")));
         }
         let text = config.text();
@@ -307,5 +402,80 @@ impl Runtime {
         self.integrations.configs = configs.into_iter().collect();
         self.refresh_integrations();
         self.invalidate(&[Topic::Integrations]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn manifest(fields: Value) -> IntegrationManifest {
+        serde_json::from_value(json!({
+            "kind": "integration", "id": "acme", "name": "Acme", "version": "1.0.0",
+            "protocol_version": 1, "config_fields": fields, "domains": [], "scopes": []
+        }))
+        .unwrap()
+    }
+
+    fn size(options: &[&str], default: &str) -> Value {
+        let options: Vec<Value> = options
+            .iter()
+            .map(|value| json!({ "value": value, "label": value }))
+            .collect();
+        json!([{ "name": "size", "label": "Size", "secret": false, "type": "select",
+                 "default": default, "options": options }])
+    }
+
+    fn saved(text: &str) -> IntegrationConfig {
+        IntegrationConfig::parse(text).unwrap()
+    }
+
+    fn sent(config: &IntegrationConfig, manifest: &IntegrationManifest) -> Value {
+        json!(config.in_use(manifest).plain())
+    }
+
+    #[test]
+    fn defaults_are_sent_until_the_owner_chooses() {
+        let manifest = manifest(size(&["s", "l"], "s"));
+        assert_eq!(
+            sent(&IntegrationConfig::default(), &manifest),
+            json!({ "size": "s" })
+        );
+        let chosen = saved(r#"{"size":{"plain":"l"}}"#);
+        assert_eq!(sent(&chosen, &manifest), json!({ "size": "l" }));
+    }
+
+    #[test]
+    fn a_value_no_longer_offered_falls_back_to_the_default() {
+        let manifest = manifest(size(&["s", "m"], "m"));
+        let chosen = saved(r#"{"size":{"plain":"l"}}"#);
+        assert_eq!(sent(&chosen, &manifest), json!({ "size": "m" }));
+        assert!(chosen.configured(&manifest).is_empty());
+        assert!(chosen.shown(&manifest).is_empty());
+    }
+
+    #[test]
+    fn only_a_required_field_without_a_default_is_missing() {
+        let manifest = manifest(json!([
+            { "name": "a", "label": "A", "secret": false, "optional": true },
+            { "name": "b", "label": "B", "secret": false, "default": "x" },
+            { "name": "c", "label": "C", "secret": true }
+        ]));
+        let empty = IntegrationConfig::default();
+        assert_eq!(empty.in_use(&manifest).missing(&manifest), Some("C"));
+        let filled = saved(r#"{"c":"secret"}"#);
+        assert_eq!(filled.in_use(&manifest).missing(&manifest), None);
+    }
+
+    /// Text that was readable and is now called secret is hidden from then on, and still used.
+    #[test]
+    fn a_plain_value_can_become_secret() {
+        let manifest = manifest(json!([{ "name": "a", "label": "A", "secret": true }]));
+        let config = saved(r#"{"a":{"plain":"open"}}"#);
+        assert_eq!(sent(&config, &manifest), json!({ "a": "open" }));
+        assert!(config.shown(&manifest).is_empty());
+        assert_eq!(config.secrets(Some(&manifest)).count(), 1);
     }
 }

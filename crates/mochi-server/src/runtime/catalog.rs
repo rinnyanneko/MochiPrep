@@ -8,7 +8,11 @@
 //! `install_now` as an upload, so disarming, disconnecting, the live feed and the records follow
 //! it the same way.
 //!
-//! Nothing in the catalog is read before its signature verifies under the official key. Only
+//! Integration plugins have a catalog of their own, `integrations.json`, read the same way: `GET
+//! /api/integrations/catalog` lists it and `POST /api/integrations/install {id}` hands a package
+//! from it to the same checks as an upload (`runtime/integrations/manage.rs`).
+//!
+//! Nothing in a catalog is read before its signature verifies under the official key. Only
 //! `https://` addresses are fetched, redirects included, and a package's sha256 must equal the
 //! catalog's before the package is parsed. Offline (`MOCHIPREP_OFFLINE=1`) there is no catalog
 //! and nothing is downloaded.
@@ -24,9 +28,9 @@ use axum::body::Bytes;
 use futures_util::FutureExt;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{ExchangeId, Topic};
-use mochi_plugin_host::package::{Package, Trust, VerifiedPackage, TARGET};
+use mochi_plugin_host::install::InstallerOf;
+use mochi_plugin_host::package::{PackageOf, PackagedManifest, Trust, VerifiedPackageOf, TARGET};
 use mochi_plugin_host::Installer;
-use mochi_plugin_protocol::PROTOCOL_VERSION;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,6 +51,9 @@ use crate::validate::PluginInstallInput;
 /// The catalog of the latest release. Its signature is at the same address plus `.minisig`.
 pub const CATALOG_URL: &str =
     "https://github.com/rinnyanneko/MochiPrep/releases/latest/download/plugins.json";
+/// The integration plugins' catalog of the latest release, signed the same way.
+pub const INTEGRATION_CATALOG_URL: &str =
+    "https://github.com/rinnyanneko/MochiPrep/releases/latest/download/integrations.json";
 /// What the catalog says offline, where nothing is fetched.
 pub const CATALOG_OFFLINE_TEXT: &str = "The plugin catalog is turned off (MOCHIPREP_OFFLINE=1)";
 
@@ -124,7 +131,14 @@ struct Inner {
 impl Catalog {
     /// The catalog of this build's channel: the Dev one in a Dev build, else [`CATALOG_URL`].
     pub fn official() -> Catalog {
-        let url = crate::dev_catalog_url().unwrap_or_else(|| CATALOG_URL.to_string());
+        let url = crate::dev_catalog_url("plugins.json").unwrap_or_else(|| CATALOG_URL.to_string());
+        Catalog::build(url, false)
+    }
+
+    /// As [`Catalog::official`], of integration plugins: else [`INTEGRATION_CATALOG_URL`].
+    pub fn integrations() -> Catalog {
+        let url = crate::dev_catalog_url("integrations.json")
+            .unwrap_or_else(|| INTEGRATION_CATALOG_URL.to_string());
         Catalog::build(url, false)
     }
 
@@ -165,7 +179,7 @@ impl Catalog {
     }
 
     /// The catalog, fetched again once the last listing is old.
-    async fn listing(&self, installer: &Installer) -> Listing {
+    async fn listing<M: PackagedManifest>(&self, installer: &InstallerOf<M>) -> Listing {
         let mut cached = self.inner.listing.lock().await;
         if let Some((at, listing)) = &*cached {
             let keep = if listing.is_ok() {
@@ -183,14 +197,17 @@ impl Catalog {
     }
 
     /// The catalog fetched now, for an install: the owner retrying after a failure means it.
-    async fn fresh_listing(&self, installer: &Installer) -> Listing {
+    async fn fresh_listing<M: PackagedManifest>(&self, installer: &InstallerOf<M>) -> Listing {
         let mut cached = self.inner.listing.lock().await;
         let listing = self.fetch_listing(installer).await.map(Arc::new);
         *cached = Some((Instant::now(), listing.clone()));
         listing
     }
 
-    async fn fetch_listing(&self, installer: &Installer) -> Result<Vec<CatalogPlugin>, String> {
+    async fn fetch_listing<M: PackagedManifest>(
+        &self,
+        installer: &InstallerOf<M>,
+    ) -> Result<Vec<CatalogPlugin>, String> {
         let url = &self.inner.url;
         let bytes = self
             .get(url, CATALOG_LIMIT, CATALOG_TIMEOUT, "the plugin catalog")
@@ -208,6 +225,69 @@ impl Catalog {
             .check_official_signature(&bytes, &signature)
             .map_err(|_| BAD_SIGNATURE.to_string())?;
         parse_catalog(&bytes)
+    }
+
+    /// What this catalog offers this computer, or why it could not be read.
+    pub(super) async fn view<M: PackagedManifest>(
+        catalog: Option<Catalog>,
+        installer: Option<Arc<InstallerOf<M>>>,
+    ) -> CatalogView {
+        let listing = match (catalog, installer) {
+            (None, _) => Err(CATALOG_OFFLINE_TEXT.to_string()),
+            (Some(_), None) => Err(no_plugins_folder().message().to_string()),
+            (Some(catalog), Some(installer)) => catalog.listing(&installer).await,
+        };
+        match listing {
+            Ok(plugins) => CatalogView {
+                available: available(&plugins, M::PROTOCOL),
+                error: None,
+            },
+            Err(error) => CatalogView {
+                available: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }
+
+    /// Plugin `id`'s package for this computer, checked as an official upload is. `name` is what
+    /// errors call it; `None`: as the catalog does. `version`: the one the owner agreed to, when
+    /// another one in the catalog is to be refused.
+    pub(super) async fn fetch<M: PackagedManifest>(
+        &self,
+        installer: Arc<InstallerOf<M>>,
+        id: &str,
+        name: Option<&str>,
+        version: Option<String>,
+    ) -> Result<(VerifiedPackageOf<M>, Bytes), ApiError> {
+        let plugins = self
+            .fresh_listing(&installer)
+            .await
+            .map_err(ApiError::bad_request)?;
+        let listed = plugins.iter().find(|plugin| plugin.id == id);
+        let name = name
+            .or(listed.map(|plugin| plugin.name.as_str()))
+            .unwrap_or(id)
+            .to_string();
+        let (offered, target) =
+            package_for(&plugins, id, &name, M::PROTOCOL).map_err(ApiError::bad_request)?;
+        if version.is_some_and(|version| version != offered) {
+            return Err(ApiError::conflict(format!(
+                "The plugin catalog now has version {offered} of the {name} plugin. Nothing was \
+                 changed. Check the new version and try again."
+            )));
+        }
+        let bytes = self
+            .download(target, &name)
+            .await
+            .map_err(ApiError::bad_request)?;
+        let bytes = Bytes::from(bytes);
+        let verified = blocking({
+            let (bytes, id, offered) = (bytes.clone(), id.to_string(), offered.to_string());
+            move || verify_package(&installer, &bytes, &id, &offered, &name)
+        })
+        .await?
+        .map_err(ApiError::bad_request)?;
+        Ok((verified, bytes))
     }
 
     /// `target`'s package, once its sha256 is the catalog's.
@@ -345,13 +425,11 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<CatalogPlugin>, String> {
 }
 
 /// What the catalog offers this computer: plugins with a package for this build's target that
-/// speak its protocol.
-fn available(plugins: &[CatalogPlugin]) -> Vec<CatalogEntry> {
+/// speak its `protocol`.
+fn available(plugins: &[CatalogPlugin], protocol: u32) -> Vec<CatalogEntry> {
     plugins
         .iter()
-        .filter(|plugin| {
-            plugin.protocol_version == PROTOCOL_VERSION && plugin.targets.contains_key(TARGET)
-        })
+        .filter(|plugin| plugin.protocol_version == protocol && plugin.targets.contains_key(TARGET))
         .map(|plugin| CatalogEntry {
             id: plugin.id.clone(),
             name: plugin.name.clone(),
@@ -366,6 +444,7 @@ fn package_for<'a>(
     plugins: &'a [CatalogPlugin],
     id: &str,
     name: &str,
+    protocol: u32,
 ) -> Result<(&'a str, &'a CatalogTarget), String> {
     let plugin = plugins
         .iter()
@@ -374,10 +453,10 @@ fn package_for<'a>(
     let target = plugin.targets.get(TARGET).ok_or_else(|| {
         format!("The plugin catalog has no {name} plugin for this computer ({TARGET})")
     })?;
-    if plugin.protocol_version != PROTOCOL_VERSION {
+    if plugin.protocol_version != protocol {
         return Err(format!(
             "The {name} plugin in the catalog speaks protocol version {}, and MochiPrep speaks \
-             version {PROTOCOL_VERSION}. Update MochiPrep.",
+             version {protocol}. Update MochiPrep.",
             plugin.protocol_version
         ));
     }
@@ -386,23 +465,23 @@ fn package_for<'a>(
 
 /// A downloaded package, checked as an official upload is, that is plugin `id` at the
 /// `offered` version.
-fn verify_package(
-    installer: &Installer,
+fn verify_package<M: PackagedManifest>(
+    installer: &InstallerOf<M>,
     bytes: &[u8],
     id: &str,
     offered: &str,
     name: &str,
-) -> Result<VerifiedPackage, String> {
-    let package = Package::parse(bytes).map_err(|error| error.to_string())?;
+) -> Result<VerifiedPackageOf<M>, String> {
+    let package = PackageOf::<M>::parse(bytes).map_err(|error| error.to_string())?;
     let verified = installer
         .verify(&package, Trust::Official)
         .map_err(|error| error.to_string())?;
-    if verified.manifest().id != id {
+    if verified.manifest().id() != id {
         return Err(format!(
             "The plugin catalog's {name} package holds another plugin"
         ));
     }
-    let version = &verified.manifest().version;
+    let version = verified.manifest().version();
     if version != offered {
         return Err(format!(
             "The plugin catalog lists version {offered} of the {name} plugin, but its package is \
@@ -506,26 +585,7 @@ impl RuntimeHandle {
         let (catalog, installer) = self
             .call(|r| (r.catalog.clone(), r.plugins.installer()))
             .await?;
-        let catalog = match (catalog, installer) {
-            (None, _) => CatalogView {
-                available: Vec::new(),
-                error: Some(CATALOG_OFFLINE_TEXT.to_string()),
-            },
-            (Some(_), None) => CatalogView {
-                available: Vec::new(),
-                error: Some(no_plugins_folder().message().to_string()),
-            },
-            (Some(catalog), Some(installer)) => match catalog.listing(&installer).await {
-                Ok(plugins) => CatalogView {
-                    available: available(&plugins),
-                    error: None,
-                },
-                Err(error) => CatalogView {
-                    available: Vec::new(),
-                    error: Some(error),
-                },
-            },
-        };
+        let catalog = Catalog::view(catalog, installer).await;
         self.call(move |r| r.plugin_list(catalog)).await?
     }
 
@@ -542,7 +602,7 @@ impl RuntimeHandle {
                         .await
                         .ok()
                         .and_then(Result::ok)
-                        .map(|plugins| available(&plugins))
+                        .map(|plugins| available(&plugins, mochi_plugin_protocol::PROTOCOL_VERSION))
                 }
                 _ => None,
             };
@@ -621,31 +681,9 @@ impl RuntimeHandle {
         install: InstallAs,
     ) -> Result<InstalledPluginView, ApiError> {
         let name = display_name(&exchange);
-        let plugins = catalog
-            .fresh_listing(&installer)
-            .await
-            .map_err(ApiError::bad_request)?;
-        let (offered, target) =
-            package_for(&plugins, exchange.as_str(), &name).map_err(ApiError::bad_request)?;
-        if version.is_some_and(|version| version != offered) {
-            return Err(ApiError::conflict(format!(
-                "The plugin catalog now has version {offered} of the {name} plugin. Nothing was \
-                 changed. Check the new version and try again."
-            )));
-        }
-        let bytes = Bytes::from(
-            catalog
-                .download(target, &name)
-                .await
-                .map_err(ApiError::bad_request)?,
-        );
-        let verified = blocking({
-            let bytes = bytes.clone();
-            let offered = offered.to_string();
-            move || verify_package(&installer, &bytes, exchange.as_str(), &offered, &name)
-        })
-        .await?
-        .map_err(ApiError::bad_request)?;
+        let (verified, bytes) = catalog
+            .fetch(installer, exchange.as_str(), Some(&name), version)
+            .await?;
         self.install_plugin(verified, bytes, install).await
     }
 
@@ -693,6 +731,8 @@ impl RuntimeHandle {
 mod tests {
     use super::*;
 
+    use mochi_plugin_protocol::PROTOCOL_VERSION as PROTOCOL;
+
     fn plugin(targets: &[&str], protocol_version: u32) -> CatalogPlugin {
         CatalogPlugin {
             id: "okx".into(),
@@ -730,28 +770,28 @@ mod tests {
 
     #[test]
     fn another_targets_package_is_never_used() {
-        let plugins = [plugin(&["some-other-target"], PROTOCOL_VERSION)];
+        let plugins = [plugin(&["some-other-target"], PROTOCOL)];
         assert_eq!(
-            package_for(&plugins, "okx", "OKX").unwrap_err(),
+            package_for(&plugins, "okx", "OKX", PROTOCOL).unwrap_err(),
             format!("The plugin catalog has no OKX plugin for this computer ({TARGET})")
         );
-        assert!(available(&plugins).is_empty());
+        assert!(available(&plugins, PROTOCOL).is_empty());
         assert_eq!(
-            package_for(&plugins, "bybit", "BYBIT").unwrap_err(),
+            package_for(&plugins, "bybit", "BYBIT", PROTOCOL).unwrap_err(),
             "The plugin catalog has no BYBIT plugin"
         );
     }
 
     #[test]
     fn another_protocol_is_refused() {
-        let plugins = [plugin(&[TARGET], PROTOCOL_VERSION + 1)];
-        assert!(package_for(&plugins, "okx", "OKX")
+        let plugins = [plugin(&[TARGET], PROTOCOL + 1)];
+        assert!(package_for(&plugins, "okx", "OKX", PROTOCOL)
             .unwrap_err()
             .contains("speaks protocol version"));
-        assert!(available(&plugins).is_empty());
-        let plugins = [plugin(&[TARGET], PROTOCOL_VERSION)];
-        assert!(package_for(&plugins, "okx", "OKX").is_ok());
-        assert_eq!(available(&plugins).len(), 1);
+        assert!(available(&plugins, PROTOCOL).is_empty());
+        let plugins = [plugin(&[TARGET], PROTOCOL)];
+        assert!(package_for(&plugins, "okx", "OKX", PROTOCOL).is_ok());
+        assert_eq!(available(&plugins, PROTOCOL).len(), 1);
     }
 
     #[test]

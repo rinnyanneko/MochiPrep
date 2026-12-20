@@ -7,7 +7,7 @@
 //! files are checked again before every start. Both kinds share that folder and one namespace
 //! of ids.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,11 +17,14 @@ use mochi_plugin_host::{
     InstalledTrust, IntegrationInstaller, IntegrationSource, IntegrationSupervisor, PluginState,
     RestartPolicy,
 };
-use mochi_plugin_protocol::integration::{ConfigField, Destination, IntegrationManifest, Scope};
+use mochi_plugin_protocol::integration::{
+    ConfigField, Destination, IntegrationManifest, Scope, Translations,
+};
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord, StoreError};
 use rusqlite::Connection;
 use serde::Serialize;
 
+use super::catalog::Catalog;
 use super::plugins::Pending;
 use super::redact::redact_secrets;
 use super::Runtime;
@@ -61,6 +64,10 @@ enum Slot {
 pub(super) struct Integrations {
     /// `None`: no plugins folder, so nothing can be installed.
     installer: Option<Arc<IntegrationInstaller>>,
+    /// `None` offline.
+    catalog: Option<Catalog>,
+    /// Being downloaded from it right now.
+    downloading: HashSet<String>,
     plugins: HashMap<String, Slot>,
     /// Uploads waiting for the owner's approval.
     pending: Pending<IntegrationManifest>,
@@ -88,11 +95,13 @@ pub(super) struct Integrations {
 impl Integrations {
     pub(super) fn new(
         installer: Option<Arc<IntegrationInstaller>>,
+        catalog: Option<Catalog>,
         records: &[IntegrationRecord],
         unrecorded: &[String],
     ) -> Self {
         let mut integrations = Integrations {
             installer,
+            catalog,
             started: super::unix_ms(),
             ..Default::default()
         };
@@ -158,13 +167,17 @@ impl Integrations {
     }
 
     /// Ends a change the last run did not finish: the files it set aside come back when the
-    /// change was `unrecorded`, or the record does not mean the files in their place.
+    /// change was `unrecorded`, or the record does not mean the files in their place. Whether this
+    /// build may run them does not matter: another build may.
     fn settle(&mut self, record: &IntegrationRecord, unrecorded: bool) {
         let installer = self.installer.as_ref();
         let Some(left) = installer.and_then(|installer| installer.left_aside(&record.id)) else {
             return;
         };
-        left.finish(!unrecorded && self.manifest(&record.id).is_some());
+        let in_place = installer.is_some_and(|installer| {
+            installer.holds(&record.id, &record.version, &record.publisher_key)
+        });
+        left.finish(!unrecorded && in_place);
         self.load(record);
     }
 
@@ -181,6 +194,9 @@ fn check_files(installer: &IntegrationInstaller, record: &IntegrationRecord) -> 
         return Slot::Invalid(
             "Its publisher key changed. Upload it again to approve the new key.".into(),
         );
+    }
+    if record.official && !installer.is_official_key(&record.publisher_key) {
+        return Slot::Invalid(super::plugins::UNACCEPTED_KEY.into());
     }
     let installed = installer.installed();
     let mut same_id = installed.iter().filter(|plugin| plugin.id == record.id);
@@ -202,13 +218,10 @@ fn check_files(installer: &IntegrationInstaller, record: &IntegrationRecord) -> 
     }
 }
 
-/// The key a plugin's files are checked with: from the owner's record only.
+/// The key a plugin's files are checked with: from the owner's record only. For an official one
+/// too, since files signed by another official key are not the plugin the owner installed.
 fn trust_of(record: &IntegrationRecord) -> InstalledTrust {
-    if record.official {
-        InstalledTrust::Official
-    } else {
-        InstalledTrust::Publisher(record.publisher_key.clone())
-    }
+    InstalledTrust::Publisher(record.publisher_key.clone())
 }
 
 /// Scopes as the API and the records name them.
@@ -219,7 +232,7 @@ fn scope_names(scopes: &BTreeSet<Scope>) -> Vec<String> {
         .collect()
 }
 
-/// One installed integration. Never a config value, only which ones are set.
+/// One installed integration. Never a secret config value, only that it is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationView {
@@ -235,8 +248,12 @@ pub struct IntegrationView {
     pub scopes: Vec<String>,
     pub domains: Vec<String>,
     pub config_fields: Vec<ConfigField>,
+    /// The texts of `config_fields` in other languages.
+    pub translations: Translations,
     /// The config fields with a saved value.
     pub configured: Vec<String>,
+    /// The saved values of the fields that are not secret.
+    pub values: BTreeMap<String, String>,
     pub access: IntegrationAccess,
     /// Where it last said it can post.
     pub destinations: Vec<Destination>,
@@ -332,9 +349,14 @@ impl Runtime {
             config_fields: manifest
                 .map(|m| m.config_fields.clone())
                 .unwrap_or_default(),
+            translations: manifest.map(|m| m.translations.clone()).unwrap_or_default(),
             configured: config
                 .zip(manifest)
                 .map(|(config, manifest)| config.configured(manifest))
+                .unwrap_or_default(),
+            values: config
+                .zip(manifest)
+                .map(|(config, manifest)| config.shown(manifest))
                 .unwrap_or_default(),
             access,
             destinations: serde_json::from_str(&destinations).unwrap_or_default(),
@@ -390,8 +412,8 @@ impl Runtime {
             .integrations
             .configs
             .get(id)
-            .map(|config| config.declared(manifest))
-            .unwrap_or_default();
+            .unwrap_or(&IntegrationConfig::default())
+            .in_use(manifest);
         config.missing(manifest).is_none().then_some(config)
     }
 

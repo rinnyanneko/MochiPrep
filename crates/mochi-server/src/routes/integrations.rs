@@ -1,4 +1,4 @@
-//! Integration plugins (chat platforms): the list, an upload, the owner's approval, whether each
+//! Integration plugins (chat platforms): the list, the official ones on offer, an upload, the owner's approval, whether each
 //! is on and whom it may serve, and removal. The work is in `runtime/integrations`.
 
 use std::collections::BTreeMap;
@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use super::plugins::UPLOAD_LIMIT;
 use crate::error::ApiError;
 use crate::runtime::integrations::{IntegrationListView, IntegrationUpload, IntegrationView};
+use crate::runtime::plugins::CatalogView;
 use crate::AppState;
 
 /// Its body is a package, not JSON.
@@ -22,6 +23,12 @@ pub const UPLOAD_PATH: &str = "/api/integrations/upload";
 /// A JSON body. Its rejection can quote the body, which may hold a token, so every route
 /// answers with a fixed text instead.
 type Body<T> = Result<Json<T>, JsonRejection>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Install {
+    id: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +55,8 @@ struct Config {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/integrations", get(list))
+        .route("/api/integrations/catalog", get(catalog))
+        .route("/api/integrations/install", post(install))
         // The guard enforces the limit; axum's own default would refuse a package first.
         .route(
             UPLOAD_PATH,
@@ -63,6 +72,20 @@ pub fn router() -> Router<AppState> {
 
 async fn list(State(state): State<AppState>) -> Result<Json<IntegrationListView>, ApiError> {
     Ok(Json(state.runtime.call(|r| r.integration_list()).await??))
+}
+
+async fn catalog(State(state): State<AppState>) -> Result<Json<CatalogView>, ApiError> {
+    Ok(Json(state.runtime.integration_catalog().await?))
+}
+
+/// Downloads the plugin from the official catalog, then goes on as with an upload.
+async fn install(
+    State(state): State<AppState>,
+    input: Body<Install>,
+) -> Result<Json<IntegrationUpload>, ApiError> {
+    let Json(Install { id }) =
+        input.map_err(|_| ApiError::bad_request("Name the plugin to install"))?;
+    Ok(Json(state.runtime.download_integration(id).await?))
 }
 
 /// The guard has already checked the content type and the size.

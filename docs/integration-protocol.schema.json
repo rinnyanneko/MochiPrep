@@ -605,6 +605,16 @@
           "$ref": "#/$defs/ConfigField"
         }
       },
+      "translations": {
+        "description": "The labels, help, headings and option labels of `config_fields` in other languages. One\nwithout a translation is shown as it is.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
       "domains": {
         "description": "The hosts the plugin talks to, shown to the owner before they trust it.",
         "type": "array",
@@ -653,7 +663,7 @@
         ]
       },
       "ConfigField": {
-        "description": "One value the owner fills in, such as a bot token.",
+        "description": "One value the owner fills in, such as a bot token. MochiPrep draws it and checks what is\ntyped; everything in it is shown as plain text.",
         "type": "object",
         "properties": {
           "name": {
@@ -663,8 +673,59 @@
             "type": "string"
           },
           "secret": {
-            "description": "Never shown again once saved, and masked in every text from the plugin.",
+            "description": "Never shown again once saved, and masked in every text from the plugin. Only for text.",
             "type": "boolean"
+          },
+          "type": {
+            "$ref": "#/$defs/FieldKind"
+          },
+          "optional": {
+            "description": "It may stay empty, and is then left out of `configure` unless it has a default. Only for\ntext and numbers.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "Sent until the owner chooses. Required for a toggle and a select, not for a secret.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "help": {
+            "description": "Shown under the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "description": "A heading above this field, for it and those after it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "description": "The choices of a select.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/FieldOption"
+            }
+          },
+          "min": {
+            "description": "The least a number may be.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max": {
+            "description": "The most a number may be.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         },
         "additionalProperties": false,
@@ -672,6 +733,49 @@
           "name",
           "label",
           "secret"
+        ]
+      },
+      "FieldKind": {
+        "description": "What a [`ConfigField`] holds. Every value is a string on the wire.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "text"
+            ]
+          },
+          {
+            "description": "A whole decimal number, such as `-5`.",
+            "type": "string",
+            "const": "number"
+          },
+          {
+            "description": "`true` or `false`.",
+            "type": "string",
+            "const": "toggle"
+          },
+          {
+            "description": "The `value` of one of the field's options.",
+            "type": "string",
+            "const": "select"
+          }
+        ]
+      },
+      "FieldOption": {
+        "description": "One choice of a [`FieldKind::Select`].",
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "label"
         ]
       },
       "Scope": {

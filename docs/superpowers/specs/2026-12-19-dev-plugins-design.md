@@ -21,7 +21,7 @@ The same gaps hold back Bybit's and Binance's stock pairs and replay history.
 ## Not goals
 
 - Updating a plugin without a click. An update disarms and disconnects the exchange's accounts, so the owner picks the moment.
-- Integration (chat) plugins, and third-party plugins' updates.
+- Integration (chat) plugins, and third-party plugins' updates. (On 2026-12-20 the owner asked for the Dev channel to publish the Discord plugin too. It has a list of its own, `dev/integrations.json`, made and signed as `plugins.json` is. Changing between the two official keys keeps its settings, since both are MochiPrep's.)
 - Running an unsigned plugin, or loosening any check before a start.
 
 ## Approaches

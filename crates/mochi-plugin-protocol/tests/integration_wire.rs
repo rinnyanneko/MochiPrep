@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mochi_plugin_protocol::integration::{
-    Answer, Button, Card, CardDelivery, CardField, ConnectionState, IntegrationEnvelope,
+    Answer, Button, Card, CardDelivery, CardField, ConnectionState, FieldKind, IntegrationEnvelope,
     IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationRequest, Origin, Scope,
 };
 use mochi_plugin_protocol::manifest::Manifest;
@@ -26,6 +26,36 @@ fn a_manifest_round_trips() {
     let manifest: IntegrationManifest = serde_json::from_value(manifest_json()).unwrap();
     assert_eq!(manifest.scopes, BTreeSet::from([Scope::Notify]));
     assert_eq!(serde_json::to_value(&manifest).unwrap(), manifest_json());
+}
+
+/// `manifest_json` is one from before fields had a type.
+#[test]
+fn a_phase_2_manifest_reads_as_before() {
+    let manifest: IntegrationManifest = serde_json::from_value(manifest_json()).unwrap();
+    let field = &manifest.config_fields[0];
+    assert_eq!(field.kind, FieldKind::Text);
+    assert!(field.secret && !field.optional && field.default.is_none());
+    assert!(manifest.translations.is_empty());
+    assert_eq!(serde_json::to_value(&manifest).unwrap(), manifest_json());
+}
+
+#[test]
+fn a_field_of_each_kind_round_trips() {
+    let mut json = manifest_json();
+    json["config_fields"] = json!([
+        { "name": "token", "label": "Bot token", "secret": true, "help": "From the portal" },
+        { "name": "room", "label": "Room", "secret": false, "optional": true, "section": "Posting" },
+        { "name": "limit", "label": "Limit", "secret": false, "type": "number", "min": -1, "max": 9, "default": "3" },
+        { "name": "loud", "label": "Loud", "secret": false, "type": "toggle", "default": "false" },
+        { "name": "size", "label": "Size", "secret": false, "type": "select", "default": "s",
+          "options": [{ "value": "s", "label": "Small" }, { "value": "l", "label": "Large" }] }
+    ]);
+    json["translations"] = json!({ "ja": { "Small": "小" } });
+    let manifest: IntegrationManifest = serde_json::from_value(json.clone()).unwrap();
+    let kinds: Vec<_> = manifest.config_fields.iter().map(|f| f.kind).collect();
+    use FieldKind::{Number, Select, Text, Toggle};
+    assert_eq!(kinds, [Text, Text, Number, Toggle, Select]);
+    assert_eq!(serde_json::to_value(&manifest).unwrap(), json);
 }
 
 #[test]

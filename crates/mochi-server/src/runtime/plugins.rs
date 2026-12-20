@@ -297,7 +297,7 @@ pub(super) fn set_unrecorded_in(
 }
 
 /// An official plugin this build does not take as official.
-const UNACCEPTED_KEY: &str =
+pub(super) const UNACCEPTED_KEY: &str =
     "It is signed with a key this version of MochiPrep does not accept. Install the official \
      plugin again.";
 
@@ -411,11 +411,7 @@ impl ExchangePlugins {
         let Some(left) = installer.left_aside(&record.id) else {
             return;
         };
-        let in_place = installer.installed().iter().any(|plugin| {
-            plugin.id == record.id
-                && plugin.version == record.version
-                && same_key(&plugin.publisher_key, &record.publisher_key)
-        });
+        let in_place = installer.holds(&record.id, &record.version, &record.publisher_key);
         left.finish(!unrecorded && in_place);
         self.reload(record);
     }

@@ -150,6 +150,9 @@ pub struct RuntimeOptions {
     /// The official plugin catalog ([`catalog::Catalog::official`]). `None` offline: nothing is
     /// downloaded, and the OKX plugin is not installed on upgrade.
     pub plugin_catalog: Option<catalog::Catalog>,
+    /// The official catalog of integration plugins ([`catalog::Catalog::integrations`]). `None`
+    /// offline.
+    pub integration_catalog: Option<catalog::Catalog>,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -207,6 +210,7 @@ impl RuntimeOptions {
             kdf: DEFAULT_KDF,
             plugins_dir: None,
             plugin_catalog: None,
+            integration_catalog: None,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -303,19 +307,18 @@ impl RuntimeHandle {
                 );
             }
             let mut exchanges = Installer::new(&dir);
-            // Exchange plugins only: no integration is published for the Dev channel.
+            let mut integrations = IntegrationInstaller::new(&dir);
             if let Some(key) = crate::dev_plugin_key() {
-                exchanges = exchanges.also_official(key);
+                exchanges = exchanges.also_official(&key);
+                integrations = integrations.also_official(key);
             }
-            (
-                Arc::new(exchanges),
-                Arc::new(IntegrationInstaller::new(&dir)),
-            )
+            (Arc::new(exchanges), Arc::new(integrations))
         });
         let (installer, integration_installer) = installers.unzip();
         #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
         let mut integrations = integrations::Integrations::new(
             integration_installer,
+            options.integration_catalog,
             &mochi_store::integrations(&options.db)?,
             &integrations::unrecorded_changes(&options.db)?,
         );

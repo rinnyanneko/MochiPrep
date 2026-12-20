@@ -728,7 +728,165 @@ async fn a_field_left_out_keeps_its_value() {
         .db(|conn| mochi_store::integration_configs(conn).unwrap())
         .await;
     let saved: Value = serde_json::from_str(&saved[0].1).unwrap();
-    assert_eq!(saved, json!({ "token": SECRET, "room": "lobby" }));
+    // Marked when saved as readable, so no later manifest can make a secret so.
+    assert_eq!(
+        saved,
+        json!({ "token": SECRET, "room": { "plain": "lobby" } })
+    );
+    w.shutdown().await;
+}
+
+/// `manifest`, with a setting of every kind besides the token.
+fn rich_manifest(version: &str) -> Value {
+    let mut manifest = manifest(version, &["notify"]);
+    manifest["config_fields"] = json!([
+        { "name": "token", "label": "Bot token", "secret": true },
+        { "name": "room", "label": "Room", "secret": false, "optional": true },
+        { "name": "limit", "label": "Limit", "secret": false, "type": "number", "default": "3", "min": 1, "max": 9 },
+        { "name": "loud", "label": "Loud", "secret": false, "type": "toggle", "default": "false" },
+        { "name": "size", "label": "Size", "secret": false, "type": "select", "default": "s",
+          "options": [{ "value": "s", "label": "Small" }, { "value": "l", "label": "Large" }] }
+    ]);
+    manifest["translations"] = json!({ "ja": { "Small": "小" } });
+    manifest
+}
+
+async fn rich(w: &World, key: &TestKey) {
+    w.install(key, sign(key, &rich_manifest("1.0.0"))).await;
+}
+
+async fn save(w: &World, values: Value) -> (u16, Value) {
+    w.send("PUT", CONFIG, Some(json!({ "values": values })))
+        .await
+}
+
+#[tokio::test]
+async fn plain_settings_are_shown_and_secrets_are_not() {
+    let w = world();
+    let key = TestKey::generate();
+    rich(&w, &key).await;
+    let view = w.view().await;
+    assert_eq!(view["values"], json!({}));
+    assert_eq!(view["translations"], json!({ "ja": { "Small": "小" } }));
+    assert_eq!(
+        view["configFields"],
+        rich_manifest("1.0.0")["config_fields"]
+    );
+    let given = json!({ "token": SECRET, "room": "lobby", "loud": "true" });
+    let (status, view) = save(&w, given).await;
+    assert_eq!(status, 200, "{view}");
+    let shown = json!({ "room": "lobby", "loud": "true" });
+    assert_eq!(view["values"], shown);
+    let w = w.restart().await;
+    let view = w.view().await;
+    assert_eq!(view["values"], shown);
+    assert_eq!(view["configured"], json!(["loud", "room", "token"]));
+    assert!(!view.to_string().contains(SECRET));
+    // It got its defaults too.
+    w.state_is("running").await;
+    let sent = w.plugin.fields.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(sent, ["limit", "loud", "room", "size", "token"]);
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_wrong_value_is_refused_and_nothing_is_saved() {
+    let w = world();
+    let key = TestKey::generate();
+    rich(&w, &key).await;
+    for (field, value, label) in [
+        ("limit", "many", "Limit"),
+        ("limit", "2.5", "Limit"),
+        ("limit", "0", "Limit"),
+        ("limit", "10", "Limit"),
+        ("loud", "yes", "Loud"),
+        ("size", "Small", "Size"),
+        ("token", "", "Bot token"),
+    ] {
+        let mut given = json!({ "token": SECRET, "room": "lobby" });
+        given[field] = json!(value);
+        let (status, body) = save(&w, given).await;
+        assert_eq!(status, 400, "{field}={value}: {body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(label), "{field}={value}: {error}");
+    }
+    let view = w.view().await;
+    assert_eq!(view["values"], json!({}));
+    assert_eq!(view["configured"], json!([]));
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_optional_setting_can_be_cleared() {
+    let w = world();
+    let key = TestKey::generate();
+    rich(&w, &key).await;
+    let given = json!({ "token": SECRET, "room": "lobby", "limit": "7" });
+    assert_eq!(save(&w, given).await.0, 200);
+    // One with a default goes back to it.
+    let (status, view) = save(&w, json!({ "room": " ", "limit": "" })).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["values"], json!({}));
+    assert_eq!(view["configured"], json!(["token"]));
+    until("configured without the room", async || {
+        let last = w.plugin.fields.lock().unwrap().last().cloned();
+        last.is_some_and(|fields| fields == ["limit", "loud", "size", "token"])
+    })
+    .await;
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_secret_never_becomes_readable() {
+    let w = world();
+    let key = TestKey::generate();
+    w.install(&key, package(&key, "1.0.0")).await;
+    w.ok("PUT", CONFIG, Some(values())).await;
+    let mut next = manifest("1.1.0", &["notify"]);
+    next["config_fields"][0]["secret"] = json!(false);
+    let (status, body) = w.upload(sign(&key, &next)).await;
+    assert_eq!(status, 200, "{body}");
+    let w = w.restart().await;
+    let view = w.view().await;
+    assert_eq!(view["state"], "needs_config");
+    assert_eq!(view["configured"], json!(["room"]));
+    assert_eq!(view["values"], json!({ "room": "general" }));
+    assert!(!format!("{body}{view}").contains(SECRET));
+    // Still kept out of every text while it is stored.
+    let text = w.state.runtime.call(|r| r.redact(SECRET)).await.unwrap();
+    assert!(!text.contains(SECRET), "{text}");
+    // The next save deletes it.
+    w.ok(
+        "PUT",
+        CONFIG,
+        Some(json!({ "values": { "token": "now-open" } })),
+    )
+    .await;
+    let saved = w
+        .db(|conn| mochi_store::integration_configs(conn).unwrap())
+        .await;
+    assert!(!saved[0].1.contains(SECRET));
+    assert_eq!(w.view().await["values"]["token"], "now-open");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn settings_are_not_shown_while_locked() {
+    let w = world();
+    let key = TestKey::generate();
+    rich(&w, &key).await;
+    let given = json!({ "token": SECRET, "room": "lobby" });
+    assert_eq!(save(&w, given).await.0, 200);
+    let runtime = w.state.runtime.clone();
+    runtime.enable_vault(PASSWORD.into()).await.unwrap();
+    let w = w.restart().await;
+    let view = w.view().await;
+    assert_eq!(view["state"], "locked");
+    assert_eq!(view["values"], json!({}));
+    assert!(!view.to_string().contains("lobby"));
+    let runtime = w.state.runtime.clone();
+    runtime.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(w.view().await["values"], json!({ "room": "lobby" }));
     w.shutdown().await;
 }
 

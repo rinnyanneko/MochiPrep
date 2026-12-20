@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildFolder, nextDevVersion, prepare, preparePlugins } from './dev-update.mjs';
 import { generateKey, publicKeyText, sign } from './minisign.mjs';
 import { buildPackage } from './plugin-package.mjs';
-import { PLUGIN_IDS, buildCatalog, packageAssetName } from './plugins-catalog.mjs';
+import { CATALOG_FILES, INTEGRATION_IDS, PLUGIN_IDS, buildCatalog, packageAssetName } from './plugins-catalog.mjs';
 import { KNOWN_TRIPLES } from './triples.mjs';
 
 const version = '0.1.2-dev.42';
@@ -68,50 +68,63 @@ test('prepare finds all six target trees and refuses a wrong key or changed bund
   assert.throws(() => prepare(...args, join(root, 'missing'), publicKey), /Expected one MochiPrep_/);
 });
 
-test('the plugins are published only with the signed catalog of this very build', (t) => {
+test('the plugins are published only with the signed catalogs of this very build', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dev-plugins-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   const encoded = Buffer.from(officialKey).toString('base64');
   const base = 'https://updates.example.com/packages';
-  const packages = Object.fromEntries(PLUGIN_IDS.map((id) => {
-    const staticManifest = readFileSync(new URL(`../crates/mochi-exchange-${id}/manifest.json`, import.meta.url), 'utf8');
+  const ids = [...PLUGIN_IDS, ...INTEGRATION_IDS];
+  const packages = Object.fromEntries(ids.map((id) => {
+    const crate = INTEGRATION_IDS.includes(id) ? `mochi-integration-${id}` : `mochi-exchange-${id}`;
+    const staticManifest = readFileSync(new URL(`../crates/${crate}/manifest.json`, import.meta.url), 'utf8');
     return [id, Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, Buffer.from(buildPackage({
       exe: Buffer.from(`${id} ${target}`), staticManifest, target, devVersion: version, secret: key,
     }))]))];
   }));
   const dir = join(root, 'plugins');
   mkdirSync(dir);
-  for (const id of PLUGIN_IDS) {
+  for (const id of ids) {
     for (const target of KNOWN_TRIPLES) writeFileSync(join(dir, packageAssetName(target, id)), packages[id][target]);
   }
-  const writeCatalog = (signer = key, of = commit) => {
+  const writeCatalog = (kind, signer = key, of = commit) => {
     const baseUrl = buildFolder(version, of, '1', base);
-    const catalog = buildCatalog({ baseUrl, devVersion: version, packages, officialKey });
-    writeFileSync(join(dir, 'plugins.json'), catalog);
-    writeFileSync(join(dir, 'plugins.json.minisig'), sign(Buffer.from(catalog), signer, 'timestamp:1'));
+    const catalog = buildCatalog({ kind, baseUrl, devVersion: version, packages, officialKey });
+    writeFileSync(join(dir, CATALOG_FILES[kind]), catalog);
+    writeFileSync(join(dir, `${CATALOG_FILES[kind]}.minisig`), sign(Buffer.from(catalog), signer, 'timestamp:1'));
   };
   const run = (name) => preparePlugins(version, commit, base.replace('.com', '.com:443'), dir, join(root, name), encoded);
 
-  writeCatalog();
+  for (const kind of Object.keys(CATALOG_FILES)) writeCatalog(kind);
   run('good');
   const okx = JSON.parse(readFileSync(join(root, 'good', 'plugins.json'), 'utf8')).plugins[0];
   assert.equal(okx.version, version);
   assert.equal(okx.targets[KNOWN_TRIPLES[0]].url, `${base}/${version}-${commit}-r1/okx-${KNOWN_TRIPLES[0]}.mochiplugin`);
   assert.ok(existsSync(join(root, 'good', `binance-${KNOWN_TRIPLES[5]}.mochiplugin`)));
+  const [discord] = JSON.parse(readFileSync(join(root, 'good', 'integrations.json'), 'utf8')).plugins;
+  assert.deepEqual([discord.id, discord.version], ['discord', version]);
+  assert.ok(existsSync(join(root, 'good', `discord-${KNOWN_TRIPLES[5]}.mochiplugin`)));
 
-  writeCatalog(generateKey());
-  assert.throws(() => run('wrong-key'), /configured Dev updater key/);
-  writeCatalog(key, 'b'.repeat(40));
-  assert.throws(() => run('other-commit'), /not of this build/);
-  writeCatalog();
-  const first = join(dir, packageAssetName(KNOWN_TRIPLES[0], 'okx'));
-  writeFileSync(first, `${packages.okx[KNOWN_TRIPLES[0]]} `);
-  assert.throws(() => run('changed'), /does not list these packages/);
-  rmSync(first);
-  assert.throws(() => run('missing'), /missing the okx package/);
-  for (const name of ['wrong-key', 'other-commit', 'changed', 'missing']) assert.equal(existsSync(join(root, name)), false);
+  // Neither catalog is published when the other one is wrong.
+  for (const [kind, file] of Object.entries(CATALOG_FILES)) {
+    const id = kind === 'integration' ? 'discord' : 'okx';
+    const refused = (name, error) => {
+      assert.throws(() => run(`${kind}-${name}`), error);
+      assert.equal(existsSync(join(root, `${kind}-${name}`)), false);
+    };
+    writeCatalog(kind, generateKey());
+    refused('wrong-key', new RegExp(`${file} does not verify`));
+    writeCatalog(kind, key, 'b'.repeat(40));
+    refused('other-commit', new RegExp(`${file} is not of this build`));
+    writeCatalog(kind);
+    const first = join(dir, packageAssetName(KNOWN_TRIPLES[0], id));
+    writeFileSync(first, `${packages[id][KNOWN_TRIPLES[0]]} `);
+    refused('changed', new RegExp(`${file} does not list these packages`));
+    rmSync(first);
+    refused('missing', new RegExp(`missing the ${id} package`));
+    writeFileSync(first, packages[id][KNOWN_TRIPLES[0]]);
+  }
 });
 
 const bash = process.platform === 'win32'
@@ -133,7 +146,8 @@ function publish(t, scenario, expectedStatus = 0) {
   }));
   if (scenario !== 'stable' && scenario !== 'no-plugins') {
     mkdirSync(join(cwd, 'plugin-publication'));
-    for (const name of ['plugins.json', 'plugins.json.minisig', 'plugin']) writeFileSync(join(cwd, 'plugin-publication', name), 'bundle');
+    const names = ['plugins.json', 'plugins.json.minisig', 'integrations.json', 'integrations.json.minisig', 'plugin'];
+    for (const name of names.filter((name) => scenario !== 'no-integrations' || !name.startsWith('integrations'))) writeFileSync(join(cwd, 'plugin-publication', name), 'bundle');
   }
   writeFileSync(join(cwd, 'previous.json'), JSON.stringify({
     version: scenario === 'stable' ? '0.10.0' : scenario === 'already-published' ? version : '0.1.2-dev.41',
@@ -218,7 +232,7 @@ test('publishing compares immutable bytes and refreshes the feed after a push co
   assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r2\/artifact\n/);
   assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r1\/plugin\n/);
   assert.ok(trace.lastIndexOf('upload ') < trace.indexOf(' push '));
-  assert.match(trace, /add -- dev\/plugins\.json dev\/plugins\.json\.minisig/);
+  assert.match(trace, /add -- dev\/plugins\.json dev\/plugins\.json\.minisig dev\/integrations\.json dev\/integrations\.json\.minisig/);
 });
 
 test('a Dev update without its plugins is not published', (t) => {
@@ -227,6 +241,7 @@ test('a Dev update without its plugins is not published', (t) => {
     return;
   }
   assert.throws(() => publish(t, 'no-plugins', 1), /trace/);
+  assert.throws(() => publish(t, 'no-integrations', 1), /trace/);
 });
 
 test('Stable advances only its own manifest on the shared feed branch', (t) => {

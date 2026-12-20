@@ -2,7 +2,7 @@
 
 This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform, and passes on what its people ask there. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
 
-**Status.** This is protocol version 1. It may still change until the first official integration plugin ships, and a plugin that answers a different version is refused. No official integration plugin has been released yet.
+**Status.** This is protocol version 1. It may still change until the first release with the official Discord plugin (`crates/mochi-integration-discord`), and a plugin that answers a different version is refused.
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 
@@ -58,13 +58,15 @@ The plugin decides nothing about a command. It says what was typed, by whom and 
 - `interaction` is the platform's own id of this message or press. `respond` names it, and the same id never runs twice.
 - `user` and `chat` are the platform's ids of who sent it and where. Take them from the platform, never from the text. `private` says that the chat is between the bot and that person.
 - `sent_at_ms` is the platform's time of the message, not the plugin's. A command older than 2 minutes, or sent before MochiPrep started, is not run: otherwise one typed while the computer was off would close a position hours later.
-- `args` is everything after the name, as typed. Do not split or trim it.
+- `args` is everything after the name, as typed. Do not split or trim it. A plugin that asks for the agent and the message of a `tell` apart puts the character U+001F (`\u001f` in JSON) between them, which ends the name: with a space, an agent called "Momo buy" would get the "buy less" meant for "Momo".
 - `value` is the pressed button's, unchanged.
 
 Every command that is well formed gets at most one `respond` each time it is handed over, and never runs twice. Handed over again soon, it gets none; much later, it may be refused as too old. The `answer` is one of:
 
 - `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
 - `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
+
+A plugin may refuse by itself, without passing the command on, whom `configure` did not name, and a chat it did not name. It may tell a listed person the id of a chat that is not listed, so the owner can add it. It never carries out or confirms anything by itself: MochiPrep checks the sender, the chat and the scope again for everything it is handed. Where the platform wants a sign of life first ("thinking"), give it before passing the command on, and do not pass it on when the platform no longer takes one: the person was told that it failed, and will try again.
 
 A person may ask 20 times a minute. The next command or press gets a card that says so, and those after it get no answer until the minute is over.
 
@@ -108,9 +110,42 @@ The `hello` answer is the plugin's manifest:
 
 - `kind` is always `integration`. It is what tells this manifest from an exchange's.
 - `id` is lowercase and shares one namespace with exchange plugins. `okx`, `bybit` and `binance` are refused.
-- `config_fields` are the values the owner fills in, at most 16. A field with `secret: true` is never shown again once saved.
+- `config_fields` are the values the owner fills in, at most 16. MochiPrep draws them on the plugin's page; see [Settings](#settings).
+- `translations` is optional: the texts of `config_fields` in other languages.
 - `domains` are the hosts the plugin talks to. The owner sees them before approving, but MochiPrep cannot enforce them.
 - `scopes` is what the plugin asks to do: `notify` (receive notifications), and `read`, `act`, `act_confirmed`, `instruct` and `settings` for the [commands](#commands) above. Ask only for what the plugin needs. An update that asks for more than the owner granted has to be approved again.
+
+### Settings
+
+A plugin has no page of its own. It declares its settings, and MochiPrep draws them, checks what the owner types and sends the result in `configure`:
+
+```json
+{
+  "config_fields": [
+    { "name": "token", "label": "Bot token", "secret": true, "help": "Your application > Bot > Reset Token" },
+    { "name": "limit", "label": "Posts per minute", "secret": false, "type": "number", "min": 1, "max": 60, "default": "20", "section": "Posting" },
+    { "name": "quiet", "label": "Post quietly", "secret": false, "type": "toggle", "default": "false" },
+    { "name": "size", "label": "Card size", "secret": false, "type": "select", "default": "full",
+      "options": [{ "value": "full", "label": "Full" }, { "value": "short", "label": "Short" }] }
+  ],
+  "translations": { "zh-Hant": { "Bot token": "機器人權杖", "Post quietly": "安靜發送" } }
+}
+```
+
+| key | meaning |
+| --- | --- |
+| `type` | `text` (when left out), `number`, `toggle` or `select` |
+| `secret` | Text that is never shown again once saved. If an update calls such a field not secret, the owner has to fill it in again. |
+| `optional` | The owner may leave it empty. It is then not in `config`, unless it has a `default`, which is sent instead. Only for `text` and `number`. |
+| `default` | Sent until the owner chooses. `toggle` and `select` need one, and a secret cannot have one. |
+| `help` | Shown under the field |
+| `section` | A heading above this field and those after it |
+| `options` | The choices of a `select`, each a `value` and a `label` |
+| `min`, `max` | The least and most a `number` may be |
+
+Every value is a string: a number is written as `20`, a toggle is `true` or `false`, and a select is the `value` of an option. A saved value that an update no longer allows is replaced by the default.
+
+`translations` maps a language (`zh-Hant`, `zh-Hans` or `ja`) to the English text and its translation. It covers labels, help, headings and option labels. One that is missing is shown in English, and one for a text the fields do not have is refused. All texts are shown as plain text.
 
 ## Limits
 
@@ -120,6 +155,9 @@ The `hello` answer is the plugin's manifest:
 | user id | 1 to 20 decimal digits |
 | chat id, destination id | 1 to 64 printable ASCII characters, no spaces |
 | label, destination name | 64 characters |
+| label, heading and option label of a setting | 1 to 64 characters |
+| help of a setting | 300 characters |
+| options of a `select` | 2 to 20, each `value` 1 to 64 printable ASCII characters, no spaces |
 | config value | 4096 bytes of UTF-8, no control characters |
 | notifications waiting for one plugin | 64; more are dropped |
 | `interaction` | 1 to 128 printable ASCII characters, no spaces |

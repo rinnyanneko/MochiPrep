@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// Writes the official plugin catalog (`plugins.json`) for one draft release, once, after every
+// Writes an official plugin catalog (`plugins.json`: exchange plugins, `integrations.json`:
+// integration plugins) for one draft release, once, after every
 // build leg has uploaded its plugin packages, and turns Tauri's signature of it into the `.minisig`
 // the core reads. The format is the one crates/mochi-server/src/runtime/catalog.rs reads.
 //
 //   node scripts/plugins-catalog.mjs --tag vX.Y.Z --packages <dir> --out plugins.json
+//   node scripts/plugins-catalog.mjs --kind integration --tag vX.Y.Z --packages <dir> --out integrations.json
 //   node scripts/plugins-catalog.mjs --catalog plugins.json --tauri-sig plugins.json.sig --out plugins.json.minisig
 //
 // With --dev-version X.Y.Z-dev.N, the Dev channel's catalog: the packages carry that version, and
 // they and the catalog are signed by the key in $MOCHIPREP_DEV_UPDATER_PUBKEY. --base-url then
 // takes the place of --tag: the folder the packages are published in.
 //
-// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`, `binance-...`) for every shipped target. Each package must be signed by
+// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`, `binance-...`, `discord-...`) for every shipped target. Each package must be signed by
 // the official key (the updater key) and built for its own target, so a catalog never lists a
 // package the core would refuse. The URLs name the tag, not `latest`: a catalog then never points
 // at another release's packages.
@@ -26,8 +28,21 @@ import { oneLine, readCliFile, writeCliFile } from './cli-paths.mjs';
 
 export const CATALOG_FORMAT = 1;
 
-/** The plugins the official catalog lists, in the order it lists them. */
+/** The plugins the official exchange catalog lists, in the order it lists them. */
 export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
+
+/** As PLUGIN_IDS, of the integration catalog. */
+export const INTEGRATION_IDS = ['discord'];
+
+/** The catalog file of each kind. */
+export const CATALOG_FILES = { exchange: 'plugins.json', integration: 'integrations.json' };
+
+/** The plugins a catalog of `kind` lists. */
+export function idsOfKind(kind) {
+  if (kind === 'exchange') return PLUGIN_IDS;
+  if (kind === 'integration') return INTEGRATION_IDS;
+  throw new Error('--kind must be exchange or integration');
+}
 
 /** The release asset of plugin `id`'s package for `triple`. */
 export function packageAssetName(triple, id = 'okx') {
@@ -42,7 +57,7 @@ export function packageUrl(tag, triple, id = 'okx') {
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /** The signed manifest of `bytes`, once it verifies under `officialKey` and is built for `triple`. */
-function checkedManifest(bytes, triple, id, officialKey) {
+function checkedManifest(bytes, triple, id, kind, officialKey) {
   const name = packageAssetName(triple, id);
   let pkg;
   try {
@@ -61,6 +76,9 @@ function checkedManifest(bytes, triple, id, officialKey) {
   if (manifest.executable_sha256 !== sha256(Buffer.from(pkg.executable, 'base64'))) {
     throw new Error(`${name}'s executable does not match its manifest`);
   }
+  // An exchange plugin's manifest names no kind.
+  const found = manifest.kind ?? 'exchange';
+  if (found !== kind) throw new Error(`${name} is an ${found} plugin, not an ${kind} plugin`);
   if (manifest.id !== id) throw new Error(`${name} is the ${manifest.id} plugin`);
   return manifest;
 }
@@ -81,20 +99,20 @@ function packageUrls({ tag, baseUrl, devVersion }) {
 }
 
 /**
- * The catalog text for `tag`, or for the Dev build `devVersion` in `baseUrl`. `packages` maps each plugin id to a map of every shipped triple to
- * its package's bytes; a missing one is an error, as is a package that does not verify under
- * `officialKey`.
+ * The catalog text of `kind` for `tag`, or for the Dev build `devVersion` in `baseUrl`. `packages` maps
+ * each plugin id to a map of every shipped triple to its package's bytes; a missing one is an error, as
+ * is a package that does not verify under `officialKey`.
  */
-export function buildCatalog({ tag, baseUrl, devVersion, packages, officialKey }) {
+export function buildCatalog({ tag, baseUrl, devVersion, packages, officialKey, kind = 'exchange' }) {
   const urlOf = packageUrls({ tag, baseUrl, devVersion });
-  const plugins = PLUGIN_IDS.map((id) => {
+  const plugins = idsOfKind(kind).map((id) => {
     const own = packages[id] ?? {};
     const missing = KNOWN_TRIPLES.filter((triple) => !own[triple]);
     if (missing.length) throw new Error(`missing the ${id} package for ${missing.join(', ')}`);
     let plugin;
     for (const triple of KNOWN_TRIPLES) {
       const bytes = own[triple];
-      const manifest = checkedManifest(bytes, triple, id, officialKey);
+      const manifest = checkedManifest(bytes, triple, id, kind, officialKey);
       if (devVersion && manifest.version !== devVersion) {
         throw new Error(`${packageAssetName(triple, id)} is not version ${devVersion}`);
       }
@@ -125,10 +143,10 @@ export function catalogSignature(catalog, tauriSig, officialKey) {
   return text;
 }
 
-/** Every package in `directory`, by plugin and target. Missing ones are left out. */
-export function readPackages(directory) {
+/** Every package of `kind` in `directory`, by plugin and target. Missing ones are left out. */
+export function readPackages(directory, kind = 'exchange') {
   const packages = {};
-  for (const id of PLUGIN_IDS) {
+  for (const id of idsOfKind(kind)) {
     packages[id] = {};
     for (const triple of KNOWN_TRIPLES) {
       try {
@@ -146,6 +164,7 @@ export function readPackages(directory) {
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({
     options: {
+      kind: { type: 'string' },
       tag: { type: 'string' },
       'dev-version': { type: 'string' },
       'base-url': { type: 'string' },
@@ -160,8 +179,8 @@ if (isMain(import.meta.url)) {
     const devVersion = values['dev-version'];
     const baseUrl = values['base-url'];
     if (values.catalog || values['tauri-sig']) {
-      if (!values.catalog || !values['tauri-sig'] || values.tag || baseUrl || values.packages) {
-        throw new Error('--catalog and --tauri-sig go together, without --tag, --base-url and --packages');
+      if (!values.catalog || !values['tauri-sig'] || values.kind || values.tag || baseUrl || values.packages) {
+        throw new Error('--catalog and --tauri-sig go together, without --kind, --tag, --base-url and --packages');
       }
       const catalog = readCliFile('catalog', values.catalog);
       writeCliFile('out', values.out, catalogSignature(catalog, readCliFile('tauri-sig', values['tauri-sig'], 'utf8'), channelKeyText(devVersion)));
@@ -169,8 +188,9 @@ if (isMain(import.meta.url)) {
       if (!values.packages || Boolean(values.tag) === Boolean(devVersion) || Boolean(baseUrl) !== Boolean(devVersion)) {
         throw new Error('--packages is required, with either --tag or both --dev-version and --base-url');
       }
-      const packages = readPackages(values.packages);
-      writeCliFile('out', values.out, buildCatalog({ tag: values.tag, baseUrl, devVersion, packages, officialKey: channelKeyText(devVersion) }));
+      const kind = values.kind ?? 'exchange';
+      const packages = readPackages(values.packages, kind);
+      writeCliFile('out', values.out, buildCatalog({ kind, tag: values.tag, baseUrl, devVersion, packages, officialKey: channelKeyText(devVersion) }));
     }
   } catch (error) {
     console.error(`plugins-catalog: ${oneLine(error.message)}`);

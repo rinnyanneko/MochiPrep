@@ -2674,6 +2674,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-integration-discord"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "mochi-domain",
+ "mochi-integration-discord",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "rand 0.8.8",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-launcher"
 version = "0.2.1"
 dependencies = [
@@ -2831,6 +2849,7 @@ dependencies = [
  "mochi-exchange-binance",
  "mochi-exchange-bybit",
  "mochi-exchange-okx",
+ "mochi-integration-discord",
  "mochi-launcher-core",
  "mochi-market",
  "mochi-plugin-host",
@@ -3898,6 +3917,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "rustls",

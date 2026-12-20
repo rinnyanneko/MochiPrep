@@ -1,4 +1,4 @@
-import { Plus, RotateCcw, ShieldAlert, Trash2, TriangleAlert, Upload, X } from 'lucide-react';
+import { Download, Settings2, ShieldAlert, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
 import {
   pluginTrustPhrase,
@@ -7,175 +7,74 @@ import {
   type IntegrationList,
   type IntegrationUpload,
   type PendingIntegration,
+  type PluginCatalog,
 } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
 import { msg, t } from '@/lib/i18n';
-import { MAX_PACKAGE_BYTES, PluginKey, STATE_LABEL } from './ExchangesCard';
-import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from './ui';
+import { MAX_PACKAGE_BYTES, PluginKey } from './ExchangesCard';
+import { IntegrationBadges, IntegrationPage, IntegrationTrouble, scopeText, type IntegrationActions } from './IntegrationPage';
+import { Badge, Button, Card, CardHeader, Dialog, Field, Input } from './ui';
 
 /** Shown before every approval, official or not. */
 export const FULL_ACCESS_WARNING = msg(
   'This plugin runs as you, with no sandbox. It can read everything MochiPrep stores on this computer, including keys not sealed by a master password.',
 );
 
-const STATE: Record<InstalledIntegration['state'], { text: string; tone: Tone }> = {
-  ...STATE_LABEL,
-  disabled: { text: msg('Off'), tone: 'neutral' },
-  locked: { text: msg('Locked'), tone: 'warn' },
-  needs_config: { text: msg('Needs settings'), tone: 'warn' },
-};
-const CONNECTION: Record<NonNullable<InstalledIntegration['connection']>['state'], { text: string; tone: Tone }> = {
-  connected: { text: msg('Connected'), tone: 'up' },
-  reconnecting: { text: msg('Reconnecting'), tone: 'warn' },
-  refused: { text: msg('Refused'), tone: 'down' },
-};
-const SCOPE: Record<string, string> = {
-  notify: msg('Send your notifications'),
-  read: msg('See your accounts, positions and agents'),
-  act: msg('Pause agents, stop everything, disarm and dismiss suggestions'),
-  act_confirmed: msg('Start agents, close positions and execute suggestions'),
-  instruct: msg('Send messages to your agents'),
-  settings: msg('Switch agents between AUTO and SIGNAL'),
-};
 /** What a plugin could do by itself, as it relays the confirmation too. */
 const CONFIRMS_ITSELF = new Set(['act_confirmed', 'instruct', 'settings']);
-const scopeText = (scope: string) => (Object.hasOwn(SCOPE, scope) ? t(SCOPE[scope]!) : scope);
-
-/** The fields with something typed in: an empty one keeps what is saved, which the page never sees. One an update dropped is left out. */
-export function typedValues(draft: Record<string, string>, fields: InstalledIntegration['configFields']): Record<string, string> {
-  return Object.fromEntries(fields.map(({ name }) => [name, (draft[name] ?? '').trim()] as const).filter(([, value]) => value));
-}
-
-/** The list as it is saved: trimmed, without rows left wholly empty. One with a name but no id stays, so the backend says what is missing. */
-export function cleanAccess(access: IntegrationAccess): IntegrationAccess {
-  const trimmed = <T extends { id: string; label: string }>(rows: T[]) =>
-    rows.map((row) => ({ ...row, id: row.id.trim(), label: row.label.trim() })).filter((row) => row.id || row.label);
-  return { users: trimmed(access.users), chats: trimmed(access.chats) };
-}
-
-const replaceAt = <T,>(rows: T[], at: number, change: Partial<T>) => rows.map((row, i) => (i === at ? { ...row, ...change } : row));
-
-/** Whom the plugin may serve, and where. */
-export function AccessEditor({ access, busy, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; onSave(access: IntegrationAccess): Promise<boolean> }>) {
-  const [draft, setDraft] = useState(access);
-  const changed = JSON.stringify(cleanAccess(draft)) !== JSON.stringify(access);
-  const setUsers = (users: IntegrationAccess['users']) => setDraft({ ...draft, users });
-  const setChats = (chats: IntegrationAccess['chats']) => setDraft({ ...draft, chats });
-  return (
-    <div className="space-y-3" data-testid="integration-access">
-      <div className="space-y-1.5">
-        <p className="text-[13px] font-semibold">{t('People')}</p>
-        {draft.users.map((user, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input className="w-48" value={user.id} disabled={busy} placeholder={t('User id')} aria-label={t('User id')} onChange={(e) => setUsers(replaceAt(draft.users, i, { id: e.target.value }))} />
-            <Input className="w-40" value={user.label} disabled={busy} placeholder={t('Name')} aria-label={t('Name')} onChange={(e) => setUsers(replaceAt(draft.users, i, { label: e.target.value }))} />
-            <label className="flex items-center gap-1.5 text-xs text-ink-2">
-              <input type="checkbox" className="accent-[var(--accent)]" checked={user.ping} disabled={busy} onChange={(e) => setUsers(replaceAt(draft.users, i, { ping: e.target.checked }))} />
-              {t('Ping')}
-            </label>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('Remove')} onClick={() => setUsers(draft.users.filter((_, at) => at !== i))}><X /></Button>
-          </div>
-        ))}
-        <Button size="sm" disabled={busy} onClick={() => setUsers([...draft.users, { id: '', label: '', ping: true }])}><Plus /> {t('Add a person')}</Button>
-      </div>
-      <div className="space-y-1.5">
-        <p className="text-[13px] font-semibold">{t('Chats')}</p>
-        {draft.chats.map((chat, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <Input className="w-48" value={chat.id} disabled={busy} placeholder={t('Chat id')} aria-label={t('Chat id')} onChange={(e) => setChats(replaceAt(draft.chats, i, { id: e.target.value }))} />
-            <Input className="w-40" value={chat.label} disabled={busy} placeholder={t('Name')} aria-label={t('Name')} onChange={(e) => setChats(replaceAt(draft.chats, i, { label: e.target.value }))} />
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t('Remove')} onClick={() => setChats(draft.chats.filter((_, at) => at !== i))}><X /></Button>
-          </div>
-        ))}
-        <Button size="sm" disabled={busy} onClick={() => setChats([...draft.chats, { id: '', label: '' }])}><Plus /> {t('Add a chat')}</Button>
-        <p className="text-xs text-ink-3">{t('Everyone in an allowed group sees the answers, whether or not they are on your list. Use a private chat with the bot for private answers.')}</p>
-      </div>
-      <Button size="sm" variant="primary" disabled={busy || !changed} onClick={() => void onSave(cleanAccess(draft))}>{t('Save access')}</Button>
-    </div>
-  );
-}
-
-/** What the plugin asks for, such as a bot token. A saved value never reaches this page. */
-function ConfigForm({ plugin, disabled, onSave }: Readonly<{ plugin: InstalledIntegration; disabled: boolean; onSave(values: Record<string, string>): Promise<boolean> }>) {
-  const [draft, setDraft] = useState<Record<string, string>>({});
-  const values = typedValues(draft, plugin.configFields);
-  const save = async () => {
-    if (await onSave(values)) setDraft({});
-  };
-  if (!plugin.configFields.length) return null;
-  return (
-    <div className="flex flex-wrap items-end gap-3" data-testid="integration-config">
-      {plugin.configFields.map((field) => (
-        <Field key={field.name} label={field.label} className="min-w-60 flex-1">
-          <Input
-            type={field.secret ? 'password' : 'text'}
-            autoComplete="off"
-            aria-label={field.label}
-            value={draft[field.name] ?? ''}
-            placeholder={plugin.configured.includes(field.name) ? t('Saved') : ''}
-            disabled={disabled}
-            onChange={(e) => setDraft({ ...draft, [field.name]: e.target.value })}
-          />
-        </Field>
-      ))}
-      <Button size="sm" variant="primary" disabled={disabled || !Object.keys(values).length} onClick={() => void save()}>{t('Save')}</Button>
-    </div>
-  );
-}
-
-interface ViewProps {
+interface ViewProps extends IntegrationActions {
   list: IntegrationList;
+  /** The official plugins on offer; null until they are known. */
+  catalog: PluginCatalog | null;
   busy: boolean;
-  onEnable(id: string, enabled: boolean): void;
-  onRetry(id: string): void;
-  onRemove(plugin: InstalledIntegration): void;
-  onConfigure(plugin: InstalledIntegration, values: Record<string, string>): Promise<boolean>;
-  onAccess(id: string, access: IntegrationAccess): Promise<boolean>;
+  onInstall(id: string): void;
+  /** The plugin whose page is open, if one is. */
+  open: string | null;
+  onOpen(id: string | null): void;
 }
 
-/** The list, with no requests of its own. */
-export function IntegrationsView({ list, busy, onEnable, onRetry, onRemove, onConfigure, onAccess }: Readonly<ViewProps>) {
-  if (!list.installed.length) return <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t('No integration plugins are installed.')}</p>;
+/** The list and each plugin's page, with no requests of its own. Every page stays mounted, so going back keeps what was typed. */
+export function IntegrationsView({ list, catalog, busy, open, onOpen, onInstall, ...actions }: Readonly<ViewProps>) {
+  const shown = list.installed.some((plugin) => plugin.id === open) ? open : null;
+  const offered = catalog?.available ?? [];
+  const missing = offered.filter((entry) => !list.installed.some((plugin) => plugin.id === entry.id));
+  const updateTo = (plugin: InstalledIntegration) =>
+    plugin.official ? offered.find((entry) => entry.id === plugin.id && entry.version !== plugin.version)?.version : undefined;
   return (
-    <div data-testid="integrations">
-      {list.installed.map((plugin) => {
-        const connection = plugin.connection && CONNECTION[plugin.connection.state];
-        const canRetry = plugin.state === 'crashed' || plugin.state === 'invalid' || plugin.connection?.state === 'refused';
-        return (
-          <div key={plugin.id} className="space-y-3 border-t border-line px-5 py-3" data-testid="integration-row">
+    <>
+      <div hidden={shown !== null} data-testid="integrations">
+        {!list.installed.length && !missing.length && <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t('No integration plugins are installed.')}</p>}
+        {list.installed.map((plugin) => {
+          const version = updateTo(plugin);
+          return (
+          <div key={plugin.id} className="space-y-1.5 border-t border-line px-5 py-3" data-testid="integration-row">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">{plugin.name}</span>
-              <span className="num text-xs text-ink-3">{plugin.version}</span>
-              {plugin.official ? <Badge tone="up">{t('Official')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>}
-              <Badge tone={STATE[plugin.state].tone}>{t(STATE[plugin.state].text)}</Badge>
-              {connection && <Badge tone={connection.tone}>{t(connection.text)}</Badge>}
-              <span className="ml-auto flex items-center gap-2">
-                <label className="flex items-center gap-1.5 text-xs text-ink-2">
-                  <input type="checkbox" className="accent-[var(--accent)]" checked={plugin.enabled} disabled={busy} onChange={(e) => onEnable(plugin.id, e.target.checked)} />
-                  {t('On')}
-                </label>
-                {canRetry && <Button size="sm" disabled={busy} onClick={() => onRetry(plugin.id)}><RotateCcw /> {t('Retry')}</Button>}
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => onRemove(plugin)}><Trash2 /> {t('Remove')}</Button>
+              <IntegrationBadges plugin={plugin} />
+              <span className="ml-auto flex gap-1">
+                {version && <Button size="sm" variant="primary" disabled={busy} onClick={() => onInstall(plugin.id)}><Download /> {t('Update to {version}', { version })}</Button>}
+                <Button size="sm" aria-label={t('Settings for {name}', { name: plugin.name })} onClick={() => onOpen(plugin.id)}><Settings2 /> {t('Settings')}</Button>
               </span>
             </div>
-            {plugin.problem && <p className="text-xs text-down" data-testid="plugin-problem">{plugin.problem}</p>}
-            {plugin.connection?.reason && <p className={`text-xs ${plugin.connection.state === 'refused' ? 'text-down' : 'text-ink-2'}`} data-testid="connection-reason">{plugin.connection.reason}</p>}
-            {plugin.state === 'locked' && <p className="text-xs text-warn">{t('Unlock your master password to start this plugin or change its settings.')}</p>}
-            {plugin.state === 'needs_config' && <p className="text-xs text-warn">{t('Fill in its settings below to start it.')}</p>}
-            <div className="space-y-0.5 text-xs text-ink-2">
-              <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>
-              <div>{t('Says it connects to: {domains}', { domains: plugin.domains.length ? plugin.domains.join(', ') : t('no sites') })}</div>
-            </div>
-            {!plugin.official && <PluginKey plugin={plugin} />}
-            {/* A token typed for one publisher is never left standing in another's form. */}
-            <ConfigForm key={plugin.publisherKey} plugin={plugin} disabled={busy || list.locked} onSave={(values) => onConfigure(plugin, values)} />
-            {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-            <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} onSave={(access) => onAccess(plugin.id, access)} />
+            <IntegrationTrouble plugin={plugin} />
           </div>
-        );
-      })}
-    </div>
+          );
+        })}
+        {missing.map((entry) => (
+          <div key={entry.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="integration-offered">
+            <span className="font-semibold">{entry.name}</span>
+            <span className="num text-xs text-ink-3">{entry.version}</span>
+            <Badge tone="up">{t('Official')}</Badge>
+            <Button size="sm" variant="primary" className="ml-auto" disabled={busy} aria-label={t('Install {name}', { name: entry.name })} onClick={() => onInstall(entry.id)}><Download /> {t('Install')}</Button>
+          </div>
+        ))}
+        {catalog?.error && <p className="border-t border-line px-5 py-3 text-xs text-warn" data-testid="catalog-error">{catalog.error}</p>}
+      </div>
+      {list.installed.map((plugin) => (
+        <IntegrationPage key={plugin.id} plugin={plugin} locked={list.locked} busy={busy} hidden={plugin.id !== shown} onBack={() => onOpen(null)} {...actions} />
+      ))}
+    </>
   );
 }
 
@@ -236,13 +135,22 @@ export function IntegrationApproval({ pending, phrase, busy, onPhrase, onApprove
   );
 }
 
+/** The list with one plugin as the backend just answered it. */
+export const withInstalled = (list: IntegrationList, changed: InstalledIntegration): IntegrationList => ({
+  ...list,
+  installed: list.installed.map((plugin) => (plugin.id === changed.id ? changed : plugin)),
+});
+
 export function IntegrationsCard() {
   const toast = useApp((s) => s.toast);
-  const { data: list, error, reload } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
+  const { data: list, error, reload, update } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
+  // On its own: the download may be slow, and the installed plugins must not wait for it.
+  const { data: catalog, reload: reloadCatalog } = useQuery(() => api.get<PluginCatalog>('/integrations/catalog'), []);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingIntegration | null>(null);
   const [phrase, setPhrase] = useState('');
   const [removing, setRemoving] = useState<InstalledIntegration | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const approving = useRef(false);
 
@@ -256,18 +164,24 @@ export function IntegrationsCard() {
     reload();
     return !!result;
   };
+  /** An action answered with the plugin as it now is. Shown at once, since the reload may be slow or fail. */
+  const change = (action: () => Promise<InstalledIntegration>) =>
+    run(async () => {
+      const changed = await action();
+      update((now) => withInstalled(now, changed));
+    });
   const at = (id: string, what: string) => `/integrations/${encodeURIComponent(id)}${what}`;
 
   const retry = async (id: string) => {
     if (await run(() => api.post(at(id, '/retry')))) toast('info', t('Plugin restarted.'));
   };
   const configure = async ({ id, publisherKey }: InstalledIntegration, values: Record<string, string>) => {
-    const saved = await run(() => api.put(at(id, '/config'), { publisherKey, values }));
+    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/config'), { publisherKey, values }));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };
   const saveAccess = async (id: string, access: IntegrationAccess) => {
-    const saved = await run(() => api.put(at(id, '/access'), access));
+    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/access'), access));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };
@@ -275,8 +189,28 @@ export function IntegrationsCard() {
     if (!removing) return;
     if (await run(() => api.del(at(removing.id, '')))) {
       setRemoving(null);
+      setOpen(null);
       toast('info', t('Plugin removed.'));
     }
+  };
+
+  /** Takes a package from wherever `send` gets it: installed at once, or shown for approval. */
+  const take = async (send: () => Promise<IntegrationUpload>) => {
+    setBusy(true);
+    const result = await attempt(send);
+    setBusy(false);
+    reload();
+    if (!result) return;
+    if ('pending' in result) {
+      setPhrase('');
+      setPending(result.pending);
+    } else {
+      toast('info', t('{name} installed.', { name: result.installed.name }));
+    }
+  };
+  const install = async (id: string) => {
+    await take(() => api.post<IntegrationUpload>('/integrations/install', { id }));
+    reloadCatalog();
   };
 
   const choose = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -287,17 +221,7 @@ export function IntegrationsCard() {
       toast('error', t('That file is larger than the 64 MiB a plugin package can be.'));
       return;
     }
-    setBusy(true);
-    const result = await attempt(() => api.upload<IntegrationUpload>('/integrations/upload', file));
-    setBusy(false);
-    reload();
-    if (!result) return;
-    if ('pending' in result) {
-      setPhrase('');
-      setPending(result.pending);
-    } else {
-      toast('info', t('{name} installed.', { name: result.installed.name }));
-    }
+    await take(() => api.upload<IntegrationUpload>('/integrations/upload', file));
   };
 
   const approve = async () => {
@@ -319,22 +243,24 @@ export function IntegrationsCard() {
 
   return (
     <Card>
-      <CardHeader
-        title={t('Integrations')}
-        description={t('Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.')}
-        action={
-          <>
-            <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label={t('Integration package')} onChange={choose} />
-            <Button disabled={busy} onClick={() => picker.current?.click()}><Upload /> {t('Upload plugin')}</Button>
-          </>
-        }
-      />
+      <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label={t('Integration package')} onChange={choose} />
+      <div hidden={!!open && !!list?.installed.some((plugin) => plugin.id === open)}>
+        <CardHeader
+          title={t('Integrations')}
+          description={t('Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.')}
+          action={<Button disabled={busy} onClick={() => picker.current?.click()}><Upload /> {t('Upload plugin')}</Button>}
+        />
+      </div>
       {error && <p className="border-t border-line px-5 py-3 text-xs text-down">{error}</p>}
       {list && (
         <IntegrationsView
           list={list}
+          catalog={catalog}
           busy={busy}
-          onEnable={(id, enabled) => void run(() => api.put(at(id, '/enabled'), { enabled }))}
+          open={open}
+          onOpen={setOpen}
+          onInstall={(id) => void install(id)}
+          onEnable={(id, enabled) => void change(() => api.put<InstalledIntegration>(at(id, '/enabled'), { enabled }))}
           onRetry={retry}
           onRemove={setRemoving}
           onConfigure={configure}

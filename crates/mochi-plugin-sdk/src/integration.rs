@@ -11,6 +11,8 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use futures_util::FutureExt;
+/// The TLS settings of every MochiPrep client, for a plugin that brings its own.
+pub use mochi_exchange::http::tls_config;
 use mochi_plugin_protocol::integration::{
     Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationEnvelope,
     IntegrationError, IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationReply,
@@ -328,6 +330,7 @@ mod tests {
                 version: "1.0.0".into(),
                 protocol_version: 1,
                 config_fields: Vec::new(),
+                translations: BTreeMap::new(),
                 domains: Vec::new(),
                 scopes: BTreeSet::from([Scope::Notify]),
                 executable_sha256: None,
