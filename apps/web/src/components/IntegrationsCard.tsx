@@ -1,4 +1,4 @@
-import { Settings2, ShieldAlert, Trash2, TriangleAlert, Upload } from 'lucide-react';
+import { Download, Settings2, ShieldAlert, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
 import {
   pluginTrustPhrase,
@@ -7,6 +7,7 @@ import {
   type IntegrationList,
   type IntegrationUpload,
   type PendingIntegration,
+  type PluginCatalog,
 } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
@@ -24,29 +25,51 @@ export const FULL_ACCESS_WARNING = msg(
 const CONFIRMS_ITSELF = new Set(['act_confirmed', 'instruct', 'settings']);
 interface ViewProps extends IntegrationActions {
   list: IntegrationList;
+  /** The official plugins on offer; null until they are known. */
+  catalog: PluginCatalog | null;
   busy: boolean;
+  onInstall(id: string): void;
   /** The plugin whose page is open, if one is. */
   open: string | null;
   onOpen(id: string | null): void;
 }
 
 /** The list and each plugin's page, with no requests of its own. Every page stays mounted, so going back keeps what was typed. */
-export function IntegrationsView({ list, busy, open, onOpen, ...actions }: Readonly<ViewProps>) {
+export function IntegrationsView({ list, catalog, busy, open, onOpen, onInstall, ...actions }: Readonly<ViewProps>) {
   const shown = list.installed.some((plugin) => plugin.id === open) ? open : null;
+  const offered = catalog?.available ?? [];
+  const missing = offered.filter((entry) => !list.installed.some((plugin) => plugin.id === entry.id));
+  const updateTo = (plugin: InstalledIntegration) =>
+    plugin.official ? offered.find((entry) => entry.id === plugin.id && entry.version !== plugin.version)?.version : undefined;
   return (
     <>
       <div hidden={shown !== null} data-testid="integrations">
-        {!list.installed.length && <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t('No integration plugins are installed.')}</p>}
-        {list.installed.map((plugin) => (
+        {!list.installed.length && !missing.length && <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t('No integration plugins are installed.')}</p>}
+        {list.installed.map((plugin) => {
+          const version = updateTo(plugin);
+          return (
           <div key={plugin.id} className="space-y-1.5 border-t border-line px-5 py-3" data-testid="integration-row">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold">{plugin.name}</span>
               <IntegrationBadges plugin={plugin} />
-              <Button size="sm" className="ml-auto" aria-label={t('Settings for {name}', { name: plugin.name })} onClick={() => onOpen(plugin.id)}><Settings2 /> {t('Settings')}</Button>
+              <span className="ml-auto flex gap-1">
+                {version && <Button size="sm" variant="primary" disabled={busy} onClick={() => onInstall(plugin.id)}><Download /> {t('Update to {version}', { version })}</Button>}
+                <Button size="sm" aria-label={t('Settings for {name}', { name: plugin.name })} onClick={() => onOpen(plugin.id)}><Settings2 /> {t('Settings')}</Button>
+              </span>
             </div>
             <IntegrationTrouble plugin={plugin} />
           </div>
+          );
+        })}
+        {missing.map((entry) => (
+          <div key={entry.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="integration-offered">
+            <span className="font-semibold">{entry.name}</span>
+            <span className="num text-xs text-ink-3">{entry.version}</span>
+            <Badge tone="up">{t('Official')}</Badge>
+            <Button size="sm" variant="primary" className="ml-auto" disabled={busy} aria-label={t('Install {name}', { name: entry.name })} onClick={() => onInstall(entry.id)}><Download /> {t('Install')}</Button>
+          </div>
         ))}
+        {catalog?.error && <p className="border-t border-line px-5 py-3 text-xs text-warn" data-testid="catalog-error">{catalog.error}</p>}
       </div>
       {list.installed.map((plugin) => (
         <IntegrationPage key={plugin.id} plugin={plugin} locked={list.locked} busy={busy} hidden={plugin.id !== shown} onBack={() => onOpen(null)} {...actions} />
@@ -115,6 +138,8 @@ export function IntegrationApproval({ pending, phrase, busy, onPhrase, onApprove
 export function IntegrationsCard() {
   const toast = useApp((s) => s.toast);
   const { data: list, error, reload } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
+  // On its own: the download may be slow, and the installed plugins must not wait for it.
+  const { data: catalog, reload: reloadCatalog } = useQuery(() => api.get<PluginCatalog>('/integrations/catalog'), []);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingIntegration | null>(null);
   const [phrase, setPhrase] = useState('');
@@ -157,16 +182,10 @@ export function IntegrationsCard() {
     }
   };
 
-  const choose = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    if (file.size > MAX_PACKAGE_BYTES) {
-      toast('error', t('That file is larger than the 64 MiB a plugin package can be.'));
-      return;
-    }
+  /** Takes a package from wherever `send` gets it: installed at once, or shown for approval. */
+  const take = async (send: () => Promise<IntegrationUpload>) => {
     setBusy(true);
-    const result = await attempt(() => api.upload<IntegrationUpload>('/integrations/upload', file));
+    const result = await attempt(send);
     setBusy(false);
     reload();
     if (!result) return;
@@ -176,6 +195,21 @@ export function IntegrationsCard() {
     } else {
       toast('info', t('{name} installed.', { name: result.installed.name }));
     }
+  };
+  const install = async (id: string) => {
+    await take(() => api.post<IntegrationUpload>('/integrations/install', { id }));
+    reloadCatalog();
+  };
+
+  const choose = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_PACKAGE_BYTES) {
+      toast('error', t('That file is larger than the 64 MiB a plugin package can be.'));
+      return;
+    }
+    await take(() => api.upload<IntegrationUpload>('/integrations/upload', file));
   };
 
   const approve = async () => {
@@ -209,9 +243,11 @@ export function IntegrationsCard() {
       {list && (
         <IntegrationsView
           list={list}
+          catalog={catalog}
           busy={busy}
           open={open}
           onOpen={setOpen}
+          onInstall={(id) => void install(id)}
           onEnable={(id, enabled) => void run(() => api.put(at(id, '/enabled'), { enabled }))}
           onRetry={retry}
           onRemove={setRemoving}

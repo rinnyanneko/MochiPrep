@@ -985,5 +985,9 @@
   "These questions are from the publisher of this plugin, not from MochiPrep. Never enter your MochiPrep master password or an exchange key here.": "这些问题来自这个插件的发布者，不是 MochiPrep。请勿在这里输入 MochiPrep 主密码或交易所密钥。",
   "Clear {name}": "清除{name}",
   "All integrations": "所有集成",
-  "Settings for {name}": "{name} 的设置"
+  "Settings for {name}": "{name} 的设置",
+  "Install {name}": "安装 {name}",
+  "Update to {version}": "更新到 {version}",
+  "Step-by-step guide": "分步说明",
+  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的“用户设置 > 高级设置”打开开发者模式，再右键点击你的名字 >“复制用户 ID”，或右键点击频道 >“复制频道 ID”。"
 }

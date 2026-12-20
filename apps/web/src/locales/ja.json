@@ -985,5 +985,9 @@
   "These questions are from the publisher of this plugin, not from MochiPrep. Never enter your MochiPrep master password or an exchange key here.": "これらの質問はこのプラグインの発行者によるもので、MochiPrep によるものではありません。MochiPrep のマスターパスワードや取引所のキーを入力しないでください。",
   "Clear {name}": "{name}を消去",
   "All integrations": "すべての連携",
-  "Settings for {name}": "{name} の設定"
+  "Settings for {name}": "{name} の設定",
+  "Install {name}": "{name} をインストール",
+  "Update to {version}": "{version} に更新",
+  "Step-by-step guide": "手順の説明",
+  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "Discord の「ユーザー設定 > 詳細設定」で開発者モードをオンにし、自分の名前を右クリック >「ユーザー ID をコピー」、またはチャンネルを右クリック >「チャンネル ID をコピー」を選びます。"
 }

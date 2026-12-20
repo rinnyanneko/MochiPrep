@@ -828,7 +828,13 @@ export interface NeededExchangePlugin {
 export interface ExchangePluginList {
   installed: InstalledExchangePlugin[];
   needed: NeededExchangePlugin[];
-  catalog: { available: { id: string; name: string; version: string }[]; error?: string };
+  catalog: PluginCatalog;
+}
+
+/** What an official catalog offers this computer, or why it could not be read. */
+export interface PluginCatalog {
+  available: { id: string; name: string; version: string }[];
+  error?: string;
 }
 
 /** A third-party upload waiting for the owner to type `TRUST <KEYID>`. */
@@ -926,7 +932,7 @@ export interface PendingIntegration {
   newScopes: string[];
 }
 
-/** The answer to an upload: an update asking for nothing new installs at once, anything else waits for approval. */
+/** The answer to an upload, or to `POST /api/integrations/install`: an update asking for nothing new installs at once, anything else waits for approval. */
 export type IntegrationUpload = { installed: InstalledIntegration } | { pending: PendingIntegration };
 
 /** Typed by the user to arm real-money orders. */

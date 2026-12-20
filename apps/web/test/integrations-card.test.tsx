@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { InstalledIntegration, IntegrationList, PendingIntegration } from '@mochiprep/shared';
+import type { InstalledIntegration, IntegrationList, PendingIntegration, PluginCatalog } from '@mochiprep/shared';
 import { FULL_ACCESS_WARNING, IntegrationApproval, IntegrationsView } from '../src/components/IntegrationsCard';
 
 // The store reads the page from the URL when it loads.
@@ -45,9 +45,9 @@ const pending: PendingIntegration = {
 };
 
 const html = (node: React.ReactElement) => renderToStaticMarkup(node).replaceAll('&#x27;', "'").replaceAll('&gt;', '>');
-const view = (installed: InstalledIntegration[], locked = false) => {
+const view = (installed: InstalledIntegration[], locked = false, catalog: PluginCatalog | null = null) => {
   const list: IntegrationList = { installed, locked };
-  return html(<IntegrationsView list={list} busy={false} open={null} onOpen={noop} onEnable={noop} onRetry={noop} onRemove={noop} onConfigure={done} onAccess={done} />);
+  return html(<IntegrationsView list={list} catalog={catalog} onInstall={noop} busy={false} open={null} onOpen={noop} onEnable={noop} onRetry={noop} onRemove={noop} onConfigure={done} onAccess={done} />);
 };
 const approval = (over: Partial<PendingIntegration>, phrase = '') =>
   html(<IntegrationApproval pending={{ ...pending, ...over }} phrase={phrase} busy={false} onPhrase={noop} onApprove={noop} onCancel={noop} />);
@@ -108,5 +108,30 @@ describe('Integrations card', () => {
     expect(view([{ ...plugin, state: 'locked', configured: [] }], true)).toContain('Locked');
     expect(view([{ ...plugin, state: 'needs_config', configured: [] }])).toContain('Fill in its settings to start it.');
     expect(view([])).toContain('No integration plugins are installed.');
+  });
+
+  const discord = { id: 'discord', name: 'Discord', version: '0.3.0' };
+
+  it('offers an official integration that is not installed', () => {
+    const text = view([plugin], false, { available: [discord] });
+    expect(text).toContain('aria-label="Install Discord"');
+    expect(text).toContain('0.3.0');
+    expect(view([], false, { available: [discord] })).not.toContain('No integration plugins are installed.');
+    expect(view([{ ...plugin, id: 'discord' }], false, { available: [discord] })).not.toContain('Install Discord');
+  });
+
+  it('offers an update only to an official plugin of another version', () => {
+    const installed = { ...plugin, id: 'discord', name: 'Discord', official: true };
+    const offer = (over: Partial<InstalledIntegration>) => view([{ ...installed, ...over }], false, { available: [discord] });
+    expect(offer({})).toContain('Update to 0.3.0');
+    expect(offer({ version: '0.3.0' })).not.toContain('Update to');
+    expect(offer({ official: false })).not.toContain('Update to');
+    expect(view([installed])).not.toContain('Update to');
+  });
+
+  it('shows why the catalog could not be read, and still what is installed', () => {
+    const text = view([plugin], false, { available: [], error: 'Could not download the plugin catalog' });
+    expect(text).toContain('Could not download the plugin catalog');
+    expect(text).toContain('Acme Chat');
   });
 });

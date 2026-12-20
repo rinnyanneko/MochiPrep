@@ -86,6 +86,25 @@ describe("an integration plugin's page", () => {
     expect(page({ configFields, configured: [] })).not.toContain('Clear Bot token');
   });
 
+  it('links the invite address and nothing else in a reason', () => {
+    const reason = (text: string) => /data-testid="connection-reason">(.*?)<\/p>/s.exec(page({ connection: { state: 'connected', reason: text } }))![1]!;
+    const invite = 'https://discord.com/oauth2/authorize?client_id=900&scope=bot+applications.commands&permissions=52224';
+    const escaped = invite.replaceAll('&', '&amp;');
+    expect(reason(`Add it: ${invite} Then wait.`)).toMatch(/^Add it: <a [^>]*>[^<]*<\/a> Then wait\.$/);
+    expect(reason(invite)).toContain(`href="${escaped}" target="_blank" rel="noreferrer">${escaped}</a>`);
+    for (const other of ['https://discord.com/login', 'https://discord.com.evil.example/oauth2/authorize?client_id=1', 'http://discord.com/oauth2/authorize?a=1', 'javascript:alert(1)', 'plain']) {
+      expect(reason(other), other).not.toContain('<a');
+    }
+    expect(reason(`${invite}"><script>`)).not.toContain('<script>');
+  });
+
+  it('explains where a Discord id comes from, only for the official plugin', () => {
+    expect(page({ id: 'discord', official: true })).toContain('Copy User ID');
+    expect(page({ id: 'discord', official: true })).toContain('docs/DISCORD.md');
+    expect(page({ id: 'discord' })).not.toContain('Copy User ID');
+    expect(page({ official: true })).not.toContain('Copy User ID');
+  });
+
   it('shows the translation for the language in use, else English', () => {
     expect(page()).not.toContain('機器人權杖');
     activate('zh-Hant', {});
@@ -138,7 +157,7 @@ describe("an integration plugin's page", () => {
 
   it('keeps what was typed when going back to the list', () => {
     // Every page stays in the document, so its form keeps what it holds.
-    const view = (open: string | null) => html(<IntegrationsView list={{ installed: [plugin], locked: false }} busy={false} open={open} onOpen={noop} {...actions} />);
+    const view = (open: string | null) => html(<IntegrationsView catalog={null} onInstall={noop} list={{ installed: [plugin], locked: false }} busy={false} open={open} onOpen={noop} {...actions} />);
     for (const [open, hidden] of [[null, true], ['acme', false]] as const) {
       const text = view(open);
       expect(text).toContain('aria-label="Room"');

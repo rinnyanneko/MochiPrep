@@ -1,5 +1,5 @@
 import { ArrowLeft, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { InstalledIntegration, IntegrationAccess, IntegrationConfigField } from '@mochiprep/shared';
 import { currentLocale, msg, t } from '@/lib/i18n';
 import { PluginKey, STATE_LABEL } from './ExchangesCard';
@@ -36,7 +36,7 @@ export function cleanAccess(access: IntegrationAccess): IntegrationAccess {
 const replaceAt = <T,>(rows: T[], at: number, change: Partial<T>) => rows.map((row, i) => (i === at ? { ...row, ...change } : row));
 
 /** Whom the plugin may serve, and where. */
-export function AccessEditor({ access, busy, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; onSave(access: IntegrationAccess): Promise<boolean> }>) {
+export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; help?: ReactNode; onSave(access: IntegrationAccess): Promise<boolean> }>) {
   const [draft, setDraft] = useState(access);
   const changed = JSON.stringify(cleanAccess(draft)) !== JSON.stringify(access);
   const setUsers = (users: IntegrationAccess['users']) => setDraft({ ...draft, users });
@@ -45,6 +45,7 @@ export function AccessEditor({ access, busy, onSave }: Readonly<{ access: Integr
     <div className="space-y-3" data-testid="integration-access">
       <div className="space-y-1.5">
         <p className="text-[13px] font-semibold">{t('People')}</p>
+        {help}
         {draft.users.map((user, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
             <Input className="w-48" value={user.id} disabled={busy} placeholder={t('User id')} aria-label={t('User id')} onChange={(e) => setUsers(replaceAt(draft.users, i, { id: e.target.value }))} />
@@ -73,6 +74,27 @@ export function AccessEditor({ access, busy, onSave }: Readonly<{ access: Integr
       <Button size="sm" variant="primary" disabled={busy || !changed} onClick={() => void onSave(cleanAccess(draft))}>{t('Save access')}</Button>
     </div>
   );
+}
+
+const DISCORD_GUIDE = 'https://github.com/rinnyanneko/MochiPrep/blob/main/docs/DISCORD.md';
+
+/** Where the ids come from, in MochiPrep's own words: a plugin cannot put text here. */
+function DiscordHelp() {
+  return (
+    <p className="max-w-xl text-xs text-ink-3" data-testid="discord-help">
+      {t('In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.')}{' '}
+      <a className="text-accent underline" href={DISCORD_GUIDE} target="_blank" rel="noreferrer">{t('Step-by-step guide')}</a>
+    </p>
+  );
+}
+
+const INVITE = /(https:\/\/discord\.com\/oauth2\/authorize\?[\w=&+.%-]+)/;
+
+/** A plugin's own words, as plain text but for an address that adds a bot to a Discord server. */
+function Reason({ text }: Readonly<{ text: string }>) {
+  const [before, address, ...after] = text.split(INVITE);
+  if (!address) return text;
+  return <>{before}<a className="break-all text-accent underline" href={address} target="_blank" rel="noreferrer">{address}</a>{after.join('')}</>;
 }
 
 /** A text of the plugin's in the language in use, or as the plugin wrote it. Always shown as plain text. */
@@ -203,7 +225,7 @@ export function IntegrationTrouble({ plugin }: Readonly<{ plugin: InstalledInteg
   return (
     <>
       {plugin.problem && <p className="text-xs text-down" data-testid="plugin-problem">{plugin.problem}</p>}
-      {plugin.connection?.reason && <p className={`text-xs ${plugin.connection.state === 'refused' ? 'text-down' : 'text-ink-2'}`} data-testid="connection-reason">{plugin.connection.reason}</p>}
+      {plugin.connection?.reason && <p className={`text-xs ${plugin.connection.state === 'refused' ? 'text-down' : 'text-ink-2'}`} data-testid="connection-reason"><Reason text={plugin.connection.reason} /></p>}
       {plugin.state === 'locked' && <p className="text-xs text-warn">{t('Unlock your master password to start this plugin or change its settings.')}</p>}
       {plugin.state === 'needs_config' && <p className="text-xs text-warn">{t('Fill in its settings to start it.')}</p>}
     </>
@@ -255,7 +277,7 @@ export function IntegrationPage({ plugin, locked, busy, hidden, onBack, onEnable
       )}
       <div className="border-t border-line px-5 py-4">
         {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} onSave={(access) => onAccess(plugin.id, access)} />
+        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} help={plugin.official && plugin.id === 'discord' && <DiscordHelp />} onSave={(access) => onAccess(plugin.id, access)} />
       </div>
       <div className="space-y-2 border-t border-line px-5 py-4 text-xs text-ink-2">
         <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>
