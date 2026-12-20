@@ -67,6 +67,9 @@ mochi-exchange-bybit = { path = "../mochi-exchange-bybit", features = ["fake"] }
 mochi-exchange-binance = { path = "../mochi-exchange-binance", features = ["fake"] }
 # An integration plugin, run in-process, for the integration tests.
 mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+# The Discord plugin, run in-process against the fake Discord, for its tests. Never a normal
+# dependency: the server reaches Discord through the installed plugin.
+mochi-integration-discord = { path = "../mochi-integration-discord", features = ["fake"] }
 # Paused time for the timing tests; socket reads and writes for the SSE shutdown test.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tower = { workspace = true }

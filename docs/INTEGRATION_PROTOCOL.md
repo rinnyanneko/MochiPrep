@@ -2,7 +2,7 @@
 
 This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform, and passes on what its people ask there. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
 
-**Status.** This is protocol version 1. It may still change until the first official integration plugin ships, and a plugin that answers a different version is refused. No official integration plugin has been released yet.
+**Status.** This is protocol version 1. It may still change until the first release with the official Discord plugin (`crates/mochi-integration-discord`), and a plugin that answers a different version is refused.
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 
@@ -65,6 +65,8 @@ Every command that is well formed gets at most one `respond` each time it is han
 
 - `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
 - `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
+
+A plugin may refuse by itself, without passing the command on, whom `configure` did not name, and a chat it did not name. It may tell a listed person the id of a chat that is not listed, so the owner can add it. It never carries out or confirms anything by itself: MochiPrep checks the sender, the chat and the scope again for everything it is handed. Where the platform wants a sign of life first ("thinking"), give it before passing the command on, and do not pass it on when the platform no longer takes one: the person was told that it failed, and will try again.
 
 A person may ask 20 times a minute. The next command or press gets a card that says so, and those after it get no answer until the minute is over.
 

@@ -2849,6 +2849,7 @@ dependencies = [
  "mochi-exchange-binance",
  "mochi-exchange-bybit",
  "mochi-exchange-okx",
+ "mochi-integration-discord",
  "mochi-launcher-core",
  "mochi-market",
  "mochi-plugin-host",
