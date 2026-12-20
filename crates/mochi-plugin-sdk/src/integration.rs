@@ -328,6 +328,7 @@ mod tests {
                 version: "1.0.0".into(),
                 protocol_version: 1,
                 config_fields: Vec::new(),
+                translations: BTreeMap::new(),
                 domains: Vec::new(),
                 scopes: BTreeSet::from([Scope::Notify]),
                 executable_sha256: None,

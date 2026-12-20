@@ -7,7 +7,7 @@
 //! files are checked again before every start. Both kinds share that folder and one namespace
 //! of ids.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,9 @@ use mochi_plugin_host::{
     InstalledTrust, IntegrationInstaller, IntegrationSource, IntegrationSupervisor, PluginState,
     RestartPolicy,
 };
-use mochi_plugin_protocol::integration::{ConfigField, Destination, IntegrationManifest, Scope};
+use mochi_plugin_protocol::integration::{
+    ConfigField, Destination, IntegrationManifest, Scope, Translations,
+};
 use mochi_store::{
     get_setting, key_line, set_setting, IntegrationAccess, IntegrationRecord, StoreError,
 };
@@ -226,7 +228,7 @@ fn scope_names(scopes: &BTreeSet<Scope>) -> Vec<String> {
         .collect()
 }
 
-/// One installed integration. Never a config value, only which ones are set.
+/// One installed integration. Never a secret config value, only that it is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationView {
@@ -242,8 +244,12 @@ pub struct IntegrationView {
     pub scopes: Vec<String>,
     pub domains: Vec<String>,
     pub config_fields: Vec<ConfigField>,
+    /// The texts of `config_fields` in other languages.
+    pub translations: Translations,
     /// The config fields with a saved value.
     pub configured: Vec<String>,
+    /// The saved values of the fields that are not secret.
+    pub values: BTreeMap<String, String>,
     pub access: IntegrationAccess,
     /// Where it last said it can post.
     pub destinations: Vec<Destination>,
@@ -339,9 +345,14 @@ impl Runtime {
             config_fields: manifest
                 .map(|m| m.config_fields.clone())
                 .unwrap_or_default(),
+            translations: manifest.map(|m| m.translations.clone()).unwrap_or_default(),
             configured: config
                 .zip(manifest)
                 .map(|(config, manifest)| config.configured(manifest))
+                .unwrap_or_default(),
+            values: config
+                .zip(manifest)
+                .map(|(config, manifest)| config.shown(manifest))
                 .unwrap_or_default(),
             access,
             destinations: serde_json::from_str(&destinations).unwrap_or_default(),
@@ -397,8 +408,8 @@ impl Runtime {
             .integrations
             .configs
             .get(id)
-            .map(|config| config.declared(manifest))
-            .unwrap_or_default();
+            .unwrap_or(&IntegrationConfig::default())
+            .in_use(manifest);
         config.missing(manifest).is_none().then_some(config)
     }
 

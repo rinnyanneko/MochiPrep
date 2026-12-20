@@ -866,7 +866,24 @@ export interface IntegrationAccess {
   chats: { id: string; label: string }[];
 }
 
-/** One installed integration plugin. A saved config value is never sent: `configured` names the fields that have one. */
+/** One setting a plugin declares. Every value is a string: a whole number, `true` or `false`, or the `value` of an option. */
+export interface IntegrationConfigField {
+  name: string;
+  label: string;
+  secret: boolean;
+  /** `text` when left out. */
+  type?: 'text' | 'number' | 'toggle' | 'select';
+  optional?: boolean;
+  default?: string;
+  help?: string;
+  /** A heading above this field. */
+  section?: string;
+  options?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+}
+
+/** One installed integration plugin. A saved secret is never sent: `configured` names the fields with a saved value, and `values` holds those that are not secret. */
 export interface InstalledIntegration {
   id: string;
   name: string;
@@ -877,8 +894,11 @@ export interface InstalledIntegration {
   enabled: boolean;
   scopes: string[];
   domains: string[];
-  configFields: { name: string; label: string; secret: boolean }[];
+  configFields: IntegrationConfigField[];
+  /** Language to the plugin's English text to its translation. */
+  translations: Record<string, Record<string, string>>;
   configured: string[];
+  values: Record<string, string>;
   access: IntegrationAccess;
   destinations: { id: string; name: string; private: boolean; deliveries: ('on' | 'ping')[] }[];
   state: 'disabled' | 'locked' | 'needs_config' | 'stopped' | 'starting' | 'running' | 'crashed' | 'invalid';

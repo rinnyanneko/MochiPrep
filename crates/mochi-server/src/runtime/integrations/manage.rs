@@ -5,16 +5,19 @@
 //! same key and asks for nothing new. A third-party key needs `TRUST <KEYID>` typed; an official
 //! plugin only a confirmation, since what it may do is still the owner's choice.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use mochi_domain::{ExchangeId, Topic};
 use mochi_plugin_host::package::{safe_id, same_key, VerifiedIntegration};
 use mochi_plugin_host::{IntegrationInstaller, SetAside};
-use mochi_plugin_protocol::integration::IntegrationManifest;
+use mochi_plugin_protocol::integration::{
+    ConfigField, FieldKind, IntegrationManifest, Translations,
+};
 use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
 
+use super::config::accepts;
 use super::keeper::Turn;
 use super::{
     scope_names, set_unrecorded, unrecorded_changes, IntegrationUpload, IntegrationView,
@@ -33,6 +36,9 @@ const ID_MAX: usize = 64;
 pub(super) const LABEL_MAX: usize = 64;
 /// With the longest value each may hold, a config still fits the link's request buffer.
 const CONFIG_FIELDS_MAX: usize = 16;
+const OPTIONS_MAX: usize = 20;
+const HELP_MAX: usize = 300;
+const LANGUAGES_MAX: usize = 16;
 
 /// What to do with a checked upload.
 enum Upload {
@@ -49,17 +55,77 @@ pub(super) fn is_place_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= ID_MAX && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// A text a plugin shows, of at most `max` characters on one line.
+fn is_text(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
+/// Whether the Settings page can draw `field`, and the owner fill it in.
+fn is_field(field: &ConfigField) -> bool {
+    let values: HashSet<&str> = field.options.iter().map(|o| o.value.as_str()).collect();
+    let kind = match field.kind {
+        FieldKind::Text => true,
+        FieldKind::Number => match (field.min, field.max) {
+            (Some(min), Some(max)) => min <= max,
+            _ => true,
+        },
+        FieldKind::Toggle => !field.optional && field.default.is_some(),
+        FieldKind::Select => {
+            !field.optional
+                && field.default.is_some()
+                && (2..=OPTIONS_MAX).contains(&field.options.len())
+                && values.len() == field.options.len()
+                && field
+                    .options
+                    .iter()
+                    .all(|o| is_place_id(&o.value) && is_text(&o.label, LABEL_MAX))
+        }
+    };
+    kind && is_place_id(&field.name)
+        && is_text(&field.label, LABEL_MAX)
+        && field.help.as_ref().is_none_or(|t| is_text(t, HELP_MAX))
+        && field.section.as_ref().is_none_or(|t| is_text(t, LABEL_MAX))
+        && field
+            .default
+            .as_ref()
+            .is_none_or(|default| !field.secret && accepts(field, default))
+        && (!field.secret || field.kind == FieldKind::Text)
+        && (field.options.is_empty() || field.kind == FieldKind::Select)
+        && (field.kind == FieldKind::Number || (field.min.is_none() && field.max.is_none()))
+}
+
+/// Whether every translation is of a text in `fields`, and fits where that one is shown.
+fn are_translations(translations: &Translations, fields: &[ConfigField]) -> bool {
+    let mut longest: HashMap<&str, usize> = HashMap::new();
+    for field in fields {
+        let short = [&field.label].into_iter().chain(&field.section);
+        for text in short.chain(field.options.iter().map(|option| &option.label)) {
+            longest.insert(text, LABEL_MAX);
+        }
+    }
+    for help in fields.iter().filter_map(|field| field.help.as_ref()) {
+        longest.entry(help).or_insert(HELP_MAX);
+    }
+    translations.len() <= LANGUAGES_MAX
+        && translations.iter().all(|(language, texts)| {
+            is_place_id(language)
+                && texts.iter().all(|(text, translation)| {
+                    longest
+                        .get(text.as_str())
+                        .is_some_and(|max| is_text(translation, *max))
+                })
+        })
+}
+
 /// Refuses a manifest the Settings page could not show or the owner could not fill in.
 fn check_manifest(manifest: &IntegrationManifest) -> Result<(), ApiError> {
     let fields = &manifest.config_fields;
     let names: HashSet<&str> = fields.iter().map(|field| field.name.as_str()).collect();
-    let ok = !manifest.name.trim().is_empty()
-        && is_label(&manifest.name)
+    let ok = is_text(&manifest.name, LABEL_MAX)
         && fields.len() <= CONFIG_FIELDS_MAX
         && names.len() == fields.len()
-        && fields
-            .iter()
-            .all(|field| is_place_id(&field.name) && is_label(&field.label));
+        && fields.iter().all(is_field)
+        && are_translations(&manifest.translations, fields);
     if ok {
         return Ok(());
     }
@@ -505,5 +571,113 @@ impl RuntimeHandle {
         .map_err(|error| error.message().to_string());
         self.call(move |r| r.finish_integration_change(&id, removed))
             .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::check_manifest;
+
+    fn usable(fields: Value, translations: Value) -> bool {
+        let manifest = serde_json::from_value(json!({
+            "kind": "integration", "id": "acme", "name": "Acme", "version": "1.0.0",
+            "protocol_version": 1, "config_fields": fields, "domains": [], "scopes": [],
+            "translations": translations
+        }))
+        .unwrap();
+        check_manifest(&manifest).is_ok()
+    }
+
+    /// A field with `over` on top of a name, a label and `secret: false`.
+    fn field(over: Value) -> Value {
+        let mut field = json!({ "name": "f", "label": "Field", "secret": false });
+        let over = over.as_object().unwrap().clone();
+        field.as_object_mut().unwrap().extend(over);
+        field
+    }
+
+    fn options(count: usize) -> Value {
+        (0..count)
+            .map(|n| json!({ "value": format!("v{n}"), "label": format!("Option {n}") }))
+            .collect()
+    }
+
+    #[test]
+    fn a_manifest_with_unusable_settings_is_refused() {
+        let select = |count, default: &str| json!({ "type": "select", "options": options(count), "default": default });
+        for good in [
+            json!({}),
+            json!({ "secret": true, "optional": true }),
+            json!({ "help": "h".repeat(300), "section": "s".repeat(64), "default": "x" }),
+            json!({ "type": "number", "min": -5, "max": -5, "default": "-5" }),
+            json!({ "type": "number", "optional": true }),
+            json!({ "type": "toggle", "default": "true" }),
+            select(2, "v1"),
+            select(20, "v19"),
+        ] {
+            assert!(usable(json!([field(good.clone())]), json!({})), "{good}");
+        }
+        let repeated = json!({ "type": "select", "default": "a", "options": [
+            { "value": "a", "label": "A" }, { "value": "a", "label": "B" }] });
+        let spaced = json!({ "type": "select", "default": "a", "options": [
+            { "value": "a", "label": "A" }, { "value": "b c", "label": "B" }] });
+        let unlabelled = json!({ "type": "select", "default": "a", "options": [
+            { "value": "a", "label": "A" }, { "value": "b", "label": " " }] });
+        for bad in [
+            json!({ "label": " " }),
+            json!({ "label": "l".repeat(65) }),
+            json!({ "help": "h".repeat(301) }),
+            json!({ "help": "two\nlines" }),
+            json!({ "section": "s".repeat(65) }),
+            json!({ "section": "" }),
+            // A default the field would not take, or one for a secret.
+            json!({ "default": "" }),
+            json!({ "default": " x" }),
+            json!({ "default": "a\tb" }),
+            json!({ "secret": true, "default": "x" }),
+            json!({ "type": "number", "default": "x" }),
+            json!({ "type": "number", "default": "007" }),
+            json!({ "type": "number", "max": 2, "default": "3" }),
+            json!({ "type": "number", "min": 2, "max": 1 }),
+            json!({ "type": "toggle", "default": "yes" }),
+            json!({ "type": "toggle" }),
+            select(2, "v2"),
+            select(1, "v0"),
+            select(21, "v0"),
+            json!({ "type": "select", "options": options(2) }),
+            repeated,
+            spaced,
+            unlabelled,
+            // What belongs to another kind.
+            json!({ "type": "toggle", "default": "true", "secret": true }),
+            json!({ "type": "toggle", "default": "true", "optional": true }),
+            json!({ "min": 1 }),
+            json!({ "options": options(2) }),
+        ] {
+            assert!(!usable(json!([field(bad.clone())]), json!({})), "{bad}");
+        }
+    }
+
+    #[test]
+    fn translations_cover_only_texts_the_manifest_has() {
+        let fields = json!([field(json!({
+            "help": "Some help", "section": "Heading",
+            "type": "select", "options": options(2), "default": "v0"
+        }))]);
+        let all = json!({ "zh-Hant": { "Field": "欄位", "Some help": "說".repeat(300), "Heading": "標題", "Option 1": "選項" } });
+        assert!(usable(fields.clone(), all));
+        for bad in [
+            json!({ "ja": { "Another": "別" } }),
+            json!({ "ja": { "v0": "値" } }),
+            json!({ "ja": { "Field": "" } }),
+            json!({ "ja": { "Field": "長".repeat(65) } }),
+            json!({ "ja": { "Some help": "長".repeat(301) } }),
+            json!({ "ja": { "Field": "a\u{7}" } }),
+            json!({ "j a": { "Field": "欄" } }),
+        ] {
+            assert!(!usable(fields.clone(), bad.clone()), "{bad}");
+        }
     }
 }

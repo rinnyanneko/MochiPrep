@@ -108,9 +108,42 @@ The `hello` answer is the plugin's manifest:
 
 - `kind` is always `integration`. It is what tells this manifest from an exchange's.
 - `id` is lowercase and shares one namespace with exchange plugins. `okx`, `bybit` and `binance` are refused.
-- `config_fields` are the values the owner fills in, at most 16. A field with `secret: true` is never shown again once saved.
+- `config_fields` are the values the owner fills in, at most 16. MochiPrep draws them on the plugin's page; see [Settings](#settings).
+- `translations` is optional: the texts of `config_fields` in other languages.
 - `domains` are the hosts the plugin talks to. The owner sees them before approving, but MochiPrep cannot enforce them.
 - `scopes` is what the plugin asks to do: `notify` (receive notifications), and `read`, `act`, `act_confirmed`, `instruct` and `settings` for the [commands](#commands) above. Ask only for what the plugin needs. An update that asks for more than the owner granted has to be approved again.
+
+### Settings
+
+A plugin has no page of its own. It declares its settings, and MochiPrep draws them, checks what the owner types and sends the result in `configure`:
+
+```json
+{
+  "config_fields": [
+    { "name": "token", "label": "Bot token", "secret": true, "help": "Your application > Bot > Reset Token" },
+    { "name": "limit", "label": "Posts per minute", "secret": false, "type": "number", "min": 1, "max": 60, "default": "20", "section": "Posting" },
+    { "name": "quiet", "label": "Post quietly", "secret": false, "type": "toggle", "default": "false" },
+    { "name": "size", "label": "Card size", "secret": false, "type": "select", "default": "full",
+      "options": [{ "value": "full", "label": "Full" }, { "value": "short", "label": "Short" }] }
+  ],
+  "translations": { "zh-Hant": { "Bot token": "機器人權杖", "Post quietly": "安靜發送" } }
+}
+```
+
+| key | meaning |
+| --- | --- |
+| `type` | `text` (when left out), `number`, `toggle` or `select` |
+| `secret` | Text that is never shown again once saved. If an update calls such a field not secret, the owner has to fill it in again. |
+| `optional` | The owner may leave it empty. It is then not in `config`. Only for `text` and `number`. |
+| `default` | Sent until the owner chooses. `toggle` and `select` need one, and a secret cannot have one. |
+| `help` | Shown under the field |
+| `section` | A heading above this field and those after it |
+| `options` | The choices of a `select`, each a `value` and a `label` |
+| `min`, `max` | The least and most a `number` may be |
+
+Every value is a string: a number is written as `20`, a toggle is `true` or `false`, and a select is the `value` of an option. A saved value that an update no longer allows is replaced by the default.
+
+`translations` maps a language (`zh-Hant`, `zh-Hans` or `ja`) to the English text and its translation. It covers labels, help, headings and option labels. One that is missing is shown in English, and one for a text the fields do not have is refused. All texts are shown as plain text.
 
 ## Limits
 
@@ -120,6 +153,9 @@ The `hello` answer is the plugin's manifest:
 | user id | 1 to 20 decimal digits |
 | chat id, destination id | 1 to 64 printable ASCII characters, no spaces |
 | label, destination name | 64 characters |
+| label, heading and option label of a setting | 1 to 64 characters |
+| help of a setting | 300 characters |
+| options of a `select` | 2 to 20, each `value` 1 to 64 printable ASCII characters, no spaces |
 | config value | 4096 bytes of UTF-8, no control characters |
 | notifications waiting for one plugin | 64; more are dropped |
 | `interaction` | 1 to 128 printable ASCII characters, no spaces |

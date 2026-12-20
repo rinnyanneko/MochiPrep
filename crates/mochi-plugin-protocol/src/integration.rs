@@ -50,15 +50,68 @@ pub enum Scope {
     Settings,
 }
 
-/// One value the owner fills in, such as a bot token.
+/// What a [`ConfigField`] holds. Every value is a string on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    #[default]
+    Text,
+    /// A whole decimal number, such as `-5`.
+    Number,
+    /// `true` or `false`.
+    Toggle,
+    /// The `value` of one of the field's options.
+    Select,
+}
+
+/// One choice of a [`FieldKind::Select`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// One value the owner fills in, such as a bot token. MochiPrep draws it and checks what is
+/// typed; everything in it is shown as plain text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigField {
     pub name: String,
     pub label: String,
-    /// Never shown again once saved, and masked in every text from the plugin.
+    /// Never shown again once saved, and masked in every text from the plugin. Only for text.
     pub secret: bool,
+    #[serde(default, rename = "type", skip_serializing_if = "is_default")]
+    pub kind: FieldKind,
+    /// It may stay empty, and is then left out of `configure`. Only for text and numbers.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub optional: bool,
+    /// Sent until the owner chooses. Required for a toggle and a select, not for a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// Shown under the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// A heading above this field, for it and those after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// The choices of a select.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<FieldOption>,
+    /// The least a number may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    /// The most a number may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
 }
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Language (`zh-Hant`, `zh-Hans`, `ja`) to the English text to its translation.
+pub type Translations = BTreeMap<String, BTreeMap<String, String>>;
 
 /// What an integration plugin declares in its `hello` answer, and what its package signs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -72,6 +125,10 @@ pub struct IntegrationManifest {
     /// [`INTEGRATION_PROTOCOL_VERSION`].
     pub protocol_version: u32,
     pub config_fields: Vec<ConfigField>,
+    /// The labels, help, headings and option labels of `config_fields` in other languages. One
+    /// without a translation is shown as it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: Translations,
     /// The hosts the plugin talks to, shown to the owner before they trust it.
     pub domains: Vec<String>,
     pub scopes: BTreeSet<Scope>,

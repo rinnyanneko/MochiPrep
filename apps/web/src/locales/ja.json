@@ -969,7 +969,6 @@
   "Saved": "保存済み",
   "No integration plugins are installed.": "連携プラグインはインストールされていません。",
   "Unlock your master password to start this plugin or change its settings.": "このプラグインの起動や設定の変更には、マスターパスワードでロックを解除してください。",
-  "Fill in its settings below to start it.": "下の設定を入力すると起動します。",
   "Allowed to: {permissions}": "許可：{permissions}",
   "nothing": "なし",
   "It is not made by MochiPrep. Only use plugins from publishers you trust.": "MochiPrep 製ではありません。信頼できる発行元のプラグインだけを使ってください。",
@@ -980,5 +979,11 @@
   "Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.": "MochiPrep をチャットサービスにつなぎ、通知を投稿するプラグインです。それぞれ別のプログラムとして動作します。通知の送り先は「設定 > 通知」で選びます。",
   "This deletes the plugin, its saved settings, its access list and the notification routes to it.": "プラグイン本体、保存済みの設定、アクセス一覧、このプラグインへの通知の振り分けを削除します。",
   "Whom a plugin pings is set in Settings > Integrations.": "プラグインが誰をメンションするかは「設定 > 連携」で設定します。",
-  "Integration package": "連携プラグインのパッケージ"
+  "Integration package": "連携プラグインのパッケージ",
+  "Fill in its settings to start it.": "設定を入力すると起動します。",
+  "Plugin settings": "プラグインの設定",
+  "These questions are from the publisher of this plugin, not from MochiPrep. Never enter your MochiPrep master password or an exchange key here.": "これらの質問はこのプラグインの発行者によるもので、MochiPrep によるものではありません。MochiPrep のマスターパスワードや取引所のキーを入力しないでください。",
+  "Clear {name}": "{name}を消去",
+  "All integrations": "すべての連携",
+  "Settings for {name}": "{name} の設定"
 }

@@ -7,15 +7,17 @@
 //!
 //! `log-integration --manifest` prints the static manifest `scripts/plugin-package.mjs` packs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mochi_plugin_protocol::integration::{
-    Answer, Card, CardDelivery, ConfigField, ConnectionState, Destination, IntegrationError,
-    IntegrationKind, IntegrationManifest, Origin, Scope, INTEGRATION_PROTOCOL_VERSION,
+    Answer, Card, CardDelivery, ConfigField, ConnectionState, Destination, FieldKind,
+    IntegrationError, IntegrationKind, IntegrationManifest, Origin, Scope,
+    INTEGRATION_PROTOCOL_VERSION,
 };
 use mochi_plugin_sdk::integration::{serve_integration, EventSender, Integration, Settings};
 use tokio::io::{stdin, stdout, AsyncWriteExt, BufReader};
@@ -27,6 +29,8 @@ const POLL: Duration = Duration::from_millis(300);
 #[derive(Default)]
 struct LogIntegration {
     chats: Mutex<Vec<String>>,
+    /// Whether a notification's fields are logged too.
+    details: AtomicBool,
     /// The files it was told to read, the current one last. An interaction begins with the place
     /// of its file here, so its answer goes beside that one whatever the settings are by then.
     files: Mutex<Vec<PathBuf>>,
@@ -49,13 +53,30 @@ impl Integration for LogIntegration {
                     name: "token".into(),
                     label: "Token".into(),
                     secret: true,
+                    ..ConfigField::default()
                 },
                 ConfigField {
                     name: "commands".into(),
                     label: "File to read commands from".into(),
-                    secret: false,
+                    help: Some(
+                        "Each line added to it is a command from the first person you allow."
+                            .into(),
+                    ),
+                    optional: true,
+                    ..ConfigField::default()
+                },
+                ConfigField {
+                    name: "details".into(),
+                    label: "Log the fields too".into(),
+                    kind: FieldKind::Toggle,
+                    default: Some("false".into()),
+                    ..ConfigField::default()
                 },
             ],
+            translations: BTreeMap::from([(
+                "zh-Hant".into(),
+                BTreeMap::from([("Log the fields too".into(), "也記錄欄位".into())]),
+            )]),
             domains: Vec::new(),
             scopes: BTreeSet::from([Scope::Notify, Scope::Read, Scope::ActConfirmed]),
             executable_sha256: None,
@@ -84,6 +105,9 @@ impl Integration for LogIntegration {
             before.abort();
         }
         *self.chats.lock().unwrap() = settings.chats;
+        let details = settings.config.get("details");
+        let details = details.is_some_and(|value| value.as_str() == "true");
+        self.details.store(details, Ordering::Relaxed);
         events.status(ConnectionState::Connected, None);
         Ok(())
     }
@@ -115,6 +139,11 @@ impl Integration for LogIntegration {
             });
         }
         eprintln!("{destination}: {} (pings {})", card.title, users.len());
+        if self.details.load(Ordering::Relaxed) {
+            for field in &card.fields {
+                eprintln!("  {}: {}", field.name, field.value);
+            }
+        }
         Ok(())
     }
 
