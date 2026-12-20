@@ -150,6 +150,9 @@ pub struct RuntimeOptions {
     /// The official plugin catalog ([`catalog::Catalog::official`]). `None` offline: nothing is
     /// downloaded, and the OKX plugin is not installed on upgrade.
     pub plugin_catalog: Option<catalog::Catalog>,
+    /// The official catalog of integration plugins ([`catalog::Catalog::integrations`]). `None`
+    /// offline.
+    pub integration_catalog: Option<catalog::Catalog>,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -207,6 +210,7 @@ impl RuntimeOptions {
             kdf: DEFAULT_KDF,
             plugins_dir: None,
             plugin_catalog: None,
+            integration_catalog: None,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -311,6 +315,7 @@ impl RuntimeHandle {
         #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
         let mut integrations = integrations::Integrations::new(
             integration_installer,
+            options.integration_catalog,
             &mochi_store::integrations(&options.db)?,
             &integrations::unrecorded_changes(&options.db)?,
         );

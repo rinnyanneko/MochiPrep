@@ -99,6 +99,7 @@ async fn run() -> ExitCode {
     // Offline, nothing is downloaded: no catalog, so no install of the OKX plugin on upgrade.
     if !config.offline {
         options.plugin_catalog = Some(mochi_server::runtime::catalog::Catalog::official());
+        options.integration_catalog = Some(mochi_server::runtime::catalog::Catalog::integrations());
     }
     let mut operation_logs = None;
     let runtime = match RuntimeHandle::start_with_operation_log(options, || {

@@ -1,14 +1,16 @@
 //! The owner's changes to integration plugins: install, approve, turn on and off, whom one may
 //! serve, and remove.
 //!
-//! An upload is held until the owner approves it, unless it updates an approved plugin under the
+//! An upload, or a package from the official catalog, is held until the owner approves it, unless it updates an approved plugin under the
 //! same key and asks for nothing new. A third-party key needs `TRUST <KEYID>` typed; an official
 //! plugin only a confirmation, since what it may do is still the owner's choice.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use futures_util::FutureExt;
 use mochi_domain::{ExchangeId, Topic};
 use mochi_plugin_host::package::{safe_id, same_key, VerifiedIntegration};
 use mochi_plugin_host::{IntegrationInstaller, SetAside};
@@ -24,7 +26,10 @@ use super::{
     PendingIntegrationView,
 };
 use crate::error::ApiError;
-use crate::runtime::plugins::{blocking, check_package, mix_refusal, no_plugins_folder};
+use crate::runtime::catalog::{Catalog, CATALOG_OFFLINE_TEXT};
+use crate::runtime::plugins::{
+    blocking, check_package, mix_refusal, no_plugins_folder, CatalogView,
+};
 use crate::runtime::{internal_error, unix_ms, Runtime, RuntimeHandle};
 
 /// Users, and chats, the owner can allow per plugin.
@@ -192,6 +197,27 @@ impl Runtime {
             )));
         }
         Ok(())
+    }
+
+    /// Starts a download of plugin `id` from the official catalog, one at a time.
+    fn begin_download(
+        &mut self,
+        id: &str,
+    ) -> Result<(Catalog, Arc<IntegrationInstaller>), ApiError> {
+        if !safe_id(id) {
+            return Err(ApiError::bad_request("That is not a plugin id"));
+        }
+        let integrations = &mut self.integrations;
+        let catalog = integrations.catalog.clone();
+        let catalog = catalog.ok_or_else(|| ApiError::bad_request(CATALOG_OFFLINE_TEXT))?;
+        let installer = integrations.installer.clone();
+        let installer = installer.ok_or_else(no_plugins_folder)?;
+        if !integrations.downloading.insert(id.to_string()) {
+            return Err(ApiError::conflict(
+                "This plugin is being installed. Try again when that is done.",
+            ));
+        }
+        Ok((catalog, installer))
     }
 
     fn integration_upload(
@@ -427,6 +453,15 @@ impl RuntimeHandle {
         })
         .await?
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        self.take_integration(verified, bytes).await
+    }
+
+    /// Installs a checked package at once, or holds it for the owner's approval.
+    async fn take_integration(
+        &self,
+        verified: VerifiedIntegration,
+        bytes: Bytes,
+    ) -> Result<IntegrationUpload, ApiError> {
         match self
             .call(move |r| r.integration_upload(verified, bytes))
             .await??
@@ -436,6 +471,45 @@ impl RuntimeHandle {
                 self.install_integration(*verified, bytes, None).await?,
             )),
         }
+    }
+
+    /// `GET /api/integrations/catalog`: the official integrations for this computer. Apart from
+    /// the list of installed ones, which must not wait for a download.
+    pub async fn integration_catalog(&self) -> Result<CatalogView, ApiError> {
+        let (catalog, installer) = self
+            .call(|r| {
+                let integrations = &r.integrations;
+                (integrations.catalog.clone(), integrations.installer.clone())
+            })
+            .await?;
+        Ok(Catalog::view(catalog, installer).await)
+    }
+
+    /// `POST /api/integrations/install`: downloads the official plugin `id`, then goes on as
+    /// with an upload of it. Runs as its own task, so it always ends what it began.
+    pub async fn download_integration(&self, id: String) -> Result<IntegrationUpload, ApiError> {
+        let (catalog, installer) = self
+            .call({
+                let id = id.clone();
+                move |r| r.begin_download(&id)
+            })
+            .await??;
+        let handle = self.clone();
+        tokio::spawn(async move {
+            let download = async {
+                let (verified, bytes) = catalog.fetch(installer, &id, None).await?;
+                handle.take_integration(verified, bytes).await
+            };
+            let result = AssertUnwindSafe(download)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err(internal_error()));
+            let ended = handle.call(move |r| r.integrations.downloading.remove(&id));
+            let _ = ended.await;
+            result
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal_error()))
     }
 
     /// `POST /api/integrations/approve`: installs a held upload and grants what it asks for.

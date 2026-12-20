@@ -26,6 +26,7 @@ use mochi_store::{
 use rusqlite::Connection;
 use serde::Serialize;
 
+use super::catalog::Catalog;
 use super::plugins::Pending;
 use super::redact::redact_secrets;
 use super::Runtime;
@@ -70,6 +71,10 @@ enum Slot {
 pub(super) struct Integrations {
     /// `None`: no plugins folder, so nothing can be installed.
     installer: Option<Arc<IntegrationInstaller>>,
+    /// `None` offline.
+    catalog: Option<Catalog>,
+    /// Being downloaded from it right now.
+    downloading: HashSet<String>,
     plugins: HashMap<String, Slot>,
     /// Uploads waiting for the owner's approval.
     pending: Pending<IntegrationManifest>,
@@ -97,11 +102,13 @@ pub(super) struct Integrations {
 impl Integrations {
     pub(super) fn new(
         installer: Option<Arc<IntegrationInstaller>>,
+        catalog: Option<Catalog>,
         records: &[IntegrationRecord],
         unrecorded: &[String],
     ) -> Self {
         let mut integrations = Integrations {
             installer,
+            catalog,
             started: super::unix_ms(),
             ..Default::default()
         };

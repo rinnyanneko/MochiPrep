@@ -3,15 +3,11 @@
 //! (`RuntimeOptions::official_key`) and the catalog's address the local server's
 //! (`Catalog::for_test`, which also lets it be plain HTTP on loopback); both are test-seams only.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::{header, Request, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::Router;
+use axum::http::Request;
 use http_body_util::BodyExt;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
@@ -26,99 +22,19 @@ use mochi_server::runtime::{NewsService, OfflineNews};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::SqlitePaperStore;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
+
+#[path = "support/release_files.rs"]
+mod release_files;
+use release_files::{sha256, start_server, Files, Hold, MOVED};
 
 const HOST: &str = "localhost:8787";
 const VERSION: &str = "9.9.9";
 const CATALOG: &str = "/plugins.json";
 const SIGNATURE: &str = "/plugins.json.minisig";
 const PACKAGE: &str = "/okx.mochiplugin";
-/// Always redirects to the package on a plain-HTTP host that is not loopback.
-const MOVED: &str = "/moved";
-
-// ---- the release downloads --------------------------------------------------------------------
-
-type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
-
-/// What the local server answers, by path, and every path asked for.
-#[derive(Clone, Default)]
-struct Files {
-    bodies: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    asked: Arc<Mutex<Vec<String>>>,
-    /// A path whose next request waits: the first sender is told it arrived, and the
-    /// answer goes out once the second receiver hears or its sender is dropped.
-    holds: Arc<Mutex<HashMap<String, Hold>>>,
-}
-
-impl Files {
-    fn put(&self, path: &str, body: Vec<u8>) {
-        self.bodies.lock().unwrap().insert(path.to_string(), body);
-    }
-
-    fn remove(&self, path: &str) {
-        self.bodies.lock().unwrap().remove(path);
-    }
-
-    fn asked_for(&self, path: &str) -> usize {
-        self.asked
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| *p == path)
-            .count()
-    }
-
-    /// Holds the next request for `path`: returns when it arrived, and what lets it go.
-    fn hold(&self, path: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        let (reached, reached_rx) = oneshot::channel();
-        let (release_tx, release) = oneshot::channel();
-        self.holds
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), (reached, release));
-        (reached_rx, release_tx)
-    }
-
-    fn asked_any(&self) -> usize {
-        self.asked.lock().unwrap().len()
-    }
-}
-
-async fn serve_file(State(files): State<Files>, uri: Uri) -> Response {
-    let path = uri.path().to_string();
-    files.asked.lock().unwrap().push(path.clone());
-    let hold = files.holds.lock().unwrap().remove(&path);
-    if let Some((reached, release)) = hold {
-        let _ = reached.send(());
-        let _ = release.await;
-    }
-    if path == MOVED {
-        let location = format!("http://example.invalid{PACKAGE}");
-        return (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
-    }
-    match files.bodies.lock().unwrap().get(&path) {
-        Some(body) => (StatusCode::OK, body.clone()).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-async fn start_server(files: Files) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let router = Router::new().fallback(serve_file).with_state(files);
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// The OKX plugin's package, signed by `key`. The executable is not a program: these tests only
 /// install it.
@@ -553,13 +469,13 @@ async fn redirect_to_plain_http_refused() {
         release: |files, addr, key| {
             publish(files, addr, key);
             let package = files.bodies.lock().unwrap()[PACKAGE].clone();
-            let url = format!("http://{addr}{MOVED}");
+            let url = format!("http://{addr}{MOVED}{PACKAGE}");
             publish_catalog(files, key, catalog(&url, &sha256(&package)));
         },
         ..UPGRADE
     })
     .await;
-    assert_eq!(w.files.asked_for(MOVED), 1);
+    assert_eq!(w.files.asked_for(&format!("{MOVED}{PACKAGE}")), 1);
     assert_eq!(
         w.okx_problem().await,
         "Could not download the OKX plugin: only https:// addresses are fetched"
