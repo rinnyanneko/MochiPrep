@@ -3653,7 +3653,7 @@ async fn installed_plugins_load_by_their_record() {
     };
     let okx = ExchangeId::okx();
     let load = |record: &PluginRecord| {
-        ExchangePlugins::new(Some(installer.clone()), std::slice::from_ref(record))
+        ExchangePlugins::new(Some(installer.clone()), std::slice::from_ref(record), &[])
     };
 
     let plugins = load(&approved);
@@ -3995,7 +3995,7 @@ async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_armi
     );
 
     let mut events = w.rt.subscribe();
-    assert_eq!(upload(package).await, 200);
+    assert_eq!(upload(package.clone()).await, 200);
     let status = &w.statuses().await[0];
     assert_eq!(status["accountId"], account.id.as_str());
     assert_eq!(status["connected"], true, "{status}");
@@ -4004,6 +4004,22 @@ async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_armi
     assert!(toasts(&mut events)
         .iter()
         .all(|(_, message)| !message.contains("could not reconnect")));
+
+    // An install that fails puts the earlier plugin back, and its accounts with it.
+    w.rt.call(|r| {
+        r.connection()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
+                 BEGIN SELECT RAISE(FAIL, 'refused'); END",
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_ne!(upload(package).await, 200);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true, "{status}");
+    assert_eq!(status["armed"], false, "{status}");
     w.rt.shutdown().await;
 }
 

@@ -42,6 +42,7 @@ use super::plugins::{
 use super::{internal_error, Runtime, RuntimeHandle};
 use crate::error::ApiError;
 use crate::routes::plugins::UPLOAD_LIMIT;
+use crate::validate::PluginInstallInput;
 
 /// The catalog of the latest release. Its signature is at the same address plus `.minisig`.
 pub const CATALOG_URL: &str =
@@ -365,7 +366,7 @@ fn package_for<'a>(
     plugins: &'a [CatalogPlugin],
     id: &str,
     name: &str,
-) -> Result<&'a CatalogTarget, String> {
+) -> Result<(&'a str, &'a CatalogTarget), String> {
     let plugin = plugins
         .iter()
         .find(|plugin| plugin.id == id)
@@ -380,14 +381,16 @@ fn package_for<'a>(
             plugin.protocol_version
         ));
     }
-    Ok(target)
+    Ok((&plugin.version, target))
 }
 
-/// A downloaded package, checked as an official upload is, that is plugin `id`.
+/// A downloaded package, checked as an official upload is, that is plugin `id` at the
+/// `offered` version.
 fn verify_package(
     installer: &Installer,
     bytes: &[u8],
     id: &str,
+    offered: &str,
     name: &str,
 ) -> Result<VerifiedPackage, String> {
     let package = Package::parse(bytes).map_err(|error| error.to_string())?;
@@ -397,6 +400,13 @@ fn verify_package(
     if verified.manifest().id != id {
         return Err(format!(
             "The plugin catalog's {name} package holds another plugin"
+        ));
+    }
+    let version = &verified.manifest().version;
+    if version != offered {
+        return Err(format!(
+            "The plugin catalog lists version {offered} of the {name} plugin, but its package is \
+             version {version}"
         ));
     }
     Ok(verified)
@@ -545,10 +555,14 @@ impl RuntimeHandle {
         }
     }
 
-    /// `POST /api/exchange-plugins/install {id}`: downloads plugin `id` for this computer from
-    /// the catalog and installs it as an official upload. A failure is kept for the list.
-    pub async fn install_from_catalog(&self, id: String) -> Result<InstalledPluginView, ApiError> {
-        self.catalog_install(id, false)
+    /// `POST /api/exchange-plugins/install`: downloads plugin `id` for this computer from the
+    /// catalog and installs it as an official upload. A failure is kept for the list. An update
+    /// names what the owner agreed to, and is refused once that is no longer what would happen.
+    pub async fn install_from_catalog(
+        &self,
+        input: PluginInstallInput,
+    ) -> Result<InstalledPluginView, ApiError> {
+        self.catalog_install(input, false)
             .await?
             .ok_or_else(internal_error)
     }
@@ -558,9 +572,14 @@ impl RuntimeHandle {
     /// Runs as its own task, as an upload's install does, so it always finishes.
     async fn catalog_install(
         &self,
-        id: String,
+        input: PluginInstallInput,
         startup: bool,
     ) -> Result<Option<InstalledPluginView>, ApiError> {
+        let PluginInstallInput {
+            id,
+            version,
+            replaces,
+        } = input;
         let Some((catalog, installer, exchange, absent)) = self
             .call(move |r| r.begin_catalog_install(&id, startup))
             .await??
@@ -569,8 +588,16 @@ impl RuntimeHandle {
         };
         let handle = self.clone();
         tokio::spawn(async move {
+            // One that began with nothing installed (the startup install always does) stays that
+            // way: a plugin the owner installed during the download is never replaced.
+            let install = InstallAs {
+                only_if_absent: absent && replaces.is_none(),
+                unless_removed: startup,
+                replaces,
+                ..InstallAs::default()
+            };
             let install =
-                handle.catalog_install_now(catalog, installer, exchange.clone(), absent, startup);
+                handle.catalog_install_now(catalog, installer, exchange.clone(), version, install);
             let result = AssertUnwindSafe(install)
                 .catch_unwind()
                 .await
@@ -590,16 +617,22 @@ impl RuntimeHandle {
         catalog: Catalog,
         installer: Arc<Installer>,
         exchange: ExchangeId,
-        absent: bool,
-        startup: bool,
+        version: Option<String>,
+        install: InstallAs,
     ) -> Result<InstalledPluginView, ApiError> {
         let name = display_name(&exchange);
         let plugins = catalog
             .fresh_listing(&installer)
             .await
             .map_err(ApiError::bad_request)?;
-        let target =
+        let (offered, target) =
             package_for(&plugins, exchange.as_str(), &name).map_err(ApiError::bad_request)?;
+        if version.is_some_and(|version| version != offered) {
+            return Err(ApiError::conflict(format!(
+                "The plugin catalog now has version {offered} of the {name} plugin. Nothing was \
+                 changed. Check the new version and try again."
+            )));
+        }
         let bytes = Bytes::from(
             catalog
                 .download(target, &name)
@@ -608,17 +641,11 @@ impl RuntimeHandle {
         );
         let verified = blocking({
             let bytes = bytes.clone();
-            move || verify_package(&installer, &bytes, exchange.as_str(), &name)
+            let offered = offered.to_string();
+            move || verify_package(&installer, &bytes, exchange.as_str(), &offered, &name)
         })
         .await?
         .map_err(ApiError::bad_request)?;
-        // One that began with nothing installed (the startup install always does) stays that
-        // way: a plugin the owner installed during the download is never replaced.
-        let install = InstallAs {
-            only_if_absent: absent,
-            unless_removed: startup,
-            ..InstallAs::default()
-        };
         self.install_plugin(verified, bytes, install).await
     }
 
@@ -631,7 +658,14 @@ impl RuntimeHandle {
         // Whether it is wanted is decided in the step that begins it: an owner's upload landing
         // between a separate check and the begin would otherwise be replaced.
         match self
-            .catalog_install(ExchangeId::okx().as_str().to_string(), true)
+            .catalog_install(
+                PluginInstallInput {
+                    id: ExchangeId::okx().as_str().to_string(),
+                    version: None,
+                    replaces: None,
+                },
+                true,
+            )
             .await
         {
             Ok(Some(_)) => {

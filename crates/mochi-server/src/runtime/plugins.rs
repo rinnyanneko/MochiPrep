@@ -30,7 +30,8 @@ use mochi_plugin_host::{
     SetAside, Supervisor,
 };
 use mochi_plugin_protocol::manifest::Manifest;
-use mochi_store::{key_line, PluginRecord};
+use mochi_store::{key_line, PluginRecord, StoreError};
+use rusqlite::Connection;
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -268,6 +269,33 @@ pub enum PluginUpload {
     Pending(PendingPluginView),
 }
 
+/// The ids whose files are being changed, until what is installed now is recorded with them
+/// taken out: after a crash, it tells whether a change was done.
+const CHANGING_SETTING: &str = "exchange_plugins_changing";
+
+pub(super) fn unrecorded_changes(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    unrecorded_in(conn, CHANGING_SETTING)
+}
+
+/// The ids kept under `setting`, which each kind of plugin has its own of.
+pub(super) fn unrecorded_in(conn: &Connection, setting: &str) -> Result<Vec<String>, StoreError> {
+    Ok(mochi_store::get_setting(conn, setting)?.unwrap_or_default())
+}
+
+pub(super) fn set_unrecorded_in(
+    conn: &Connection,
+    setting: &str,
+    id: &str,
+    unrecorded: bool,
+) -> Result<(), StoreError> {
+    let mut ids = unrecorded_in(conn, setting)?;
+    ids.retain(|other| other != id);
+    if unrecorded {
+        ids.push(id.to_string());
+    }
+    mochi_store::set_setting(conn, setting, &ids)
+}
+
 /// An official plugin this build does not take as official.
 const UNACCEPTED_KEY: &str =
     "It is signed with a key this version of MochiPrep does not accept. Install the official \
@@ -351,7 +379,13 @@ impl ExchangePlugins {
     /// signature is checked under the record's key now; the executable is hashed only before
     /// each start, off the async workers. One that fails is kept as invalid, with the reason,
     /// and never started.
-    pub fn new(installer: Option<Arc<Installer>>, records: &[PluginRecord]) -> Self {
+    ///
+    /// `unrecorded`: the ids the last run began to change and recorded nothing for.
+    pub fn new(
+        installer: Option<Arc<Installer>>,
+        records: &[PluginRecord],
+        unrecorded: &[String],
+    ) -> Self {
         let mut plugins = ExchangePlugins {
             plugins: HashMap::new(),
             installer,
@@ -364,20 +398,25 @@ impl ExchangePlugins {
             let installed = installer.installed();
             for record in records {
                 plugins.load_record(&installer, record, &installed);
-                plugins.settle(&installer, record);
+                plugins.settle(&installer, record, unrecorded.contains(&record.id));
             }
         }
         plugins
     }
 
-    /// Ends a change the last run did not finish: the files it set aside come back unless those
-    /// in their place are the recorded plugin.
-    fn settle(&mut self, installer: &Arc<Installer>, record: &PluginRecord) {
+    /// Ends a change the last run did not finish: the files it set aside come back when the
+    /// change was `unrecorded`, or those in their place are not the recorded plugin's. Whether
+    /// this build may run the recorded plugin does not matter: another build may.
+    fn settle(&mut self, installer: &Arc<Installer>, record: &PluginRecord, unrecorded: bool) {
         let Some(left) = installer.left_aside(&record.id) else {
             return;
         };
-        let recorded = ExchangeId::new(&record.id).is_some_and(|id| self.is_ready(&id));
-        left.finish(recorded);
+        let in_place = installer.installed().iter().any(|plugin| {
+            plugin.id == record.id
+                && plugin.version == record.version
+                && same_key(&plugin.publisher_key, &record.publisher_key)
+        });
+        left.finish(!unrecorded && in_place);
         self.reload(record);
     }
 
@@ -825,11 +864,12 @@ pub(super) fn exchange_id(id: &str) -> Result<ExchangeId, ApiError> {
     ExchangeId::new(id).ok_or_else(|| ApiError::not_found(format!("No plugin is called {id:?}")))
 }
 
-/// Whether version `offered` comes after `installed` in SemVer order, where a Dev build's
+/// Whether version `offered` comes after `installed` by SemVer precedence, where a Dev build's
 /// `0.2.2-dev.31` comes before `0.2.2`. A version that is not SemVer is neither.
 fn is_newer(offered: &str, installed: &str) -> bool {
     let parse = semver::Version::parse;
-    matches!((parse(offered), parse(installed)), (Ok(offered), Ok(installed)) if offered > installed)
+    matches!((parse(offered), parse(installed)), (Ok(offered), Ok(installed))
+        if offered.cmp_precedence(&installed).is_gt())
 }
 
 pub(super) fn no_plugins_folder() -> ApiError {
@@ -890,6 +930,8 @@ pub(super) struct InstallAs {
     pub(super) only_if_absent: bool,
     /// The startup install: not when the owner removed the OKX plugin during the download.
     pub(super) unless_removed: bool,
+    /// Only over this version: the installed one when the owner agreed to the update.
+    pub(super) replaces: Option<String>,
 }
 
 /// A change under way: the installer, the exchange, and its plugin to shut down first.
@@ -1243,11 +1285,11 @@ impl Runtime {
                 "The {name} plugin is being changed. Try again when that is done."
             )));
         }
-        // What an earlier change could not delete must not pass for this one's backup. When the
-        // recorded plugin does not load, they are its files, which that change could not put
-        // back: `set_aside` sees to them.
-        let current = self.plugins.is_ready(&exchange) || self.plugin_record(id)?.is_none();
-        if let Some(left) = installer.left_aside(id).filter(|_| current) {
+        // What an earlier change could not delete must not pass for this one's backup. Files that
+        // change still has to put back are: `set_aside` sees to them.
+        let unrecorded = unrecorded_changes(self.connection()).map_err(|e| self.api_error(e))?;
+        let recorded = !unrecorded.iter().any(|other| other == id);
+        if let Some(left) = installer.left_aside(id).filter(|_| recorded) {
             left.finish(true);
             if installer.left_aside(id).is_some() {
                 return Err(ApiError::conflict(format!(
@@ -1256,6 +1298,8 @@ impl Runtime {
                 )));
             }
         }
+        set_unrecorded_in(self.connection(), CHANGING_SETTING, id, true)
+            .map_err(|e| self.api_error(e))?;
         self.end_sessions_on(&exchange)?;
         self.plugins_changing.insert(exchange.clone());
         // Before the plugin is taken out and shut down, so its feed never starts it again.
@@ -1288,11 +1332,29 @@ impl Runtime {
 
     /// Records that the owner removed the OKX plugin, before its record goes, so the startup
     /// install never puts it back.
-    fn remember_removal(&self, exchange: &ExchangeId) -> Result<(), mochi_store::StoreError> {
+    fn remember_removal(&self, exchange: &ExchangeId) -> Result<(), StoreError> {
         if *exchange != ExchangeId::okx() {
             return Ok(());
         }
         mochi_store::set_setting(self.connection(), super::catalog::OKX_REMOVED_KEY, &true)
+    }
+
+    /// Writes what is installed now, and that the change is recorded. Both or neither.
+    fn record_plugin_change(
+        &self,
+        exchange: &ExchangeId,
+        record: Option<PluginRecord>,
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection().unchecked_transaction()?;
+        match record {
+            Some(record) => mochi_store::upsert_plugin(&transaction, &record)?,
+            None => {
+                self.remember_removal(exchange)?;
+                mochi_store::delete_plugin(&transaction, exchange.as_str())?;
+            }
+        }
+        set_unrecorded_in(&transaction, CHANGING_SETTING, exchange.as_str(), false)?;
+        Ok(transaction.commit()?)
     }
 
     /// The second half: records the outcome, then loads whatever the record and the files now
@@ -1306,11 +1368,8 @@ impl Runtime {
     ) -> Result<(), ApiError> {
         self.plugins_changing.remove(exchange);
         let written = match outcome {
-            Ok(Some(record)) => mochi_store::upsert_plugin(self.connection(), &record)
-                .map_err(|e| self.api_error(e)),
-            Ok(None) => self
-                .remember_removal(exchange)
-                .and_then(|()| mochi_store::delete_plugin(self.connection(), exchange.as_str()))
+            Ok(record) => self
+                .record_plugin_change(exchange, record)
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
@@ -1490,6 +1549,7 @@ impl RuntimeHandle {
             approved_at: Some(unix_ms()),
             held: Some(token),
             only_if_absent: false,
+            replaces: None,
             unless_removed: false,
         };
         self.install_plugin(verified, bytes, install).await
@@ -1523,6 +1583,7 @@ impl RuntimeHandle {
             held,
             only_if_absent,
             unless_removed,
+            replaces,
         } = install;
         let id = verified.manifest().id.clone();
         let official = verified.official();
@@ -1542,6 +1603,18 @@ impl RuntimeHandle {
                             "The {name} plugin was installed while the catalog's plugin was \
                              downloading. Nothing was changed."
                         )));
+                    }
+                    if let Some(replaces) = &replaces {
+                        let installed = r.plugin_record(&id)?.map(|record| record.version);
+                        if installed.as_ref() != Some(replaces) {
+                            let name =
+                                exchange_id(&id).map_or_else(|_| id.clone(), |e| display_name(&e));
+                            return Err(ApiError::conflict(format!(
+                                "Version {replaces} of the {name} plugin is no longer the \
+                                 installed one. Nothing was changed. Check the installed version \
+                                 and try again."
+                            )));
+                        }
                     }
                     if unless_removed && r.okx_removed_by_owner() {
                         return Err(ApiError::conflict(
@@ -1584,14 +1657,19 @@ impl RuntimeHandle {
             .call({
                 let exchange = exchange.clone();
                 move |r| {
-                    r.finish_plugin_change(&exchange, outcome, earlier)?;
-                    if let Some(token) = held {
-                        r.pending_plugins.forget(&token);
-                    }
-                    Ok::<_, ApiError>((r.installed_view_of(&id)?, r.data_key().cloned()))
+                    let finished = r.finish_plugin_change(&exchange, outcome, earlier);
+                    let view = finished.and_then(|()| {
+                        if let Some(token) = held {
+                            r.pending_plugins.forget(&token);
+                        }
+                        r.installed_view_of(&id)
+                    });
+                    // After a failure only when the earlier plugin is back to connect through.
+                    let connects = view.is_ok() || r.plugins.is_ready(&exchange);
+                    (view, r.data_key().filter(|_| connects).cloned())
                 }
             })
-            .await??;
+            .await?;
         // The keys the owner saved reconnect now, as on unlock: every connect check, and never
         // armed. Locked, they reconnect on the next unlock instead.
         if let Some(data_key) = data_key {
@@ -1599,7 +1677,7 @@ impl RuntimeHandle {
                 tracing::warn!(error = %error.message(), "could not reconnect saved keys after a plugin install");
             }
         }
-        Ok(view)
+        view
     }
 
     /// `DELETE /api/exchange-plugins/{id}`: disarms and disconnects every account of the
@@ -1841,8 +1919,16 @@ mod tests {
     }
 
     #[test]
+    fn newer_is_by_semver_precedence() {
+        assert!(is_newer("0.2.2", "0.2.2-dev.31"));
+        assert!(!is_newer("0.2.2-dev.31", "0.2.2"));
+        // Build metadata names the same release.
+        assert!(!is_newer("1.0.0+build.1", "1.0.0"));
+    }
+
+    #[test]
     fn nothing_installed_is_not_installed() {
-        let plugins = ExchangePlugins::new(None, &[]);
+        let plugins = ExchangePlugins::new(None, &[], &[]);
         assert_eq!(
             plugins.state(&ExchangeId::okx()),
             PluginStatus::NotInstalled
