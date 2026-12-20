@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "plugins": [
+    {
+      "id": "discord",
+      "name": "Discord",
+      "version": "0.2.2-dev.34",
+      "protocol_version": 1,
+      "targets": {
+        "x86_64-pc-windows-msvc": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "64652c75d272ea8129dff9e5f4583c1d2838be0ec229c0e74112f751ccf224b5"
+        },
+        "aarch64-pc-windows-msvc": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "2c8ab1a994abedb699176c79c961f9340138458816625c825d5aec93a2bbc4cf"
+        },
+        "x86_64-apple-darwin": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-x86_64-apple-darwin.mochiplugin",
+          "sha256": "ea1aab4cb8d5d58b9fd66de78d484bf472bdb7792bdb8d4fea1fd9a336379bb6"
+        },
+        "aarch64-apple-darwin": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-aarch64-apple-darwin.mochiplugin",
+          "sha256": "c9fd31f6cf30a90b3fd654d8a2cbfba18652cf0c372f541bbeebb8b3557b3e18"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "654e58e4c38ab0983abe4b435916e9c4c1e9c9f639a311d1832d825814e46a47"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.34-ba837fdbe38f09b6ec8781b1f1ef9824b75a84e1-r1/discord-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "e923d2d9e2566b35364494a16daf62f934a4b4278854586b507e0cef8bd20545"
+        }
+      }
+    }
+  ]
+}
