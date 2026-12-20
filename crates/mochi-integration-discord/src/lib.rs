@@ -6,6 +6,7 @@
 pub mod commands;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod gateway;
 pub mod message;
 pub mod rest;
 

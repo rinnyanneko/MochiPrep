@@ -23,6 +23,7 @@ futures-util = { workspace = true }
 mochi-domain = { path = "../mochi-domain" }
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
 mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+rand = { workspace = true }
 # `multipart` for a chart.
 reqwest = { workspace = true, features = ["multipart"] }
 serde_json = { workspace = true }

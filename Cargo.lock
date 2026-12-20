@@ -2682,6 +2682,7 @@ dependencies = [
  "mochi-integration-discord",
  "mochi-plugin-protocol",
  "mochi-plugin-sdk",
+ "rand 0.8.8",
  "reqwest",
  "serde_json",
  "tokio",
