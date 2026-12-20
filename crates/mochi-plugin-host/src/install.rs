@@ -51,7 +51,8 @@ pub type InstalledIntegration = InstalledPluginOf<IntegrationManifest>;
 /// an installer sees only its own kind's.
 pub struct InstallerOf<M> {
     dir: PathBuf,
-    official_key: String,
+    /// The keys this build takes as official, never empty. A Dev build has two.
+    official_keys: Vec<String>,
     kind: PhantomData<fn() -> M>,
 }
 
@@ -107,7 +108,7 @@ impl<M: PackagedManifest> InstallerOf<M> {
         InstallerOf {
             kind: PhantomData,
             dir: plugins_dir.into(),
-            official_key: OFFICIAL_KEY.to_string(),
+            official_keys: vec![OFFICIAL_KEY.to_string()],
         }
     }
 
@@ -120,32 +121,55 @@ impl<M: PackagedManifest> InstallerOf<M> {
         InstallerOf {
             kind: PhantomData,
             dir: plugins_dir.into(),
-            official_key: key_text.into(),
+            official_keys: vec![key_text.into()],
         }
     }
 
-    /// Whether `key_text` is this installer's official key.
-    pub fn is_official_key(&self, key_text: &str) -> bool {
-        same_key(key_text, &self.official_key)
+    /// This installer, also taking `key_text` as an official key: how a Dev build accepts the
+    /// plugins of its own channel beside the released ones.
+    #[must_use]
+    pub fn also_official(mut self, key_text: impl Into<String>) -> InstallerOf<M> {
+        self.official_keys.push(key_text.into());
+        self
     }
 
-    /// Checks a minisign `signature_text` over `message` under this installer's official key:
+    /// Whether `key_text` is one of this installer's official keys.
+    pub fn is_official_key(&self, key_text: &str) -> bool {
+        self.official_keys.iter().any(|key| same_key(key_text, key))
+    }
+
+    /// Checks a minisign `signature_text` over `message` under this installer's official keys:
     /// how the official plugin catalog is checked before anything in it is read.
     pub fn check_official_signature(
         &self,
         message: &[u8],
         signature_text: &str,
     ) -> Result<(), PackageError> {
-        check_signature(message, signature_text, &self.official_key).map(|_| ())
+        let mut refused = PackageError::WrongKey;
+        for key in &self.official_keys {
+            match check_signature(message, signature_text, key) {
+                Ok(_) => return Ok(()),
+                // Another key says nothing about the signature; a failure under its own does.
+                Err(PackageError::WrongKey) => {}
+                Err(error) => refused = error,
+            }
+        }
+        Err(refused)
     }
 
-    /// [`PackageOf::verify`], with `Official` meaning this installer's official key.
+    /// [`PackageOf::verify`], with `Official` meaning this installer's official keys.
     pub fn verify(
         &self,
         package: &PackageOf<M>,
         trust: Trust<'_>,
     ) -> Result<VerifiedPackageOf<M>, PackageError> {
-        package.verify_with(&self.official_key, trust, TARGET)
+        // The official key the package names. One that names none of them fails under the first.
+        let official = self
+            .official_keys
+            .iter()
+            .find(|key| same_key(key, package.publisher_key()))
+            .unwrap_or(&self.official_keys[0]);
+        package.verify_with(official, trust, TARGET)
     }
 
     /// Writes the package's files and removes every other version of the same id. `bytes` must be
@@ -316,10 +340,6 @@ impl<M: PackagedManifest> InstallerOf<M> {
         plugin: &InstalledPluginOf<M>,
         trust: Trust<'_>,
     ) -> Result<M, PackageError> {
-        let trusted = match trust {
-            Trust::Official => self.official_key.as_str(),
-            Trust::Publisher(key) => key,
-        };
         if !safe_id(&plugin.id) || !safe_version(&plugin.version) {
             return Err(not_a_plugin(&plugin.id));
         }
@@ -327,7 +347,12 @@ impl<M: PackagedManifest> InstallerOf<M> {
         let manifest_bytes = read(&dir.join(MANIFEST))?;
         let signature = String::from_utf8(read(&dir.join(SIGNATURE))?)
             .map_err(|_| PackageError::BadSignature)?;
-        check_signature(&manifest_bytes, &signature, trusted)?;
+        match trust {
+            Trust::Official => self.check_official_signature(&manifest_bytes, &signature)?,
+            Trust::Publisher(key) => {
+                check_signature(&manifest_bytes, &signature, key)?;
+            }
+        }
         let manifest: M = parse_manifest(&manifest_bytes)?;
         if manifest.id() != plugin.id || manifest.version() != plugin.version {
             return Err(PackageError::InvalidManifest(

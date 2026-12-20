@@ -302,8 +302,13 @@ impl RuntimeHandle {
                     Arc::new(IntegrationInstaller::with_official_key(&dir, &key)),
                 );
             }
+            let mut exchanges = Installer::new(&dir);
+            // Exchange plugins only: no integration is published for the Dev channel.
+            if let Some(key) = crate::dev_plugin_key() {
+                exchanges = exchanges.also_official(key);
+            }
             (
-                Arc::new(Installer::new(&dir)),
+                Arc::new(exchanges),
                 Arc::new(IntegrationInstaller::new(&dir)),
             )
         });
@@ -321,7 +326,11 @@ impl RuntimeHandle {
             options.integration_timeout,
         );
         #[allow(unused_mut)]
-        let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
+        let mut plugins = ExchangePlugins::new(
+            installer,
+            &mochi_store::plugins(&options.db)?,
+            &plugins::unrecorded_changes(&options.db)?,
+        );
         #[cfg(feature = "test-seams")]
         if !options.installed_sources.is_empty() {
             for (id, source) in options.installed_sources {

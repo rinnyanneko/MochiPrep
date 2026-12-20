@@ -183,6 +183,9 @@ export function DesktopSettings() {
             </Field>
             <Field label={t('Backend port')}><Input value={port} inputMode="numeric" required disabled={disabled} onChange={(event) => setPort(event.target.value)} /></Field>
           </div>
+          {settings.installedChannel === 'dev' && settings.updateChannel === 'stable' && (
+            <p className="text-xs text-warn" data-testid="stable-plugins-warning">{t('Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.')}</p>
+          )}
           {!settings.devAvailable && <p className="text-xs text-ink-2">{t('Dev updates are unavailable for this installation.')}</p>}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={settings.autostart} disabled={disabled} onChange={(event) => setSettings({ ...settings, autostart: event.target.checked })} />

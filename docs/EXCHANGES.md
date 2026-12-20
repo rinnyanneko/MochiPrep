@@ -41,7 +41,11 @@ Keys you saved with your master password stay saved. When a plugin for that exch
 
 ## Updating a plugin
 
-An installed plugin is not updated automatically yet, and Settings > Exchanges offers the catalog's Install only for a plugin that is not installed. To move to another version, upload its `.mochiplugin` file in Settings > Exchanges. A package signed by the key already installed (the official key for the official plugin, or the third-party key you approved) replaces the installed version at once: MochiPrep disarms and disconnects that exchange's accounts, swaps the files, and reconnects the accounts with saved keys if MochiPrep is unlocked, with real accounts disarmed. A third-party package signed by another key waits for `TRUST` and its key id, as a first install does. An official package never replaces a third-party plugin of the same id, or the other way round: remove the installed one first.
+MochiPrep never updates a plugin by itself. When the official list has a newer version of an official plugin, Settings > Exchanges shows **Update to** that version. It asks first, because an update disarms and disconnects that exchange's accounts. Contract lists, and so which pairs you can add, come from the plugin: an old one may leave out pairs that a newer one lists.
+
+You can also upload a `.mochiplugin` file in Settings > Exchanges, which is the only way for a third-party plugin. A package signed by the key already installed (the official key for the official plugin, or the third-party key you approved) replaces the installed version at once: MochiPrep disarms and disconnects that exchange's accounts, swaps the files, and reconnects the accounts with saved keys if MochiPrep is unlocked, with real accounts disarmed. A third-party package signed by another key waits for `TRUST` and its key id, as a first install does. An official package never replaces a third-party plugin of the same id, or the other way round: remove the installed one first. If the new files cannot be put in place or recorded, the earlier plugin comes back.
+
+A plugin signed for the Dev channel does not run in a Stable build: it shows as invalid, and Settings > Exchanges offers the Stable version instead. Until you install it, that exchange's accounts stay disconnected and MochiPrep cannot close positions there.
 
 ## Sub-accounts
 

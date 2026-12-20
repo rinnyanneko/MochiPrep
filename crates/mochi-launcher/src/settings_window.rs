@@ -19,6 +19,8 @@ pub struct SettingsView {
     check_updates: bool,
     desktop_notifications: bool,
     update_channel: UpdateChannel,
+    /// What runs now, which `update_channel` is not until its version is installed.
+    installed_channel: UpdateChannel,
     dev_available: bool,
 }
 
@@ -98,6 +100,7 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
         check_updates: settings.check_updates,
         desktop_notifications: settings.desktop_notifications,
         update_channel: updater::selected_channel(settings.update_channel),
+        installed_channel: updater::installed_channel(&app),
         dev_available: updater::can_select_dev(),
     }
 }

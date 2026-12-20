@@ -50,7 +50,7 @@ async fn install(
             Ok(input) => input,
             Err(error) => return call(&state, move |_| Err(error)).await,
         };
-    let installed = state.runtime.install_from_catalog(input.id).await?;
+    let installed = state.runtime.install_from_catalog(input).await?;
     Ok(Json(json!({ "installed": installed })))
 }
 

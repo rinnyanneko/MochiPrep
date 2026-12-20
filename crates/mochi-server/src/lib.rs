@@ -14,6 +14,25 @@ pub mod validate;
 /// `MOCHIPREP_BUILD_VERSION` when it compiles the server; any other build has the workspace's.
 pub const VERSION: &str = build_version(option_env!("MOCHIPREP_BUILD_VERSION"));
 
+/// The key that signs the Dev channel's plugins, which only a Dev build takes as official beside
+/// the release key. It also signs the Dev app itself.
+pub(crate) fn dev_plugin_key() -> Option<String> {
+    dev_key(VERSION, option_env!("MOCHIPREP_DEV_UPDATER_PUBKEY"))
+}
+
+/// `key` is a Tauri public key: base64 of the minisign key text. One that does not decode is
+/// left out, so a bad setting trusts less, never more.
+fn dev_key(version: &str, key: Option<&str>) -> Option<String> {
+    use base64::Engine;
+    version.split_once("-dev.")?;
+    let text = base64::engine::general_purpose::STANDARD
+        .decode(key?.trim())
+        .ok()?;
+    let text = String::from_utf8(text).ok()?;
+    mochi_plugin_host::package::key_id(&text).ok()?;
+    Some(text)
+}
+
 /// CI sets the variable for every build and leaves it empty when it is not a Dev one.
 const fn build_version(named: Option<&'static str>) -> &'static str {
     match named {
@@ -138,5 +157,24 @@ mod build_version_tests {
         assert_eq!(build_version(Some("0.2.2-dev.14")), "0.2.2-dev.14");
         assert_eq!(build_version(Some("")), env!("CARGO_PKG_VERSION"));
         assert_eq!(build_version(None), env!("CARGO_PKG_VERSION"));
+    }
+}
+
+#[cfg(test)]
+mod dev_key_tests {
+    use super::dev_key;
+
+    /// The repository variable holds base64 of the minisign text, as `tauri signer` prints it.
+    #[test]
+    fn only_a_dev_build_takes_the_dev_key() {
+        use base64::Engine;
+        let text = mochi_plugin_host::package::OFFICIAL_KEY;
+        let key = base64::engine::general_purpose::STANDARD.encode(text);
+        assert_eq!(dev_key("0.2.2-dev.31", Some(&key)).as_deref(), Some(text));
+        assert_eq!(dev_key("0.2.2", Some(&key)), None);
+        assert_eq!(dev_key("0.2.2-dev.31", None), None);
+        for bad in ["", "not base64!", "bm90IGEga2V5"] {
+            assert_eq!(dev_key("0.2.2-dev.31", Some(bad)), None, "{bad}");
+        }
     }
 }

@@ -801,6 +801,8 @@ export interface InstalledExchangePlugin {
   publisherKey: string;
   state: ExchangePluginRunState;
   problem?: string;
+  /** The official version the catalog offers in its place. `reinstall`: the installed one cannot run in this build, so it may be an older version. */
+  update?: { version: string; reinstall?: boolean };
   /** What the connect dialog and the controls an exchange lacks are built from. Absent when the manifest cannot be read. */
   connect?: ExchangePluginConnect;
 }
