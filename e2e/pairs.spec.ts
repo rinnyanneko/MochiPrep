@@ -171,3 +171,31 @@ test('news never shows another exchange\'s headlines', async ({ page, request })
   await expect(news).toContainText('Bybit news failed');
   await expect(news).not.toContainText('OKX coin headline');
 });
+
+// An old plugin leaves out pairs its exchange has, so a newer one is offered where pairs are added.
+test('an official plugin with a newer version is updated after a warning', async ({ page }) => {
+  let version = '0.2.0';
+  const asked: unknown[] = [];
+  await page.route('**/api/exchange-plugins', (route) => route.fulfill({
+    json: {
+      installed: [{ id: 'okx', name: 'OKX', version, official: true, keyId: 'AAAA111122223333', publisherKey: 'key', state: 'running', ...(version === '0.2.0' ? { update: { version: '0.2.2' } } : {}) }],
+      needed: [], catalog: { available: [{ id: 'okx', name: 'OKX', version: '0.2.2' }] },
+    },
+  }));
+  await page.route('**/api/exchange-plugins/install', (route) => {
+    asked.push(route.request().postDataJSON());
+    version = '0.2.2';
+    return route.fulfill({ json: { installed: {} } });
+  });
+  await page.goto('/#settings');
+  await page.getByRole('tab', { name: 'Exchanges' }).click();
+  await expect(page.getByTestId('pairs-plugin-update')).toContainText('Version 0.2.2 is available');
+  await page.getByTestId('plugin-row').getByRole('button', { name: 'Update to 0.2.2' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByTestId('update-warning')).toContainText('disarms and disconnects every OKX account');
+  expect(asked).toEqual([]);
+  await dialog.getByRole('button', { name: 'Update to 0.2.2' }).click();
+  await expect(dialog).toBeHidden();
+  expect(asked).toEqual([{ id: 'okx' }]);
+  await expect(page.getByRole('button', { name: 'Update to 0.2.2' })).toBeHidden();
+});

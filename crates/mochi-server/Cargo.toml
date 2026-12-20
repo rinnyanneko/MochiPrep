@@ -15,6 +15,7 @@ test-seams = ["mochi-plugin-host/test-seams"]
 axum = { workspace = true }
 # Chart images inside a JSON line to an integration plugin.
 base64 = "0.22"
+semver = "1"
 # Streams for the SSE body; axum's own Sse is built on the same crate.
 futures-util = { workspace = true }
 http-body-util = { workspace = true }

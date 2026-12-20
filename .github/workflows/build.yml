@@ -79,25 +79,36 @@ jobs:
       - name: Build backend
         env:
           MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
+          # Only a Dev version makes the backend use these: the key and address of its plugins.
+          MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+          MOCHIPREP_UPDATE_FEED_BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
         run: cargo build --locked --release -p mochi-server --target ${{ matrix.target }}
       - name: Stage backend as externalBin
         run: node scripts/stage-backend.mjs ${{ matrix.target }}
       # The official plugins. OKX delivers OKX trading and the live feed, and Bybit and Binance
-      # deliver their own trading and quotes. Packed unsigned first: no core ever starts an unsigned package, the memory gate signs the OKX one with a key of its own, and a
+      # deliver their own trading and quotes. Packed unsigned first: no core ever starts an unsigned
+      # package, the memory gate signs the OKX one with a key of its own, and a
       # build without the release key keeps them only as artifacts. The Bybit and Binance plugins
       # only start when an account of theirs connects, so the memory gate measures OKX's.
       # Discord is an integration plugin, which runs only once the owner installed it.
       - name: Build official plugins
+        env:
+          MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
         run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance -p mochi-integration-discord --target ${{ matrix.target }}
       - name: Package official plugins (unsigned)
         shell: bash
+        env:
+          DEV_VERSION: ${{ inputs.dev-version }}
         run: |
           mkdir -p plugin-unsigned
           for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
             id=${crate##*-}
+            # Only the exchange plugins have a Dev channel, and so a Dev version.
+            version=
+            if [[ "$crate" == mochi-exchange-* ]]; then version=$DEV_VERSION; fi
             node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}" \
               --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }} \
-              --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
+              ${version:+--dev-version "$version"} --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
           done
       # The numbers are for reference (the gate is checked on Windows x86_64 before a release), so
       # a flaky run must not block a release; in CI it still fails loudly.
@@ -124,24 +135,38 @@ jobs:
           if-no-files-found: error
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
-      # before it packs. The text depends only on the executable, the manifest and the target.
+      # before it packs. The text depends only on the executable, the manifest, the target and the
+      # Dev version. A Dev build is signed with the Dev key, as its bundles are, and signs no
+      # integration plugin: the Dev channel publishes exchange plugins only.
       - name: Sign official plugins
-        if: ${{ inputs.upload-release }}
+        if: ${{ inputs.upload-release || inputs.dev-version != '' }}
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          DEV_VERSION: ${{ inputs.dev-version }}
+          MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
         run: |
           mkdir -p plugin-signed
-          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
+          crates=(mochi-exchange-{okx,bybit,binance})
+          if [[ -z "$DEV_VERSION" ]]; then crates+=(mochi-integration-discord); fi
+          for crate in "${crates[@]}"; do
             id=${crate##*-}
             plugin=(--exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}"
-              --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }})
+              --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }}
+              ${DEV_VERSION:+--dev-version "$DEV_VERSION"})
             node scripts/plugin-package.mjs "${plugin[@]}" --write-manifest "$RUNNER_TEMP/$id-manifest.json"
             pnpm tauri signer sign "$RUNNER_TEMP/$id-manifest.json"
             node scripts/plugin-package.mjs "${plugin[@]}" --tauri-sig "$RUNNER_TEMP/$id-manifest.json.sig" \
               --out "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
           done
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.dev-version != '' }}
+        with:
+          name: signed-plugin-${{ matrix.target }}
+          overwrite: true
+          path: plugin-signed/*.mochiplugin
+          if-no-files-found: error
       # By release id, as the bundles are. The release workflow lists every leg's package in
       # plugins.json or integrations.json once all legs are done.
       - name: Upload official plugins to the draft

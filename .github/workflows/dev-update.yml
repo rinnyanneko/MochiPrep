@@ -9,6 +9,7 @@ permissions:
 
 env:
   RUSTUP_TOOLCHAIN: "1.99"
+  PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev
 
 jobs:
   prepare:
@@ -61,8 +62,53 @@ jobs:
     # a Dev version is set.
     secrets: inherit
 
-  publish:
+  # The Dev channel's plugin catalog: written once every leg has signed its packages, and signed
+  # here, so the publishing job never holds the signing key.
+  plugins:
     needs: [prepare, build]
+    runs-on: ubuntu-latest
+    environment: dev-updater-build
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # For `tauri signer`, at the version the lockfile pins.
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signed-plugin-*
+          path: plugin-packages
+          merge-multiple: true
+      # Fails unless every target's package is there, at this version, signed by the Dev key.
+      - name: Write the catalog
+        run: |
+          folder=$(node scripts/dev-update.mjs folder "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$PACKAGE_BASE")
+          node scripts/plugins-catalog.mjs --dev-version "$VERSION" --base-url "$folder" --packages plugin-packages --out plugin-packages/plugins.json
+      - name: Sign the catalog
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.DEV_TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pnpm tauri signer sign plugin-packages/plugins.json
+          node scripts/plugins-catalog.mjs --dev-version "$VERSION" --catalog plugin-packages/plugins.json \
+            --tauri-sig plugin-packages/plugins.json.sig --out plugin-packages/plugins.json.minisig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-plugins
+          overwrite: true
+          path: plugin-packages
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build, plugins]
     runs-on: ubuntu-latest
     environment: dev-updater-publish
     permissions:
@@ -72,7 +118,6 @@ jobs:
       BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
       CHANNEL: dev
       MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
-      PACKAGE_BASE: https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +129,10 @@ jobs:
         with:
           pattern: bundle-*
           path: bundles
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-plugins
+          path: plugin-packages
       - name: Publish signed Dev bundles
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,4 +140,5 @@ jobs:
           FORGEJO_PACKAGE_TOKEN: ${{ secrets.DEV_UPDATER_FORGEJO_PACKAGE_TOKEN }}
         run: |
           node scripts/dev-update.mjs prepare "$VERSION" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$PACKAGE_BASE" bundles publication
+          node scripts/dev-update.mjs prepare-plugins "$VERSION" "$GITHUB_SHA" "$PACKAGE_BASE" plugin-packages plugin-publication
           bash scripts/publish-forgejo-update.sh

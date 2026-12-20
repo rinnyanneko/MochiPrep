@@ -98,7 +98,7 @@ packaged_manifest!(
 /// Which key a package's signature must verify under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trust<'a> {
-    /// The official key: [`OFFICIAL_KEY`], or the [`crate::Installer`]'s own.
+    /// The official key: [`OFFICIAL_KEY`], or the [`crate::Installer`]'s own, which may be several.
     Official,
     /// A third-party publisher's minisign public key text, approved by the owner.
     Publisher(&'a str),

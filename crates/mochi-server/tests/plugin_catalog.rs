@@ -705,3 +705,158 @@ async fn a_removal_during_the_startup_download_is_kept() {
     assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
     w.shutdown().await;
 }
+
+// ---- updates -----------------------------------------------------------------------------------
+
+impl World {
+    /// A world without accounts where the owner uploaded the official OKX plugin at `version`.
+    async fn with_official(version: &str) -> World {
+        let w = world(Setup {
+            okx_account: false,
+            ..UPGRADE
+        })
+        .await;
+        let (status, body) = w.upload(package_at(&w.official, version)).await;
+        assert_eq!(status, 200, "{body}");
+        w
+    }
+
+    async fn update(&self) -> Value {
+        self.list().await["installed"][0]["update"].clone()
+    }
+
+    async fn refusal(&self) -> String {
+        let okx = mochi_domain::ExchangeId::okx();
+        let error = self.state.runtime.unlisted(okx, "NVDAUSDT".into()).await;
+        error.message().to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_newer_official_version_is_offered_and_installed() {
+    let w = World::with_official("9.9.9-dev.31").await;
+    assert_eq!(w.update().await, json!({ "version": VERSION }));
+    assert_eq!(
+        w.refusal().await,
+        "The OKX plugin 9.9.9-dev.31 does not list NVDAUSDT. Version 9.9.9 is available in \
+         Settings > Exchanges and may add it."
+    );
+
+    let (status, body) = w.install().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.list().await["installed"][0]["version"], VERSION);
+    assert_eq!(w.update().await, Value::Null);
+    assert_eq!(
+        w.refusal().await,
+        "NVDAUSDT is not a USDT perpetual MochiPrep can trade on OKX"
+    );
+    w.shutdown().await;
+}
+
+/// A release older than the installed Dev build, or the same version, is no update.
+#[tokio::test]
+async fn an_older_version_is_never_offered() {
+    for version in ["9.9.10-dev.1", VERSION, "not-semver"] {
+        let w = World::with_official(version).await;
+        assert_eq!(w.update().await, Value::Null, "{version}");
+        w.shutdown().await;
+    }
+}
+
+/// The catalog has only official plugins, which never replace a third party's.
+#[tokio::test]
+async fn a_third_party_plugin_is_offered_no_update() {
+    let w = world(Setup {
+        okx_account: false,
+        ..UPGRADE
+    })
+    .await;
+    w.install_third_party(&TestKey::generate(), "1.0.0").await;
+    assert_eq!(w.update().await, Value::Null);
+    w.shutdown().await;
+}
+
+/// As after a switch from Dev to Stable: the plugin an earlier build took as official does not
+/// run, and the catalog's is offered even though it is older.
+#[tokio::test]
+async fn an_official_plugin_under_another_key_is_invalid_until_reinstalled() {
+    let w = World::with_official("9.9.10-dev.1").await;
+    w.state.runtime.shutdown().await;
+
+    let stable = TestKey::generate();
+    publish(&w.files, w.addr, &stable);
+    let w = World {
+        state: AppState::new(
+            Arc::new(config()),
+            runtime(w._dir.path(), w.addr, &stable, true, None),
+        ),
+        official: stable,
+        ..w
+    };
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(plugin["state"], "invalid");
+    assert!(
+        plugin["problem"]
+            .as_str()
+            .unwrap()
+            .contains("does not accept"),
+        "{plugin}"
+    );
+    assert_eq!(
+        plugin["update"],
+        json!({ "version": VERSION, "reinstall": true })
+    );
+
+    let (status, body) = w.install().await;
+    assert_eq!(status, 200, "{body}");
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!(VERSION))
+    );
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_that_cannot_be_recorded_puts_the_earlier_plugin_back() {
+    let w = World::with_official("1.0.0").await;
+    mochi_store::open_database(&w._dir.path().join("mochiprep.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
+             BEGIN SELECT RAISE(FAIL, 'refused'); END",
+        )
+        .unwrap();
+
+    assert_ne!(w.install().await.0, 200);
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!("1.0.0"))
+    );
+    assert!(!w._dir.path().join("plugins/.replaced-okx").exists());
+    w.shutdown().await;
+}
+
+/// The run that replaced the files ended before it recorded them.
+#[tokio::test]
+async fn an_update_cut_short_is_undone_at_the_next_start() {
+    let w = World::with_official("1.0.0").await;
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    std::fs::rename(plugins.join("okx"), plugins.join(".replaced-okx")).unwrap();
+    std::fs::create_dir_all(plugins.join("okx/.installing-9.9.9")).unwrap();
+
+    let state = AppState::new(
+        Arc::new(config()),
+        runtime(w._dir.path(), w.addr, &w.official, true, None),
+    );
+    let w = World { state, ..w };
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!("1.0.0"))
+    );
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}

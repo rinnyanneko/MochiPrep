@@ -75,6 +75,8 @@ const MAX_REDIRECTS: usize = 5;
 /// less, so it clears soon, but the list never fetches on every refresh.
 const KEEP_LISTING: Duration = Duration::from_secs(60 * 60);
 const KEEP_FAILURE: Duration = Duration::from_secs(60);
+/// How long refusing a pair waits to learn whether a newer plugin is out.
+const REFUSAL_WAIT: Duration = Duration::from_secs(5);
 
 /// Set when the owner removes the OKX plugin. The startup install exists for owners upgrading
 /// from before plugins, and a removal says they no longer want it, so it must not come back on
@@ -126,9 +128,10 @@ struct Inner {
 }
 
 impl Catalog {
-    /// The release catalog, [`CATALOG_URL`].
+    /// The catalog of this build's channel: the Dev one in a Dev build, else [`CATALOG_URL`].
     pub fn official() -> Catalog {
-        Catalog::build(CATALOG_URL.to_string(), false)
+        let url = crate::dev_catalog_url().unwrap_or_else(|| CATALOG_URL.to_string());
+        Catalog::build(url, false)
     }
 
     /// The release catalog of integration plugins, [`INTEGRATION_CATALOG_URL`].
@@ -564,6 +567,32 @@ impl RuntimeHandle {
             .await?;
         let catalog = Catalog::view(catalog, installer).await;
         self.call(move |r| r.plugin_list(catalog)).await?
+    }
+
+    /// Why `exchange` has no `symbol` to add. The catalog is asked only for as long as a refusal
+    /// may wait: without it the text names no newer plugin.
+    pub async fn unlisted(&self, exchange: ExchangeId, symbol: String) -> ApiError {
+        let text = async {
+            let (catalog, installer) = self
+                .call(|r| (r.catalog.clone(), r.plugins.installer()))
+                .await?;
+            let offered = match (catalog, installer) {
+                (Some(catalog), Some(installer)) => {
+                    tokio::time::timeout(REFUSAL_WAIT, catalog.listing(&installer))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(|plugins| available(&plugins))
+                }
+                _ => None,
+            };
+            self.call(move |r| r.unlisted_text(&exchange, &symbol, &offered.unwrap_or_default()))
+                .await?
+        };
+        match text.await {
+            Ok(text) => ApiError::bad_request(text),
+            Err(error) => error,
+        }
     }
 
     /// `POST /api/exchange-plugins/install {id}`: downloads plugin `id` for this computer from

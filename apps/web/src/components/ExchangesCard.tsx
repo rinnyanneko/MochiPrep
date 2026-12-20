@@ -21,6 +21,14 @@ export const THIRD_PARTY_WARNING = msg(
 export const removeWarningText = (name: string): string =>
   t('Removing the {name} plugin disarms and disconnects every {name} account. Saved keys stay: when a plugin is installed again while MochiPrep is unlocked, the accounts with saved keys reconnect at once, with real-money accounts disarmed; while locked, they reconnect at the next unlock. Positions on {name} cannot be closed through MochiPrep meanwhile.', { name });
 
+/** What updating a plugin does to its accounts: the same steps as a removal and an install. */
+export const updateWarningText = (name: string): string =>
+  t('Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.', { name });
+
+/** The button that installs `update` in place of the installed plugin. */
+const updateLabel = (update: NonNullable<InstalledExchangePlugin['update']>): string =>
+  update.reinstall ? t('Install version {version}', { version: update.version }) : t('Update to {version}', { version: update.version });
+
 /** The card's description. */
 export const EXCHANGES_DESCRIPTION = msg(
   'Each exchange runs as a separate plugin program. The official OKX and Bybit plugins are signed by MochiPrep. The OKX plugin installs automatically on upgrade when you have OKX accounts; otherwise press Install.',
@@ -64,12 +72,13 @@ interface ViewProps {
   list: ExchangePluginList;
   busy: boolean;
   onInstall(id: string): void;
+  onUpdate(plugin: InstalledExchangePlugin): void;
   onRetry(id: string): void;
   onRemove(plugin: InstalledExchangePlugin): void;
 }
 
 /** The lists, with no requests of its own. */
-export function ExchangesView({ list, busy, onInstall, onRetry, onRemove }: Readonly<ViewProps>) {
+export function ExchangesView({ list, busy, onInstall, onUpdate, onRetry, onRemove }: Readonly<ViewProps>) {
   const known = new Set([...list.installed.map((p) => p.id), ...list.needed.map((p) => p.id)]);
   const offered = list.catalog.available.filter((entry) => !known.has(entry.id));
   return (
@@ -83,6 +92,9 @@ export function ExchangesView({ list, busy, onInstall, onRetry, onRemove }: Read
             {plugin.official ? <Badge tone="up">{t('Official')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>}
             <Badge tone={state.tone}>{t(state.text)}</Badge>
             <span className="ml-auto flex gap-1">
+              {plugin.update && (
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => onUpdate(plugin)}><Download /> {updateLabel(plugin.update)}</Button>
+              )}
               {(plugin.state === 'crashed' || plugin.state === 'invalid') && (
                 <Button size="sm" disabled={busy} onClick={() => onRetry(plugin.id)}><RotateCcw /> {t('Retry')}</Button>
               )}
@@ -170,6 +182,18 @@ export function RemoveForm({ plugin, busy, onRemove, onCancel }: Readonly<{ plug
   );
 }
 
+export function UpdateForm({ plugin, busy, onUpdate, onCancel }: Readonly<{ plugin: InstalledExchangePlugin; busy: boolean; onUpdate(): void; onCancel(): void }>) {
+  return (
+    <>
+      <p className="text-[13px] text-ink-2" data-testid="update-warning">{updateWarningText(plugin.name)}</p>
+      <div className="mt-4 flex justify-end gap-2">
+        <Button onClick={onCancel}>{t('Cancel')}</Button>
+        <Button variant="primary" disabled={busy || !plugin.update} onClick={onUpdate}><Download /> {plugin.update ? updateLabel(plugin.update) : t('Install')}</Button>
+      </div>
+    </>
+  );
+}
+
 export function ExchangesCard() {
   const toast = useApp((s) => s.toast);
   const { data: list, error, reload } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
@@ -177,6 +201,7 @@ export function ExchangesCard() {
   const [pending, setPending] = useState<PendingExchangePlugin | null>(null);
   const [phrase, setPhrase] = useState('');
   const [removing, setRemoving] = useState<InstalledExchangePlugin | null>(null);
+  const [updating, setUpdating] = useState<InstalledExchangePlugin | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const approving = useRef(false);
 
@@ -193,6 +218,13 @@ export function ExchangesCard() {
 
   const install = async (id: string) => {
     if (await run(() => api.post('/exchange-plugins/install', { id }))) toast('info', t('Plugin installed.'));
+  };
+  const update = async () => {
+    if (!updating) return;
+    if (await run(() => api.post('/exchange-plugins/install', { id: updating.id }))) {
+      setUpdating(null);
+      toast('info', t('Plugin installed.'));
+    }
   };
   const retry = async (id: string) => {
     if (await run(() => api.post(`/exchange-plugins/${encodeURIComponent(id)}/retry`))) toast('info', t('Plugin restarted.'));
@@ -258,10 +290,15 @@ export function ExchangesCard() {
         }
       />
       {error && <p className="border-t border-line px-5 py-3 text-xs text-down" data-testid="plugins-error">{error}</p>}
-      {list && <ExchangesView list={list} busy={busy} onInstall={install} onRetry={retry} onRemove={setRemoving} />}
+      {list && <ExchangesView list={list} busy={busy} onInstall={install} onUpdate={setUpdating} onRetry={retry} onRemove={setRemoving} />}
       {pending && (
         <Dialog open onOpenChange={closePending} title={t('Trust {name}?', { name: pending.name })} description={t('This plugin is signed by a key you have not approved.')}>
           <ApprovalForm pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={closePending} />
+        </Dialog>
+      )}
+      {updating && (
+        <Dialog open onOpenChange={() => setUpdating(null)} title={t('Update {name}?', { name: updating.name })}>
+          <UpdateForm plugin={updating} busy={busy} onUpdate={update} onCancel={() => setUpdating(null)} />
         </Dialog>
       )}
       {removing && (

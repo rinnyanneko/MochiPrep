@@ -989,5 +989,10 @@
   "Install {name}": "安裝 {name}",
   "Update to {version}": "更新到 {version}",
   "Step-by-step guide": "逐步說明",
-  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的「使用者設定 > 進階」開啟開發者模式，再對你的名字按右鍵 >「複製使用者 ID」，或對頻道按右鍵 >「複製頻道 ID」。"
+  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的「使用者設定 > 進階」開啟開發者模式，再對你的名字按右鍵 >「複製使用者 ID」，或對頻道按右鍵 >「複製頻道 ID」。",
+  "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "安裝時會停用所有 {name} 帳戶的下單並中斷連接。有儲存金鑰的帳戶，在 MochiPrep 已解鎖時會立即重新連接，否則在下次解鎖時重新連接。真錢帳戶會維持下單未啟用，直到你重新啟用。已經在 {name} 上的委託會保留。",
+  "Install version {version}": "安裝版本 {version}",
+  "Update {name}?": "更新 {name}？",
+  "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "這個交易所的交易對由 {name} 外掛 {installed} 讀取。上方有版本 {version} 可安裝，可能會列出更多交易對。",
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "穩定版不接受 Dev 版的交易所外掛。安裝穩定版後，交易所帳戶會保持中斷連接，也無法透過 MochiPrep 平倉，直到你在「設定 > 交易所」安裝穩定版的外掛。"
 }

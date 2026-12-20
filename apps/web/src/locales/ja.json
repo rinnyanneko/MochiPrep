@@ -989,5 +989,10 @@
   "Install {name}": "{name} をインストール",
   "Update to {version}": "{version} に更新",
   "Step-by-step guide": "手順の説明",
-  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "Discord の「ユーザー設定 > 詳細設定」で開発者モードをオンにし、自分の名前を右クリック >「ユーザー ID をコピー」、またはチャンネルを右クリック >「チャンネル ID をコピー」を選びます。"
+  "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "Discord の「ユーザー設定 > 詳細設定」で開発者モードをオンにし、自分の名前を右クリック >「ユーザー ID をコピー」、またはチャンネルを右クリック >「チャンネル ID をコピー」を選びます。",
+  "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "インストールすると、すべての {name} 口座の発注が無効になり切断されます。キー保存済みの口座は、MochiPrep がロック解除中ならすぐに、そうでなければ次の解除時に再接続します。本物のお金の口座は、もう一度有効にするまで発注無効のままです。{name} にある注文はそのまま残ります。",
+  "Install version {version}": "バージョン {version} をインストール",
+  "Update {name}?": "{name} を更新しますか？",
+  "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "この取引所のペアは {name} プラグイン {installed} が読み取っています。上でバージョン {version} をインストールでき、より多くのペアが表示される可能性があります。",
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "安定版は Dev 版の取引所プラグインを受け付けません。安定版のインストール後は、「設定 > 取引所」で安定版のプラグインをインストールするまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できません。"
 }

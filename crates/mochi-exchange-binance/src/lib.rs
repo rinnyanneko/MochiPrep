@@ -52,8 +52,7 @@ impl Default for BinancePluginOptions {
 
 /// What this plugin declares in its `hello` answer.
 pub fn manifest() -> Manifest {
-    serde_json::from_str(include_str!("../manifest.json"))
-        .expect("manifest.json is a valid manifest")
+    mochi_plugin_sdk::built_manifest(include_str!("../manifest.json"))
 }
 
 /// Serves `input` until it ends, then closes every session (dropping calls not yet sent) and

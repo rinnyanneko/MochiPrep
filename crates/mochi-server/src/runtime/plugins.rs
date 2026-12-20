@@ -27,7 +27,7 @@ use mochi_plugin_host::package::{
 };
 use mochi_plugin_host::{
     InstalledPlugin, InstalledTrust, Installer, PluginSource, PluginState, Redact, RestartPolicy,
-    Supervisor,
+    SetAside, Supervisor,
 };
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::{key_line, PluginRecord};
@@ -157,10 +157,22 @@ pub struct InstalledPluginView {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// What the catalog offers in its place. Only `GET /api/exchange-plugins` fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<PluginUpdateView>,
     /// What the web UI builds its connect dialog and hides unsupported controls from. Absent
     /// when the plugin's manifest cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect: Option<PluginConnectView>,
+}
+
+/// An official version to install over the installed one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginUpdateView {
+    pub version: String,
+    /// The installed one cannot run in this build, so the offer may be an older version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reinstall: bool,
 }
 
 /// The parts of a plugin's manifest the web UI needs.
@@ -256,6 +268,11 @@ pub enum PluginUpload {
     Pending(PendingPluginView),
 }
 
+/// An official plugin this build does not take as official.
+const UNACCEPTED_KEY: &str =
+    "It is signed with a key this version of MochiPrep does not accept. Install the official \
+     plugin again.";
+
 /// One recorded plugin, read from its files under the record's trust. `None` when the record
 /// does not let it run (turned off, or a key the owner has not approved) or it has no files.
 /// The files of the record's own version are used; another version alone is invalid.
@@ -281,11 +298,13 @@ fn load(
             )));
         }
     };
-    let trust = if record.official {
-        InstalledTrust::Official
-    } else {
-        InstalledTrust::Publisher(record.publisher_key.clone())
-    };
+    // A plugin from a Dev build after a switch to Stable, say.
+    if record.official && !installer.is_official_key(&record.publisher_key) {
+        return Some(Slot::Invalid(UNACCEPTED_KEY.into()));
+    }
+    // Always the recorded key itself: with two official keys, files signed by the other one are
+    // not the plugin the owner installed.
+    let trust = InstalledTrust::Publisher(record.publisher_key.clone());
     Some(match installer.verified_manifest(files, trust.as_trust()) {
         Ok(manifest) => Slot::Ready(Box::new(Plugin {
             source: PluginSource::Installed {
@@ -345,9 +364,21 @@ impl ExchangePlugins {
             let installed = installer.installed();
             for record in records {
                 plugins.load_record(&installer, record, &installed);
+                plugins.settle(&installer, record);
             }
         }
         plugins
+    }
+
+    /// Ends a change the last run did not finish: the files it set aside come back unless those
+    /// in their place are the recorded plugin.
+    fn settle(&mut self, installer: &Arc<Installer>, record: &PluginRecord) {
+        let Some(left) = installer.left_aside(&record.id) else {
+            return;
+        };
+        let recorded = ExchangeId::new(&record.id).is_some_and(|id| self.is_ready(&id));
+        left.finish(recorded);
+        self.reload(record);
     }
 
     fn load_record(
@@ -794,6 +825,13 @@ pub(super) fn exchange_id(id: &str) -> Result<ExchangeId, ApiError> {
     ExchangeId::new(id).ok_or_else(|| ApiError::not_found(format!("No plugin is called {id:?}")))
 }
 
+/// Whether version `offered` comes after `installed` in SemVer order, where a Dev build's
+/// `0.2.2-dev.31` comes before `0.2.2`. A version that is not SemVer is neither.
+fn is_newer(offered: &str, installed: &str) -> bool {
+    let parse = semver::Version::parse;
+    matches!((parse(offered), parse(installed)), (Ok(offered), Ok(installed)) if offered > installed)
+}
+
 pub(super) fn no_plugins_folder() -> ApiError {
     ApiError::bad_request("Plugins cannot be installed: there is no plugins folder")
 }
@@ -1004,6 +1042,7 @@ impl Runtime {
             publisher_key: key_line(&record.publisher_key).to_string(),
             state,
             problem,
+            update: None,
             connect,
         }
     }
@@ -1032,7 +1071,10 @@ impl Runtime {
             .unwrap_or_default();
         let installed = records
             .iter()
-            .map(|record| self.installed_view(record, &installed_files))
+            .map(|record| InstalledPluginView {
+                update: self.plugin_update(record, &catalog.available),
+                ..self.installed_view(record, &installed_files)
+            })
             .collect();
         let accounts = self
             .engine()
@@ -1066,6 +1108,46 @@ impl Runtime {
             installed,
             needed,
             catalog,
+        })
+    }
+
+    /// What `available` offers in place of `record`'s plugin: a newer version, or any at all when
+    /// this build does not accept the key of the installed one. Official plugins only, since the
+    /// catalog has no others.
+    fn plugin_update(
+        &self,
+        record: &PluginRecord,
+        available: &[CatalogEntry],
+    ) -> Option<PluginUpdateView> {
+        let installer = self.plugins.installer().filter(|_| record.official)?;
+        let offered = available.iter().find(|entry| entry.id == record.id)?;
+        let reinstall = !installer.is_official_key(&record.publisher_key);
+        (reinstall || is_newer(&offered.version, &record.version)).then(|| PluginUpdateView {
+            version: offered.version.clone(),
+            reinstall,
+        })
+    }
+
+    /// Why `exchange` has no `symbol` to add, given what the catalog offers. An old plugin may
+    /// leave out a contract the exchange has, so a newer one is named when there is one.
+    pub(super) fn unlisted_text(
+        &self,
+        exchange: &ExchangeId,
+        symbol: &str,
+        available: &[CatalogEntry],
+    ) -> Result<String, ApiError> {
+        let name = display_name(exchange);
+        let record = self.plugin_record(exchange.as_str())?;
+        let update = record
+            .as_ref()
+            .and_then(|record| Some((record, self.plugin_update(record, available)?)));
+        Ok(match update {
+            Some((record, update)) => format!(
+                "The {name} plugin {} does not list {symbol}. Version {} is available in \
+                 Settings > Exchanges and may add it.",
+                record.version, update.version
+            ),
+            None => format!("{symbol} is not a USDT perpetual MochiPrep can trade on {name}"),
         })
     }
 
@@ -1161,6 +1243,19 @@ impl Runtime {
                 "The {name} plugin is being changed. Try again when that is done."
             )));
         }
+        // What an earlier change could not delete must not pass for this one's backup. When the
+        // recorded plugin does not load, they are its files, which that change could not put
+        // back: `set_aside` sees to them.
+        let current = self.plugins.is_ready(&exchange) || self.plugin_record(id)?.is_none();
+        if let Some(left) = installer.left_aside(id).filter(|_| current) {
+            left.finish(true);
+            if installer.left_aside(id).is_some() {
+                return Err(ApiError::conflict(format!(
+                    "The {name} plugin's earlier files could not be cleaned up. Try again in a \
+                     moment."
+                )));
+            }
+        }
         self.end_sessions_on(&exchange)?;
         self.plugins_changing.insert(exchange.clone());
         // Before the plugin is taken out and shut down, so its feed never starts it again.
@@ -1201,11 +1296,13 @@ impl Runtime {
     }
 
     /// The second half: records the outcome, then loads whatever the record and the files now
-    /// say, so a failed change leaves the earlier plugin running when its files are intact.
+    /// say. `earlier`, the files an install replaced, are deleted once it is recorded and put
+    /// back when it is not, so a failed change leaves the earlier plugin running.
     fn finish_plugin_change(
         &mut self,
         exchange: &ExchangeId,
         outcome: Result<Option<PluginRecord>, String>,
+        earlier: Option<SetAside>,
     ) -> Result<(), ApiError> {
         self.plugins_changing.remove(exchange);
         let written = match outcome {
@@ -1217,6 +1314,9 @@ impl Runtime {
                 .map_err(|e| self.api_error(e)),
             Err(text) => Err(ApiError::bad_request(self.redact(&text))),
         };
+        if let Some(earlier) = earlier {
+            earlier.finish(written.is_ok());
+        }
         if written.is_ok() {
             // Installed or removed, however: why an earlier catalog install failed (a
             // third-party plugin in the way, say) no longer applies.
@@ -1460,27 +1560,31 @@ impl RuntimeHandle {
         if let Some(old) = old {
             old.shut_down().await;
         }
-        let installed = blocking(move || installer.install(&verified, &bytes))
+        let installed = blocking(move || installer.replace(&verified, &bytes))
             .await
             .and_then(|installed| {
                 installed.map_err(|error| ApiError::bad_request(error.to_string()))
             })
             .map_err(|error| error.message().to_string());
-        let outcome = installed.map(|plugin| {
-            Some(PluginRecord {
-                id: plugin.id,
-                version: plugin.version,
-                publisher_key: plugin.publisher_key,
-                official,
-                enabled: true,
-                approved_at,
-            })
-        });
+        let (outcome, earlier) = match installed {
+            Ok((plugin, earlier)) => {
+                let record = PluginRecord {
+                    id: plugin.id,
+                    version: plugin.version,
+                    publisher_key: plugin.publisher_key,
+                    official,
+                    enabled: true,
+                    approved_at,
+                };
+                (Ok(Some(record)), Some(earlier))
+            }
+            Err(error) => (Err(error), None),
+        };
         let (view, data_key) = self
             .call({
                 let exchange = exchange.clone();
                 move |r| {
-                    r.finish_plugin_change(&exchange, outcome)?;
+                    r.finish_plugin_change(&exchange, outcome, earlier)?;
                     if let Some(token) = held {
                         r.pending_plugins.forget(&token);
                     }
@@ -1527,7 +1631,7 @@ impl RuntimeHandle {
             .and_then(|removed| removed.map_err(|error| ApiError::bad_request(error.to_string())))
             .map(|()| None)
             .map_err(|error| error.message().to_string());
-        self.call(move |r| r.finish_plugin_change(&exchange, removed))
+        self.call(move |r| r.finish_plugin_change(&exchange, removed, None))
             .await?
     }
 

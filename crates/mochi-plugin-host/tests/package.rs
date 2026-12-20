@@ -232,6 +232,65 @@ fn official_trust_uses_the_installer_key() {
     );
 }
 
+/// A Dev build takes its channel's key beside the release key; any other build only the latter.
+#[test]
+fn a_second_official_key_counts_only_where_it_was_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, dev, other) = (
+        TestKey::generate(),
+        TestKey::generate(),
+        TestKey::generate(),
+    );
+    let stable = Installer::with_official_key(dir.path(), release.public_key_text());
+    let both = Installer::with_official_key(dir.path(), release.public_key_text())
+        .also_official(dev.public_key_text());
+    let packed = |key: &TestKey| package_bytes(key, &okx_manifest(), EXE, TARGET);
+    let check = |installer: &Installer, key: &TestKey| {
+        let package = Package::parse(&packed(key)).unwrap();
+        installer
+            .verify(&package, Trust::Official)
+            .map(|v| v.key_id().to_string())
+    };
+
+    assert_eq!(check(&both, &release).unwrap(), release.key_id());
+    assert_eq!(check(&both, &dev).unwrap(), dev.key_id());
+    assert_eq!(check(&both, &other).unwrap_err(), PackageError::WrongKey);
+    assert_eq!(check(&stable, &dev).unwrap_err(), PackageError::WrongKey);
+    assert!(both.is_official_key(&dev.public_key_text()));
+    assert!(!stable.is_official_key(&dev.public_key_text()));
+
+    // A catalog follows the same keys, and a changed one is refused under either.
+    let signed = dev.sign(b"catalog");
+    assert!(both.check_official_signature(b"catalog", &signed).is_ok());
+    assert_eq!(
+        both.check_official_signature(b"changed", &signed)
+            .unwrap_err(),
+        PackageError::BadSignature
+    );
+    assert_eq!(
+        stable
+            .check_official_signature(b"catalog", &signed)
+            .unwrap_err(),
+        PackageError::WrongKey
+    );
+
+    // So do the installed files, before every start.
+    let bytes = packed(&dev);
+    let verified = both
+        .verify(&Package::parse(&bytes).unwrap(), Trust::Official)
+        .unwrap();
+    let installed = both.install(&verified, &bytes).unwrap();
+    assert!(both
+        .verify_before_start(&installed, Trust::Official)
+        .is_ok());
+    assert_eq!(
+        stable
+            .verify_before_start(&installed, Trust::Official)
+            .unwrap_err(),
+        PackageError::WrongKey
+    );
+}
+
 #[test]
 fn install_replaces_older_version() {
     let dir = tempfile::tempdir().unwrap();
