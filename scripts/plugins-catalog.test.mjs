@@ -115,6 +115,16 @@ test('a package not signed by the official key, or built for another target, fai
   assert.throws(() => buildCatalog({ tag: TAG, packages: crossedBinance, officialKey }), /binance-x86_64-pc-windows-msvc.*bybit plugin/);
 });
 
+test('a Dev catalog takes only packages of its version, from an HTTPS folder', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const dev = { packages: allPackages(key), officialKey, devVersion: '0.2.2-dev.31', baseUrl: 'https://feed.example/a/' };
+  // These carry the workspace's version.
+  assert.throws(() => buildCatalog(dev), /is not version 0\.2\.2-dev\.31/);
+  assert.throws(() => buildCatalog({ ...dev, baseUrl: 'http://feed.example/a' }), /HTTPS/);
+  assert.throws(() => buildCatalog({ ...dev, devVersion: '0.2.2' }), /expected a Dev version/);
+});
+
 test('a tag that is not vX.Y.Z fails', () => {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);

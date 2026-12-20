@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { nextDevVersion, prepare } from './dev-update.mjs';
-import { generateKey, publicKeyText } from './minisign.mjs';
+import { buildFolder, nextDevVersion, prepare, preparePlugins } from './dev-update.mjs';
+import { generateKey, publicKeyText, sign } from './minisign.mjs';
+import { buildPackage } from './plugin-package.mjs';
+import { PLUGIN_IDS, buildCatalog, packageAssetName } from './plugins-catalog.mjs';
+import { KNOWN_TRIPLES } from './triples.mjs';
 
 const version = '0.1.2-dev.42';
 const commit = 'a'.repeat(40);
@@ -65,6 +68,52 @@ test('prepare finds all six target trees and refuses a wrong key or changed bund
   assert.throws(() => prepare(...args, join(root, 'missing'), publicKey), /Expected one MochiPrep_/);
 });
 
+test('the plugins are published only with the signed catalog of this very build', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dev-plugins-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const encoded = Buffer.from(officialKey).toString('base64');
+  const base = 'https://updates.example.com/packages';
+  const packages = Object.fromEntries(PLUGIN_IDS.map((id) => {
+    const staticManifest = readFileSync(new URL(`../crates/mochi-exchange-${id}/manifest.json`, import.meta.url), 'utf8');
+    return [id, Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, Buffer.from(buildPackage({
+      exe: Buffer.from(`${id} ${target}`), staticManifest, target, devVersion: version, secret: key,
+    }))]))];
+  }));
+  const dir = join(root, 'plugins');
+  mkdirSync(dir);
+  for (const id of PLUGIN_IDS) {
+    for (const target of KNOWN_TRIPLES) writeFileSync(join(dir, packageAssetName(target, id)), packages[id][target]);
+  }
+  const writeCatalog = (signer = key, of = commit) => {
+    const baseUrl = buildFolder(version, of, '1', base);
+    const catalog = buildCatalog({ baseUrl, devVersion: version, packages, officialKey });
+    writeFileSync(join(dir, 'plugins.json'), catalog);
+    writeFileSync(join(dir, 'plugins.json.minisig'), sign(Buffer.from(catalog), signer, 'timestamp:1'));
+  };
+  const run = (name) => preparePlugins(version, commit, base.replace('.com', '.com:443'), dir, join(root, name), encoded);
+
+  writeCatalog();
+  run('good');
+  const okx = JSON.parse(readFileSync(join(root, 'good', 'plugins.json'), 'utf8')).plugins[0];
+  assert.equal(okx.version, version);
+  assert.equal(okx.targets[KNOWN_TRIPLES[0]].url, `${base}/${version}-${commit}-r1/okx-${KNOWN_TRIPLES[0]}.mochiplugin`);
+  assert.ok(existsSync(join(root, 'good', `binance-${KNOWN_TRIPLES[5]}.mochiplugin`)));
+
+  writeCatalog(generateKey());
+  assert.throws(() => run('wrong-key'), /configured Dev updater key/);
+  writeCatalog(key, 'b'.repeat(40));
+  assert.throws(() => run('other-commit'), /not of this build/);
+  writeCatalog();
+  const first = join(dir, packageAssetName(KNOWN_TRIPLES[0], 'okx'));
+  writeFileSync(first, `${packages.okx[KNOWN_TRIPLES[0]]} `);
+  assert.throws(() => run('changed'), /does not list these packages/);
+  rmSync(first);
+  assert.throws(() => run('missing'), /missing the okx package/);
+  for (const name of ['wrong-key', 'other-commit', 'changed', 'missing']) assert.equal(existsSync(join(root, name)), false);
+});
+
 const bash = process.platform === 'win32'
   ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
   : 'bash';
@@ -82,6 +131,10 @@ function publish(t, scenario, expectedStatus = 0) {
   writeFileSync(join(cwd, 'publication', 'latest.json'), JSON.stringify({
     version: scenario === 'stable' ? '1.0.0' : version, commit,
   }));
+  if (scenario !== 'stable' && scenario !== 'no-plugins') {
+    mkdirSync(join(cwd, 'plugin-publication'));
+    for (const name of ['plugins.json', 'plugins.json.minisig', 'plugin']) writeFileSync(join(cwd, 'plugin-publication', name), 'bundle');
+  }
   writeFileSync(join(cwd, 'previous.json'), JSON.stringify({
     version: scenario === 'stable' ? '0.10.0' : scenario === 'already-published' ? version : '0.1.2-dev.41',
     commit: scenario === 'already-published' ? commit : 'b'.repeat(40),
@@ -114,11 +167,16 @@ git() {
     return 1
   fi
 }
-jq() { printf '%s/package-version/artifact\\n' "$PACKAGE_BASE"; }
+jq() {
+  case "$*" in
+    *plugins*) printf '%s/package-version-r1/plugin\\n' "$PACKAGE_BASE" ;;
+    *) printf '%s/package-version-r2/artifact\\n' "$PACKAGE_BASE" ;;
+  esac
+}
 curl() {
   case "$*" in
     *--upload-file*)
-      echo upload >> trace
+      echo "upload \${*: -1}" >> trace
       if [[ "$SCENARIO" = retry || "$SCENARIO" = different-bytes ]]; then printf 409; else printf 201; fi ;;
     *'--output existing'*)
       echo public-read >> trace
@@ -155,13 +213,28 @@ test('publishing compares immutable bytes and refreshes the feed after a push co
   assert.match(trace, /public-read/);
   assert.match(trace, /git -C feed-1 push.*[\s\S]*git init .*feed-2[\s\S]*git -C feed-2 push/);
   assert.ok(trace.indexOf('public-read') < trace.indexOf(' push '));
+  // The plugins are up before the feed names them, and the two advance together.
+  // The plugins go where their catalog says, here the folder of an earlier attempt.
+  assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r2\/artifact\n/);
+  assert.match(trace, /upload https:\/\/code\.example\.com\/packages\/package-version-r1\/plugin\n/);
+  assert.ok(trace.lastIndexOf('upload ') < trace.indexOf(' push '));
+  assert.match(trace, /add -- dev\/plugins\.json dev\/plugins\.json\.minisig/);
+});
+
+test('a Dev update without its plugins is not published', (t) => {
+  if (process.platform === 'win32' && !existsSync(bash)) {
+    t.skip('Requires Git Bash on Windows');
+    return;
+  }
+  assert.throws(() => publish(t, 'no-plugins', 1), /trace/);
 });
 
 test('Stable advances only its own manifest on the shared feed branch', (t) => {
   const trace = publish(t, 'stable');
   if (trace === null) return;
   assert.match(trace, /add -- stable\/latest\.json/);
-  assert.doesNotMatch(trace, /add -- dev\/latest\.json/);
+  assert.doesNotMatch(trace, /add -- dev\//);
+  assert.doesNotMatch(trace, /plugin/);
   assert.match(trace, /HEAD:refs\/heads\/update-feed/);
 });
 

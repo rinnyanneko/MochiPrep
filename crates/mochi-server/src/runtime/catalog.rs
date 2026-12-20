@@ -122,9 +122,10 @@ struct Inner {
 }
 
 impl Catalog {
-    /// The release catalog, [`CATALOG_URL`].
+    /// The catalog of this build's channel: the Dev one in a Dev build, else [`CATALOG_URL`].
     pub fn official() -> Catalog {
-        Catalog::build(CATALOG_URL.to_string(), false)
+        let url = crate::dev_catalog_url().unwrap_or_else(|| CATALOG_URL.to_string());
+        Catalog::build(url, false)
     }
 
     /// A test's catalog at `url`, which may also be `http://` on a loopback address, as may the
