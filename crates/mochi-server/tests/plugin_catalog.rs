@@ -443,6 +443,27 @@ async fn catalog_hash_mismatch_refused() {
     w.shutdown().await;
 }
 
+/// The catalog's version is what the owner is asked about, so the package must be that one.
+#[tokio::test]
+async fn a_package_of_another_version_than_listed_refused() {
+    let w = world(Setup {
+        release: |files, addr, key| {
+            let package = package_at(key, "9.9.8");
+            let catalog = catalog(&format!("http://{addr}{PACKAGE}"), &sha256(&package));
+            publish_catalog(files, key, catalog);
+            files.put(PACKAGE, package);
+        },
+        ..UPGRADE
+    })
+    .await;
+    assert_eq!(
+        w.okx_problem().await,
+        "The plugin catalog lists version 9.9.9 of the OKX plugin, but its package is version 9.9.8"
+    );
+    assert!(w.records().await.is_empty());
+    w.shutdown().await;
+}
+
 #[tokio::test]
 async fn plain_http_package_refused() {
     let w = world(Setup {
@@ -721,6 +742,27 @@ impl World {
         w
     }
 
+    /// Installs the catalog's plugin as the update dialog does.
+    async fn confirmed_update(&self, version: &str, replaces: &str) -> (u16, Value) {
+        self.send(
+            "POST",
+            "/api/exchange-plugins/install",
+            Some(json!({ "id": "okx", "version": version, "replaces": replaces })),
+        )
+        .await
+    }
+
+    /// Makes the database refuse every plugin record from now on.
+    fn refuse_records(&self) {
+        mochi_store::open_database(&self._dir.path().join("mochiprep.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
+                 BEGIN SELECT RAISE(FAIL, 'refused'); END",
+            )
+            .unwrap();
+    }
+
     async fn update(&self) -> Value {
         self.list().await["installed"][0]["update"].clone()
     }
@@ -820,13 +862,7 @@ async fn an_official_plugin_under_another_key_is_invalid_until_reinstalled() {
 #[tokio::test]
 async fn an_update_that_cannot_be_recorded_puts_the_earlier_plugin_back() {
     let w = World::with_official("1.0.0").await;
-    mochi_store::open_database(&w._dir.path().join("mochiprep.sqlite"))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
-             BEGIN SELECT RAISE(FAIL, 'refused'); END",
-        )
-        .unwrap();
+    w.refuse_records();
 
     assert_ne!(w.install().await.0, 200);
     let plugin = w.list().await["installed"][0].clone();
@@ -859,4 +895,80 @@ async fn an_update_cut_short_is_undone_at_the_next_start() {
     );
     assert!(!plugins.join(".replaced-okx").exists());
     w.shutdown().await;
+}
+
+/// The owner agreed to one version in place of another. Neither may change unseen.
+#[tokio::test]
+async fn an_update_is_refused_once_the_offer_or_the_installed_plugin_changed() {
+    let w = World::with_official("1.0.0").await;
+    for (version, replaces) in [("9.9.8", "1.0.0"), (VERSION, "0.9.0")] {
+        let (status, body) = w.confirmed_update(version, replaces).await;
+        assert_eq!(status, 409, "{version} over {replaces}: {body}");
+        assert_eq!(w.list().await["installed"][0]["version"], "1.0.0");
+    }
+    let (status, body) = w.confirmed_update(VERSION, "1.0.0").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.list().await["installed"][0]["version"], VERSION);
+
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(w.confirmed_update(VERSION, VERSION).await.0, 409);
+    assert_eq!(w.list().await["installed"], json!([]));
+    w.shutdown().await;
+}
+
+/// The files of another build of the same version, by the same key, pass for the recorded ones.
+#[tokio::test]
+async fn a_same_version_change_cut_short_is_undone_at_the_next_start() {
+    let w = World::with_official("1.0.0").await;
+    // A change that begins and is never recorded, as when the run ends in the middle of it.
+    w.refuse_records();
+    assert_ne!(w.install().await.0, 200);
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    copy_dir(&plugins.join("okx"), &plugins.join(".replaced-okx"));
+    std::fs::write(plugins.join("okx/1.0.0/marker"), b"new files").unwrap();
+
+    let w = w.restart().await;
+    assert_eq!(w.list().await["installed"][0]["state"], "stopped");
+    assert!(!plugins.join("okx/1.0.0/marker").exists());
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}
+
+/// The run ended after it recorded a Dev plugin and before it deleted the earlier files. Stable
+/// does not run that plugin, but it is the installed one.
+#[tokio::test]
+async fn a_recorded_plugin_this_build_refuses_keeps_its_files() {
+    let w = World::with_official("9.9.10-dev.1").await;
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    copy_dir(
+        &plugins.join("okx/9.9.10-dev.1"),
+        &plugins.join(".replaced-okx/1.0.0"),
+    );
+
+    let stable = TestKey::generate();
+    let state = AppState::new(
+        Arc::new(config()),
+        runtime(w._dir.path(), w.addr, &stable, true, None),
+    );
+    let w = World { state, ..w };
+    assert_eq!(w.list().await["installed"][0]["state"], "invalid");
+    assert!(plugins.join("okx/9.9.10-dev.1").exists());
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

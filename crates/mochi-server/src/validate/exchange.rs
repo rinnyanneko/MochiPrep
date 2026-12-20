@@ -15,6 +15,10 @@ const PLUGIN_ID: StringRule = StringRule {
     max: Some(64),
     ..StringRule::PLAIN
 };
+const PLUGIN_VERSION: StringRule = StringRule {
+    max: Some(100),
+    ..StringRule::PLAIN
+};
 const CONFIRMATION: StringRule = StringRule {
     max: Some(100),
     ..StringRule::PLAIN
@@ -196,10 +200,16 @@ pub(super) fn plugin_approve(input: Input) -> Checked {
 #[derive(Debug, Deserialize)]
 pub struct PluginInstallInput {
     pub id: String,
+    /// The version the owner agreed to; another one in the catalog is refused.
+    pub version: Option<String>,
+    /// The installed version the owner agreed to replace.
+    pub replaces: Option<String>,
 }
 
 pub(super) fn plugin_install(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
     fields.required("id", |v| check_string(v, &PLUGIN_ID));
+    fields.optional("version", |v| check_string(v, &PLUGIN_VERSION));
+    fields.optional("replaces", |v| check_string(v, &PLUGIN_VERSION));
     fields.strict()
 }

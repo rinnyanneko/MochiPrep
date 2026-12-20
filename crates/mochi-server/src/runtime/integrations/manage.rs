@@ -496,7 +496,7 @@ impl RuntimeHandle {
             });
             let (catalog, installer) = begin.await??;
             let download = async {
-                let (verified, bytes) = catalog.fetch(installer, &id, None).await?;
+                let (verified, bytes) = catalog.fetch(installer, &id, None, None).await?;
                 handle.take_integration(verified, bytes).await
             };
             let result = AssertUnwindSafe(download)

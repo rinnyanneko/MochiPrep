@@ -196,6 +196,6 @@ test('an official plugin with a newer version is updated after a warning', async
   expect(asked).toEqual([]);
   await dialog.getByRole('button', { name: 'Update to 0.2.2' }).click();
   await expect(dialog).toBeHidden();
-  expect(asked).toEqual([{ id: 'okx' }]);
+  expect(asked).toEqual([{ id: 'okx', version: '0.2.2', replaces: '0.2.0' }]);
   await expect(page.getByRole('button', { name: 'Update to 0.2.2' })).toBeHidden();
 });

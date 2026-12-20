@@ -221,10 +221,11 @@ export function ExchangesCard() {
   };
   const update = async () => {
     if (!updating) return;
-    if (await run(() => api.post('/exchange-plugins/install', { id: updating.id }))) {
-      setUpdating(null);
-      toast('info', t('Plugin installed.'));
-    }
+    const { id, version: replaces, update: offer } = updating;
+    const installed = await run(() => api.post('/exchange-plugins/install', { id, version: offer?.version, replaces }));
+    // Closed after a failure too: the offer may have changed, so the owner agrees to the new one.
+    setUpdating(null);
+    if (installed) toast('info', t('Plugin installed.'));
   };
   const retry = async (id: string) => {
     if (await run(() => api.post(`/exchange-plugins/${encodeURIComponent(id)}/retry`))) toast('info', t('Plugin restarted.'));

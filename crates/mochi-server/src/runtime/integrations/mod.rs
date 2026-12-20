@@ -20,9 +20,7 @@ use mochi_plugin_host::{
 use mochi_plugin_protocol::integration::{
     ConfigField, Destination, IntegrationManifest, Scope, Translations,
 };
-use mochi_store::{
-    get_setting, key_line, set_setting, IntegrationAccess, IntegrationRecord, StoreError,
-};
+use mochi_store::{key_line, IntegrationAccess, IntegrationRecord, StoreError};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -48,16 +46,11 @@ pub use notify::PluginDestination;
 const CHANGING_SETTING: &str = "integrations_changing";
 
 pub(super) fn unrecorded_changes(conn: &Connection) -> Result<Vec<String>, StoreError> {
-    Ok(get_setting(conn, CHANGING_SETTING)?.unwrap_or_default())
+    super::plugins::unrecorded_in(conn, CHANGING_SETTING)
 }
 
 fn set_unrecorded(conn: &Connection, id: &str, unrecorded: bool) -> Result<(), StoreError> {
-    let mut ids = unrecorded_changes(conn)?;
-    ids.retain(|other| other != id);
-    if unrecorded {
-        ids.push(id.to_string());
-    }
-    set_setting(conn, CHANGING_SETTING, &ids)
+    super::plugins::set_unrecorded_in(conn, CHANGING_SETTING, id, unrecorded)
 }
 
 /// What an integration's files held when they were last checked.
