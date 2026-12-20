@@ -2677,10 +2677,16 @@ dependencies = [
 name = "mochi-integration-discord"
 version = "0.2.1"
 dependencies = [
+ "futures-util",
  "mochi-domain",
+ "mochi-integration-discord",
  "mochi-plugin-protocol",
  "mochi-plugin-sdk",
+ "reqwest",
  "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "zeroize",
 ]
 
 [[package]]
@@ -3907,6 +3913,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "rustls",

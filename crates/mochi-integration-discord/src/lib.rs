@@ -4,7 +4,10 @@
 //! MochiPrep holds the list of commands and checks the sender.
 
 pub mod commands;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod message;
+pub mod rest;
 
 use mochi_plugin_protocol::integration::IntegrationManifest;
 
