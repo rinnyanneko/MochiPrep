@@ -1,0 +1,25 @@
+[package]
+name = "mochi-integration-discord"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "mochi_integration_discord"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mochi-integration-discord"
+path = "src/main.rs"
+
+[features]
+# The fake Discord for tests; the binary then also reads MOCHI_DISCORD_FAKE, so a test can point
+# the real program at one. Only to this computer.
+fake = []
+
+[dependencies]
+mochi-domain = { path = "../mochi-domain" }
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+serde_json = { workspace = true }
