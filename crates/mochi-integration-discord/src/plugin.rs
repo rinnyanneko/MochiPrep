@@ -140,7 +140,7 @@ impl Discord {
 }
 
 impl Integration for Discord {
-    const PROGRAM: &'static str = "mochi-integration-discord";
+    const PROGRAM: &str = "mochi-integration-discord";
 
     fn manifest() -> IntegrationManifest {
         crate::manifest()

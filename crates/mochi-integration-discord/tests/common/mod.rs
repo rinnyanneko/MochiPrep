@@ -75,7 +75,7 @@ impl Plugin {
     }
 
     pub async fn configure(&mut self, users: &[&str], chats: &[&str]) {
-        let all = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+        let all = |ids: &[&str]| ids.iter().map(ToString::to_string).collect();
         let request = IntegrationRequest::Configure {
             config: self.config.clone(),
             users: all(users),
@@ -126,7 +126,7 @@ impl Plugin {
         self.call(IntegrationRequest::Deliver {
             destination: destination.into(),
             delivery,
-            users: users.iter().map(|user| user.to_string()).collect(),
+            users: users.iter().map(ToString::to_string).collect(),
             card: card(),
         })
         .await
