@@ -326,7 +326,11 @@ impl RuntimeHandle {
             options.integration_timeout,
         );
         #[allow(unused_mut)]
-        let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
+        let mut plugins = ExchangePlugins::new(
+            installer,
+            &mochi_store::plugins(&options.db)?,
+            &plugins::unrecorded_changes(&options.db)?,
+        );
         #[cfg(feature = "test-seams")]
         if !options.installed_sources.is_empty() {
             for (id, source) in options.installed_sources {

@@ -20,6 +20,7 @@ export interface LauncherSettings {
   checkUpdates: boolean;
   desktopNotifications: boolean;
   updateChannel: UpdateChannel;
+  installedChannel: UpdateChannel;
   devAvailable: boolean;
 }
 
