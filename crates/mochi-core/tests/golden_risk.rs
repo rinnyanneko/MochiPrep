@@ -288,3 +288,171 @@ fn trailing_instead_of_take_profit_keeps_protect_from_removing_the_trail() {
     let result = evaluate_risk(&input, &instruments);
     assert!(result.approved, "{:?}", result.rejection_reasons);
 }
+
+/// An approved LONG market entry turned into a staged one: 2%, 1.2% and 0.5% callbacks.
+fn staged_entry(instruments: &Instruments) -> RiskInput {
+    let mut input = approved(instruments, |input| {
+        input.decision.action == mochi_domain::AiAction::Long
+            && input.decision.order_type == mochi_domain::EntryOrderType::Market
+    });
+    let ask: f64 = input.quote.as_ref().unwrap().ask.parse().unwrap();
+    input.settings.staged_trailing_exit = Some(mochi_domain::StagedExit {
+        count: 3,
+        exact: true,
+    });
+    input.allow_trailing_stop = false;
+    input.decision.stop_loss = None;
+    input.decision.take_profit = None;
+    // The prompt tells the model to write null here, which is not a trailing stop.
+    input.decision.trailing_stop = Some(None);
+    input.decision.trailing_stages = Some(
+        serde_json::from_value(serde_json::json!({ "kind": "RATIO", "stages": [
+            { "callback": 0.02, "sizePct": 100, "start": null },
+            { "callback": 0.012, "sizePct": 50, "start": "BREAKEVEN" },
+            { "callback": 0.005, "sizePct": 100, "start": ask * 1.05 },
+        ]}))
+        .unwrap(),
+    );
+    input
+}
+
+fn staged_check(input: &RiskInput, instruments: &Instruments) -> Option<bool> {
+    evaluate_risk(input, instruments)
+        .checks
+        .iter()
+        .find(|c| c.id == "staged-exit")
+        .map(|c| c.passed)
+}
+
+#[test]
+fn staged_entry_is_sized_by_the_derived_stop() {
+    let instruments = Instruments::with_defaults();
+    let input = staged_entry(&instruments);
+    let result = evaluate_risk(&input, &instruments);
+    assert!(result.approved, "{:?}", result.rejection_reasons);
+    let mut sized = result.sized.unwrap();
+    let stop = sized.stop_loss.take().expect("the derived stop");
+    let ask: f64 = input.quote.as_ref().unwrap().ask.parse().unwrap();
+    let away = 1.0 - stop.parse::<f64>().unwrap() / ask;
+    // 1.1 callbacks of 2%, and up to one 0.1 tick more from rounding away from the entry.
+    assert!(
+        (0.022..0.022 + 0.1 / ask).contains(&away),
+        "{stop} from {ask}"
+    );
+
+    // The same trade with that stop written by the model and the setting off.
+    let mut plain = input;
+    plain.settings.staged_trailing_exit = None;
+    plain.decision.trailing_stages = None;
+    plain.decision.trailing_stop = None;
+    plain.decision.stop_loss = Some(stop.parse().unwrap());
+    let plain = evaluate_risk(&plain, &instruments);
+    assert_eq!(plain.sized.unwrap(), sized);
+    for id in ["stop-loss", "stop-before-liq"] {
+        let find = |checks: &[mochi_domain::RiskCheck]| {
+            checks.iter().find(|c| c.id == id).cloned().unwrap()
+        };
+        assert_eq!(find(&result.checks), find(&plain.checks));
+    }
+}
+
+#[test]
+fn staged_entry_refusals() {
+    let instruments = Instruments::with_defaults();
+    let base = staged_entry(&instruments);
+    let ask: f64 = base.quote.as_ref().unwrap().ask.parse().unwrap();
+    type Change = fn(&mut RiskInput, f64);
+    let cases: [(&str, Change); 7] = [
+        ("no stages", |i, _| i.decision.trailing_stages = None),
+        ("its own stop", |i, ask| {
+            i.decision.stop_loss = Some(ask * 0.9)
+        }),
+        ("a target", |i, ask| {
+            i.decision.take_profit = Some(ask * 1.1)
+        }),
+        ("a single trailing stop", |i, _| {
+            i.decision.trailing_stop = Some(Some(mochi_domain::AiTrailingStop {
+                kind: mochi_domain::TrailingKind::Ratio,
+                callback: 0.01,
+                activation_price: None,
+            }))
+        }),
+        ("too few stages", |i, _| {
+            i.decision.trailing_stages.as_mut().unwrap().stages.pop();
+        }),
+        ("a malformed size", |i, _| {
+            i.decision.trailing_stages.as_mut().unwrap().stages[1].size_pct = 0
+        }),
+        ("an exchange that cannot", |i, _| {
+            i.stages_unavailable = Some("Bybit does not hold trailing stages".into())
+        }),
+    ];
+    for (case, change) in cases {
+        let mut input = base.clone();
+        change(&mut input, ask);
+        assert_eq!(staged_check(&input, &instruments), Some(false), "{case}");
+        assert!(!evaluate_risk(&input, &instruments).approved, "{case}");
+    }
+    let mut input = base;
+    input.decision.trailing_stages.as_mut().unwrap().stages[0].callback = f64::NAN;
+    assert!(!evaluate_risk(&input, &instruments).approved);
+}
+
+#[test]
+fn staged_stages_without_the_setting_are_refused() {
+    let instruments = Instruments::with_defaults();
+    let mut input = staged_entry(&instruments);
+    input.settings.staged_trailing_exit = None;
+    assert_eq!(staged_check(&input, &instruments), Some(false));
+    input.decision.action = mochi_domain::AiAction::Hold;
+    assert_eq!(staged_check(&input, &instruments), Some(false));
+    // With the setting on, HOLD still has no use for stages.
+    let mut hold = staged_entry(&instruments);
+    hold.decision.action = mochi_domain::AiAction::Hold;
+    assert_eq!(staged_check(&hold, &instruments), Some(false));
+    hold.decision.trailing_stages = None;
+    assert!(evaluate_risk(&hold, &instruments).approved);
+}
+
+#[test]
+fn staged_protect_only_tightens_the_stop() {
+    let instruments = Instruments::with_defaults();
+    let mut input = approved(&instruments, |input| {
+        input.decision.action == mochi_domain::AiAction::Protect
+            && input.decision.stop_loss.is_some()
+            && input.protection.is_some()
+            && input.open_positions[0].side == mochi_domain::PositionSide::Long
+    });
+    let last: f64 = input.quote.as_ref().unwrap().last.parse().unwrap();
+    input.settings.staged_trailing_exit = Some(mochi_domain::StagedExit {
+        count: 3,
+        exact: false,
+    });
+    input.decision.take_profit = None;
+    input.decision.trailing_stop = Some(None);
+    input.protection.as_mut().unwrap().take_profit = None;
+    input.protection.as_mut().unwrap().stop_loss = Some((last * 0.98).to_string());
+
+    input.decision.stop_loss = Some(last * 0.99);
+    let result = evaluate_risk(&input, &instruments);
+    assert!(result.approved, "{:?}", result.rejection_reasons);
+
+    let refused = |change: &dyn Fn(&mut RiskInput)| {
+        let mut input = input.clone();
+        change(&mut input);
+        !evaluate_risk(&input, &instruments).approved
+    };
+    assert!(refused(&|i| i.decision.stop_loss = Some(last * 0.9799)));
+    assert!(refused(&|i| i.decision.stop_loss = None));
+    assert!(refused(&|i| i.decision.take_profit = Some(last * 1.1)));
+    assert!(refused(&|i| {
+        i.decision.trailing_stop = Some(Some(mochi_domain::AiTrailingStop {
+            kind: mochi_domain::TrailingKind::Ratio,
+            callback: 0.01,
+            activation_price: None,
+        }))
+    }));
+    assert!(refused(&|i| {
+        i.decision.trailing_stages = staged_entry(&instruments).decision.trailing_stages
+    }));
+}

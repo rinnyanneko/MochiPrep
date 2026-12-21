@@ -90,7 +90,6 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
     match c {
         None => a.clone(),
         Some(c) => RiskSettings {
-            staged_trailing_exit: None,
             max_leverage: a.max_leverage.min(c.max_leverage),
             max_risk_per_trade_pct: a.max_risk_per_trade_pct.min(c.max_risk_per_trade_pct),
             max_daily_loss_pct: a.max_daily_loss_pct.min(c.max_daily_loss_pct),
@@ -100,8 +99,11 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
             max_notional: a.max_notional.min(c.max_notional),
             // The stricter floor: an account's own floor holds for every agent on it.
             min_confidence: a.min_confidence.max(c.min_confidence),
-            trail_instead_of_take_profit: a.trail_instead_of_take_profit
-                || c.trail_instead_of_take_profit,
+            // Stages are a trailing exit already, so an account's rule for one does not refuse them.
+            trail_instead_of_take_profit: a.staged_trailing_exit.is_none()
+                && (a.trail_instead_of_take_profit || c.trail_instead_of_take_profit),
+            // How the agent exits, not a limit: the account's own value is never read.
+            staged_trailing_exit: a.staged_trailing_exit,
         },
     }
 }
@@ -1001,6 +1003,30 @@ mod tests {
     use super::super::execution::ClosePosition;
     use super::*;
     use futures_util::future::BoxFuture;
+
+    #[test]
+    fn an_account_trailing_rule_yields_to_stages() {
+        let base = mochi_domain::default_risk_settings();
+        let stages = mochi_domain::StagedExit {
+            count: 3,
+            exact: true,
+        };
+        let agent = RiskSettings {
+            staged_trailing_exit: Some(stages),
+            ..base.clone()
+        };
+        let account = RiskSettings {
+            trail_instead_of_take_profit: true,
+            ..base.clone()
+        };
+        let both = effective_risk(&agent, Some(&account));
+        assert_eq!(both.staged_trailing_exit, Some(stages));
+        assert!(!both.trail_instead_of_take_profit);
+        // Limits never turn stages on for an agent that did not choose them.
+        let plain = effective_risk(&base, Some(&agent));
+        assert_eq!(plain.staged_trailing_exit, None);
+        assert!(effective_risk(&base, Some(&account)).trail_instead_of_take_profit);
+    }
 
     /// Panics in every call, as a bug in an engine would.
     struct Panics;

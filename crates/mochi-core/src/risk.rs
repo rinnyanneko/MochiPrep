@@ -6,14 +6,14 @@ use mochi_decimal::{Dec, DecError};
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
 use mochi_domain::registry::Instruments;
 use mochi_domain::{
-    AccountBalance, AiAction, AiDecisionData, AiTrailingStop, EntryOrderType, PaperAccountConfig,
-    Position, PositionSide, Protection, Quote, RiskCheck, RiskResult, RiskSettings, SizedTrade,
-    TrailingKind, TrailingStopSpec,
+    AccountBalance, AiAction, AiDecisionData, AiStageStart, AiTrailingStop, EntryOrderType,
+    PaperAccountConfig, Position, PositionSide, Protection, Quote, RiskCheck, RiskResult,
+    RiskSettings, SizedTrade, StagedExit, TrailingKind, TrailingStopSpec,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::paper::validate_trailing;
-use crate::{perp, CoreError};
+use crate::{perp, staged, CoreError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +42,9 @@ pub struct RiskInput {
     /// `None` (paper, OKX) keeps the agent-switch text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing_unavailable: Option<String>,
+    /// Why this account cannot hold trailing stages, or `None` when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages_unavailable: Option<String>,
 }
 
 /// Keeps a little available balance free for the entry fee and adverse slippage.
@@ -146,6 +149,14 @@ fn run_checks(
         numeric.push(t.callback);
         numeric.extend(t.activation_price);
     }
+    if let Some(ai) = &decision.trailing_stages {
+        for stage in &ai.stages {
+            numeric.push(stage.callback);
+            if let AiStageStart::Price(price) = stage.start {
+                numeric.push(price);
+            }
+        }
+    }
     if numeric.iter().any(|n| !n.is_finite()) {
         return Err(Unevaluable::Invalid("Risk inputs must be finite".into()));
     }
@@ -167,7 +178,10 @@ fn run_checks(
 
     // Before HOLD returns, so a HOLD that carries a trailing stop is still checked. Exiting by
     // trailing stops instead of take profits needs them, so that setting turns them on too.
-    let trailing_allowed = input.allow_trailing_stop || settings.trail_instead_of_take_profit;
+    // A staged agent is told to write null there, so null has to pass.
+    let in_stages = settings.staged_trailing_exit.is_some();
+    let trailing_allowed =
+        input.allow_trailing_stop || settings.trail_instead_of_take_profit || in_stages;
     if decision.trailing_stop.is_some() {
         checks.check(
             "trailing-allowed",
@@ -191,6 +205,10 @@ fn run_checks(
             false,
             "only LONG, SHORT and PROTECT take a trailing stop".to_string(),
         );
+    }
+
+    if let Some(refused) = misplaced_stages(input) {
+        checks.check(STAGED_EXIT, STAGED_LABEL, false, refused);
     }
 
     if decision.action == AiAction::Hold {
@@ -307,7 +325,13 @@ fn run_checks(
         })?,
     };
 
-    match decision.stop_loss {
+    // The model gives a staged entry no stop: it is worked out here, and from this point on it is
+    // checked, sized and sent like one the model wrote.
+    let stop_loss = match &settings.staged_trailing_exit {
+        Some(exit) => staged_exit(input, exit, side, &reference, instruments, checks)?,
+        None => decision.stop_loss,
+    };
+    match stop_loss {
         None => {
             let required = stop_required(settings);
             checks.check(
@@ -398,7 +422,7 @@ fn run_checks(
             .mul(&two)
             .add(&slippage),
     );
-    let stop_distance = match decision.stop_loss {
+    let stop_distance = match stop_loss {
         None => reference.mul(&Dec::parse(ASSUMED_STOP_FRACTION)?),
         Some(stop) => abs(reference.sub(&number(stop))),
     };
@@ -471,7 +495,7 @@ fn run_checks(
         &margin,
         &Dec::parse(&instrument.maintenance_margin_rate)?,
     )?;
-    if let Some(stop) = decision.stop_loss {
+    if let Some(stop) = stop_loss {
         let stop_dec = number(stop);
         let stop_before_liq = if side == PositionSide::Long {
             stop_dec.gt(&liquidation)
@@ -491,7 +515,9 @@ fn run_checks(
     }
 
     Ok(Some(SizedTrade {
-        stop_loss: None,
+        stop_loss: stop_loss
+            .filter(|_| in_stages)
+            .map(|stop| number(stop).to_fixed()),
         quantity: quantity.to_fixed(),
         leverage: leverage as u32,
         notional: notional.to_fixed(),
@@ -594,7 +620,7 @@ fn protect(
     if let Some(target) = decision.take_profit {
         // Restating the take profit a position already has keeps it; only a new one is refused,
         // so a position opened before the setting was turned on can keep its target.
-        if settings.trail_instead_of_take_profit {
+        if settings.trail_instead_of_take_profit || settings.staged_trailing_exit.is_some() {
             let kept = match input
                 .protection
                 .as_ref()
@@ -704,6 +730,14 @@ fn protect(
                 }
             }
         };
+        if settings.staged_trailing_exit.is_some() && current.is_some() && looser {
+            checks.check(
+                STAGED_EXIT,
+                STAGED_LABEL,
+                false,
+                "this agent exits in stages: PROTECT may only tighten the stop loss".to_string(),
+            );
+        }
         if looser {
             let risk = Dec::parse(&existing.quantity)?.mul(&abs(last.sub(&stop_dec)));
             let budget = Dec::parse(&input.balance.equity)?
@@ -727,7 +761,88 @@ fn protect(
 /// Trailing exits keep the fixed stop: a trailing stop does nothing before its activation price,
 /// and the stop is what sizes the trade.
 fn stop_required(settings: &RiskSettings) -> bool {
-    settings.require_stop_loss || settings.trail_instead_of_take_profit
+    settings.require_stop_loss
+        || settings.trail_instead_of_take_profit
+        || settings.staged_trailing_exit.is_some()
+}
+
+const STAGED_EXIT: &str = "staged-exit";
+const STAGED_LABEL: &str = "Staged trailing exit";
+
+/// Why trailing stages, or a single trailing stop beside them, do not belong in this decision.
+/// It runs for every action, so a HOLD that carries stages is still refused.
+fn misplaced_stages(input: &RiskInput) -> Option<String> {
+    let decision = &input.decision;
+    let in_stages = input.settings.staged_trailing_exit.is_some();
+    if decision.trailing_stages.is_some() {
+        if !in_stages {
+            return Some("staged trailing stops are off for this agent".to_string());
+        }
+        if !matches!(decision.action, AiAction::Long | AiAction::Short) {
+            return Some("only LONG and SHORT take trailing stages".to_string());
+        }
+    }
+    if in_stages && matches!(decision.trailing_stop, Some(Some(_))) {
+        return Some("this agent exits in stages: trailingStop must be null".to_string());
+    }
+    None
+}
+
+/// Checks a staged entry and returns the fixed stop behind its first stage. None when the stages
+/// are missing or refused; the failed check then keeps the entry from being sized.
+fn staged_exit(
+    input: &RiskInput,
+    exit: &StagedExit,
+    side: PositionSide,
+    reference: &Dec,
+    instruments: &Instruments,
+    checks: &mut Checks,
+) -> Result<Option<f64>, Unevaluable> {
+    let decision = &input.decision;
+    let mut refuse = |detail: String| {
+        checks.check(STAGED_EXIT, STAGED_LABEL, false, detail);
+        Ok(None)
+    };
+    if let Some(unavailable) = &input.stages_unavailable {
+        return refuse(unavailable.clone());
+    }
+    let Some(ai) = &decision.trailing_stages else {
+        return refuse("this agent exits in stages: trailingStages is missing".to_string());
+    };
+    if decision.stop_loss.is_some() || decision.take_profit.is_some() {
+        return refuse(
+            "this agent exits in stages: stopLoss and takeProfit must be null".to_string(),
+        );
+    }
+    let instrument = instruments
+        .get(&input.symbol)
+        .ok_or_else(|| Unevaluable::Invalid(format!("Unknown instrument {}", input.symbol)))?;
+    let tick = Dec::parse(&instrument.price_tick)?;
+    let plans = staged::plans_of(ai);
+    let cost = staged::round_trip_cost(reference, &input.fees)?;
+    if let Some(refused) = staged::agent_refusal(side, reference, &plans, exit, &cost, &tick)? {
+        return refuse(refused);
+    }
+    let stop = staged::fixed_stop(side, reference, &plans[0], &tick)?;
+    let starts: Vec<String> = staged::resolve(side, reference, &plans, &cost, &tick)?
+        .into_iter()
+        .filter_map(|s| {
+            Some(format!(
+                "stage {} from {}",
+                s.stage, s.spec.activation_price?
+            ))
+        })
+        .collect();
+    let mut detail = format!("{} stages, fixed stop {}", plans.len(), stop.to_fixed());
+    for start in starts {
+        detail.push_str(", ");
+        detail.push_str(&start);
+    }
+    checks.check(STAGED_EXIT, STAGED_LABEL, true, detail);
+    let stop = stop.to_fixed();
+    Ok(Some(stop.parse().map_err(|_| {
+        Unevaluable::Invalid(format!("Derived stop {stop} is not a number"))
+    })?))
 }
 
 /// A new position of an agent that exits by trailing stop: a trailing stop with an activation
