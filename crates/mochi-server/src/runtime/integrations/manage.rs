@@ -17,7 +17,7 @@ use mochi_plugin_host::{IntegrationInstaller, SetAside};
 use mochi_plugin_protocol::integration::{
     ConfigField, FieldKind, IntegrationManifest, Translations,
 };
-use mochi_store::{key_line, IntegrationAccess, IntegrationRecord};
+use mochi_store::{key_line, IntegrationAccess, IntegrationRecord, OPENABLE};
 
 use super::config::accepts;
 use super::keeper::Turn;
@@ -168,6 +168,12 @@ fn check_access(access: &IntegrationAccess) -> Result<(), ApiError> {
     let chats: HashSet<&str> = access.chats.iter().map(|chat| chat.id.as_str()).collect();
     if users.len() != access.users.len() || chats.len() != access.chats.len() {
         return Err(ApiError::bad_request("A user or chat is listed twice"));
+    }
+    let open: HashSet<&str> = access.open.iter().map(String::as_str).collect();
+    if open.len() != access.open.len() || !open.iter().all(|name| OPENABLE.contains(name)) {
+        return Err(ApiError::bad_request(
+            "Only commands that read can be opened, each once",
+        ));
     }
     Ok(())
 }
@@ -466,10 +472,10 @@ impl RuntimeHandle {
             .call(move |r| r.integration_upload(verified, bytes))
             .await??
         {
-            Upload::Pending(view) => Ok(IntegrationUpload::Pending(view)),
-            Upload::Install(verified, bytes) => Ok(IntegrationUpload::Installed(
+            Upload::Pending(view) => Ok(IntegrationUpload::Pending(Box::new(view))),
+            Upload::Install(verified, bytes) => Ok(IntegrationUpload::Installed(Box::new(
                 self.install_integration(*verified, bytes, None).await?,
-            )),
+            ))),
         }
     }
 
@@ -651,7 +657,7 @@ impl RuntimeHandle {
 mod tests {
     use serde_json::{json, Value};
 
-    use super::check_manifest;
+    use super::{check_access, check_manifest};
 
     fn usable(fields: Value, translations: Value) -> bool {
         let manifest = serde_json::from_value(json!({
@@ -752,5 +758,18 @@ mod tests {
         ] {
             assert!(!usable(fields.clone(), bad.clone()), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_openable_names_are_saved() {
+        let with = |open: Value| {
+            let access = serde_json::from_value(json!({ "users": [], "chats": [], "open": open }));
+            check_access(&access.unwrap()).is_ok()
+        };
+        assert!(with(json!([])));
+        assert!(with(json!(["chart", "chart_account", "trades", "signals"])));
+        assert!(!with(json!(["close"])));
+        assert!(!with(json!(["help"])));
+        assert!(!with(json!(["chart", "chart"])));
     }
 }

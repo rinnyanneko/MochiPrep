@@ -1465,3 +1465,137 @@ async fn a_made_up_value_is_refused() {
     assert_eq!(card.title, "That did not work");
     c.end().await;
 }
+
+// ---- open commands ------------------------------------------------------------------------------
+
+impl Chat {
+    /// Someone not on the list, in the listed group.
+    fn stranger(&self) -> Origin {
+        Origin {
+            user: "7".into(),
+            chat: "-100".into(),
+            private: false,
+            ..self.origin()
+        }
+    }
+
+    /// Opens `open` to everyone in the listed group.
+    async fn open(&self, open: &[&str]) {
+        let access = json!({
+            "users": [{ "id": "42", "label": "Me", "ping": false }],
+            "chats": [{ "id": "-100", "label": "Group" }],
+            "open": open,
+        });
+        self.w
+            .ok("PUT", "/api/integrations/acme/access", Some(access))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn help_lists_only_what_that_person_may_use() {
+    let c = Chat::new(ALL).await;
+    c.open(&["chart", "trades"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "help");
+    let help = said(&c.card_for(&stranger).await);
+    assert!(help.contains("chart <symbol> [timeframe]"), "{help}");
+    assert!(help.contains("trades [account]"), "{help}");
+    assert!(
+        !help.contains("status") && !help.contains("close"),
+        "{help}"
+    );
+    // The owner still sees everything.
+    assert!(said(&c.ask("help").await).contains("close"));
+    // A closed command gets nothing at all.
+    let asked = c.stranger();
+    c.send(&asked, "status");
+    assert_eq!(c.answer_to(&asked).await, Answer::Denied);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_stranger_sees_no_buttons() {
+    let c = Chat::new(ALL).await;
+    c.open(&["signals"]).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    let long = decision("BTCUSDT", "LONG", Some(69_000.), None).to_string();
+    c.model.model.answer(long);
+    let signal = cycle(c.rt()).await["id"].as_str().unwrap().to_string();
+    let stranger = c.stranger();
+    c.send(&stranger, "signals");
+    let card = c.card_for(&stranger).await;
+    assert!(said(&card).contains("LONG BTCUSDT"), "{card:?}");
+    assert!(card.buttons.is_empty(), "{card:?}");
+    // Nor can one press what the owner was shown.
+    let pressed = c.stranger();
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    events.press(pressed.clone(), format!("execute:{signal}"));
+    assert_eq!(c.answer_to(&pressed).await, Answer::Denied);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn trades_shows_the_last_fills_newest_first() {
+    let c = Chat::new(ALL).await;
+    let other = new_account(&c.w, "Other one").await;
+    assert_eq!(said(&c.ask("trades").await), "Recent trades\nNo trades yet");
+    for n in 1..=6 {
+        c.place(&c.main, "BUY", &format!("0.0{n}")).await;
+        c.place(&other, "SELL", &format!("0.0{n}")).await;
+    }
+    let card = c.ask("trades").await;
+    assert_eq!(card.fields.len(), 10, "{card:?}");
+    // Newest first: the last order was Other one's 0.06.
+    assert!(
+        card.fields[0].name.contains("SELL BTCUSDT · Other one"),
+        "{card:?}"
+    );
+    assert!(card.fields[0].value.contains("Quantity: 0.06"), "{card:?}");
+    assert!(card.fields[0].value.contains("Price: "), "{card:?}");
+    assert!(card.fields[0].value.contains("Fee: "), "{card:?}");
+    let main = c.ask("trades main").await;
+    assert_eq!(main.fields.len(), 6, "{main:?}");
+    assert!(
+        main.fields.iter().all(|f| f.name.contains("Main")),
+        "{main:?}"
+    );
+    assert!(c
+        .ask("trades nowhere")
+        .await
+        .title
+        .starts_with("No account"));
+    c.end().await;
+}
+
+#[tokio::test]
+async fn open_commands_from_strangers_are_counted_not_named() {
+    let c = Chat::new(ALL).await;
+    c.open(&["trades"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "trades");
+    assert_eq!(c.card_for(&stranger).await.title, "Recent trades");
+    let log = c.logged().await;
+    assert!(
+        log.contains("1 open commands from people not on the list"),
+        "{log}"
+    );
+    assert!(!log.contains("user 7"), "{log}");
+    c.end().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_list_opens_nothing() {
+    let c = Chat::new(ALL).await;
+    c.rt()
+        .call(|r| {
+            let sql = "UPDATE integration_plugins SET access='not json' WHERE id='acme'";
+            r.connection().execute(sql, []).unwrap();
+        })
+        .await
+        .unwrap();
+    let stranger = c.stranger();
+    c.send(&stranger, "chart BTCUSDT");
+    assert_eq!(c.answer_to(&stranger).await, Answer::Denied);
+    c.end().await;
+}

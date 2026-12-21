@@ -298,8 +298,8 @@ pub struct PendingIntegrationView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum IntegrationUpload {
-    Installed(IntegrationView),
-    Pending(PendingIntegrationView),
+    Installed(Box<IntegrationView>),
+    Pending(Box<PendingIntegrationView>),
 }
 
 impl Runtime {

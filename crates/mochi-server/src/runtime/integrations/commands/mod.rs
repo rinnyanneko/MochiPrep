@@ -89,6 +89,9 @@ struct Admitted {
     entry: Entry,
     wording: Wording,
     scopes: Vec<String>,
+    /// On the owner's list; else only what `open` names may be used.
+    listed: bool,
+    open: Vec<String>,
 }
 
 /// Everything one command needs.
@@ -98,6 +101,8 @@ struct Asked<'a> {
     wording: &'a Wording,
     words: &'static Words,
     scopes: &'a [String],
+    /// `None` for someone on the list; else what they may use.
+    open: Option<&'a [String]>,
     slots: Arc<Semaphore>,
 }
 
@@ -129,7 +134,12 @@ pub(super) async fn answer(
 ) -> Option<(Answer, Option<OwnedSemaphorePermit>)> {
     let runtime = runtime.upgrade()?;
     let who = caller.clone();
-    let admitted = runtime.call(move |r| r.admit(&who)).await.ok()??;
+    let open = match &ask {
+        Ask::Command { name, args } => parse::open_name(name, args),
+        Ask::Press { value } => press_open_name(value),
+    };
+    let admitted = runtime.call(move |r| r.admit(&who, open)).await.ok()??;
+    let listed = admitted.listed;
     let words = words(admitted.wording.locale);
     let done = match admitted.entry {
         Entry::Silent => return None,
@@ -142,13 +152,14 @@ pub(super) async fn answer(
             "a command",
             Reply::refused(words.slow_down, "refused: too many in a minute"),
         ),
-        Entry::Run => {
+        Entry::Run | Entry::Open => {
             let asked = Asked {
                 runtime: &runtime,
                 caller: &caller,
                 wording: &admitted.wording,
                 words,
                 scopes: &admitted.scopes,
+                open: (!listed).then_some(admitted.open.as_slice()),
                 slots,
             };
             match ask {
@@ -157,10 +168,24 @@ pub(super) async fn answer(
             }
         }
     };
-    let Done { asked, reply, slot } = done;
+    let Done {
+        asked,
+        mut reply,
+        slot,
+    } = done;
+    if !listed {
+        // Only what they may press: never what runs a trade, or reads what is closed to them.
+        let open = admitted.open;
+        reply.buttons.retain(|button| {
+            press_open_name(&button.value).is_some_and(|name| open.iter().any(|o| o == name))
+        });
+    }
     let answer = runtime
         .call(move |r| {
-            r.log_command(&caller, &asked, &reply.outcome);
+            // Those not on the list are counted by the gate, never named.
+            if listed {
+                r.log_command(&caller, &asked, &reply.outcome);
+            }
             let secrets = r.secrets();
             let clean = |text: &str| redact_secrets(text, secrets.iter().map(String::as_str));
             reply.answer(clean, words.more, unix_ms())
@@ -168,6 +193,15 @@ pub(super) async fn answer(
         .await
         .ok()?;
     Some((answer, slot))
+}
+
+/// The open name a press needs from someone not on the list: only one that runs a read command.
+fn press_open_name(value: &str) -> Option<&'static str> {
+    let (kind, rest) = value.split_once(':')?;
+    match kind {
+        "execute" | "dismiss" | "confirm" | "cancel" => None,
+        _ => parse::open_name(kind, rest).filter(|name| *name != "help"),
+    }
 }
 
 impl Asked<'_> {
@@ -274,7 +308,7 @@ impl Asked<'_> {
     ) -> Done {
         let scope = command.scope();
         // Again for a button: the owner may have taken the permission away since.
-        if !self.may(scope) {
+        if !self.may(scope) || !self.opened(&command) {
             return Done::new(asked, self.no_permission());
         }
         let reply = match scope {
@@ -299,6 +333,14 @@ impl Asked<'_> {
         names.iter().all(|name| self.scopes.contains(name))
     }
 
+    /// Whether someone not on the list may use `command`; anyone on it may.
+    fn opened(&self, command: &Command) -> bool {
+        self.open.is_none_or(|open| {
+            let name = command.open_name();
+            name.is_some_and(|name| open.iter().any(|o| o == name))
+        })
+    }
+
     fn no_permission(&self) -> Reply {
         Reply::refused(self.words.no_permission, "refused: no permission")
     }
@@ -307,12 +349,19 @@ impl Asked<'_> {
         Reply::failed(self.words.failed, error)
     }
 
-    /// The commands this plugin may relay.
+    /// The commands this plugin may relay, and that this person may use.
     fn help(&self, title: &str, outcome: &str) -> Reply {
+        let has = |name: &str| self.open.is_none_or(|open| open.iter().any(|o| o == name));
         let lines: Vec<String> = parse::TABLE
             .iter()
             .filter(|(_, _, scope)| self.may(*scope))
-            .map(|(name, usage, _)| format!("{name} {usage}").trim_end().to_string())
+            .filter_map(|(name, usage, _)| match *name {
+                // Without an account, a chart takes no account.
+                "chart" if !has("chart_account") => {
+                    has("chart").then(|| "chart <symbol> [timeframe]".to_string())
+                }
+                name => has(name).then(|| format!("{name} {usage}").trim_end().to_string()),
+            })
             .collect();
         let mut reply = Reply::new("ℹ️", title).note(lines.join("\n"));
         reply.outcome = outcome.into();
@@ -348,11 +397,12 @@ impl Runtime {
 
     /// Decides about `caller` by the owner's records as they are now. `None`: the plugin was
     /// stopped or replaced.
-    fn admit(&mut self, caller: &Caller) -> Option<Admitted> {
+    fn admit(&mut self, caller: &Caller, open: Option<&str>) -> Option<Admitted> {
         let record = self.relay_record(caller)?;
-        // A list that cannot be read allows no one.
+        // A list that cannot be read allows no one, and opens nothing.
         let access: IntegrationAccess =
-            mochi_store::integration_access(self.connection(), &caller.id).unwrap_or_default();
+            mochi_store::integration_access(self.connection(), &caller.id)
+                .unwrap_or_else(|_| IntegrationAccess::closed());
         let (wording, at) = (self.notify_wording(), Instant::now());
         let started = self.integrations.started;
         let gate = self
@@ -360,11 +410,18 @@ impl Runtime {
             .gates
             .entry(caller.id.clone())
             .or_insert_with(|| Gate::new(started));
-        let entry = gate.enter(&access, &caller.origin, unix_ms(), at);
+        let entry = gate.enter(&access, &caller.origin, open, unix_ms(), at);
         let strangers = gate.strangers_to_log(at);
+        let opened = gate.open_to_log(at);
         if let (Some(count), Some(log)) = (strangers, &self.operation_logs) {
             log.record(format_args!(
                 "chat {}: {count} commands from people not on the list",
+                caller.id
+            ));
+        }
+        if let (Some(count), Some(log)) = (opened, &self.operation_logs) {
+            log.record(format_args!(
+                "chat {}: {count} open commands from people not on the list",
                 caller.id
             ));
         }
@@ -372,6 +429,8 @@ impl Runtime {
             entry,
             wording,
             scopes: record.scopes,
+            listed: gate::is_listed(&access, &caller.origin),
+            open: access.open,
         })
     }
 

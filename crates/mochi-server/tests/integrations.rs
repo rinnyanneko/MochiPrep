@@ -473,7 +473,10 @@ async fn a_third_party_integration_needs_typed_trust() {
     assert_eq!(installed["scopes"], json!(["notify"]));
     assert_eq!(installed["enabled"], true);
     assert_eq!(installed["configured"], json!([]));
-    assert_eq!(installed["access"], json!({ "users": [], "chats": [] }));
+    assert_eq!(
+        installed["access"],
+        json!({ "users": [], "chats": [], "open": ["chart"] })
+    );
     assert_eq!(installed["destinations"], json!([]));
     assert_eq!(
         installed["configFields"][0],
@@ -606,12 +609,14 @@ async fn access_is_checked() {
         json!({ "users": [], "chats": [chat("a b")] }),
         json!({ "users": [], "chats": [chat("")] }),
         json!({ "users": [], "chats": [chat("a"), chat("a")] }),
+        json!({ "users": [], "chats": [], "open": ["close"] }),
         json!({ "users": 7 }),
     ] {
         let (status, body) = w.send("PUT", path, Some(bad.clone())).await;
         assert_eq!(status, 400, "{bad}: {body}");
     }
-    let good = json!({ "users": [user("42")], "chats": [chat("-100")] });
+    // A list saved without `open` keeps the market chart open.
+    let good = json!({ "users": [user("42")], "chats": [chat("-100")], "open": ["chart"] });
     let view = w.ok("PUT", path, Some(good.clone())).await;
     assert_eq!(view["access"], good);
     assert_eq!(w.view().await["access"], good);

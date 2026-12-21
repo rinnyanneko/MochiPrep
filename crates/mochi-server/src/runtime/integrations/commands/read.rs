@@ -23,6 +23,8 @@ use crate::runtime::Runtime;
 const DECISIONS: usize = 3;
 /// The characters of a suggestion's id that are shown, enough to name it.
 const SIGNAL_SHOWN: usize = 8;
+/// The fills `/trades` shows.
+const TRADES: usize = 10;
 /// The candles of a chart, and the account's latest fills it looks for marks in.
 const CANDLES: usize = 120;
 const FILLS: usize = 500;
@@ -40,6 +42,7 @@ impl Asked<'_> {
                 timeframe,
                 account,
             } => self.chart(symbol, timeframe, account).await,
+            Command::Trades { account } => self.trades(account).await,
             _ => unreachable!("not a command of this permission"),
         }
     }
@@ -115,6 +118,45 @@ impl Asked<'_> {
         }
         notes.extend(away);
         Ok(reply.note(notes.join("\n")))
+    }
+
+    /// The latest fills of the chat accounts, or of one, newest first.
+    async fn trades(&self, only: Option<String>) -> Result<Reply, ApiError> {
+        let w = self.words;
+        let read = self.runtime.call(move |r| {
+            let mut found = Vec::new();
+            for account in r.chat_accounts()? {
+                if only.as_ref().is_some_and(|id| *id != account.id) {
+                    continue;
+                }
+                let fills = r.engine().store().list_fills(&account.id, TRADES);
+                let fills = fills.map_err(|e| r.api_error(e))?;
+                found.extend(fills.into_iter().map(|fill| (fill, account.clone())));
+            }
+            Ok::<_, ApiError>(found)
+        });
+        let mut found = read.await??;
+        // Newest first; of one time, the one recorded last.
+        found.sort_by(|(a, _), (b, _)| b.ts.cmp(&a.ts).then_with(|| b.id.cmp(&a.id)));
+        let mut reply = Reply::new("🧾", w.recent_trades);
+        if found.is_empty() {
+            return Ok(reply.note(w.no_trades));
+        }
+        for (fill, account) in found.into_iter().take(TRADES) {
+            let side = match fill.side {
+                OrderSide::Buy => w.buy,
+                OrderSide::Sell => w.sell,
+            };
+            let name = format!("{side} {} · {}", fill.symbol, account_label(w, &account));
+            let lines = [
+                format!("{}: {}", w.quantity, grouped(&fill.quantity)),
+                format!("{}: {}", w.price, grouped(&fill.price)),
+                format!("{}: {}", w.fee, grouped(&fill.fee)),
+                iso_string(fill.ts),
+            ];
+            reply = reply.field(name, lines.join("\n"));
+        }
+        Ok(reply)
     }
 
     fn position_lines(&self, view: &PositionView) -> String {

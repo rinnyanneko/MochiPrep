@@ -5,7 +5,7 @@ use mochi_store::{
     integration_destinations, integrations, open_in_memory, save_integration_config,
     save_sealed_integration_config, saved_integration_config_ids, sealed_integration_configs,
     set_integration_access, set_integration_destinations, upsert_integration, IntegrationAccess,
-    IntegrationChat, IntegrationRecord, IntegrationUser,
+    IntegrationChat, IntegrationRecord, IntegrationUser, OPENABLE,
 };
 use rusqlite::Connection;
 
@@ -32,6 +32,7 @@ fn access() -> IntegrationAccess {
             id: "-100".into(),
             label: "Alerts".into(),
         }],
+        open: vec!["chart".into()],
     }
 }
 
@@ -165,4 +166,17 @@ fn deleting_the_vault_removes_sealed_configs() {
     assert!(sealed_integration_configs(&conn).unwrap().is_empty());
     // The plugin itself stays installed.
     assert_eq!(integrations(&conn).unwrap().len(), 1);
+}
+
+#[test]
+fn an_old_access_row_opens_the_market_chart() {
+    let conn = installed("key");
+    conn.execute(
+        "UPDATE integration_plugins SET access=? WHERE id='acme'",
+        [r#"{"users":[],"chats":[]}"#],
+    )
+    .unwrap();
+    assert_eq!(integration_access(&conn, "acme").unwrap().open, ["chart"]);
+    assert!(IntegrationAccess::closed().open.is_empty());
+    assert!(OPENABLE.contains(&"chart_account") && !OPENABLE.contains(&"close"));
 }
