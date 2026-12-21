@@ -90,18 +90,18 @@ jobs:
       # package, the memory gate signs the OKX one with a key of its own, and a
       # build without the release key keeps them only as artifacts. The Bybit and Binance plugins
       # only start when an account of theirs connects, so the memory gate measures OKX's.
-      # Discord is an integration plugin, which runs only once the owner installed it.
+      # Discord and Telegram are integration plugins, which run only once the owner installed them.
       - name: Build official plugins
         env:
           MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
-        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance -p mochi-integration-discord --target ${{ matrix.target }}
+        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance -p mochi-integration-discord -p mochi-integration-telegram --target ${{ matrix.target }}
       - name: Package official plugins (unsigned)
         shell: bash
         env:
           DEV_VERSION: ${{ inputs.dev-version }}
         run: |
           mkdir -p plugin-unsigned
-          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
+          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-{discord,telegram}; do
             id=${crate##*-}
             node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}" \
               --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }} \
@@ -129,6 +129,7 @@ jobs:
             plugin-unsigned/bybit-${{ matrix.target }}.mochiplugin
             plugin-unsigned/binance-${{ matrix.target }}.mochiplugin
             plugin-unsigned/discord-${{ matrix.target }}.mochiplugin
+            plugin-unsigned/telegram-${{ matrix.target }}.mochiplugin
           if-no-files-found: error
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
@@ -144,7 +145,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
         run: |
           mkdir -p plugin-signed
-          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-discord; do
+          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-{discord,telegram}; do
             id=${crate##*-}
             plugin=(--exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}"
               --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }}
@@ -219,7 +220,7 @@ jobs:
               --data-binary "@$ASSET" \
               "https://uploads.github.com/$release/assets?name=$name"
           }
-          for id in okx bybit binance discord; do
+          for id in okx bybit binance discord telegram; do
             upload_plugin "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
           done
       # The release config enables updater artifacts, which need a signing key. Unsigned CI runs

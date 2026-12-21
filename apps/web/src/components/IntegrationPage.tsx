@@ -49,7 +49,7 @@ export function cleanAccess(access: IntegrationAccess): IntegrationAccess {
 const replaceAt = <T,>(rows: T[], at: number, change: Partial<T>) => rows.map((row, i) => (i === at ? { ...row, ...change } : row));
 
 /** Whom the plugin may serve, and where. */
-export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; help?: ReactNode; onSave(access: IntegrationAccess): Promise<boolean> }>) {
+export function AccessEditor({ access, busy, help, chatsHelp, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; help?: ReactNode; chatsHelp?: ReactNode; onSave(access: IntegrationAccess): Promise<boolean> }>) {
   const [draft, setDraft] = useState(access);
   const changed = JSON.stringify(cleanAccess(draft)) !== JSON.stringify(access);
   const setUsers = (users: IntegrationAccess['users']) => setDraft({ ...draft, users });
@@ -75,6 +75,7 @@ export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: 
       </div>
       <div className="space-y-1.5">
         <p className="text-[13px] font-semibold">{t('Chats')}</p>
+        {chatsHelp}
         {draft.chats.map((chat, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
             <Input className="w-48" value={chat.id} disabled={busy} placeholder={t('Chat id')} aria-label={t('Chat id')} onChange={(e) => setChats(replaceAt(draft.chats, i, { id: e.target.value }))} />
@@ -112,6 +113,30 @@ function DiscordHelp() {
       <a className="text-accent underline" href={DISCORD_GUIDE} target="_blank" rel="noreferrer">{t('Step-by-step guide')}</a>
     </p>
   );
+}
+
+const TELEGRAM_GUIDE = 'https://github.com/rinnyanneko/MochiPrep/blob/main/docs/TELEGRAM.md';
+
+/** Telegram shows no ids, so the bot names them: whoever writes to it, and a group it is used in. */
+function TelegramHelp() {
+  return (
+    <p className="max-w-xl text-xs text-ink-3" data-testid="telegram-help">
+      {t('Write to your bot in a private chat. You will appear in the plugin\'s status with your id; add it here.')}{' '}
+      <a className="text-accent underline" href={TELEGRAM_GUIDE} target="_blank" rel="noreferrer">{t('Step-by-step guide')}</a>
+    </p>
+  );
+}
+
+function TelegramChatsHelp() {
+  return <p className="max-w-xl text-xs text-ink-3">{t('A group\'s id starts with -. Send any command there and the bot tells you the id privately.')}</p>;
+}
+
+/** The help an official plugin's access list gets, for the people and for the chats. */
+function accessHelp(plugin: Readonly<{ id: string; official: boolean }>): [ReactNode, ReactNode] {
+  if (!plugin.official) return [null, null];
+  if (plugin.id === 'discord') return [<DiscordHelp />, null];
+  if (plugin.id === 'telegram') return [<TelegramHelp />, <TelegramChatsHelp />];
+  return [null, null];
 }
 
 const INVITE = /(https:\/\/discord\.com\/oauth2\/authorize\?[\w=&+.%-]+)/;
@@ -314,7 +339,7 @@ export function IntegrationPage({ plugin, locked, busy, hidden, onBack, onEnable
       )}
       <div className="border-t border-line px-5 py-4">
         {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} help={plugin.official && plugin.id === 'discord' && <DiscordHelp />} onSave={(access) => onAccess(plugin.id, access)} />
+        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} help={accessHelp(plugin)[0]} chatsHelp={accessHelp(plugin)[1]} onSave={(access) => onAccess(plugin.id, access)} />
       </div>
       <div className="space-y-2 border-t border-line px-5 py-4 text-xs text-ink-2">
         <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>

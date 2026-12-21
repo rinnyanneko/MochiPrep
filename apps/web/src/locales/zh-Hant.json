@@ -988,6 +988,8 @@
   "Settings for {name}": "{name} 的設定",
   "Install {name}": "安裝 {name}",
   "Update to {version}": "更新到 {version}",
+  "Write to your bot in a private chat. You will appear in the plugin's status with your id; add it here.": "在私人聊天中傳訊息給你的機器人，你的 ID 就會出現在外掛的狀態裡，再把它加到這裡。",
+  "A group's id starts with -. Send any command there and the bot tells you the id privately.": "群組的 ID 以 - 開頭。在群組裡傳任一指令，機器人會私訊告訴你這個 ID。",
   "Step-by-step guide": "逐步說明",
   "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的「使用者設定 > 進階」開啟開發者模式，再對你的名字按右鍵 >「複製使用者 ID」，或對頻道按右鍵 >「複製頻道 ID」。",
   "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "安裝時會停用所有 {name} 帳戶的下單並中斷連接。有儲存金鑰的帳戶，在 MochiPrep 已解鎖時會立即重新連接，否則在下次解鎖時重新連接。真錢帳戶會維持下單未啟用，直到你重新啟用。已經在 {name} 上的委託會保留。",

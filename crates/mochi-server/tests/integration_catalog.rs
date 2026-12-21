@@ -274,7 +274,10 @@ async fn the_other_channels_plugin_is_replaced_and_keeps_its_settings() {
     assert_eq!(plugin["version"], VERSION);
     assert_ne!(plugin["state"], "invalid");
     assert_eq!(plugin["configured"], json!(["token"]));
-    assert_eq!(plugin["access"], access);
+    // Saved without `open`, the market chart is open, as for a list from before there was one.
+    let mut kept = access;
+    kept["open"] = json!(["chart"]);
+    assert_eq!(plugin["access"], kept);
     w.state.runtime.shutdown().await;
 }
 

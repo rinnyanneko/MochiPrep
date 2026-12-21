@@ -988,6 +988,8 @@
   "Settings for {name}": "{name} 的设置",
   "Install {name}": "安装 {name}",
   "Update to {version}": "更新到 {version}",
+  "Write to your bot in a private chat. You will appear in the plugin's status with your id; add it here.": "在私聊中给你的机器人发消息，你的 ID 就会出现在插件的状态里，再把它加到这里。",
+  "A group's id starts with -. Send any command there and the bot tells you the id privately.": "群组的 ID 以 - 开头。在群组里发送任一指令，机器人会私信告诉你这个 ID。",
   "Step-by-step guide": "分步说明",
   "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的“用户设置 > 高级设置”打开开发者模式，再右键点击你的名字 >“复制用户 ID”，或右键点击频道 >“复制频道 ID”。",
   "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "安装时会停用所有 {name} 账户的下单并断开连接。有保存密钥的账户，在 MochiPrep 已解锁时会立即重新连接，否则在下次解锁时重新连接。真钱账户会维持下单未启用，直到你重新启用。已经在 {name} 上的委托会保留。",

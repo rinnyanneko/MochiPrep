@@ -12,7 +12,7 @@
 // they and the catalog are signed by the key in $MOCHIPREP_DEV_UPDATER_PUBKEY. --base-url then
 // takes the place of --tag: the folder the packages are published in.
 //
-// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`, `binance-...`, `discord-...`) for every shipped target. Each package must be signed by
+// <dir> holds `<id>-<triple>.mochiplugin` (`okx-...`, `bybit-...`, `binance-...`, `discord-...`, `telegram-...`) for every shipped target. Each package must be signed by
 // the official key (the updater key) and built for its own target, so a catalog never lists a
 // package the core would refuse. The URLs name the tag, not `latest`: a catalog then never points
 // at another release's packages.
@@ -32,7 +32,7 @@ export const CATALOG_FORMAT = 1;
 export const PLUGIN_IDS = ['okx', 'bybit', 'binance'];
 
 /** As PLUGIN_IDS, of the integration catalog. */
-export const INTEGRATION_IDS = ['discord'];
+export const INTEGRATION_IDS = ['discord', 'telegram'];
 
 /** The catalog file of each kind. */
 export const CATALOG_FILES = { exchange: 'plugins.json', integration: 'integrations.json' };

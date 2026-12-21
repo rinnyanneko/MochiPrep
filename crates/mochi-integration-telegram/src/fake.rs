@@ -226,7 +226,12 @@ impl FakeTelegram {
 
     /// An update as given, as when Telegram sends one again that was not confirmed.
     pub fn push(&self, update: Value) {
-        self.change(|state| state.updates.push(update));
+        self.change(|state| {
+            // Later updates come after it, as Telegram numbers them.
+            let id = update["update_id"].as_i64().unwrap_or(0);
+            state.next_update = state.next_update.max(id + 1);
+            state.updates.push(update);
+        });
     }
 
     /// Waits until `look` finds what it wants in what has happened.

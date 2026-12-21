@@ -119,6 +119,17 @@ describe("an integration plugin's page", () => {
     expect(page({ official: true })).not.toContain('Copy User ID');
   });
 
+  it('explains where Telegram ids come from, only for the official plugin', () => {
+    const official = page({ id: 'telegram', official: true });
+    expect(official).toContain('Write to your bot in a private chat');
+    expect(official).toContain('starts with -');
+    expect(official).toContain('docs/TELEGRAM.md');
+    expect(official).not.toContain('Copy User ID');
+    expect(page({ id: 'telegram' })).not.toContain('Write to your bot');
+    expect(page({ id: 'telegram' })).not.toContain('starts with -');
+    expect(page({ id: 'discord', official: true })).not.toContain('Write to your bot');
+  });
+
   it('shows the translation for the language in use, else English', () => {
     expect(page()).not.toContain('機器人權杖');
     activate('zh-Hant', {});
