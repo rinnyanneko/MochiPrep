@@ -491,6 +491,7 @@ fn run_checks(
     }
 
     Ok(Some(SizedTrade {
+        stop_loss: None,
         quantity: quantity.to_fixed(),
         leverage: leverage as u32,
         notional: notional.to_fixed(),

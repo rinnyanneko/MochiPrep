@@ -708,6 +708,7 @@ async fn protection_signal_snapshot_change_and_accept() {
                         &a.account_id,
                         "BTCUSDT",
                         &mochi_domain::Protection {
+                            trailing_stages: Vec::new(),
                             stop_loss: Some("62000".into()),
                             take_profit: None,
                             trailing_stop: None,

@@ -54,6 +54,7 @@ fn trailing(t: &AiTrailingStop) -> TrailingStopSpec {
 }
 pub(super) fn target_protection(d: &AiDecisionData, current: &Protection) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: plain(d.stop_loss),
         take_profit: plain(d.take_profit),
         trailing_stop: match &d.trailing_stop {
@@ -89,6 +90,7 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
     match c {
         None => a.clone(),
         Some(c) => RiskSettings {
+            staged_trailing_exit: None,
             max_leverage: a.max_leverage.min(c.max_leverage),
             max_risk_per_trade_pct: a.max_risk_per_trade_pct.min(c.max_risk_per_trade_pct),
             max_daily_loss_pct: a.max_daily_loss_pct.min(c.max_daily_loss_pct),
@@ -679,6 +681,7 @@ impl Runtime {
             });
         }
         let mut request = OrderRequest {
+            trailing_stages: Vec::new(),
             account_id: a.account_id.clone(),
             client_order_id: format!("agent:{}:{}", a.id, r["id"].as_str().unwrap()),
             symbol: a.symbol.clone(),

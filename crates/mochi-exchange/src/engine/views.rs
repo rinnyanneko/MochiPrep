@@ -76,6 +76,7 @@ impl ExchangeEngine {
             effective_of(protection, &symbol)
         } else {
             mochi_domain::Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: None,
                 take_profit: None,
                 trailing_stop: None,
@@ -90,6 +91,7 @@ impl ExchangeEngine {
             .into_iter()
             .find(|o| o.symbol == symbol && !o.reduce_only && o.status == OrderStatus::Filled);
         Ok(vec![PositionView {
+            trailing_stages: Vec::new(),
             position: Position {
                 id: position_id(venue, p, side),
                 account_id: account_id.to_string(),

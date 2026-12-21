@@ -162,6 +162,7 @@ async fn engine_texts_use_venue_name() {
 
     let result = engine
         .place_order(OrderRequest {
+            trailing_stages: Vec::new(),
             account_id: ACCOUNT.into(),
             client_order_id: "key-1".into(),
             symbol: "BTCUSDT".into(),

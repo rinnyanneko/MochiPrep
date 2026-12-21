@@ -222,6 +222,7 @@ pub(super) fn same_trailing(
 
 pub(super) fn attached_protection(order: &Order) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: order.attached_stop_loss.clone(),
         take_profit: order.attached_take_profit.clone(),
         trailing_stop: order.attached_trailing_stop.clone(),

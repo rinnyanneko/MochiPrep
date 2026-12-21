@@ -175,6 +175,7 @@ async fn protection(
     // serialized step as the change, so a trailing edit landing in between is not undone.
     let keep_trailing = input.trailing_stop.is_none();
     let protection = mochi_domain::Protection {
+        trailing_stages: Vec::new(),
         stop_loss: input.stop_loss,
         take_profit: input.take_profit,
         trailing_stop: input.trailing_stop.flatten(),

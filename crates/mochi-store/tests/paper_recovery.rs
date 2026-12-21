@@ -120,6 +120,7 @@ fn reopened_database_restores_engine_state() {
             .unwrap();
         assert_eq!(opened.order.status, OrderStatus::Filled);
         let stop = Protection {
+            trailing_stages: Vec::new(),
             stop_loss: Some("95".into()),
             take_profit: None,
             trailing_stop: None,

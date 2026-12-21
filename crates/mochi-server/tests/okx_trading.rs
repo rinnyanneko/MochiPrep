@@ -925,6 +925,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
 
 fn stop(price: &str) -> mochi_domain::Protection {
     mochi_domain::Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some(price.into()),
         take_profit: None,
         trailing_stop: None,

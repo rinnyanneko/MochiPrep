@@ -359,6 +359,7 @@ async fn trailing_refused_without_native_support() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74000".into()),
                 take_profit: None,
                 trailing_stop: Some(trailing()),
@@ -380,6 +381,7 @@ async fn trailing_refused_without_native_support() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74500".into()),
                 take_profit: Some("76000".into()),
                 trailing_stop: None,
@@ -429,6 +431,7 @@ async fn stop_loss_and_take_profit_refused_without_native_support() {
     for (protection, missing) in [
         (
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74000".into()),
                 take_profit: None,
                 trailing_stop: None,
@@ -437,6 +440,7 @@ async fn stop_loss_and_take_profit_refused_without_native_support() {
         ),
         (
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: None,
                 take_profit: Some("76000".into()),
                 trailing_stop: None,
@@ -498,6 +502,7 @@ async fn an_uncovered_take_profit_is_not_replaced_on_a_venue_without_them() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74000".into()),
                 take_profit: Some("76000".into()),
                 trailing_stop: None,
@@ -727,6 +732,7 @@ async fn replacing_an_attached_stop_places_before_cancelling() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74500".into()),
                 take_profit: None,
                 trailing_stop: None,

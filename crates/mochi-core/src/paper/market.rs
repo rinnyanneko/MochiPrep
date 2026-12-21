@@ -193,6 +193,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
 
         self.store.transaction(|| {
             let request = OrderRequest {
+                trailing_stages: Vec::new(),
                 account_id: account.id.clone(),
                 client_order_id: format!("liquidation:{}", position.id),
                 symbol: position.symbol.clone(),

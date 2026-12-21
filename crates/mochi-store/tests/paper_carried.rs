@@ -517,6 +517,7 @@ fn every_engine_write_is_inside_a_transaction() {
         .unwrap();
     let trailing = serde_json::from_value(json!({ "kind": "RATIO", "callback": "0.05" })).unwrap();
     let protection = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: Some(trailing),

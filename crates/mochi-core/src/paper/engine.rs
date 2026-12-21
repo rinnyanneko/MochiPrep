@@ -316,6 +316,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 .map_err(|e| math_error("the close quantity", e))?
         };
         self.place_order(OrderRequest {
+            trailing_stages: Vec::new(),
             account_id: account_id.to_string(),
             client_order_id: client_order_id.to_string(),
             symbol: symbol.to_string(),
@@ -405,6 +406,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             None => None,
         };
         Ok(Protection {
+            trailing_stages: Vec::new(),
             stop_loss: trigger_of(OrderType::StopMarket),
             take_profit: trigger_of(OrderType::TakeProfitMarket),
             trailing_stop,
@@ -413,6 +415,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
 
     pub(super) fn build_order(&self, request: &OrderRequest, now: i64) -> Order {
         Order {
+            attached_trailing_stages: Vec::new(),
+            trailing_size_pct: None,
+            trailing_stage: None,
             id: self.next_id("ord"),
             account_id: request.account_id.clone(),
             client_order_id: request.client_order_id.clone(),

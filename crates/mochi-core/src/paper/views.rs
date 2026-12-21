@@ -118,6 +118,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 }
             };
             views.push(PositionView {
+                trailing_stages: Vec::new(),
                 margin_mode: None,
                 close_supported: None,
                 mark_price: quote.map(|q| q.mark),

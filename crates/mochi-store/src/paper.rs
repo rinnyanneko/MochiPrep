@@ -242,6 +242,9 @@ fn to_account(r: &Row) -> rusqlite::Result<PaperAccount> {
 
 fn to_order(r: &Row) -> rusqlite::Result<Order> {
     Ok(Order {
+        attached_trailing_stages: Vec::new(),
+        trailing_size_pct: None,
+        trailing_stage: None,
         id: r.get("id")?,
         account_id: r.get("account_id")?,
         client_order_id: r.get("client_order_id")?,

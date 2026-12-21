@@ -45,6 +45,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
          -> Result<(), EngineError> {
             // The protect id is drawn before the order id, as in the TS object literal.
             let request = OrderRequest {
+                trailing_stages: Vec::new(),
                 account_id: position.account_id.clone(),
                 client_order_id: self.next_id("protect"),
                 symbol: position.symbol.clone(),

@@ -75,6 +75,7 @@ fn limits(
     max_notional: f64,
 ) -> RiskSettings {
     RiskSettings {
+        staged_trailing_exit: None,
         max_leverage,
         max_risk_per_trade_pct,
         max_daily_loss_pct,
