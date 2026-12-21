@@ -7,7 +7,8 @@ async function mayReload(): Promise<boolean> {
   try {
     if (sessionStorage.getItem(RELOADED)) return false;
     // While the backend is away, a reload would swap the interface for the browser's error page.
-    if (!(await fetch('/', { cache: 'no-store' })).ok) return false;
+    // One that accepts but never answers must not hold the error back, so the wait has an end.
+    if (!(await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(3000) })).ok) return false;
     sessionStorage.setItem(RELOADED, '1');
     return true;
   } catch {

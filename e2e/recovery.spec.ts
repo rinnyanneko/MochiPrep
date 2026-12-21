@@ -12,10 +12,13 @@ const history = (page: Page) => page.getByRole('button', { name: 'History', exac
 
 test('a page whose file an update replaced loads after one reload', async ({ page }) => {
   await open(page);
+  let loads = 0;
+  page.on('load', () => loads++);
   // The open page asks for the old build's file; the reloaded one asks for a file that exists.
   await page.route(HISTORY_CHUNK, (route) => route.fulfill({ status: 404, json: { error: 'Not found' } }), { times: 1 });
   await history(page).click();
   await expect(page.getByRole('heading', { name: 'History', exact: true })).toBeVisible();
+  expect(loads).toBe(1);
 });
 
 test('a page that still cannot load says so, keeps the shell and does not reload forever', async ({ page }) => {
