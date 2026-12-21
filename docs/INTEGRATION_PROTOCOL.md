@@ -2,7 +2,7 @@
 
 This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform, and passes on what its people ask there. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
 
-**Status.** This is protocol version 1. It may still change until the first release with the official Discord plugin (`crates/mochi-integration-discord`), and a plugin that answers a different version is refused.
+**Status.** This is protocol version 1. It may still change until the first release with the official Discord and Telegram plugins (`crates/mochi-integration-discord`, `crates/mochi-integration-telegram`), and a plugin that answers a different version is refused. Fields and events added since then are optional: `hello` names what the core can do in `features`, and a plugin uses only those.
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 
@@ -16,8 +16,8 @@ Both directions use JSON Lines: one JSON object per line, UTF-8. Only protocol l
 
 | method | params | what it asks | answer |
 | --- | --- | --- | --- |
-| `hello` | `protocol_version` | The first request. | the plugin's manifest |
-| `configure` | `config`, `users`, `chats` | Take the owner's settings. `config` holds the manifest's config fields by name; `users` and `chats` are the platform ids the owner allows. Sent after every start, and again whenever the owner changes any of it. It replaces what was sent before. | `null` |
+| `hello` | `protocol_version`, `features` | The first request. `features` lists what this core can do beyond protocol 1 as it first was: `suggest` (see [Choosing from a list](#choosing-from-a-list)). An older core sends none. | the plugin's manifest |
+| `configure` | `config`, `users`, `chats`, `open` | Take the owner's settings. `config` holds the manifest's config fields by name; `users` and `chats` are the platform ids the owner allows; `open` names the commands anyone in one of those chats may use (see [Open commands](#open-commands)). Sent after every start, and again whenever the owner changes any of it. It replaces what was sent before. | `null` |
 | `destinations` | none | Where can the plugin post? Asked after each `connected` status. | a list of destinations |
 | `deliver` | `destination`, `delivery`, `users`, `card` | Post one notification. | `null` |
 | `respond` | `interaction`, `answer` | Answer a command or a pressed button, where it was given. See [Commands](#commands). | `null` |
@@ -33,7 +33,7 @@ Answer `configure` once the settings are taken, without waiting for a connection
 
 The owner sees `text`. MochiPrep masks saved secrets in it and shortens it, but do not rely on that: never put a config value in an error.
 
-**Events (plugin to MochiPrep).** `command` and `press` are described in [Commands](#commands). The other is `{"event": "status", "state": "...", "reason": "..."}`, sent whenever the connection to the platform changes. `state` is `connected`, `reconnecting` or `refused`; `reason` is optional and shown to the owner. Send `refused` when the platform does not accept the settings, such as a wrong token, then wait for the next `configure`. MochiPrep does not restart a plugin for that.
+**Events (plugin to MochiPrep).** `command` and `press` are described in [Commands](#commands), `suggest` in [Choosing from a list](#choosing-from-a-list). The other is `{"event": "status", "state": "...", "reason": "..."}`, sent whenever the connection to the platform changes. `state` is `connected`, `reconnecting` or `refused`; `reason` is optional and shown to the owner. Send `refused` when the platform does not accept the settings, such as a wrong token, then wait for the next `configure`. MochiPrep does not restart a plugin for that.
 
 ## Destinations and cards
 
@@ -65,6 +65,7 @@ Every command that is well formed gets at most one `respond` each time it is han
 
 - `{"kind": "card", "card": {...}, "image": "..."}`: show the card, its buttons, and the image if there is one (a PNG in base64).
 - `{"kind": "denied"}`: the sender is not on the owner's list. Say nothing to them. Where the platform insists on an answer, give the shortest one only they can see.
+- `{"kind": "choices", "choices": [...]}`: only for a `suggest`.
 
 A plugin may refuse by itself, without passing the command on, whom `configure` did not name, and a chat it did not name. It may tell a listed person the id of a chat that is not listed, so the owner can add it. It never carries out or confirms anything by itself: MochiPrep checks the sender, the chat and the scope again for everything it is handed. Where the platform wants a sign of life first ("thinking"), give it before passing the command on, and do not pass it on when the platform no longer takes one: the person was told that it failed, and will try again.
 
@@ -79,7 +80,8 @@ There may be no answer at all: the plugin was stopped, the same `interaction` ca
 | `positions [account]` | `read` | Open positions |
 | `agents`, `agent <agent>` | `read` | The agents; one agent's result and last decisions |
 | `signals` | `read` | Suggestions waiting for the owner |
-| `chart <symbol> [timeframe] [account]` | `read` | 120 candles as an image, with the account's fills |
+| `chart <symbol> [timeframe] [account]` | `read` | 120 candles as an image, with the account's fills, and buttons for other timeframes |
+| `trades [account]` | `read` | The latest fills |
 | `pause <agent>`, `stop_all`, `disarm <account>`, `dismiss <signal>` | `act` | What the same buttons in the app do, at once |
 | `start <agent>`, `resume <agent>`, `close <account> <symbol> [long\|short]`, `execute <signal>` | `act_confirmed` | Asks first |
 | `tell <agent> <text>` | `instruct` | Runs one cycle of the agent with the message. Asks first when the agent could place orders on an exchange by itself (AUTO, on an armed account). |
@@ -88,6 +90,8 @@ There may be no answer at all: the plugin was stopped, the same `interaction` ca
 Arming an account, limits, keys and adding or removing anything stay in the app.
 
 "Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. A press that is told too many commands are running does not count. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
+
+A command that needs an agent, a suggestion, a pair or a mode and comes without one gets a card with a button for each, which runs the command with it. A button's `value` may then hold spaces, such as `chart BTCUSDT 4h`: pass it on unchanged.
 
 MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out, and so is everything after the name of a command that was not understood or not allowed. Attempts by anyone else are only counted, and a command that gets no answer is not logged.
 
@@ -147,6 +151,22 @@ Every value is a string: a number is written as `20`, a toggle is `true` or `fal
 
 `translations` maps a language (`zh-Hant`, `zh-Hans` or `ja`) to the English text and its translation. It covers labels, help, headings and option labels. One that is missing is shown in English, and one for a text the fields do not have is refused. All texts are shown as plain text.
 
+## Open commands
+
+The owner may let anyone in an allowed chat use some commands that only read. `configure` names them in `open`: `chart` (the market alone), `chart_account` (a chart that names an account), `status`, `positions`, `agents`, `agent`, `signals` and `trades`. Commands that trade, write to an agent or change a setting are never open. `help` is open whenever anything is.
+
+Pass on a command from someone not in `users` when it is one of `open` and was given in a chat of `chats`. MochiPrep checks it again, so a plugin that cannot tell a chart with an account from one without may pass both on. Elsewhere, a person not in `users` still gets nothing. People not on the list may give 5 commands a minute each and 30 a minute together; past that, they get no answer. Their commands are counted, not logged.
+
+## Choosing from a list
+
+Where the platform suggests while someone types, a plugin may ask MochiPrep what fits. Only when `hello` named `suggest`:
+
+```json
+{"event": "suggest", "interaction": "8812-79", "user": "42", "chat": "-100123", "private": false, "sent_at_ms": 1797681612000, "name": "chart", "option": "symbol", "typed": "bt"}
+```
+
+`option` is `symbol`, `account`, `agent` or `signal`; `typed` is what is typed so far. MochiPrep answers with one `respond` whose answer is `{"kind": "choices", "choices": [{"name": "BTCUSDT (open)", "value": "BTCUSDT"}, ...]}`, best first: show `name`, fill in `value`. The list is empty for someone who may not use the command, and for anything MochiPrep does not suggest. A suggestion runs nothing and is not logged. A person may ask 120 times a minute; past that, they get no answer. If the platform stops waiting first, show nothing.
+
 ## Limits
 
 | what | limit |
@@ -164,6 +184,7 @@ Every value is a string: a number is written as `20`, a toggle is `true` or `fal
 | command name | 32 characters |
 | `args` | 4096 characters |
 | `value` of a button | 64 bytes, which Telegram also allows at most |
+| choices in one answer | 25, each `name` 1 to 100 characters and `value` 1 to 100 bytes |
 | commands from one person | 20 a minute |
 | commands running at once | 8, not counting `act` |
 

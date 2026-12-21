@@ -399,3 +399,26 @@ Where this differs from the text above, this section holds.
   after an update that calls the field not secret: its saved value is dropped then.
 - The Discord plugin can be set to answer only the person who asked. It is off at first, so the
   earlier choice that a whole allowed channel sees the answers still holds.
+
+## Amendments, phase 5 (2026-12-21)
+
+Where this differs from the text above, this section holds.
+
+- Commands have tiers (owner, 2026-12-21). Some only read and can be opened to everyone in an
+  allowed group or channel: `chart` (the market alone) is open at first; `chart_account`, `status`,
+  `positions`, `agents`, `agent`, `signals` and the new `trades` are off until the owner ticks
+  them. Commands that act, write to an agent or change a setting always need the list. The owner
+  chose that people not on the list may use open commands only in allowed chats, never in a
+  private chat with the bot. They get 5 a minute each and 30 together, are counted and not logged.
+- `configure` carries `open`. A list saved before there was one reads as `chart` alone.
+- Choosing from a list (owner, 2026-12-21): `hello` names `features`; with `suggest`, a plugin may
+  ask what fits an option as it is typed (symbol, account, agent, signal) and gets up to 25
+  `choices`. A command that needs an agent, a suggestion, a pair or a mode and comes without one
+  gets a button per choice. A chart has buttons for 15m, 1h and 4h.
+- Telegram: one bot by long polling, no webhook. Telegram shows no ids, so a person not on the list
+  who writes to the bot privately is named with their id in the plugin's status for 10 minutes,
+  and a listed person who uses the bot in a group that is not listed is told its id privately.
+  Telegram cannot answer only one person in a group, so a stranger there gets no answer at all.
+  A group that becomes a supergroup is named with its new id in the status.
+- The command menu is set per chat: everything for listed people's private chats and listed groups'
+  listed members, the open commands for the rest of a listed group, nothing elsewhere.
