@@ -46,11 +46,10 @@ pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>) {
         match api.updates(offset).await {
             Ok(updates) => {
                 if said != Some(Said::Ready) {
-                    said = Some(Said::Ready);
                     healthy_since = Instant::now();
-                    if out.send(Signal::Ready).await.is_err() {
-                        return;
-                    }
+                }
+                if !say(&out, &mut said, Said::Ready).await {
+                    return;
                 }
                 for update in updates {
                     let Some(id) = update["update_id"].as_i64() else {
@@ -71,20 +70,18 @@ pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>) {
                 return;
             }
             Err(Failure::Conflict) => {
-                if said != Some(Said::Conflict) && out.send(Signal::Conflict).await.is_err() {
+                if !say(&out, &mut said, Said::Conflict).await {
                     return;
                 }
-                said = Some(Said::Conflict);
                 sleep(CONFLICT_WAIT).await;
             }
             Err(_) => {
                 if healthy_since.elapsed() >= HEALTHY {
                     tries = 0;
                 }
-                if said != Some(Said::Lost) && out.send(Signal::Lost).await.is_err() {
+                if !say(&out, &mut said, Said::Lost).await {
                     return;
                 }
-                said = Some(Said::Lost);
                 sleep(backoff(tries)).await;
                 tries = tries.saturating_add(1);
                 healthy_since = Instant::now();
@@ -99,6 +96,19 @@ enum Said {
     Ready,
     Lost,
     Conflict,
+}
+
+/// Says `now` unless it was said last. False when nobody listens any more.
+async fn say(out: &mpsc::Sender<Signal>, said: &mut Option<Said>, now: Said) -> bool {
+    if said.replace(now) == Some(now) {
+        return true;
+    }
+    let signal = match now {
+        Said::Ready => Signal::Ready,
+        Said::Lost => Signal::Lost,
+        Said::Conflict => Signal::Conflict,
+    };
+    out.send(signal).await.is_ok()
 }
 
 /// What an update says, or `None` for one the plugin has no use for.

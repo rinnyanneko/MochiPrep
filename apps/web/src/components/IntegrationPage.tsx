@@ -132,11 +132,11 @@ function TelegramChatsHelp() {
 }
 
 /** The help an official plugin's access list gets, for the people and for the chats. */
-function accessHelp(plugin: Readonly<{ id: string; official: boolean }>): [ReactNode, ReactNode] {
-  if (!plugin.official) return [null, null];
-  if (plugin.id === 'discord') return [<DiscordHelp />, null];
-  if (plugin.id === 'telegram') return [<TelegramHelp />, <TelegramChatsHelp />];
-  return [null, null];
+function accessHelp(plugin: Readonly<{ id: string; official: boolean }>): { help?: ReactNode; chatsHelp?: ReactNode } {
+  if (!plugin.official) return {};
+  if (plugin.id === 'discord') return { help: <DiscordHelp /> };
+  if (plugin.id === 'telegram') return { help: <TelegramHelp />, chatsHelp: <TelegramChatsHelp /> };
+  return {};
 }
 
 const INVITE = /(https:\/\/discord\.com\/oauth2\/authorize\?[\w=&+.%-]+)/;
@@ -339,7 +339,7 @@ export function IntegrationPage({ plugin, locked, busy, hidden, onBack, onEnable
       )}
       <div className="border-t border-line px-5 py-4">
         {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} help={accessHelp(plugin)[0]} chatsHelp={accessHelp(plugin)[1]} onSave={(access) => onAccess(plugin.id, access)} />
+        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} {...accessHelp(plugin)} onSave={(access) => onAccess(plugin.id, access)} />
       </div>
       <div className="space-y-2 border-t border-line px-5 py-4 text-xs text-ink-2">
         <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>
