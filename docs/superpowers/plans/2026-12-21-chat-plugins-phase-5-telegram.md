@@ -1,0 +1,333 @@
+# Chat plugins, phase 5: the Telegram plugin — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The owner installs an official Telegram plugin from Settings, gives it a bot token, and then gets notifications and uses every chat command from Telegram, as they already can from Discord.
+
+**Architecture:** A new program, `mochi-integration-telegram`, implements the SDK's `Integration` trait, like `mochi-integration-discord`. It reads updates by long polling `getUpdates` (MochiPrep runs at home and has no public address for a webhook) and posts through the Bot API. It decides nothing about a command: the core's command table does. The core changes only where it names Discord: the catalog, the release workflows and the help on the plugin's page.
+
+**Tech Stack:** Rust (tokio, reqwest, serde_json), Node release scripts, React + vitest.
+
+**Spec:** `docs/superpowers/specs/2026-12-17-chat-integration-plugins-design.md`, its phase 2 to 4 amendments included.
+
+**Phases:** 1 routing, 2 protocol and host, 3 command table, 4 Discord (merged: PR 65, 67, 68, 71), 5 Telegram (this plan).
+
+## Decisions
+
+The owner reviews these with the plan; each changes what someone sees.
+
+1. **No library, long polling.** `getUpdates` with a 50 second wait. The plugin needs a few calls and no cache; `reqwest` is already used. No webhook: it would need an address reachable from the internet.
+2. **Strangers get nothing, and are not relayed** (spec: Telegram stays silent). As on Discord since phase 4, the plugin drops them itself, so a flood never reaches the core; the operation log does not count them.
+3. **Someone on the list in a group that is not** gets that group's id in a private message from the bot, not in the group. If they never started a chat with the bot, nothing is sent.
+4. **The page shows who was turned away.** Telegram shows no user ids anywhere in its app, so finding one's own is the hardest step. The plugin's status lists the last 3 people who wrote to it privately and are not on the list, with name and id, for 10 minutes. Only the owner sees that page.
+5. **A button press carries the time the plugin read it.** Telegram gives a message's time but not a press's. The core's own 60 second limit on a confirmation still holds, and confirmations do not survive a restart, so an old press cannot run anything.
+6. **The command menu is set for each listed person's private chat and each allowed group only.** Others see no menu. Descriptions in English, Japanese (`ja`) and Traditional Chinese (`zh`: Telegram's language codes do not tell Traditional from Simplified).
+7. **An answer replies to the command,** as a new message. A pressed card stays as it is, as on Discord (a "busy" answer must leave Confirm usable). While the core works, the chat shows "typing…".
+8. **Another program reading the same bot** (Telegram's 409: a second copy, or a webhook set elsewhere) is reported in the status, and notifications keep going. The plugin never deletes a webhook: it may be the owner's other setup.
+9. **One setting: the bot token.** No "answer only to me": Telegram has no message only one person in a group sees. Privacy is the private chat, as the spec says.
+10. **Text goes with `entities`, not HTML.** A card is plain text plus bold ranges and mentions, so nothing needs escaping and cutting a long text cannot break markup.
+
+## Commands on Telegram
+
+`/<name> <args>`, args as typed after the name, passed as the protocol's one `args` string. In a group, `/<name>@<bot username>` too; one addressed to another bot is ignored. The names are the core's 17 (`help`, `status`, `positions`, `agents`, `agent`, `chart`, `signals`, `pause`, `stop_all`, `disarm`, `dismiss`, `resume`, `start`, `close`, `execute`, `tell`, `mode`). Telegram's Start button sends `/start` with no agent, which the core answers with the command list.
+
+## Global Constraints
+
+- Bot API at `https://api.telegram.org/bot<token>/<method>`, JSON bodies, multipart only for `sendPhoto`.
+- A token is used only if it matches `^[0-9]{1,20}:[A-Za-z0-9_-]{30,64}$`; anything else is refused before any request, so it can never change the path. The token goes only to `https://api.telegram.org`. HTTP redirects are not followed. The address can be changed only in a build with the `fake` feature, and then only to loopback.
+- The token is in every request's address, so no request address, `reqwest::Error` text or Telegram answer text ever reaches a log, a status or an error text. Errors are mapped to fixed texts.
+- `getUpdates`: `timeout` 50, `allowed_updates` `["message", "callback_query"]`, a 60 second client limit; every other call 10 seconds.
+- Message text 4096, photo caption 1024, counted in UTF-16 units after entities, as are entity offsets. `callback_data` at most 64 bytes (the protocol already limits a button's value to that). Every message sets `link_preview_options: {"is_disabled": true}`.
+- A message is never sent again after an unknown outcome (timeout, lost connection, 5xx): answer `unknown`. A 429 is a definite refusal: wait `parameters.retry_after` and send once more if that is at most 10 seconds, else answer `refused`.
+- The plugin process stays under the 20 MiB gate of `PLUGIN_GATE_MIB`, measured on Windows x86_64.
+- The integration protocol, the exchange protocol, their schemas and `plugins.json` do not change.
+- CI never talks to Telegram. Tests wait for a signal or a request, never for a fixed time, and never block a runtime thread.
+- Interface text goes through `t`/`msg`, with entries in `zh-Hant`, `zh-Hans` and `ja`.
+- Before the PR: CodeRabbit CLI against `dev`, fix valid findings; the GitHub login is `rinnyanneko`; PR targets `dev`; do not merge.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+
+## Review Focus
+
+1. The plugin restarts after relaying a command but before Telegram learned it was read, and Telegram sends it again: it runs once → Task 4, `a_redelivered_update_keeps_its_interaction`; Task 6, `a_command_telegram_sends_twice_runs_once`.
+2. A group becomes a supergroup and its id changes: the status names the new id; nothing is posted to an id not on the list → Task 3, `a_migrated_group_is_named`.
+3. A long card full of emoji: it fits 4096 UTF-16 units, every entity range stays inside the text → Task 1, `a_long_card_still_fits`.
+4. Another copy of the bot is polling (409): notifications still go out, and the status says why → Task 3, `another_reader_is_reported_and_posting_goes_on`.
+5. A token pasted with a space, a newline or `/` in it: refused, and no request is made → Task 2, `a_token_that_is_not_one_is_never_sent`.
+6. `/status@SomeOtherBot` in an allowed group: not relayed → Task 1, `a_command_for_another_bot_is_ignored`.
+
+---
+
+### Task 1: The crate, the manifest, the cards and the commands
+
+**Files:**
+- Create: `crates/mochi-integration-telegram/{Cargo.toml,manifest.json}`, `src/{lib.rs,message.rs,commands.rs}`
+- Modify: root `Cargo.toml` (workspace member)
+
+**Interfaces:**
+- `manifest.json`: kind `integration`, id `telegram`, name `Telegram`, the workspace version, protocol 1, one config field `token` ("Bot token", secret, help: "From @BotFather: /newbot, or /token for a bot you have"), translated into `zh-Hant`, `zh-Hans`, `ja`; domain `api.telegram.org`; all six scopes. `lib.rs` reads it with `mochi_plugin_sdk::built_manifest(include_str!(...))`.
+- Produces:
+
+```rust
+// message.rs
+pub enum Ping<'a> { None, Users(&'a [(String, String)]) }   // (user id, name)
+/// The text and entities of a card; `max` is 4096, or 1024 for a caption.
+pub fn text(card: &Card, ping: Ping<'_>, max: usize) -> (String, Vec<Value>);
+/// The `reply_markup` for its buttons, rows of 2; None without buttons.
+pub fn keyboard(card: &Card) -> Option<Value>;
+// commands.rs
+/// setMyCommands bodies for one scope: [(language_code or None, commands)].
+pub fn definitions() -> Vec<(Option<&'static str>, Value)>;
+/// "/close@bot Main BTC long" → ("close", "Main BTC long"). None for no command, another bot, a name of no command.
+pub fn read(text: &str, bot_username: &str) -> Option<(String, String)>;
+```
+
+A card's text: `<mark> <title>` in bold, then `name: value` per field with the value in bold, then the note; a ping adds one line of mentions first, each a `text_link` entity to `tg://user?id=<id>` over the person's name.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+// message.rs
+#[test] fn a_card_is_text_with_bold_ranges() {}      // exact text; entity offsets and lengths in UTF-16
+#[test] fn a_long_card_still_fits() {}               // 20 fields of "😀" × 1000, note "x" × 2000: ≤ 4096 units, ends "…",
+                                                     // every entity inside the text; with max 1024 too
+#[test] fn card_text_is_never_markup() {}            // "<b>&amp;</b> *_`" comes out as typed; no parse_mode in any body
+#[test] fn only_a_ping_mentions() {}                 // Ping::None: no text_link; Users([("42","Ann")]): "Ann" linked to tg://user?id=42
+#[test] fn buttons_keep_their_value() {}             // callback_data == value; 3 buttons make rows of 2 and 1
+// commands.rs
+#[test] fn every_command_is_defined() {}             // the 17 names, in each of the 3 languages and the default
+#[test] fn definitions_fit_telegram() {}             // names ^[a-z0-9_]{1,32}$, descriptions 1..=256 characters
+#[test] fn a_command_and_its_args_are_read() {}      // "/close Main BTC long", "/close@MochiBot  Main", "/tell a\nb" keeps the newline
+#[test] fn a_command_for_another_bot_is_ignored() {} // "/status@OtherBot" → None; bot names compare without case
+#[test] fn plain_text_is_not_a_command() {}          // "status", "/", "/unknown", "/STATUS" → None
+// lib.rs
+#[test] fn the_manifest_is_valid() {}                // parses, version == CARGO_PKG_VERSION, every text translated
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-integration-telegram`. Expected: does not compile.
+- [ ] **Step 3:** Implement. Cutting goes field by field, then character by character, leaving room for "…"; entities are built after the cut, so none can point past the end.
+- [ ] **Step 4:** Run the same command. Expected: pass.
+- [ ] **Step 5:** Commit: `Show cards and commands the way Telegram takes them`.
+
+---
+
+### Task 2: The Bot API client and a fake Telegram
+
+**Files:**
+- Create: `crates/mochi-integration-telegram/src/{api.rs,fake.rs}` (`fake` behind the feature of that name), `tests/api.rs`
+
+**Interfaces:**
+
+```rust
+pub struct Api { /* client, base, token: Zeroizing<String>, limits */ }
+pub enum Failure { Unauthorized, Conflict, Refused { status: u16, code: Option<i64> }, Migrated(String), Unknown }  // no Telegram text inside
+pub struct Me { pub id: String, pub username: String }
+pub struct Chat { pub name: String, pub private: bool }
+impl Api {
+    pub fn new(base: Base, token: Zeroizing<String>) -> Result<Api, Failure>;   // a token of the wrong shape → Unauthorized
+    pub async fn me(&self) -> Result<Me, Failure>;                               // getMe
+    pub async fn updates(&self, offset: i64) -> Result<Vec<Value>, Failure>;     // getUpdates
+    pub async fn chat(&self, id: &str) -> Result<Chat, Failure>;                 // getChat
+    pub async fn set_commands(&self, scope: &Value, language: Option<&str>, all: &Value) -> Result<(), Failure>;
+    pub async fn send(&self, body: &Value) -> Result<(), Failure>;              // sendMessage
+    pub async fn send_photo(&self, body: &Value, png: Vec<u8>) -> Result<(), Failure>;
+    pub async fn typing(&self, chat: &str) -> Result<(), Failure>;              // sendChatAction
+    pub async fn answer_press(&self, id: &str) -> Result<(), Failure>;          // answerCallbackQuery, no text
+}
+impl From<Failure> for IntegrationError   // fixed texts; 403: "This person has not started a chat with the bot, or blocked it"
+```
+
+`Migrated` carries `parameters.migrate_to_chat_id`. `fake::FakeTelegram` serves the Bot API on loopback under any `/bot<token>/`, records every request, and can be told: refuse the token (401), answer a method with a status and body, hold a reply until released, queue updates, answer `getUpdates` with 409, drop the socket.
+
+- [ ] **Step 1: Write the failing tests** (`tests/api.rs`)
+
+```rust
+#[tokio::test] async fn a_message_is_posted_once() {}         // path /bot<token>/sendMessage, JSON body
+#[tokio::test] async fn a_short_rate_limit_is_waited_out() {} // 429 retry_after 1, then 200 → two requests, Ok
+#[tokio::test] async fn a_long_rate_limit_is_refused() {}     // retry_after 60 → one request, Refused { status: 429, .. }
+#[tokio::test] async fn an_unknown_outcome_is_not_sent_again() {}  // 502, a held reply, a dropped socket → one request each, Unknown
+#[tokio::test] async fn a_photo_goes_with_its_caption() {}    // multipart: chat_id, caption, caption_entities, photo as image/png, same bytes
+#[tokio::test] async fn a_redirect_is_not_followed() {}       // 302 to a second listener: it sees no request
+#[tokio::test] async fn a_migrated_chat_is_reported() {}      // 400 with migrate_to_chat_id → Migrated("-100…")
+#[test]        fn a_token_that_is_not_one_is_never_sent() {} // "1:abc def…", "1:…\n", "1:…/x", "../1:…", "" → Unauthorized from new()
+#[test]        fn a_failure_never_names_the_token() {}       // Debug and text of every Failure and IntegrationError
+#[test]        fn only_telegram_gets_the_token() {}           // http://, api.telegram.org.evil.example, user@host → refused
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-integration-telegram --features fake --test api`. Expected: does not compile.
+- [ ] **Step 3:** Implement. Map every `reqwest::Error` to `Unknown` or `Refused` without keeping it. `multipart` is a `reqwest` feature asked for by this crate only. Time limits are fields of `Api`.
+- [ ] **Step 4:** Run the same command. Expected: pass.
+- [ ] **Step 5:** Commit: `Talk to the Telegram Bot API, and test it against a fake`.
+
+---
+
+### Task 3: Reading updates
+
+**Files:**
+- Create: `crates/mochi-integration-telegram/src/poll.rs`, `tests/poll.rs`
+
+**Interfaces:**
+
+```rust
+pub enum Signal { Ready, Lost, Conflict, Refused(&'static str), Migrated { from: String, to: String }, Update(Value) }
+/// Reads until dropped. Ends by itself only after `Refused`.
+pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>);
+```
+
+- The offset is the last `update_id` + 1, asked for only after the update was handed on, so a crash re-reads it (Task 4 keeps that harmless).
+- A failed read sends `Lost` once, then waits the SDK's `feed::backoff`, reset after 60 healthy seconds; the next good read sends `Ready`.
+- 401 is final: `Refused("Telegram does not accept this bot token")`. 409 sends `Conflict` and is tried again every 60 seconds.
+- A message with `migrate_to_chat_id` sends `Migrated`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[tokio::test] async fn updates_are_read_in_order_and_confirmed() {}  // the second read asks offset = last + 1
+#[tokio::test] async fn a_lost_connection_is_retried() {}             // Lost once, then Ready, no update lost
+#[tokio::test] async fn a_refused_token_stops_and_says_so() {}        // 401 → Refused, and no second read
+#[tokio::test] async fn another_reader_is_reported_and_posting_goes_on() {}  // 409 → Conflict; a send through the same Api still works
+#[tokio::test] async fn a_migrated_group_is_named() {}                // → Migrated { from, to }
+#[tokio::test] async fn an_unreadable_update_is_skipped() {}          // and the offset still moves past it
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-integration-telegram --features fake --test poll`. Expected: does not compile.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the same command. Expected: pass.
+- [ ] **Step 5:** Commit: `Read updates from Telegram`.
+
+---
+
+### Task 4: Settings, destinations and notifications
+
+**Files:**
+- Create: `crates/mochi-integration-telegram/src/{plugin.rs,main.rs}`, `tests/serve.rs`
+
+**Interfaces:**
+- Produces `pub struct Telegram` implementing `Integration`, with `Telegram::new(Options)`; `main.rs` runs it on one thread (`current_thread`) and reads `MOCHI_TELEGRAM_FAKE` only with the `fake` feature, like Discord's. `Options` holds the address, the time limits and the 60 second check.
+- Destinations: `dm:<user id>` for each listed user ("<name> (private)", `private: true`) and `<chat id>` for each allowed group ("<title>"), all offering `on` and `ping`. Names come from `getChat`; one that fails keeps the place, named by its id.
+- An interaction id is `<bot id>:<update_id>`: the same update read twice has the same id, which the core answers only once.
+
+On `configure`, the plugin answers at once, then works in its own task: `getMe`, set the command menus (Decision 6), look up the places, start reading, report `connected`. The same token again keeps reading and only looks up the places and menus again, then reports `connected` so the core asks for destinations. Something that is not right is named in the status reason and checked again every 60 seconds: menus that could not be set, a listed person who has not started a chat with the bot (403 or 400 "chat not found"), a group the bot is not in, a migrated group with its new id, another reader (409), and the people turned away (Decision 4).
+
+`deliver`: `on` to a person sets `disable_notification: true`, `ping` to a person sets it `false`; `on` to a group mentions no one, `ping` to a group mentions `users` (names from the lookup, else the id). A destination that is not allowed now is `Invalid`.
+
+- [ ] **Step 1: Write the failing tests** (through `IntegrationPipe` and `FakeTelegram`)
+
+```rust
+#[tokio::test] async fn it_connects_and_lists_its_places() {}
+#[tokio::test] async fn a_private_message_is_silent_unless_it_pings() {}   // disable_notification true, then false
+#[tokio::test] async fn a_group_ping_mentions_the_given_users() {}
+#[tokio::test] async fn a_place_that_is_not_allowed_gets_nothing() {}      // Invalid, and no request
+#[tokio::test] async fn a_wrong_token_is_refused_and_a_new_one_works() {}  // 401 → refused; configure → connected, same process
+#[tokio::test] async fn a_new_access_list_keeps_reading() {}               // one reader; `connected` twice; new destinations and menus
+#[tokio::test] async fn another_token_replaces_the_reader() {}             // nothing more uses the old token
+#[tokio::test] async fn a_person_who_never_wrote_to_the_bot_is_named() {}
+#[tokio::test] async fn people_turned_away_are_shown_to_the_owner() {}     // last 3, name and id, gone after 10 min and once listed
+#[tokio::test] async fn a_redelivered_update_keeps_its_interaction() {}    // the same update after a restart: the same id
+#[tokio::test] async fn it_writes_no_secret() {}                           // stdout and every status, after failures of each kind
+#[test]        fn the_program_ends_when_its_input_does() {}                // the real binary: exits 0, nothing on stderr
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-integration-telegram --features fake --test serve`. Expected: does not compile.
+- [ ] **Step 3:** Implement. Menus: `deleteMyCommands` on the default scope, then `setMyCommands` with scope `{"type": "chat", "chat_id": …}` per listed user and allowed group, per language of Decision 6.
+- [ ] **Step 4:** Run the same command. Expected: pass.
+- [ ] **Step 5:** Commit: `Post notifications to Telegram`.
+
+---
+
+### Task 5: Commands and answers
+
+**Files:**
+- Create: `crates/mochi-integration-telegram/src/updates.rs`, `tests/commands.rs`
+- Modify: `src/plugin.rs`
+
+**Interfaces:**
+
+```rust
+pub enum Asked { Command { name: String, args: String }, Press { value: String, id: String } }
+pub struct Incoming { pub origin: Origin, pub asked: Asked, pub reply_to: Option<i64> }
+/// An update → what was asked, if it is a command or a press. `now_ms` is used for a press only.
+pub fn read(update: &Value, me: &Me, now_ms: i64) -> Option<Incoming>;
+/// Answers waiting: each for 15 minutes, at most 1000, the oldest given up first.
+pub struct Open { /* interaction → (chat, reply_to) */ }
+```
+
+- `origin.user` is `from.id`; `chat` is `chat.id`; `private` is `chat.type == "private"`; `sent_at_ms` is `date` × 1000 for a message and `now_ms` for a press (Decision 5).
+- Listed user in a private chat or an allowed group: send `typing`, put it in `Open`, relay. A press is answered with `answerCallbackQuery` first, always, so the button stops spinning.
+- Anyone else: nothing, and not relayed. A listed user's command in a group not on the list: the group's id by private message (Decision 3), at most once a minute per group.
+- `respond`: a card is a new message replying to `reply_to` (`allow_sending_without_reply`), with its buttons; with an image, `sendPhoto` with the card as caption when it fits 1024, else the photo with the title, then the card. `Denied`: nothing is sent. An interaction not in `Open` is `Invalid`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[tokio::test] async fn a_command_is_relayed_with_its_origin() {}      // exact Origin, name and args; typing sent
+#[tokio::test] async fn a_stranger_gets_nothing() {}                   // private and group: no request to Telegram, no event
+#[tokio::test] async fn a_listed_user_in_another_group_gets_its_id_privately() {}  // once a minute; nothing in the group
+#[tokio::test] async fn a_press_is_answered_then_relayed() {}         // answerCallbackQuery first; value unchanged; card not edited
+#[tokio::test] async fn a_strangers_press_only_stops_the_spinner() {} // answered, not relayed
+#[tokio::test] async fn an_answer_replies_to_the_command() {}         // reply_parameters, buttons; a second respond is Invalid
+#[tokio::test] async fn a_chart_is_a_photo() {}                       // short card: one sendPhoto; long card: photo, then message
+#[tokio::test] async fn a_denial_sends_nothing() {}
+#[tokio::test] async fn a_new_access_list_keeps_open_answers() {}     // configure between the command and its respond
+#[tokio::test] async fn a_slow_answer_delays_no_other() {}            // one held sendMessage, a second command still relayed
+#[test]        fn an_odd_update_is_not_read() {}                      // no from, an edited message, a channel post, a press without data
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-integration-telegram --features fake --test commands`. Expected: FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `cargo test -p mochi-integration-telegram --features fake`. Expected: pass.
+- [ ] **Step 5:** Commit: `Take commands and button presses from Telegram`.
+
+---
+
+### Task 6: Catalog, release, Settings and the owner's guide
+
+**Files:**
+- Modify: `scripts/plugins-catalog.mjs` and its test, `scripts/dev-update.test.mjs`, `.github/workflows/{build,release}.yml`, `apps/web/src/components/IntegrationPage.tsx`, `apps/web/test/integration-page.test.tsx`, `apps/web/src/locales/*.json`, `crates/mochi-plugin-sdk/src/lib.rs` (its manifest test also reads Telegram's)
+- Create: `docs/TELEGRAM.md`, `crates/mochi-server/tests/telegram_plugin.rs`
+
+**What changes:**
+- `INTEGRATION_IDS = ['discord', 'telegram']`. Build and Dev workflows build, pack and sign `telegram-<triple>.mochiplugin` wherever they do Discord's; the release workflow uploads it.
+- On the official Telegram plugin's page, at **People**: "Write to your bot in a private chat. You will appear in the plugin's status with your id; add it here." and a link to the guide. In **Chats**: "A group's id starts with -. Send any command there and the bot tells you the id privately."
+- `docs/TELEGRAM.md` (for the owner): create the bot with @BotFather, copy the token, install and approve the plugin, start a private chat, add yourself, add a group, choose notifications, the commands, what others in a group see, privacy mode, another program reading the bot, and revoking a leaked token with /revoke.
+- `telegram_plugin.rs` joins the real core, the real plugin and the fake Telegram.
+
+- [ ] **Step 1: Write the failing tests**
+
+```js
+// plugins-catalog.test.mjs
+test('the integration catalog lists discord and telegram, and the exchange catalog neither')
+```
+```ts
+// integration-page.test.tsx
+it('explains where Telegram ids come from, only for the official plugin')
+```
+```rust
+// telegram_plugin.rs
+#[tokio::test] async fn a_position_is_closed_from_telegram() {}       // /close → prompt with two buttons → Confirm → one close, one answer
+#[tokio::test] async fn every_telegram_command_is_one_the_core_knows() {}  // each is relayed and none is answered as unknown
+#[tokio::test] async fn a_command_telegram_sends_twice_runs_once() {} // the same update read again after a plugin restart
+#[tokio::test] async fn a_new_suggestion_can_be_executed_from_telegram() {}
+```
+
+- [ ] **Step 2:** Run `node --test scripts/plugins-catalog.test.mjs`, `pnpm test -- integration` and `cargo test -p mochi-server --test telegram_plugin`. Expected: FAIL.
+- [ ] **Step 3:** Implement, with the three translations.
+- [ ] **Step 4:** Run them again, plus `node --test "scripts/*.test.mjs"`, `pnpm typecheck` and `cargo test -p mochi-server --test integration_catalog`. Expected: pass.
+- [ ] **Step 5:** Commit: `Install Telegram from Settings, with the steps to set it up`.
+
+---
+
+### Task 7: The documents, the checks and the PR
+
+**Files:**
+- Modify: `docs/INTEGRATION_PROTOCOL.md` (status), `AGENTS.md`, `README.md`, `docs/dev/ROADMAP.md`, the spec (an "Amendments, phase 5" section with the decisions above)
+
+- [ ] **Step 1:** Update the documents. Claim only what was run.
+- [ ] **Step 2:** Run every check: `cargo fmt --all --check`; `cargo clippy --workspace --exclude mochi-launcher --all-targets -- -D warnings`; `cargo test --workspace --exclude mochi-launcher`; `pnpm test`; `pnpm typecheck`; `node --test "scripts/*.test.mjs"`; `pnpm test:e2e`. Expected: pass.
+- [ ] **Step 3:** Build the plugin in release and, with nothing else running, measure its memory while reading from the fake. Expected: at most 20 MiB working set.
+- [ ] **Step 4: Live check with the owner.** Start a separate backend with its own data folder and port, never the owner's installed app. The owner creates a test bot and types its token into Settings themselves. Check: finding one's id through the status, `/status` in a private chat, the menu, `/chart`, a confirmation on a paper account, a silent and a sounding private notification, a group ping, a stranger getting nothing, and the group id sent privately. Write down anything not tried in the PR. Afterwards, delete the test data and remind the owner to revoke the test token.
+- [ ] **Step 5:** CodeRabbit CLI against `dev`; fix valid findings; check the GitHub login; push; open the PR to `dev`. Do not merge.
+
+## After this phase
+
+- The next Dev build after the merge publishes the Telegram plugin in `dev/integrations.json`; a release adds it to `integrations.json`.
+- The built-in Telegram notification channel stays, with its own ping list, as the built-in Discord webhook does.
