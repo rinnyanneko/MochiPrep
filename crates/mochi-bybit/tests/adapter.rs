@@ -552,15 +552,20 @@ async fn positions_history_after_is_exclusive() {
         assert_eq!(row.side, text("long"));
         assert_eq!(row.size, text("0.01"));
         assert_eq!(row.funding_paid, None);
-        let (gross, fees) = (dec(&row.gross_pnl), dec(&row.fees_paid));
-        assert!(fees.gt(&Dec::parse("0").unwrap()));
-        assert!(gross.sub(&fees).eq_value(&dec(&row.realized_pnl)));
-        assert!(gross.eq_value(
-            &dec(&row.exit_price)
-                .sub(&dec(&row.entry_price))
-                .mul(&dec(&row.size))
-        ));
+        assert!(dec(&row.fees_paid).gt(&Dec::parse("0").unwrap()));
+        // Bybit's closed PnL takes off funding it does not report, so adding the fees back would
+        // not give the gross.
+        assert_eq!(row.gross_pnl, None);
     }
+    // Each entry filled at the price the round before it left.
+    let prices: Vec<(&str, &str)> = all
+        .iter()
+        .map(|row| (strict_text(&row.entry_price), strict_text(&row.exit_price)))
+        .collect();
+    assert_eq!(
+        prices,
+        [("75200", "75300"), ("75100", "75200"), ("75000", "75100")]
+    );
 
     let older = adapter.positions_history(Some(updated[0])).await.unwrap();
     assert_eq!(older.len(), 2);

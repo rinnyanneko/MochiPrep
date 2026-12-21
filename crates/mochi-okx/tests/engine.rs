@@ -1423,28 +1423,35 @@ async fn a_closed_position_keeps_what_the_list_shows() {
 /// however long after MochiPrep itself was updated.
 #[tokio::test]
 async fn older_records_are_read_again_once_when_the_plugin_reports_the_details() {
-    let h = connect_default().await;
-    add_btc_closes(&h, 205);
-    for _ in 0..2 {
+    type Shown = fn(&mochi_domain::ExchangePositionRecord) -> &Option<String>;
+    let fields: [(&str, Shown); 2] = [
+        ("openAvgPx", |r| &r.entry_price),
+        ("closeAvgPx", |r| &r.exit_price),
+    ];
+    for (field, reported) in fields {
+        let h = connect_default().await;
+        add_btc_closes(&h, 205);
+        for _ in 0..2 {
+            h.clock.fetch_add(60_000, Ordering::SeqCst);
+            h.engine.sync_position_history().await.unwrap();
+        }
+        assert!(recorded(&h, "BTC-USDT-SWAP")
+            .iter()
+            .all(|r| reported(r).is_none()));
+
+        for row in &mut h.okx.state().positions_history {
+            row.insert(field.into(), json!("75000"));
+        }
         h.clock.fetch_add(60_000, Ordering::SeqCst);
         h.engine.sync_position_history().await.unwrap();
-    }
-    assert!(recorded(&h, "BTC-USDT-SWAP")
-        .iter()
-        .all(|r| r.entry_price.is_none()));
+        let records = recorded(&h, "BTC-USDT-SWAP");
+        assert_eq!(records.len(), 205);
+        assert!(records.iter().all(|r| reported(r).is_some()));
 
-    for row in &mut h.okx.state().positions_history {
-        row.insert("openAvgPx".into(), json!("75000"));
+        // Only once: from now on the newest page is enough.
+        let before = history_calls(&h);
+        h.clock.fetch_add(60_000, Ordering::SeqCst);
+        h.engine.sync_position_history().await.unwrap();
+        assert_eq!(history_calls(&h), before + 1);
     }
-    h.clock.fetch_add(60_000, Ordering::SeqCst);
-    h.engine.sync_position_history().await.unwrap();
-    let records = recorded(&h, "BTC-USDT-SWAP");
-    assert_eq!(records.len(), 205);
-    assert!(records.iter().all(|r| r.entry_price.is_some()));
-
-    // Only once: from now on the newest page is enough.
-    let before = history_calls(&h);
-    h.clock.fetch_add(60_000, Ordering::SeqCst);
-    h.engine.sync_position_history().await.unwrap();
-    assert_eq!(history_calls(&h), before + 1);
 }

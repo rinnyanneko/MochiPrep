@@ -347,8 +347,6 @@ fn closed_of(row: &ClosedPnl) -> VenueClosedPosition {
         (Some(open), Some(close)) => Some(open.add(&close)),
         _ => None,
     };
-    // `closedPnl` is taken as net of the fees, as `realized_pnl` takes it for an order.
-    let gross = dec_of(&row.closed_pnl).zip(fees.as_ref());
     VenueClosedPosition {
         symbol: text(&row.symbol),
         position_id: text(&row.order_id),
@@ -369,7 +367,9 @@ fn closed_of(row: &ClosedPnl) -> VenueClosedPosition {
         size: text(&row.closed_size),
         entry_price: text(&row.avg_entry_price),
         exit_price: text(&row.avg_exit_price),
-        gross_pnl: gross.and_then(|(pnl, fees)| text(pnl.add(fees).to_fixed())),
+        // Bybit's help page shows funding taken off `closedPnl` too. The row does not say how much,
+        // so the gross cannot be worked out by adding the fees back.
+        gross_pnl: None,
         fees_paid: fees.and_then(|fees| text(fees.to_fixed())),
         funding_paid: None,
     }

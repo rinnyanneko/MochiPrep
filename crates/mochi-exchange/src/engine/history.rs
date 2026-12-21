@@ -89,7 +89,7 @@ impl ExchangeEngine {
         }
         // The plugin may start reporting what the closed-positions list shows long after the
         // history was recorded without it. The first pass that sees it reads the rest again.
-        let details = !details_read && records.iter().any(|r| r.entry_price.is_some());
+        let details = !details_read && records.iter().any(has_details);
         if let (true, Some(newest)) = (details, newest) {
             backfill = Some(backfill.map_or(newest + 1, |before| before.max(newest + 1)));
         }
@@ -350,6 +350,21 @@ fn isolated_net(row: &VenueClosedPosition) -> bool {
 /// whose result the arena counts.
 fn shown(field: &Option<VenueField>) -> Option<String> {
     Some(dec(nullish(field)?).ok()?.to_fixed())
+}
+
+/// Whether the plugin reported any amount beyond the result. The symbol and side do not count: an
+/// older plugin gives those too.
+fn has_details(record: &ExchangePositionRecord) -> bool {
+    [
+        &record.size,
+        &record.entry_price,
+        &record.exit_price,
+        &record.gross_pnl,
+        &record.fees_paid,
+        &record.funding_paid,
+    ]
+    .into_iter()
+    .any(Option::is_some)
 }
 
 /// One history row, kept whether or not its pair is in the registry.
