@@ -1,6 +1,6 @@
 use crate::{MarketContext, PastTrades};
 use mochi_domain::jsnum::js_number_string;
-use mochi_domain::{AssetKind, ExternalProtection, NewsItem, PositionView};
+use mochi_domain::{AssetKind, ExternalProtection, NewsItem, PositionView, StagedExit};
 use serde_json::{json, Value};
 
 const TRAILING_KEY_SCHEMA: &str = r#", "trailingStop": {"kind": "RATIO"|"SPREAD", "callback": number, "activationPrice": number|null}|null (optional)"#;
@@ -156,6 +156,13 @@ fn position_json(position: Option<&PositionView>, allow_trailing_stop: bool) -> 
     let mut value = json!({"side":p.position.side,"quantity":p.position.quantity,"entryPrice":p.position.entry_price,"liquidationPrice":p.position.liquidation_price,"stopLoss":p.stop_loss,"takeProfit":p.take_profit});
     if allow_trailing_stop || p.trailing_stop.is_some() {
         value["trailingStop"]=p.trailing_stop.as_ref().map(|t|json!({"kind":t.spec.kind,"callback":t.spec.callback,"activationPrice":t.spec.activation_price,"triggerPrice":t.trigger_price})).unwrap_or(Value::Null);
+    }
+    if !p.trailing_stages.is_empty() {
+        value["trailingStages"] = p
+            .trailing_stages
+            .iter()
+            .map(|s| json!({"stage":s.stage,"kind":s.view.spec.kind,"callback":s.view.spec.callback,"sizePct":s.size_pct,"quantity":s.quantity,"activationPrice":s.view.spec.activation_price,"triggerPrice":s.view.trigger_price}))
+            .collect();
     }
     let mut text = js_json(&value);
     text.pop();
@@ -318,6 +325,46 @@ pub fn with_trailing_exit(system: String, on: bool) -> String {
     } else {
         system
     }
+}
+
+const STAGED_KEY_SCHEMA: &str = r#", "trailingStages": {"kind": "RATIO"|"SPREAD", "stages": [{"callback": number, "sizePct": whole number, "start": number|"BREAKEVEN"|null}]}|null"#;
+const STAGED_ENTRY_RULE: &str = "- LONG and SHORT open a new position and need trailingStages, with stopLoss and takeProfit null: the stop loss is worked out from stage 1. CLOSE exits the open position. HOLD does nothing.";
+const STAGED_PROTECT_RULE: &str = "- PROTECT may only move the stopLoss of the open position closer to the price: give the new stopLoss, with takeProfit and trailingStages null. The stages, and a take profit if there is one, stay as they are. Use orderType MARKET and entryPrice null with PROTECT.";
+
+/// The system prompt for an agent that exits in stages: the stage key and rules, in place of the
+/// rules they change. Without the setting the prompt is returned as it is. `system` must be one
+/// that does not allow a single trailing stop, since stages replace it.
+pub fn with_staged_exit(system: String, exit: Option<&StagedExit>) -> String {
+    let Some(exit) = exit else {
+        return system;
+    };
+    let count = match (exit.exact, exit.count) {
+        (true, 1) => "exactly 1 stage".to_string(),
+        (true, n) => format!("exactly {n} stages"),
+        (false, n) => format!("1 to {n} stages"),
+    };
+    let mut lines: Vec<String> = system.lines().map(str::to_string).collect();
+    for line in &mut lines {
+        if line.starts_with("{\"symbol\": string") {
+            line.pop();
+            line.push_str(STAGED_KEY_SCHEMA);
+            line.push('}');
+        } else if line.starts_with("- LONG and SHORT open a new position") {
+            *line = STAGED_ENTRY_RULE.to_string();
+        } else if line.starts_with("- PROTECT changes the protection") {
+            *line = STAGED_PROTECT_RULE.to_string();
+        } else if line.starts_with("- You do not choose size or leverage.") {
+            *line = line.replace(
+                "from your stop distance",
+                "from the stop loss behind stage 1",
+            );
+        }
+    }
+    lines.push(format!(
+        "- trailingStages holds {count} that all rest at once and only close. kind RATIO means every callback is a fraction of the price (0.015 is 1.5%); kind SPREAD means a distance in USDT. sizePct is the percent of the position a stage closes. start is where a stage begins to trail: null at once, a price, or \"BREAKEVEN\", the price at which stage 1 has locked in a small profit after costs."
+    ));
+    lines.push("- Stage 1 is the way out at a loss: sizePct 100 and start null, with a callback wide enough for normal moves. Each later stage has a smaller callback than the one before and starts further into profit, never before BREAKEVEN. Later sizes are 10 to 100, and only the last stage may be 100.".to_string());
+    lines.join("\n")
 }
 
 const PAST_TRADES_RULES: &str = "\n- \"costs\" is an estimate of what a trade costs, in percent of the price. Do not open a position unless the move you expect clearly exceeds roundTripCostPct; a stop closer than a few times that cost loses much of its risk to fees.\n- \"trackRecord\", when present, is this agent's own closed trades in that pair, newest first, in USDT after fees and funding. Use it to avoid repeating what lost money, such as trades too short to pay for their costs. It is evidence, not a forecast, and a few trades prove nothing. Never open a position to win back a loss, and never claim the record makes a trade certain.";
