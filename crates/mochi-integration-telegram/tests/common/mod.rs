@@ -57,9 +57,20 @@ impl Plugin {
     }
 
     pub async fn call(&mut self, request: IntegrationRequest) -> Result<Value, IntegrationError> {
+        let id = self.begin(request).await;
+        self.end(id).await
+    }
+
+    /// Sends `request` without waiting for its answer; see [`Plugin::end`].
+    pub async fn begin(&mut self, request: IntegrationRequest) -> u64 {
         self.calls += 1;
         let id = self.calls;
         self.pipe.send(id, request).await;
+        id
+    }
+
+    /// The answer to the call `id`, keeping the events that come first.
+    pub async fn end(&mut self, id: u64) -> Result<Value, IntegrationError> {
         loop {
             match self.pipe.next_line().await.expect("a reply") {
                 Line::Reply(reply) => {
@@ -206,5 +217,21 @@ pub fn message(user: i64, chat: i64, text: &str) -> Value {
         "chat": { "id": chat, "type": kind, "title": "Traders" },
         "from": { "id": user, "is_bot": false, "first_name": format!("User{user}") },
         "text": text,
+    })
+}
+
+/// A press of `data` by `user` on a card in `chat`.
+pub fn press(id: &str, user: i64, chat: i64, data: &str) -> Value {
+    let kind = if user == chat {
+        "private"
+    } else {
+        "supergroup"
+    };
+    json!({
+        "id": id,
+        "from": { "id": user, "is_bot": false, "first_name": format!("User{user}") },
+        "message": { "message_id": 9, "date": now_s(), "chat": { "id": chat, "type": kind } },
+        "chat_instance": "1",
+        "data": data,
     })
 }

@@ -5,8 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use mochi_plugin_protocol::integration::{
-    Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
+    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationError,
+    IntegrationManifest, Origin,
 };
 use mochi_plugin_sdk::feed::backoff;
 use mochi_plugin_sdk::integration::{EventSender, Integration, Settings};
@@ -18,9 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::api::{chat_id, Api, Base, Failure, Limits, Me};
 use crate::commands;
-use crate::message::{self, Ping, TEXT_MAX};
+use crate::message::{self, Ping, CAPTION_MAX, TEXT_MAX};
 use crate::poll::{self, Signal};
-use crate::updates::{self, Asked};
+use crate::updates::{self, Asked, Incoming, Open, Waiting};
 
 /// Characters MochiPrep accepts in a place's name.
 const NAME_MAX: usize = 64;
@@ -28,6 +31,10 @@ const NAME_MAX: usize = 64;
 const TURNED_AWAY_SHOWN: usize = 3;
 const MENUS_FAILED: &str = "The command menus could not be set up. Trying again.";
 const UNREACHABLE: &str = "Telegram did not say who some places are. Trying again.";
+/// How often someone on the list is told the id of a group that is not.
+const TELL_EVERY: Duration = Duration::from_secs(60);
+/// Updates handled at once. One more is dropped, so a flood cannot grow without end.
+const AT_ONCE: usize = 1000;
 
 /// Where Telegram is, and how long things take. Only tests change any of it.
 #[derive(Clone)]
@@ -89,6 +96,10 @@ struct Bot {
     me: OnceLock<Me>,
     /// Asks to look at the places again, and to report when that is done.
     look: Notify,
+    /// Answers waiting, by interaction.
+    open: Mutex<Open>,
+    /// Groups not on the list whose id was last told, and when.
+    told: Mutex<BTreeMap<String, Instant>>,
 }
 
 /// A bot and the task that keeps it reading, which ends when this is dropped.
@@ -132,10 +143,14 @@ impl Telegram {
         }
     }
 
-    fn api(&self) -> Result<Arc<Api>, IntegrationError> {
+    fn bot(&self) -> Result<Arc<Bot>, IntegrationError> {
         let running = lock(&self.running);
-        let api = running.as_ref().map(|running| running.bot.api.clone());
-        api.ok_or_else(|| invalid("The bot is not set up"))
+        let bot = running.as_ref().map(|running| running.bot.clone());
+        bot.ok_or_else(|| invalid("The bot is not set up"))
+    }
+
+    fn api(&self) -> Result<Arc<Api>, IntegrationError> {
+        Ok(self.bot()?.api.clone())
     }
 }
 
@@ -180,6 +195,8 @@ impl Integration for Telegram {
             api: Arc::new(api),
             me: OnceLock::new(),
             look: Notify::new(),
+            open: Mutex::default(),
+            told: Mutex::default(),
         });
         let work = Work {
             bot: bot.clone(),
@@ -246,6 +263,59 @@ impl Integration for Telegram {
         Ok(api.send(&body).await?)
     }
 
+    async fn respond(&self, interaction: String, answer: Answer) -> Result<(), IntegrationError> {
+        let bot = self.bot()?;
+        let waiting = lock(&bot.open).take(&interaction, Instant::now());
+        let waiting = waiting.ok_or_else(|| invalid("Nobody waits for this answer"))?;
+        let (card, image) = match answer {
+            Answer::Card { card, image } => (card, image),
+            // Telegram has no message that only the asker sees: nothing at all is said.
+            Answer::Denied => return Ok(()),
+            Answer::Choices { .. } => return Err(invalid("Telegram takes no suggestions")),
+        };
+        let png = image
+            .map(|image| STANDARD.decode(image))
+            .transpose()
+            .map_err(|_| invalid("The image cannot be read"))?;
+        let api = &bot.api;
+        let reply = |mut body: Value| {
+            if let Some(message) = waiting.reply_to {
+                let to = json!({ "message_id": message, "allow_sending_without_reply": true });
+                body["reply_parameters"] = to;
+            }
+            if let Some(keyboard) = message::keyboard(&card) {
+                body["reply_markup"] = keyboard;
+            }
+            body
+        };
+        let (text, entities) = message::text(&card, Ping::None, TEXT_MAX);
+        let Some(png) = png else {
+            return Ok(api
+                .send(&reply(text_body(&waiting.chat, text, entities)))
+                .await?);
+        };
+        if message::units(&text) <= CAPTION_MAX {
+            let body = reply(caption_body(&waiting.chat, text, entities));
+            return Ok(api.send_photo(&body, png).await?);
+        }
+        // Too long for a caption: the picture with the title, then the card under it.
+        let mut title = card.clone();
+        title.fields.clear();
+        title.note = None;
+        let (caption, bold) = message::text(&title, Ping::None, CAPTION_MAX);
+        let mut photo = caption_body(&waiting.chat, caption, bold);
+        if let Some(message) = waiting.reply_to {
+            photo["reply_parameters"] =
+                json!({ "message_id": message, "allow_sending_without_reply": true });
+        }
+        api.send_photo(&photo, png).await?;
+        let mut body = text_body(&waiting.chat, text, entities);
+        if let Some(keyboard) = message::keyboard(&card) {
+            body["reply_markup"] = keyboard;
+        }
+        Ok(api.send(&body).await?)
+    }
+
     async fn shutdown(&self) {
         *lock(&self.running) = None;
     }
@@ -260,6 +330,15 @@ fn text_body(chat: &str, text: String, entities: Vec<Value>) -> Value {
     });
     if !entities.is_empty() {
         body["entities"] = entities.into();
+    }
+    body
+}
+
+/// A `sendPhoto` body: the card as the caption.
+fn caption_body(chat: &str, caption: String, entities: Vec<Value>) -> Value {
+    let mut body = json!({ "chat_id": chat_id(chat), "caption": caption });
+    if !entities.is_empty() {
+        body["caption_entities"] = entities.into();
     }
     body
 }
@@ -393,7 +472,11 @@ impl Work {
                     Some(Signal::Migrated { from, to }) => {
                         live.migrated.insert(from, to);
                     }
-                    Some(Signal::Update(update)) => self.take(&update, &mut live),
+                    Some(Signal::Update(update)) => {
+                        if tasks.len() < AT_ONCE {
+                            self.take(&update, &mut live, &mut tasks);
+                        }
+                    }
                     None => return,
                 },
                 Some(found) = finds.recv() => {
@@ -444,29 +527,105 @@ impl Work {
     }
 
     /// An update: relayed when its sender may use it, and remembered when someone not on the
-    /// list wrote privately.
-    fn take(&self, update: &Value, live: &mut Live) {
+    /// list wrote privately. What it sends to Telegram goes to `tasks`, so no update waits for
+    /// another.
+    fn take(&self, update: &Value, live: &mut Live, tasks: &mut JoinSet<()>) {
         let Some(me) = self.bot.me.get() else {
             return;
         };
         let choices = self.shared.choices();
-        if let Some(sender) = updates::sender(update) {
-            if sender.private && !choices.listed(&sender.id) {
-                live.turn_away(sender.id, sender.name, Instant::now());
-                return;
+        let Some(Incoming {
+            origin,
+            asked,
+            reply_to,
+        }) = updates::read(update, me, now_ms())
+        else {
+            if let Some(sender) = updates::sender(update) {
+                if sender.private && !choices.listed(&sender.id) {
+                    live.turn_away(sender.id, sender.name, Instant::now());
+                }
             }
-        }
-        let Some(incoming) = updates::read(update, me, now_ms()) else {
             return;
         };
-        let origin = incoming.origin;
-        let place = origin.private || choices.allowed(&origin.chat);
-        if !(choices.listed(&origin.user) && place) {
-            return;
+        let listed = choices.listed(&origin.user);
+        let in_group = !origin.private && choices.allowed(&origin.chat);
+        let api = self.bot.api.clone();
+        match asked {
+            Asked::Press { value, id } => {
+                let relay = listed && (origin.private || in_group);
+                let events = self.events.clone();
+                let bot = self.bot.clone();
+                tasks.spawn(async move {
+                    // The button stops spinning whoever pressed it.
+                    let _ = api.answer_press(&id).await;
+                    if relay {
+                        let waiting = Waiting {
+                            chat: origin.chat.clone(),
+                            reply_to,
+                        };
+                        let interaction = origin.interaction.clone();
+                        lock(&bot.open).add(interaction, waiting, Instant::now());
+                        events.press(origin, value);
+                    }
+                });
+            }
+            Asked::Command { name, args } => {
+                let anyone = in_group && commands::may_anyone_use(&name, &args, &choices.open);
+                if listed && (origin.private || in_group) || anyone {
+                    self.relay(origin, name, args, reply_to, tasks);
+                } else if listed && !origin.private {
+                    self.tell_group_id(&origin, tasks);
+                } else if origin.private {
+                    live.turn_away(origin.user.clone(), sender_name(update), Instant::now());
+                }
+            }
         }
-        match incoming.asked {
-            Asked::Command { name, args } => self.events.command(origin, name, args),
+    }
+
+    fn relay(
+        &self,
+        origin: Origin,
+        name: String,
+        args: String,
+        reply_to: Option<i64>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        let (api, chat) = (self.bot.api.clone(), origin.chat.clone());
+        tasks.spawn(async move {
+            let _ = api.typing(&chat).await;
+        });
+        let waiting = Waiting {
+            chat: origin.chat.clone(),
+            reply_to,
+        };
+        let interaction = origin.interaction.clone();
+        lock(&self.bot.open).add(interaction, waiting, Instant::now());
+        self.events.command(origin, name, args);
+    }
+
+    /// Someone on the list used the bot in a group that is not: they are told its id privately,
+    /// at most once a minute for each group. Nothing is said in the group.
+    fn tell_group_id(&self, origin: &Origin, tasks: &mut JoinSet<()>) {
+        let now = Instant::now();
+        {
+            let mut told = lock(&self.bot.told);
+            told.retain(|_, at| now.saturating_duration_since(*at) < TELL_EVERY);
+            if told.contains_key(&origin.chat) || told.len() >= AT_ONCE {
+                return;
+            }
+            told.insert(origin.chat.clone(), now);
         }
+        let text = format!(
+            "This group is not on MochiPrep's list. To use the bot there, add its id in \
+             MochiPrep's settings: {}",
+            origin.chat
+        );
+        let body = text_body(&origin.user, text, Vec::new());
+        let api = self.bot.api.clone();
+        tasks.spawn(async move {
+            // Someone who never started a chat with the bot cannot be told.
+            let _ = api.send(&body).await;
+        });
     }
 
     /// Sets up the menus unless that is done, and looks at every place the owner allows.
@@ -655,6 +814,13 @@ fn place(id: String, name: &str, private: bool) -> Destination {
         private,
         deliveries: BTreeSet::from([CardDelivery::On, CardDelivery::Ping]),
     }
+}
+
+/// The name of whoever wrote a message.
+fn sender_name(update: &Value) -> String {
+    updates::sender(update)
+        .map(|sender| sender.name)
+        .unwrap_or_default()
 }
 
 fn now_ms() -> i64 {

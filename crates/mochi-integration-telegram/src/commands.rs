@@ -146,6 +146,42 @@ pub fn is_open(name: &str, open: &[String]) -> bool {
     }
 }
 
+/// The timeframes a chart takes.
+const TIMEFRAMES: [&str; 5] = ["1m", "5m", "15m", "1h", "4h"];
+
+/// The name someone not on the list needs opened for the command `name` typed with `args`, read
+/// as MochiPrep reads it: a chart with an account needs `chart_account`.
+pub fn open_name(name: &str, args: &str) -> String {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    if name == "start" && words.is_empty() {
+        return "help".into();
+    }
+    if name == "chart" {
+        let after_symbol = words.get(1..).unwrap_or_default();
+        let account = match after_symbol.first() {
+            Some(word) if TIMEFRAMES.contains(&word.to_ascii_lowercase().as_str()) => {
+                &after_symbol[1..]
+            }
+            _ => after_symbol,
+        };
+        return if account.is_empty() {
+            "chart"
+        } else {
+            "chart_account"
+        }
+        .into();
+    }
+    name.into()
+}
+
+/// Whether someone not on the list, in an allowed group, may use `name` typed with `args`.
+pub fn may_anyone_use(name: &str, args: &str, open: &[String]) -> bool {
+    match open_name(name, args).as_str() {
+        "help" => open.iter().any(|o| OPENABLE.contains(&o.as_str())),
+        wanted => OPENABLE.contains(&wanted) && open.iter().any(|o| o == wanted),
+    }
+}
+
 /// The `setMyCommands` bodies' `commands` for one place: English for everyone, then by language.
 pub fn definitions() -> Vec<(Option<&'static str>, Value)> {
     definitions_where(|_| true)
@@ -281,6 +317,25 @@ mod tests {
         assert_eq!(read("/status@OtherBot", "MochiBot"), None);
         assert_eq!(read("/status@OTHERBOT x", "MochiBot"), None);
         assert!(read("/status@MOCHIBOT", "MochiBot").is_some());
+    }
+
+    #[test]
+    fn an_account_chart_needs_its_own_opening() {
+        let open = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let market = open(&["chart"]);
+        assert!(may_anyone_use("chart", "BTCUSDT", &market));
+        assert!(may_anyone_use("chart", "BTCUSDT 4H", &market));
+        assert!(!may_anyone_use("chart", "BTCUSDT main", &market));
+        assert!(!may_anyone_use("chart", "BTCUSDT 1h main", &market));
+        assert!(may_anyone_use(
+            "chart",
+            "BTCUSDT 1h main",
+            &open(&["chart_account"])
+        ));
+        assert!(may_anyone_use("help", "", &market) && may_anyone_use("start", "", &market));
+        assert!(!may_anyone_use("start", "momo", &market));
+        assert!(!may_anyone_use("help", "", &[]));
+        assert!(!may_anyone_use("close", "x", &open(&["close"])));
     }
 
     #[test]

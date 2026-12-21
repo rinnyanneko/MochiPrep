@@ -19,6 +19,7 @@ path = "src/main.rs"
 fake = []
 
 [dependencies]
+base64 = "0.22"
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
 mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
 # `multipart` for a chart.
