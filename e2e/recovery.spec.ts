@@ -65,9 +65,13 @@ test('a page that could not load does not reload another one opened meanwhile', 
   const answered = page.waitForResponse((response) => new URL(response.url()).pathname === '/');
   answer();
   await answered;
-  await page.waitForTimeout(1000);
-  expect(loads).toBe(0);
+  // A later answer reaches the page after the held one, so the decision not to reload is made by then.
+  await page.evaluate(async () => { await (await fetch('/')).text(); });
   await expect(page.getByTestId('time-zone')).toBeVisible();
+  // History kept its error, which a reload would have cleared.
+  await history(page).click();
+  await expect(page.getByTestId('page-error')).toBeVisible();
+  expect(loads).toBe(0);
 });
 
 test('a page that throws while rendering leaves the shell and the other pages working', async ({ page }) => {
