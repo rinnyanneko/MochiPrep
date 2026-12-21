@@ -66,9 +66,9 @@ pub(in crate::runtime::integrations) struct Gate {
     strangers_logged: Option<Instant>,
     /// By user, those not on the list who asked for an open command.
     open_paces: HashMap<String, Pace>,
-    /// What those were answered, as `answered`: apart from it, so an id one of them gives can
-    /// never silence a listed person's command.
-    open_answered: HashMap<String, i64>,
+    /// Who of those was answered what, as `answered`: by user too, so an id one of them gives
+    /// can never silence a listed person's command.
+    open_answered: HashMap<(String, String), i64>,
     /// All of them together, in this minute.
     open_together: Pace,
     open_asked: usize,
@@ -132,7 +132,15 @@ impl Gate {
             return Entry::Denied;
         }
         self.answered.retain(|_, until| now_ms <= *until);
-        if self.answered.len() >= REMEMBERED || self.answered.contains_key(&origin.interaction) {
+        // They may have been put on the list since it was answered.
+        let asked = (origin.user.clone(), origin.interaction.clone());
+        if self.answered.len() >= REMEMBERED
+            || self.answered.contains_key(&origin.interaction)
+            || self
+                .open_answered
+                .get(&asked)
+                .is_some_and(|until| now_ms <= *until)
+        {
             return Entry::Silent;
         }
         let entry = self.pace(origin, now_ms, at);
@@ -152,8 +160,14 @@ impl Gate {
             return Entry::Silent;
         }
         self.open_answered.retain(|_, until| now_ms <= *until);
+        let asked = (origin.user.clone(), origin.interaction.clone());
+        // They may have been taken off the list since it was answered.
         if self.open_answered.len() >= STRANGERS_REMEMBERED
-            || self.open_answered.contains_key(&origin.interaction)
+            || self.open_answered.contains_key(&asked)
+            || self
+                .answered
+                .get(&origin.interaction)
+                .is_some_and(|until| now_ms <= *until)
         {
             return Entry::Silent;
         }
@@ -189,7 +203,7 @@ impl Gate {
         if entry != Entry::Silent {
             self.open_asked += 1;
             let until = origin.sent_at_ms.max(now_ms).saturating_add(TOO_OLD_MS);
-            self.open_answered.insert(origin.interaction.clone(), until);
+            self.open_answered.insert(asked, until);
         }
         entry
     }
@@ -535,6 +549,28 @@ mod tests {
         let mut door = Door::new();
         assert_eq!(door.ask(&stranger(5, "-100", false), "chart"), Entry::Open);
         assert_eq!(door.enter(&origin(5)), Entry::Run);
+    }
+
+    #[test]
+    fn a_change_of_the_list_runs_nothing_again() {
+        let asked = Origin {
+            chat: "-100".into(),
+            private: false,
+            ..origin(5)
+        };
+        let listed = access();
+        let mut unlisted = access();
+        unlisted.users.clear();
+        for (first, then, ran) in [
+            (&unlisted, &listed, Entry::Open),
+            (&listed, &unlisted, Entry::Run),
+        ] {
+            let mut door = Door::new();
+            let open = Some("chart");
+            assert_eq!(door.0.enter(first, &asked, open, NOW, door.1), ran);
+            let again = door.0.enter(then, &asked, open, NOW, door.1);
+            assert_eq!(again, Entry::Silent);
+        }
     }
 
     #[test]
