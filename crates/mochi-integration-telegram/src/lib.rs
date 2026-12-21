@@ -8,7 +8,9 @@ pub mod commands;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod message;
+pub mod plugin;
 pub mod poll;
+pub mod updates;
 
 use mochi_plugin_protocol::integration::IntegrationManifest;
 

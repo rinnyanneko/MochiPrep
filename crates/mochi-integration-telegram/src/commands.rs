@@ -123,11 +123,40 @@ const COMMANDS: &[(&str, Text)] = &[
     ),
 ];
 
+/// What MochiPrep lets the owner open to everyone in an allowed group: only commands that read.
+const OPENABLE: [&str; 8] = [
+    "chart",
+    "chart_account",
+    "status",
+    "positions",
+    "agents",
+    "agent",
+    "signals",
+    "trades",
+];
+
+/// Whether the command `name` is open to everyone, as far as its name tells. `help` is, when
+/// anything is.
+pub fn is_open(name: &str, open: &[String]) -> bool {
+    let opened = |name: &str| OPENABLE.contains(&name) && open.iter().any(|o| o == name);
+    match name {
+        "help" => open.iter().any(|o| OPENABLE.contains(&o.as_str())),
+        "chart" => opened("chart") || opened("chart_account"),
+        _ => opened(name),
+    }
+}
+
 /// The `setMyCommands` bodies' `commands` for one place: English for everyone, then by language.
 pub fn definitions() -> Vec<(Option<&'static str>, Value)> {
+    definitions_where(|_| true)
+}
+
+/// As [`definitions`], with only the commands `keep` keeps.
+pub fn definitions_where(keep: impl Fn(&str) -> bool) -> Vec<(Option<&'static str>, Value)> {
     let list = |at: usize| -> Value {
         COMMANDS
             .iter()
+            .filter(|(name, _)| keep(name))
             .map(|(name, text)| json!({ "command": name, "description": text[at] }))
             .collect()
     };

@@ -9,6 +9,10 @@ license.workspace = true
 name = "mochi_integration_telegram"
 path = "src/lib.rs"
 
+[[bin]]
+name = "mochi-integration-telegram"
+path = "src/main.rs"
+
 [features]
 # The fake Telegram for tests; the binary then also reads MOCHI_TELEGRAM_FAKE, so a test can point
 # the real program at one. Only to this computer.

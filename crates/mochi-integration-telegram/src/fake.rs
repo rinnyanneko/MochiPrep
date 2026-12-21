@@ -118,6 +118,9 @@ pub struct State {
     pub requests: Vec<Request>,
     /// Updates not yet confirmed by a later offset.
     pub updates: Vec<Value>,
+    /// `getUpdates` calls open now, and the most ever open at once.
+    pub polling: usize,
+    pub most_polling: usize,
     next_update: i64,
     next_message: i64,
     replies: Vec<(String, Reply)>,
@@ -162,6 +165,8 @@ impl FakeTelegram {
                 conflict: false,
                 requests: Vec::new(),
                 updates: Vec::new(),
+                polling: 0,
+                most_polling: 0,
                 next_update: 1,
                 next_message: 1,
                 replies: Vec::new(),
@@ -217,6 +222,11 @@ impl FakeTelegram {
             state.updates.push(json!({ "update_id": id, kind: body }));
         });
         id
+    }
+
+    /// An update as given, as when Telegram sends one again that was not confirmed.
+    pub fn push(&self, update: Value) {
+        self.change(|state| state.updates.push(update));
     }
 
     /// Waits until `look` finds what it wants in what has happened.
@@ -381,7 +391,15 @@ async fn usual(inner: &Inner, request: &Request) -> (u16, Value, String) {
         "getMe" => {
             ok(json!({ "id": BOT_ID, "is_bot": true, "first_name": "Mochi", "username": USERNAME }))
         }
-        "getUpdates" => updates(inner, &body).await,
+        "getUpdates" => {
+            inner.change(|state| {
+                state.polling += 1;
+                state.most_polling = state.most_polling.max(state.polling);
+            });
+            // Counted out also when the plugin hangs up while it waits.
+            let _open = Polling(inner);
+            updates(inner, &body).await
+        }
         "getChat" => {
             let id = match &body["chat_id"] {
                 Value::String(id) => id.clone(),
@@ -404,21 +422,30 @@ async fn usual(inner: &Inner, request: &Request) -> (u16, Value, String) {
     }
 }
 
+struct Polling<'a>(&'a Inner);
+
+impl Drop for Polling<'_> {
+    fn drop(&mut self) {
+        self.0.change(|state| state.polling -= 1);
+    }
+}
+
 /// The updates after the offset, once there are any: Telegram holds the call open until then.
 async fn updates(inner: &Inner, body: &Value) -> (u16, Value, String) {
     let offset = body["offset"].as_i64().unwrap_or(0);
+    let after = |update: &Value| update["update_id"].as_i64().unwrap_or(0) >= offset;
+    // Asking from an offset confirms what came before it; a call still waiting confirms nothing.
+    inner.change(|state| state.updates.retain(after));
     let mut changed = inner.changed.subscribe();
     loop {
         {
-            let mut state = inner.state.lock().unwrap();
+            let state = inner.state.lock().unwrap();
             if state.conflict {
                 return failed(409, "Conflict: terminated by other getUpdates request");
             }
-            state
-                .updates
-                .retain(|update| update["update_id"].as_i64().unwrap_or(0) >= offset);
-            if !state.updates.is_empty() {
-                return ok(Value::Array(state.updates.clone()));
+            let new: Vec<Value> = state.updates.iter().filter(|u| after(u)).cloned().collect();
+            if !new.is_empty() {
+                return ok(Value::Array(new));
             }
         }
         if changed.changed().await.is_err() {
