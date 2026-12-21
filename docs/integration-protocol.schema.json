@@ -69,6 +69,14 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "open": {
+                "description": "Commands anyone in a chat of `chats` may use, as MochiPrep names them (`chart` for the\nmarket alone, `chart_account` for a chart that names an account). Relay those from\npeople not in `users` too: MochiPrep checks them again. A core from before this field\nsends none.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
               }
             },
             "required": [

@@ -27,7 +27,7 @@ const plugin: InstalledIntegration = {
   translations: {},
   configured: ['token'],
   values: {},
-  access: { users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '-100', label: 'Alerts' }] },
+  access: { users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '-100', label: 'Alerts' }], open: ['chart'] },
   destinations: [],
   state: 'running',
 };

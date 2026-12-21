@@ -44,7 +44,7 @@ async fn it_connects_and_lists_its_places() {
     );
     let commands = fake.requests(&format!("PUT /applications/{APP}/commands"));
     assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].json().as_array().unwrap().len(), 17);
+    assert_eq!(commands[0].json().as_array().unwrap().len(), 18);
     // Looking sent no one a message.
     assert!(fake.requests(CHANNEL).is_empty() && fake.requests(DM).is_empty());
 }

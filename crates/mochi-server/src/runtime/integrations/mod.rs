@@ -447,7 +447,8 @@ impl Runtime {
                 continue;
             };
             // An access list that cannot be read allows no one.
-            let access = mochi_store::integration_access(self.connection(), id).unwrap_or_default();
+            let access = mochi_store::integration_access(self.connection(), id)
+                .unwrap_or_else(|_| IntegrationAccess::closed());
             let pings = access
                 .users
                 .iter()
@@ -459,6 +460,7 @@ impl Runtime {
                 config,
                 users: access.users.into_iter().map(|user| user.id).collect(),
                 chats: access.chats.into_iter().map(|chat| chat.id).collect(),
+                open: access.open,
             };
             wanted.insert(id.clone());
             if let Some(keeper) = self.integrations.keepers.get(id) {

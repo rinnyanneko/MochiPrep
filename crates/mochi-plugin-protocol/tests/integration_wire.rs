@@ -126,6 +126,7 @@ fn configure_debug_hides_values() {
         config: BTreeMap::from([("token".to_string(), "hunter2-secret".to_string())]),
         users: vec!["42".into()],
         chats: Vec::new(),
+        open: vec!["chart".into()],
     };
     let text = format!(
         "{:?}",
@@ -284,4 +285,35 @@ fn debug_hides_what_was_said() {
     let text = format!("{command:?} {press:?} {answer:?}");
     assert!(!text.contains("hunter2"), "{text}");
     assert!(text.contains("args_len: 12"), "{text}");
+}
+
+/// A core from before `open` sends none, and opens nothing; one with it is read by a plugin that
+/// does not know it, which ignores it.
+#[test]
+fn configure_without_open_still_reads() {
+    let old =
+        json!({ "method": "configure", "params": { "config": {}, "users": ["42"], "chats": [] } });
+    match serde_json::from_value::<IntegrationRequest>(old).unwrap() {
+        IntegrationRequest::Configure { open, users, .. } => {
+            assert!(open.is_empty());
+            assert_eq!(users, ["42"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    let new = IntegrationRequest::Configure {
+        config: BTreeMap::new(),
+        users: Vec::new(),
+        chats: Vec::new(),
+        open: vec!["chart".into()],
+    };
+    let wire = serde_json::to_value(&new).unwrap();
+    assert_eq!(wire["params"]["open"], json!(["chart"]));
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OldConfigure {
+        config: BTreeMap<String, String>,
+        users: Vec<String>,
+        chats: Vec<String>,
+    }
+    serde_json::from_value::<OldConfigure>(wire["params"].clone()).unwrap();
 }

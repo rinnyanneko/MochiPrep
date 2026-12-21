@@ -18,7 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{interval_at, sleep, timeout, Instant, MissedTickBehavior};
 use zeroize::Zeroizing;
 
-use crate::commands::definitions;
+use crate::commands::{self, definitions};
 use crate::gateway::{self, GatewayAddress, Signal};
 use crate::interactions::{self, Asked, Interaction, Open, Waiting};
 use crate::message::{body, Ping};
@@ -79,6 +79,8 @@ impl Options {
 struct Choices {
     users: Vec<String>,
     chats: Vec<String>,
+    /// What anyone in `chats` may use.
+    open: Vec<String>,
     private_answers: bool,
     timeframe: String,
 }
@@ -158,6 +160,7 @@ impl Integration for Discord {
         *lock(&self.shared.choices) = Arc::new(Choices {
             users: settings.users,
             chats: settings.chats,
+            open: settings.open,
             private_answers: text("private_answers") == Some("true"),
             timeframe: text("timeframe").unwrap_or("1h").to_string(),
         });
@@ -306,7 +309,8 @@ struct Found {
     places: Vec<Destination>,
     /// What the owner has to put right.
     problems: Vec<String>,
-    commands_set: bool,
+    /// What was opened when the commands were set up last; `None` until they were.
+    commands_set: Option<Vec<String>>,
     /// The settings it was for.
     choices: Arc<Choices>,
 }
@@ -333,7 +337,7 @@ impl Work {
         let (found, mut finds) = mpsc::unbounded_channel();
 
         let mut status = Status::new(self.events.clone());
-        let mut commands_set = false;
+        let mut commands_set: Option<Vec<String>> = None;
         // A look is under way; whether what it finds is out of date already; and whether to
         // report it even when nothing changed.
         let (mut looking, mut again, mut asked) = (false, false, true);
@@ -347,8 +351,9 @@ impl Work {
                 } else {
                     looking = true;
                     let (work, app, found) = (self.clone(), app.clone(), found.clone());
+                    let set = commands_set.clone();
                     tasks.spawn(async move {
-                        let _ = found.send(work.look(&app, commands_set).await);
+                        let _ = found.send(work.look(&app, set).await);
                     });
                 }
             }
@@ -371,7 +376,9 @@ impl Work {
                 },
                 Some(found) = finds.recv() => {
                     looking = false;
-                    commands_set |= found.commands_set;
+                    if found.commands_set.is_some() {
+                        commands_set = found.commands_set.clone();
+                    }
                     let current = Arc::ptr_eq(&found.choices, &self.shared.choices());
                     if std::mem::take(&mut again) || !current {
                         start = true;
@@ -418,12 +425,18 @@ impl Work {
     }
 
     /// Sets up the commands unless that is done, and looks at every place the owner allows.
-    async fn look(&self, app: &str, commands_set: bool) -> Found {
+    async fn look(&self, app: &str, commands_set: Option<Vec<String>>) -> Found {
         let choices = self.shared.choices();
         let rest = &self.bot.rest;
         let mut problems = Vec::new();
-        let commands_set = commands_set || rest.set_commands(app, &definitions()).await.is_ok();
-        if !commands_set {
+        let commands_set = match commands_set {
+            Some(open) if open == choices.open => Some(open),
+            _ => {
+                let set = rest.set_commands(app, &definitions(&choices.open)).await;
+                set.ok().map(|()| choices.open.clone())
+            }
+        };
+        if commands_set.is_none() {
             problems.push(COMMANDS_FAILED.to_string());
         }
         let in_a_server = rest.in_a_server().await;
@@ -483,9 +496,19 @@ impl Work {
         let choices = self.shared.choices();
         let rest = &self.bot.rest;
         let id = origin.interaction.clone();
-        let refusal = if !choices.users.contains(&origin.user) {
+        let listed = choices.users.contains(&origin.user);
+        // Someone not on the list, in a listed channel, may use what the owner opened.
+        let opened = match &asked {
+            Asked::Command { name, args } => {
+                !origin.private
+                    && choices.chats.contains(&origin.chat)
+                    && commands::may_anyone_use(name, args, &choices.open)
+            }
+            Asked::Press { .. } => false,
+        };
+        let refusal = if !listed && !opened {
             Some(interactions::not_available(&locale).to_string())
-        } else if !origin.private && !choices.chats.contains(&origin.chat) {
+        } else if listed && !origin.private && !choices.chats.contains(&origin.chat) {
             Some(interactions::channel_not_listed(&locale, &origin.chat))
         } else {
             None

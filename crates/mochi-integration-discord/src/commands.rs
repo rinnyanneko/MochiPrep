@@ -93,6 +93,11 @@ const COMMANDS: &[(&str, Text, &[Choice])] = &[
         &[must("symbol"), may("timeframe"), may("account")],
     ),
     (
+        "trades",
+        ["The latest fills", "最近的成交", "最近的成交", "最近の約定"],
+        &[may("account")],
+    ),
+    (
         "pause",
         [
             "Pause an agent",
@@ -254,6 +259,49 @@ fn option(name: &str) -> (Text, &'static [&'static str]) {
     }
 }
 
+/// What MochiPrep lets the owner open: only commands that read. Anything else in the list is
+/// ignored, so a mistake there cannot let anyone trade.
+const OPENABLE: [&str; 8] = [
+    "chart",
+    "chart_account",
+    "status",
+    "positions",
+    "agents",
+    "agent",
+    "signals",
+    "trades",
+];
+
+/// Whether the command `name` can be used by someone not on the list, for some of what it takes.
+fn is_open(name: &str, open: &[String]) -> bool {
+    let has = |wanted: &str| OPENABLE.contains(&wanted) && open.iter().any(|name| name == wanted);
+    match name {
+        "help" => open.iter().any(|name| OPENABLE.contains(&name.as_str())),
+        "chart" => has("chart") || has("chart_account"),
+        name => has(name),
+    }
+}
+
+/// The name MochiPrep opens a command by: a chart with an account is `chart_account`. `args` as
+/// [`args`] joins them, where a chart always has its timeframe.
+pub fn open_name(name: &str, args: &str) -> String {
+    if name == "chart" && args.split_whitespace().count() > 2 {
+        return "chart_account".into();
+    }
+    name.into()
+}
+
+/// Whether someone not on the list may use `name` typed with `args`.
+pub fn may_anyone_use(name: &str, args: &str, open: &[String]) -> bool {
+    match name {
+        "help" => open.iter().any(|name| OPENABLE.contains(&name.as_str())),
+        name => {
+            let wanted = open_name(name, args);
+            OPENABLE.contains(&wanted.as_str()) && open.contains(&wanted)
+        }
+    }
+}
+
 /// `target` with the description in every language.
 fn described(mut target: Value, text: Text) -> Value {
     target["description"] = text[0].into();
@@ -267,22 +315,23 @@ fn described(mut target: Value, text: Text) -> Value {
 }
 
 /// The body that replaces all the application's global commands. Only a server's administrators
-/// see them until the server lets others; MochiPrep checks the sender itself either way.
-pub fn definitions() -> Value {
+/// see them until the server lets others, but for those the owner opened (`open`, as MochiPrep
+/// names them), which everyone sees; MochiPrep checks the sender itself either way.
+pub fn definitions(open: &[String]) -> Value {
     let command = |(name, text, options): &(&str, Text, &[Choice])| {
         let options: Vec<Value> = options.iter().map(definition).collect();
-        described(
-            json!({
-                "type": 1,
-                "name": name,
-                "options": options,
-                // In servers and in private chats with the bot.
-                "contexts": [0, 1],
-                "integration_types": [0],
-                "default_member_permissions": "0",
-            }),
-            *text,
-        )
+        let mut command = json!({
+            "type": 1,
+            "name": name,
+            "options": options,
+            // In servers and in private chats with the bot.
+            "contexts": [0, 1],
+            "integration_types": [0],
+        });
+        if !is_open(name, open) {
+            command["default_member_permissions"] = "0".into();
+        }
+        described(command, *text)
     };
     COMMANDS.iter().map(command).collect()
 }
@@ -346,8 +395,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_open_commands_are_visible_to_everyone() {
+        let hidden = |open: &[&str]| -> Vec<String> {
+            let open: Vec<String> = open.iter().map(ToString::to_string).collect();
+            let all = definitions(&open);
+            all.as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c.get("default_member_permissions").is_none())
+                .map(|c| c["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(hidden(&[]).is_empty());
+        assert_eq!(hidden(&["chart"]), ["help", "chart"]);
+        assert_eq!(
+            hidden(&["chart_account", "trades"]),
+            ["help", "chart", "trades"]
+        );
+        assert!(hidden(&["close"]).is_empty());
+    }
+
+    #[test]
     fn every_command_is_defined() {
-        let all = definitions();
+        let all = definitions(&[]);
         let names: Vec<_> = all
             .as_array()
             .unwrap()
@@ -364,6 +434,7 @@ mod tests {
                 "agent",
                 "signals",
                 "chart",
+                "trades",
                 "pause",
                 "stop_all",
                 "disarm",
@@ -404,7 +475,7 @@ mod tests {
                 assert!((1..=100).contains(&length), "{text}");
             }
         }
-        for command in definitions().as_array().unwrap() {
+        for command in definitions(&[]).as_array().unwrap() {
             check(command);
             command["options"]
                 .as_array()

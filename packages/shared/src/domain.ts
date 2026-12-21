@@ -872,6 +872,8 @@ export const pluginTrustPhrase = (keyId: string): string => `TRUST ${keyId}`;
 export interface IntegrationAccess {
   users: { id: string; label: string; ping: boolean }[];
   chats: { id: string; label: string }[];
+  /** Read commands anyone in an allowed chat may use, by MochiPrep's names (`chart` is the market alone). */
+  open: string[];
 }
 
 /** One setting a plugin declares. Every value is a string: a whole number, `true` or `false`, or the `value` of an option. */

@@ -995,5 +995,12 @@
   "Update {name}?": "更新 {name}？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "這個交易所的交易對由 {name} 外掛 {installed} 讀取。上方有版本 {version} 可安裝，可能會列出更多交易對。",
   "The Discord plugin from Dev stops too, and sends no notifications until you install the Stable one in Settings > Integrations.": "Dev 版的 Discord 外掛也會停止，在你到「設定 > 整合」安裝穩定版之前不會傳送通知。",
-  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "穩定版不接受 Dev 版的交易所外掛。安裝穩定版後，交易所帳戶會保持中斷連接，也無法透過 MochiPrep 平倉，直到你在「設定 > 交易所」安裝穩定版的外掛。"
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "穩定版不接受 Dev 版的交易所外掛。安裝穩定版後，交易所帳戶會保持中斷連接，也無法透過 MochiPrep 平倉，直到你在「設定 > 交易所」安裝穩定版的外掛。",
+  "Market chart": "市場 K 線圖",
+  "Charts with an account's trades": "標出帳戶成交的 K 線圖",
+  "An agent's card": "單一 Agent 的資訊",
+  "Who else can use what": "其他人可以用什麼",
+  "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "允許的群組或頻道裡，任何人都能用這些指令。會交易或傳訊息給 Agent 的指令，一律只有名單上的人能用。",
+  "Positions": "持倉",
+  "Suggestions": "建議"
 }

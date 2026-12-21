@@ -318,3 +318,112 @@ async fn a_slow_acknowledgement_delays_no_other() {
     fake.release();
     assert_eq!(relayed(&mut plugin).await, "1");
 }
+
+// ---- open commands ------------------------------------------------------------------------------
+
+/// A chart in the listed channel, by someone not on the list; `account` names one.
+fn strangers_chart(id: &str, account: bool) -> Value {
+    let mut options = vec![
+        json!({ "name": "symbol", "type": 3, "value": "BTC" }),
+        json!({ "name": "timeframe", "type": 3, "value": "4h" }),
+    ];
+    if account {
+        options.push(json!({ "name": "account", "type": 3, "value": "Main" }));
+    }
+    command(
+        id,
+        json!({
+            "member": { "user": { "id": "666" } },
+            "data": { "type": 1, "name": "chart", "options": options }
+        }),
+    )
+}
+
+#[tokio::test]
+async fn an_open_command_from_anyone_in_a_listed_channel_is_relayed() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    fake.dispatch(EVENT, strangers_chart("1", false));
+    match plugin.event().await {
+        IntegrationEvent::Command { origin, name, args } => {
+            assert_eq!((origin.user.as_str(), name.as_str()), ("666", "chart"));
+            assert_eq!(args, "BTC 4h");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fake.requests(&callback("1"))[0].json()["type"], 5);
+}
+
+#[tokio::test]
+async fn a_closed_command_from_a_stranger_is_not_relayed() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let stranger = json!({ "member": { "user": { "id": "666" } } });
+    // An agent's card, a chart with an account, and an open command in a private chat.
+    for (id, raw) in [
+        ("1", command("1", stranger)),
+        ("2", strangers_chart("2", true)),
+        ("3", {
+            let mut chart = strangers_chart("3", false);
+            chart
+                .as_object_mut()
+                .unwrap()
+                .extend(private("666").as_object().unwrap().clone());
+            chart
+        }),
+    ] {
+        fake.dispatch(EVENT, raw);
+        let said = fake.request(&callback(id), 1).await.json();
+        assert_eq!(said["data"]["content"], "Not available", "{id}");
+    }
+    fake.dispatch(EVENT, command("4", json!({})));
+    assert_eq!(relayed(&mut plugin).await, "4");
+}
+
+#[tokio::test]
+async fn a_strangers_press_is_not_relayed() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let press = json!({
+        "type": 3,
+        "member": { "user": { "id": "666" } },
+        "data": { "component_type": 2, "custom_id": "confirm:5f0c" }
+    });
+    fake.dispatch(EVENT, command("1", press));
+    let said = fake.request(&callback("1"), 1).await.json();
+    assert_eq!(said["data"]["content"], "Not available");
+    fake.dispatch(EVENT, command("2", json!({})));
+    assert_eq!(relayed(&mut plugin).await, "2");
+}
+
+#[tokio::test]
+async fn opening_a_command_registers_the_commands_again() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    let route = &format!(
+        "PUT /applications/{}/commands",
+        mochi_integration_discord::fake::APP
+    );
+    let hidden = |body: &Value, name: &str| {
+        let all = body.as_array().unwrap();
+        let command = all.iter().find(|c| c["name"] == name).unwrap();
+        command.get("default_member_permissions").is_some()
+    };
+    let first = fake.request(route, 1).await.json();
+    assert!(hidden(&first, "chart"));
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let second = fake.request(route, 2).await.json();
+    assert!(!hidden(&second, "chart") && !hidden(&second, "help"));
+    assert!(hidden(&second, "status"));
+    // The same settings again set nothing.
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    assert_eq!(fake.requests(route).len(), 2);
+}

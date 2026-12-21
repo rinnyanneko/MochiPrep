@@ -58,6 +58,7 @@ pub(super) struct Settings {
     pub(super) secrets: Vec<Zeroizing<String>>,
     pub(super) users: Vec<String>,
     pub(super) chats: Vec<String>,
+    pub(super) open: Vec<String>,
 }
 
 /// One notification for one of the plugin's destinations.
@@ -433,6 +434,7 @@ impl Task {
             config: settings.config.plain(),
             users: settings.users,
             chats: settings.chats,
+            open: settings.open,
         };
         match link.call(request, self.timeout).await {
             Ok(_) => None,

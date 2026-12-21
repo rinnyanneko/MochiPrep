@@ -75,11 +75,17 @@ impl Plugin {
     }
 
     pub async fn configure(&mut self, users: &[&str], chats: &[&str]) {
+        self.configure_open(users, chats, &[]).await;
+    }
+
+    /// As [`Plugin::configure`], with `open` opened to everyone in `chats`.
+    pub async fn configure_open(&mut self, users: &[&str], chats: &[&str], open: &[&str]) {
         let all = |ids: &[&str]| ids.iter().map(ToString::to_string).collect();
         let request = IntegrationRequest::Configure {
             config: self.config.clone(),
             users: all(users),
             chats: all(chats),
+            open: all(open),
         };
         self.call(request).await.unwrap();
     }

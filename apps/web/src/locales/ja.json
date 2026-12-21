@@ -995,5 +995,12 @@
   "Update {name}?": "{name} を更新しますか？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "この取引所のペアは {name} プラグイン {installed} が読み取っています。上でバージョン {version} をインストールでき、より多くのペアが表示される可能性があります。",
   "The Discord plugin from Dev stops too, and sends no notifications until you install the Stable one in Settings > Integrations.": "Dev 版の Discord プラグインも停止し、「設定 > 連携」で安定版をインストールするまで通知を送りません。",
-  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "安定版は Dev 版の取引所プラグインを受け付けません。安定版のインストール後は、「設定 > 取引所」で安定版のプラグインをインストールするまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できません。"
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "安定版は Dev 版の取引所プラグインを受け付けません。安定版のインストール後は、「設定 > 取引所」で安定版のプラグインをインストールするまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できません。",
+  "Market chart": "相場チャート",
+  "Charts with an account's trades": "口座の約定を示したチャート",
+  "An agent's card": "エージェントの詳細",
+  "Who else can use what": "ほかの人が使えるもの",
+  "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "許可したグループやチャンネルでは、だれでもこれらを使えます。取引やエージェントへの指示を行うコマンドは、常に一覧の人だけが使えます。",
+  "Positions": "ポジション",
+  "Suggestions": "提案"
 }

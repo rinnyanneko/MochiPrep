@@ -40,6 +40,8 @@ pub struct Settings {
     pub users: Vec<String>,
     /// The chats the owner allows.
     pub chats: Vec<String>,
+    /// The commands anyone in those chats may use: relay them from people not in `users` too.
+    pub open: Vec<String>,
 }
 
 /// Tells MochiPrep what happens on the platform.
@@ -180,6 +182,7 @@ where
                 config,
                 users,
                 chats,
+                open,
             } => {
                 let settings = Settings {
                     config: config
@@ -188,6 +191,7 @@ where
                         .collect(),
                     users,
                     chats,
+                    open,
                 };
                 let _ = configure.send((id, settings));
             }
@@ -409,6 +413,7 @@ mod tests {
             config: BTreeMap::from([("token".to_string(), token.to_string())]),
             users: Vec::new(),
             chats: Vec::new(),
+            open: Vec::new(),
         }
     }
 

@@ -152,6 +152,12 @@ pub enum IntegrationRequest {
         config: BTreeMap<String, String>,
         users: Vec<String>,
         chats: Vec<String>,
+        /// Commands anyone in a chat of `chats` may use, as MochiPrep names them (`chart` for the
+        /// market alone, `chart_account` for a chart that names an account). Relay those from
+        /// people not in `users` too: MochiPrep checks them again. A core from before this field
+        /// sends none.
+        #[serde(default)]
+        open: Vec<String>,
     },
     /// Where the plugin can post: a list of [`Destination`].
     Destinations,
@@ -184,11 +190,13 @@ impl fmt::Debug for IntegrationRequest {
                 config,
                 users,
                 chats,
+                open,
             } => f
                 .debug_struct("Configure")
                 .field("config", &config.keys().collect::<Vec<_>>())
                 .field("users", users)
                 .field("chats", chats)
+                .field("open", open)
                 .finish(),
             IntegrationRequest::Destinations => f.write_str("Destinations"),
             IntegrationRequest::Deliver {
