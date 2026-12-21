@@ -1015,7 +1015,7 @@
   "Starts": "開始",
   "At once": "すぐに",
   "At break-even": "元が取れる価格で",
-  "At a price": "指定価格で",
+  "At a price": "指定価格",
   "Start price": "開始価格",
   "Add trailing stop": "トレーリングストップを追加",
   "Changed: this one starts tracking again from the current price.": "変更済み：現在の価格から追従をやり直します。",

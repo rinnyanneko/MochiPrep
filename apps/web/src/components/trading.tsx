@@ -95,7 +95,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
         const was = before.find((b) => b.stage !== undefined && b.stage === row.stage);
         return (
           <div key={i} className="rounded-md border border-line p-3" data-testid="trailing-row">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3">
               <Field label={t('Trail by')}>
                 <Select value={row.kind} onChange={(e) => set(i, { kind: e.target.value as StageRow['kind'], callback: '' })}>
                   <option value="RATIO">{t('Percent')}</option>
@@ -106,19 +106,17 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
                 <Input inputMode="decimal" value={row.callback} onChange={(e) => set(i, { callback: e.target.value })} />
               </Field>
               <Field label={t('Size (%)')}><Input inputMode="numeric" value={row.sizePct} onChange={(e) => set(i, { sizePct: e.target.value })} /></Field>
-              <Field label={t('Starts')}>
+              <Field label={t('Starts')} className={row.start === 'PRICE' ? undefined : 'sm:col-span-2'}>
                 <Select value={row.start} onChange={(e) => set(i, { start: e.target.value as StageRow['start'] })}>
                   <option value="NOW">{t('At once')}</option>
                   <option value="BREAKEVEN">{t('At break-even')}</option>
                   <option value="PRICE">{t('At a price')}</option>
                 </Select>
               </Field>
-              {row.start === 'PRICE' && <Field label={t('Start price')} className="col-span-2"><Input inputMode="decimal" value={row.price} onChange={(e) => set(i, { price: e.target.value })} /></Field>}
+              {row.start === 'PRICE' && <Field label={t('Start price')}><Input inputMode="decimal" value={row.price} onChange={(e) => set(i, { price: e.target.value })} /></Field>}
+              <Button size="sm" variant="ghost" className="mb-1 justify-self-end max-sm:col-start-2" onClick={() => onChange(rows.filter((_, j) => j !== i))}><X /> {t('Remove')}</Button>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-3">
-              <p className="text-[11px] text-ink-3">{was && !sameRow(row, was) && t('Changed: this one starts tracking again from the current price.')}</p>
-              <Button size="sm" variant="ghost" onClick={() => onChange(rows.filter((_, j) => j !== i))}><X /> {t('Remove')}</Button>
-            </div>
+            {was && !sameRow(row, was) && <p className="mt-2 text-[11px] text-ink-3">{t('Changed: this one starts tracking again from the current price.')}</p>}
           </div>
         );
       })}
