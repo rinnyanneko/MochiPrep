@@ -461,6 +461,25 @@ pub struct VenueClosedPosition {
     pub created_ms: Option<VenueField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_ms: Option<VenueField>,
+    /// `long` or `short`, only to show the row. Without it the core shows `direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<VenueField>,
+    /// Contracts: the most the position held, or what this row closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<VenueField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_price: Option<VenueField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_price: Option<VenueField>,
+    /// PnL before fees and funding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gross_pnl: Option<VenueField>,
+    /// Positive when paid, negative for a rebate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fees_paid: Option<VenueField>,
+    /// Positive when paid, negative when received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_paid: Option<VenueField>,
 }
 
 /// One protective leg attached to an entry order. Fields are in the order the engine writes them.

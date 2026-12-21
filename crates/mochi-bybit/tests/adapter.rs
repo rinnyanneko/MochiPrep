@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use mochi_bybit::fake::{FakeBybit, Fault};
 use mochi_bybit::*;
+use mochi_decimal::Dec;
 use mochi_domain::OrderSide;
 use mochi_exchange::venue::{
     AccountModeIssue, AlgoKind, AttachedRef, VenueAdapter, VenueAlgo, VenueAlgoOrderType,
@@ -121,6 +122,10 @@ fn paths(fake: &FakeBybit) -> Vec<(String, String)> {
         .iter()
         .map(|request| (request.path.clone(), request.query.clone()))
         .collect()
+}
+
+fn dec(field: &Option<VenueField>) -> Dec {
+    Dec::parse(strict_text(field)).unwrap()
 }
 
 fn strict_text(field: &Option<VenueField>) -> &str {
@@ -542,7 +547,25 @@ async fn positions_history_after_is_exclusive() {
         assert!(strict_text(&row.created_ms).parse::<i64>().unwrap() > 0);
         // No position open time on Bybit's closed PnL: the arena is not given a lifetime.
         assert_eq!(row.direction, None);
+        assert_eq!(row.close_type, None);
+        // Bybit's side is the closing order's: a sell closed a long.
+        assert_eq!(row.side, text("long"));
+        assert_eq!(row.size, text("0.01"));
+        assert_eq!(row.funding_paid, None);
+        assert!(dec(&row.fees_paid).gt(&Dec::parse("0").unwrap()));
+        // Bybit's closed PnL takes off funding it does not report, so adding the fees back would
+        // not give the gross.
+        assert_eq!(row.gross_pnl, None);
     }
+    // Each entry filled at the price the round before it left.
+    let prices: Vec<(&str, &str)> = all
+        .iter()
+        .map(|row| (strict_text(&row.entry_price), strict_text(&row.exit_price)))
+        .collect();
+    assert_eq!(
+        prices,
+        [("75200", "75300"), ("75100", "75200"), ("75000", "75100")]
+    );
 
     let older = adapter.positions_history(Some(updated[0])).await.unwrap();
     assert_eq!(older.len(), 2);

@@ -796,6 +796,53 @@ async fn bybit_unknown_order_resolved_by_lookup() {
     w.rt.shutdown().await;
 }
 
+/// One row per closing order, and nothing made up for what Bybit does not report. The arena still
+/// gets no lifetime from it.
+#[tokio::test]
+async fn bybit_closed_positions_come_from_its_closed_pnl() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    // Closed by Bybit itself: the list is the exchange's, not only MochiPrep's own closes.
+    w.bybit.system_close("BTCUSDT", "BustTrade");
+    w.rt.sync_okx_for_test(&id).await.unwrap();
+    let (_, rows) = w
+        .send("GET", &format!("/api/accounts/{id}/closed-positions"), None)
+        .await;
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    let row = &rows[0];
+    assert_eq!(row["symbol"], "BTCUSDT");
+    assert_eq!(row["side"], "LONG");
+    assert_eq!(row["status"], "LIQUIDATED");
+    assert_eq!(row["maxQuantity"], "0.001");
+    assert_eq!(row["fundingPaid"], Value::Null);
+    for field in [
+        "maxQuantity",
+        "entryPrice",
+        "exitPrice",
+        "feesPaid",
+        "netPnl",
+    ] {
+        assert!(row[field].is_string(), "{field}: {row}");
+    }
+    let sides: i64 =
+        w.rt.call(|r| {
+            r.connection()
+                .query_row(
+                    "SELECT COUNT(opening_side) FROM exchange_position_history",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(sides, 0);
+    w.rt.shutdown().await;
+}
+
 /// Moving a stop places the new stop before the old one is cancelled, so the position is never
 /// left without one.
 #[tokio::test]

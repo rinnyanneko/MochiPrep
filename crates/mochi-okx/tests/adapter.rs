@@ -419,6 +419,8 @@ async fn fills_bills_and_closed_positions_map_fields() {
             "posId": "P1", "instId": "ETH-USDT-SWAP", "cTime": "1000", "uTime": "2000",
             "realizedPnl": "3", "type": "2", "mgnMode": "isolated", "posSide": "net",
             "direction": "long", "pos": "0", "upl": "0",
+            "openMaxPos": "4", "closeTotalPos": "4", "openAvgPx": "3000.5", "closeAvgPx": "3010",
+            "pnl": "3.8", "fee": "-0.5", "fundingFee": "0.2", "liqPenalty": "-0.5",
         })));
     }
     let adapter = adapter(&fake);
@@ -463,6 +465,13 @@ async fn fills_bills_and_closed_positions_map_fields() {
     assert_eq!(closed.margin_mode, t("isolated"));
     assert_eq!(closed.position_side, t("net"));
     assert_eq!(closed.direction, t("long"));
+    assert_eq!(closed.size, t("4"));
+    assert_eq!(closed.entry_price, t("3000.5"));
+    assert_eq!(closed.exit_price, t("3010"));
+    assert_eq!(closed.gross_pnl, t("3.8"));
+    // OKX writes what was charged as negative and what was received as positive.
+    assert_eq!(closed.fees_paid, t("0.5"));
+    assert_eq!(closed.funding_paid, t("-0.2"));
     assert!(adapter
         .positions_history(Some(2000))
         .await

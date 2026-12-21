@@ -652,6 +652,20 @@ pub struct ExchangePositionRecord {
     pub close_type: String,
     /// BUY or SELL for a confirmed isolated net position.
     pub opening_side: Option<String>,
+    /// The rest is only for showing the position; `None` is what the exchange did not report, or
+    /// what an older plugin did not pass on.
+    pub symbol: Option<String>,
+    pub side: Option<PositionSide>,
+    /// In contracts, as the exchange reports it.
+    pub size: Option<String>,
+    pub entry_price: Option<String>,
+    pub exit_price: Option<String>,
+    /// PnL before fees and funding.
+    pub gross_pnl: Option<String>,
+    /// Positive = paid.
+    pub fees_paid: Option<String>,
+    /// Positive = paid.
+    pub funding_paid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

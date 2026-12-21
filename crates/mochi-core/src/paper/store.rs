@@ -202,6 +202,12 @@ pub trait PaperStore {
         inst_id: &str,
         since: i64,
     ) -> Result<Vec<ExchangePositionRecord>, StoreFailure>;
+    /// The account's newest records on every pair, latest close first.
+    fn list_closed_position_records(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ExchangePositionRecord>, StoreFailure>;
     /// The newest close time recorded for the account.
     fn latest_position_record_at(&self, account_id: &str) -> Result<Option<i64>, StoreFailure>;
     /// The uTime older history is still to be read before, `None` when nothing is left.
@@ -211,4 +217,7 @@ pub trait PaperStore {
         account_id: &str,
         before: Option<i64>,
     ) -> Result<(), StoreFailure>;
+    /// Whether the recorded history was read again for what the closed-positions list shows.
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure>;
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure>;
 }

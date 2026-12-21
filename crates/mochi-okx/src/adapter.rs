@@ -2,6 +2,7 @@
 //! call of the same name, and each OKX row becomes a neutral row read with the helpers the engine
 //! uses on OKX's JSON, so every text stays as the engine saw it.
 
+use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_trim;
 use mochi_domain::OrderSide;
 use mochi_exchange::venue::{
@@ -208,8 +209,23 @@ impl FromRow for VenueClosedPosition {
             direction: text(row, "direction"),
             created_ms: text(row, "cTime"),
             updated_ms: text(row, "uTime"),
+            side: None,
+            size: text(row, "openMaxPos"),
+            entry_price: text(row, "openAvgPx"),
+            exit_price: text(row, "closeAvgPx"),
+            gross_pnl: text(row, "pnl"),
+            fees_paid: paid(row, "fee"),
+            funding_paid: paid(row, "fundingFee"),
         }
     }
+}
+
+/// What the account paid, positive: OKX writes a charge as negative and a receipt as positive.
+fn paid(row: &Row, key: &str) -> Option<VenueField> {
+    let amount = Dec::parse(mochi_exchange::venue::nullish(&text(row, key))?).ok()?;
+    // `0 - x`, not `neg`, which would write an unused fee as `-0`.
+    let zero = amount.sub(&amount);
+    Some(VenueField::Text(zero.sub(&amount).to_fixed()))
 }
 
 fn all<T: FromRow>(rows: Vec<Row>) -> Vec<T> {

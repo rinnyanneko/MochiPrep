@@ -1,3 +1,4 @@
+use mochi_core::paper::PaperStore;
 use mochi_store::{migrate_with, open_database, open_in_memory, scrub, StoreError, MIGRATIONS};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -478,4 +479,33 @@ fn replay_bars_saved_before_belong_to_okx() {
     assert_eq!(covered.len(), 2, "{covered:?}");
     mochi_store::delete_replay_span(&conn, (0, 600_000)).unwrap();
     assert!(mochi_store::replay_coverage(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn closed_position_details_keep_older_records_and_wait_for_the_plugin() {
+    let conn = open_in_memory_bare();
+    let details = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "026_closed_position_details.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..details]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (id,name,source,initial_balance,wallet_balance,used_margin,
+           realized_pnl,fees_paid,funding_paid,config,created_at)
+         VALUES ('a','A','LIVE','0','0','0','0','0','0','{}',1);
+         INSERT INTO exchange_position_history
+           (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side)
+         VALUES ('a','p',1,'BTC-USDT-SWAP',10,'1.5','2','BUY');
+         INSERT INTO exchange_history_cursor(account_id,backfill_before) VALUES ('a',NULL);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let store = mochi_store::SqlitePaperStore::new(conn);
+    let kept = store.list_closed_position_records("a", 10).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].realized_pnl, "1.5");
+    assert_eq!(kept[0].opening_side.as_deref(), Some("BUY"));
+    assert_eq!((&kept[0].symbol, &kept[0].side), (&None, &None));
+    assert!(!store.position_details_read("a").unwrap());
+    assert_eq!(store.position_history_backfill("a").unwrap(), None);
 }

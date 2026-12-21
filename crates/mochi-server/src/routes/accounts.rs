@@ -323,6 +323,11 @@ async fn closed_positions(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
+        let account = runtime.require_account(id)?;
+        if account.venue != AccountVenue::Paper {
+            let rows = runtime.exchange_closed_positions(&account, limit)?;
+            return serde_json::to_value(rows).map_err(|e| runtime.api_error(e));
+        }
         store_json(
             runtime,
             runtime.engine().store().list_closed_positions(id, limit),

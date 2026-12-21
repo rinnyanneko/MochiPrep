@@ -316,6 +316,29 @@ export interface Position {
   closedAt: number | null;
 }
 
+/**
+ * A closed position as the exchange itself reports it, on an exchange account. Null is what the exchange does not
+ * report. Bybit gives one per closing order, not per position.
+ */
+export interface ExchangeClosedPosition {
+  id: string;
+  accountId: string;
+  symbol: SymbolId;
+  side: PositionSide | null;
+  maxQuantity: string | null;
+  entryPrice: string | null;
+  exitPrice: string | null;
+  /** Before fees and funding. */
+  realizedPnl: string | null;
+  feesPaid: string | null;
+  /** Positive = paid, negative = received. */
+  fundingPaid: string | null;
+  /** The exchange's own result, a liquidation penalty included. */
+  netPnl: string;
+  status: 'CLOSED' | 'PARTLY_CLOSED' | 'LIQUIDATED' | 'PARTLY_LIQUIDATED' | 'AUTO_DELEVERAGED';
+  closedAt: number;
+}
+
 export interface PositionView extends Position {
   marginMode?: string;
   closeSupported?: boolean;
