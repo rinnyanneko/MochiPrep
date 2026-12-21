@@ -867,7 +867,7 @@ async fn an_algo_placed_in_the_okx_app_shows_as_external_and_is_never_cancelled(
 
 #[tokio::test]
 async fn zero_prices_on_an_external_algo_are_shown_as_unset() {
-    for zero in ["0", "0.0", "0.00"] {
+    for zero in ["0", "0.0", "0.00", "-0"] {
         let h = Harness::with_position().await;
         h.okx.add_algo(row(json!({
             "algoClOrdId": "fromtheapp1", "ordType": "move_order_stop", "callbackRatio": "0.01",

@@ -875,11 +875,11 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
         ),
     ];
     for (kind, label, field) in legs {
-        let price = shown_price(field);
         // An empty or zero leg is not set. Any other unreadable one is still reported.
-        if truthy(field).is_none() || (price.is_none() && num(field).is_some()) {
+        if truthy(field).is_none_or(|text| Dec::parse(text).is_ok_and(|p| p.is_zero())) {
             continue;
         }
+        let price = shown_price(field);
         let shown = price.clone().unwrap_or_else(|| "unknown".into());
         found.push(ExternalProtection {
             kind,
