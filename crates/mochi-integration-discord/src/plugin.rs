@@ -9,7 +9,8 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use mochi_plugin_protocol::integration::{
-    Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationManifest,
+    choices_fit, Answer, Card, CardDelivery, ConnectionState, Destination, IntegrationError,
+    IntegrationManifest, Origin,
 };
 use mochi_plugin_sdk::feed::backoff;
 use mochi_plugin_sdk::integration::{EventSender, Integration, Settings};
@@ -48,6 +49,8 @@ pub struct Options {
     pub check: Duration,
     /// How long to wait for MochiPrep's answer: Discord takes one for 15 minutes.
     pub keep: Duration,
+    /// How long to wait for suggestions: Discord takes them for 3 seconds.
+    pub suggest_wait: Duration,
 }
 
 impl Default for Options {
@@ -58,6 +61,7 @@ impl Default for Options {
             limits: Limits::default(),
             check: Duration::from_secs(60),
             keep: Duration::from_secs(14 * 60),
+            suggest_wait: Duration::from_millis(2500),
         }
     }
 }
@@ -81,6 +85,8 @@ struct Choices {
     chats: Vec<String>,
     /// What anyone in `chats` may use.
     open: Vec<String>,
+    /// Whether MochiPrep can suggest what an option may be.
+    suggest: bool,
     private_answers: bool,
     timeframe: String,
 }
@@ -161,6 +167,7 @@ impl Integration for Discord {
             users: settings.users,
             chats: settings.chats,
             open: settings.open,
+            suggest: settings.features.iter().any(|feature| feature == "suggest"),
             private_answers: text("private_answers") == Some("true"),
             timeframe: text("timeframe").unwrap_or("1h").to_string(),
         });
@@ -195,6 +202,7 @@ impl Integration for Discord {
             shared: self.shared.clone(),
             events,
             keep: self.options.keep,
+            suggest_wait: self.options.suggest_wait,
         };
         let task = tokio::spawn(work.run(self.options.gateway.clone(), self.options.check));
         *running = Some(Running { bot, task });
@@ -249,6 +257,14 @@ impl Integration for Discord {
             .take(&interaction)
             .zip(bot.app.get())
             .ok_or_else(|| invalid("Nobody waits for this answer"))?;
+        if let Some(id) = &waiting.suggest {
+            let given = match &answer {
+                Answer::Choices { choices } if choices_fit(choices) => choices.as_slice(),
+                _ => &[],
+            };
+            let body = interactions::choices(given);
+            return Ok(bot.rest.acknowledge(id, &waiting.token, &body).await?);
+        }
         let result = bot.say(app, &waiting, answer).await;
         // "Thinking…" is still there, so it is cleaned up when the time is over. Not after an
         // unknown outcome, when that might remove the answer.
@@ -283,6 +299,7 @@ impl Bot {
                 let edit = self.rest.edit_answer(app, &waiting.token, &message, png);
                 edit.await?;
             }
+            Answer::Choices { .. } => return Err(invalid("Choices answer only a suggestion")),
             Answer::Denied => {
                 // Everyone can see "thinking…", and no one but them may see this.
                 self.rest.delete_answer(app, &waiting.token).await?;
@@ -309,8 +326,9 @@ struct Found {
     places: Vec<Destination>,
     /// What the owner has to put right.
     problems: Vec<String>,
-    /// What was opened when the commands were set up last; `None` until they were.
-    commands_set: Option<Vec<String>>,
+    /// What was opened, and whether options were suggested, when the commands were set up last;
+    /// `None` until they were.
+    commands_set: Option<(Vec<String>, bool)>,
     /// The settings it was for.
     choices: Arc<Choices>,
 }
@@ -322,6 +340,7 @@ struct Work {
     shared: Arc<Shared>,
     events: EventSender,
     keep: Duration,
+    suggest_wait: Duration,
 }
 
 impl Work {
@@ -337,7 +356,7 @@ impl Work {
         let (found, mut finds) = mpsc::unbounded_channel();
 
         let mut status = Status::new(self.events.clone());
-        let mut commands_set: Option<Vec<String>> = None;
+        let mut commands_set: Option<(Vec<String>, bool)> = None;
         // A look is under way; whether what it finds is out of date already; and whether to
         // report it even when nothing changed.
         let (mut looking, mut again, mut asked) = (false, false, true);
@@ -425,15 +444,17 @@ impl Work {
     }
 
     /// Sets up the commands unless that is done, and looks at every place the owner allows.
-    async fn look(&self, app: &str, commands_set: Option<Vec<String>>) -> Found {
+    async fn look(&self, app: &str, commands_set: Option<(Vec<String>, bool)>) -> Found {
         let choices = self.shared.choices();
         let rest = &self.bot.rest;
         let mut problems = Vec::new();
+        let wanted = (choices.open.clone(), choices.suggest);
         let commands_set = match commands_set {
-            Some(open) if open == choices.open => Some(open),
+            Some(set) if set == wanted => Some(set),
             _ => {
-                let set = rest.set_commands(app, &definitions(&choices.open)).await;
-                set.ok().map(|()| choices.open.clone())
+                let all = definitions(&choices.open, choices.suggest);
+                let set = rest.set_commands(app, &all).await;
+                set.ok().map(|()| wanted)
             }
         };
         if commands_set.is_none() {
@@ -486,6 +507,39 @@ impl Work {
 
     /// Acknowledges one command or press, and relays it once Discord took that: a person who was
     /// told that it failed can safely try again.
+    /// Relays someone typing in an option, and gives Discord MochiPrep's choices, or none when
+    /// they are not `allowed` to be offered any or MochiPrep is slow.
+    async fn suggest(
+        self,
+        id: String,
+        token: Zeroizing<String>,
+        origin: Origin,
+        (name, option, typed): (String, String, String),
+        allowed: bool,
+    ) {
+        let rest = &self.bot.rest;
+        let none = interactions::choices(&[]);
+        if !allowed {
+            let _ = rest.acknowledge(&id, &token, &none).await;
+            return;
+        }
+        let (answered, wait) = oneshot::channel();
+        let waiting = Waiting {
+            token,
+            locale: String::new(),
+            suggest: Some(id.clone()),
+            answered,
+        };
+        lock(&self.bot.open).add(id.clone(), waiting);
+        self.events.suggest(origin, name, option, typed);
+        if timeout(self.suggest_wait, wait).await.is_err() {
+            let given_up = lock(&self.bot.open).take(&id);
+            if let Some(waiting) = given_up {
+                let _ = rest.acknowledge(&id, &waiting.token, &none).await;
+            }
+        }
+    }
+
     async fn handle(self, app: String, interaction: Interaction) {
         let Interaction {
             token,
@@ -497,15 +551,31 @@ impl Work {
         let rest = &self.bot.rest;
         let id = origin.interaction.clone();
         let listed = choices.users.contains(&origin.user);
+        let in_listed_chat = !origin.private && choices.chats.contains(&origin.chat);
         // Someone not on the list, in a listed channel, may use what the owner opened.
         let opened = match &asked {
             Asked::Command { name, args } => {
-                !origin.private
-                    && choices.chats.contains(&origin.chat)
-                    && commands::may_anyone_use(name, args, &choices.open)
+                in_listed_chat && commands::may_anyone_use(name, args, &choices.open)
             }
             Asked::Press { .. } => false,
+            Asked::Suggest { name, option, .. } => {
+                // An account's chart needs its own opening, as typing one would.
+                let args = if option == "account" { "_ _ _" } else { "" };
+                in_listed_chat && commands::may_anyone_use(name, args, &choices.open)
+            }
         };
+        if let Asked::Suggest {
+            name,
+            option,
+            typed,
+        } = asked
+        {
+            let allowed =
+                choices.suggest && (listed && (origin.private || in_listed_chat) || opened);
+            self.suggest(id, token, origin, (name, option, typed), allowed)
+                .await;
+            return;
+        }
         let refusal = if !listed && !opened {
             Some(interactions::not_available(&locale).to_string())
         } else if listed && !origin.private && !choices.chats.contains(&origin.chat) {
@@ -526,12 +596,14 @@ impl Work {
         let waiting = Waiting {
             token,
             locale,
+            suggest: None,
             answered,
         };
         lock(&self.bot.open).add(id.clone(), waiting);
         match asked {
             Asked::Command { name, args } => self.events.command(origin, name, args),
             Asked::Press { value } => self.events.press(origin, value),
+            Asked::Suggest { .. } => unreachable!("handled above"),
         }
         if timeout(self.keep, wait).await.is_err() {
             let given_up = lock(&self.bot.open).take(&id);

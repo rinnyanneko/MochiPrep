@@ -355,8 +355,11 @@ impl Task {
                         self.connection(link, state, reason).await;
                     }
                     // From a connection the earlier settings made, as above.
-                    Ok(IntegrationEvent::Command { .. } | IntegrationEvent::Press { .. })
-                        if refusal.is_some() => {}
+                    Ok(
+                        IntegrationEvent::Command { .. }
+                        | IntegrationEvent::Press { .. }
+                        | IntegrationEvent::Suggest { .. },
+                    ) if refusal.is_some() => {}
                     // Stopping never waits for answers the plugin is slow to take.
                     Ok(IntegrationEvent::Command { origin, name, args })
                         if commands::only_lowers_risk(&name, &args) =>
@@ -368,6 +371,14 @@ impl Task {
                     }
                     Ok(IntegrationEvent::Press { origin, value }) => {
                         self.wait(&mut waiting, origin, Ask::Press { value });
+                    }
+                    // Asked for on every key, and answered at once from what is known: never
+                    // behind commands that take a while.
+                    Ok(IntegrationEvent::Suggest { origin, name, option, typed }) => {
+                        let ask = Ask::Suggest { name, option, typed };
+                        if stopping.len() < WAITING_MAX {
+                            stopping.push_back((origin, ask));
+                        }
                     }
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,

@@ -10,7 +10,7 @@ use base64::Engine as _;
 use common::{card, command, options, Plugin, SECRET};
 use mochi_integration_discord::fake::{FakeDiscord, Reply};
 use mochi_plugin_protocol::integration::{
-    Answer, Button, Card, ConnectionState, IntegrationError, IntegrationEvent, Origin,
+    Answer, Button, Card, Choice, ConnectionState, IntegrationError, IntegrationEvent, Origin,
 };
 use serde_json::{json, Value};
 
@@ -426,4 +426,98 @@ async fn opening_a_command_registers_the_commands_again() {
     plugin.configure_open(&["42"], &["500"], &["chart"]).await;
     plugin.until(ConnectionState::Connected).await;
     assert_eq!(fake.requests(route).len(), 2);
+}
+
+// ---- suggestions --------------------------------------------------------------------------------
+
+/// Someone typing "mo" in a command's `agent` option.
+fn typing(id: &str) -> Value {
+    let option = json!({ "name": "agent", "type": 3, "value": "mo", "focused": true });
+    command(
+        id,
+        json!({ "type": 4, "data": { "type": 1, "name": "agent", "options": [option] } }),
+    )
+}
+
+#[tokio::test]
+async fn typing_an_option_asks_the_core() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::suggesting(&fake).await;
+    let set = fake.requests(&format!(
+        "PUT /applications/{}/commands",
+        mochi_integration_discord::fake::APP
+    ));
+    let agent = set.last().unwrap().json();
+    let agent = agent
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "agent")
+        .unwrap()
+        .clone();
+    assert_eq!(agent["options"][0]["autocomplete"], true);
+    fake.dispatch(EVENT, typing("1"));
+    match plugin.event().await {
+        IntegrationEvent::Suggest {
+            origin,
+            name,
+            option,
+            typed,
+        } => {
+            assert_eq!(origin.user, "42");
+            assert_eq!(
+                (name.as_str(), option.as_str(), typed.as_str()),
+                ("agent", "agent", "mo")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let choices = vec![Choice {
+        name: "momo".into(),
+        value: "agent_1".into(),
+    }];
+    plugin
+        .respond("1", Answer::Choices { choices })
+        .await
+        .unwrap();
+    let said = fake.request(&callback("1"), 1).await.json();
+    assert_eq!(
+        said,
+        json!({ "type": 8, "data": { "choices": [{ "name": "momo", "value": "agent_1" }] } })
+    );
+}
+
+#[tokio::test]
+async fn a_slow_suggestion_answers_empty() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::suggesting(&fake).await;
+    fake.dispatch(EVENT, typing("1"));
+    assert!(matches!(
+        plugin.event().await,
+        IntegrationEvent::Suggest { .. }
+    ));
+    // No answer in time: Discord gets no choices, and a late one is not taken.
+    let said = fake.request(&callback("1"), 1).await.json();
+    assert_eq!(said, json!({ "type": 8, "data": { "choices": [] } }));
+    let late = plugin
+        .respond(
+            "1",
+            Answer::Choices {
+                choices: Vec::new(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(late, Err(IntegrationError::Invalid { .. })),
+        "{late:?}"
+    );
+    // Someone not on the list gets no choices, and nothing is asked.
+    let stranger = typing("2");
+    let mut stranger = stranger.as_object().unwrap().clone();
+    stranger.insert("member".into(), json!({ "user": { "id": "666" } }));
+    fake.dispatch(EVENT, Value::Object(stranger));
+    let said = fake.request(&callback("2"), 1).await.json();
+    assert_eq!(said["data"]["choices"], json!([]));
+    fake.dispatch(EVENT, command("3", json!({})));
+    assert_eq!(relayed(&mut plugin).await, "3");
 }

@@ -17,8 +17,19 @@ pub const ONLY_YOU: u64 = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asked {
-    Command { name: String, args: String },
-    Press { value: String },
+    Command {
+        name: String,
+        args: String,
+    },
+    Press {
+        value: String,
+    },
+    /// Someone is typing in `option` of `name`.
+    Suggest {
+        name: String,
+        option: String,
+        typed: String,
+    },
 }
 
 pub struct Interaction {
@@ -44,6 +55,14 @@ pub fn read(raw: &Value, timeframe: &str) -> Option<Interaction> {
         3 if data["component_type"] == 2 => Asked::Press {
             value: data["custom_id"].as_str()?.to_string(),
         },
+        4 if data["type"] == 1 => {
+            let (name, option, typed) = commands::focused(data)?;
+            Asked::Suggest {
+                name,
+                option,
+                typed,
+            }
+        }
         _ => return None,
     };
     let guild = raw.get("guild_id").is_some_and(|guild| !guild.is_null());
@@ -66,6 +85,15 @@ pub fn read(raw: &Value, timeframe: &str) -> Option<Interaction> {
         asked,
         locale: raw["locale"].as_str().unwrap_or_default().to_string(),
     })
+}
+
+/// Discord's answer to someone typing: what they may choose.
+pub fn choices(choices: &[mochi_plugin_protocol::integration::Choice]) -> Value {
+    let choices: Vec<Value> = choices
+        .iter()
+        .map(|choice| json!({ "name": choice.name, "value": choice.value }))
+        .collect();
+    json!({ "type": 8, "data": { "choices": choices } })
 }
 
 /// Says "thinking…" until the answer comes.
@@ -108,6 +136,8 @@ pub fn channel_not_listed(locale: &str, channel: &str) -> String {
 pub struct Waiting {
     pub token: Zeroizing<String>,
     pub locale: String,
+    /// The interaction's id, for suggestions: their answer is its first and only callback.
+    pub suggest: Option<String>,
     /// Dropped with this, which ends the wait for it to run out.
     pub answered: oneshot::Sender<()>,
 }

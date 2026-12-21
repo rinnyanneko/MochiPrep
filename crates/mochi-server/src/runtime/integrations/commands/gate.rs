@@ -22,6 +22,8 @@ const OPEN_PER_MINUTE: u32 = 5;
 const OPEN_TOGETHER: u32 = 30;
 /// The people not on the list whose pace is kept: past this, they wait for the minute to end.
 const OPEN_PACES_MAX: usize = 1000;
+/// Suggestions a person may ask for in a minute: a platform asks on every key.
+const SUGGEST_PER_MINUTE: u32 = 120;
 
 /// Whether the owner's list lets `origin`'s sender in, there.
 pub(super) fn is_listed(access: &IntegrationAccess, origin: &Origin) -> bool {
@@ -68,6 +70,8 @@ pub(in crate::runtime::integrations) struct Gate {
     open_together: Pace,
     open_asked: usize,
     open_logged: Option<Instant>,
+    /// By user, the suggestions asked for in this minute.
+    suggested: HashMap<String, Pace>,
 }
 
 impl Gate {
@@ -87,6 +91,7 @@ impl Gate {
             },
             open_asked: 0,
             open_logged: None,
+            suggested: HashMap::new(),
         }
     }
 
@@ -181,6 +186,41 @@ impl Gate {
             self.answered.insert(origin.interaction.clone(), until);
         }
         entry
+    }
+
+    /// Whether `origin` may be offered choices for something that needs `open` from someone not
+    /// on the list. Apart from commands: never logged, never using up a command's minute.
+    pub(super) fn suggest(
+        &mut self,
+        access: &IntegrationAccess,
+        origin: &Origin,
+        open: Option<&str>,
+        at: Instant,
+    ) -> bool {
+        let listed = is_listed(access, origin);
+        let opened = open.is_some_and(|name| access.open.iter().any(|open| open == name));
+        let in_chat = !origin.private && access.chats.iter().any(|chat| chat.id == origin.chat);
+        if !listed && !(opened && in_chat) {
+            return false;
+        }
+        if self.suggested.len() >= OPEN_PACES_MAX {
+            self.suggested
+                .retain(|_, pace| at.duration_since(pace.since) < MINUTE);
+        }
+        if self.suggested.len() >= OPEN_PACES_MAX && !self.suggested.contains_key(&origin.user) {
+            return false;
+        }
+        let fresh = Pace {
+            since: at,
+            count: 0,
+            old: 0,
+        };
+        let pace = self.suggested.entry(origin.user.clone()).or_insert(fresh);
+        if at.duration_since(pace.since) >= MINUTE {
+            *pace = fresh;
+        }
+        pace.count = pace.count.saturating_add(1);
+        pace.count <= SUGGEST_PER_MINUTE
     }
 
     /// How many open commands people not on the list were answered since this last said so: at

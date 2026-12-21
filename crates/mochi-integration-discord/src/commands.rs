@@ -259,6 +259,24 @@ fn option(name: &str) -> (Text, &'static [&'static str]) {
     }
 }
 
+/// The options MochiPrep can list what they may be.
+const SUGGESTED: [&str; 4] = ["symbol", "agent", "account", "signal"];
+
+/// The option being filled in, and what was typed in it so far, of an autocomplete's `data`.
+pub fn focused(data: &Value) -> Option<(String, String, String)> {
+    let name = data["name"].as_str()?;
+    let option = data["options"]
+        .as_array()?
+        .iter()
+        .find(|option| option["focused"] == true)?;
+    let typed = option["value"].as_str().unwrap_or_default();
+    Some((
+        name.to_string(),
+        option["name"].as_str()?.to_string(),
+        typed.chars().take(100).collect(),
+    ))
+}
+
 /// What MochiPrep lets the owner open: only commands that read. Anything else in the list is
 /// ignored, so a mistake there cannot let anyone trade.
 const OPENABLE: [&str; 8] = [
@@ -317,9 +335,19 @@ fn described(mut target: Value, text: Text) -> Value {
 /// The body that replaces all the application's global commands. Only a server's administrators
 /// see them until the server lets others, but for those the owner opened (`open`, as MochiPrep
 /// names them), which everyone sees; MochiPrep checks the sender itself either way.
-pub fn definitions(open: &[String]) -> Value {
+/// With `suggest`, what MochiPrep can list is suggested while typing.
+pub fn definitions(open: &[String], suggest: bool) -> Value {
     let command = |(name, text, options): &(&str, Text, &[Choice])| {
-        let options: Vec<Value> = options.iter().map(definition).collect();
+        let options: Vec<Value> = options
+            .iter()
+            .map(|choice| {
+                let mut option = definition(choice);
+                if suggest && SUGGESTED.contains(&choice.name) {
+                    option["autocomplete"] = true.into();
+                }
+                option
+            })
+            .collect();
         let mut command = json!({
             "type": 1,
             "name": name,
@@ -395,10 +423,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn without_suggest_options_are_typed() {
+        let has_autocomplete = |suggest: bool| {
+            let all = definitions(&[], suggest);
+            let options: Vec<Value> = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|c| c["options"].as_array().unwrap().clone())
+                .collect();
+            let suggested: Vec<String> = options
+                .iter()
+                .filter(|o| o.get("autocomplete") == Some(&json!(true)))
+                .map(|o| o["name"].as_str().unwrap().to_string())
+                .collect();
+            (suggested, options)
+        };
+        let (none, _) = has_autocomplete(false);
+        assert!(none.is_empty());
+        let (some, options) = has_autocomplete(true);
+        for name in ["symbol", "agent", "account", "signal"] {
+            assert!(some.iter().any(|s| s == name), "{name}");
+        }
+        // Fixed choices stay, and no option has both.
+        assert!(options
+            .iter()
+            .all(|o| o.get("choices").is_none() || o.get("autocomplete").is_none()));
+    }
+
+    #[test]
     fn only_open_commands_are_visible_to_everyone() {
         let hidden = |open: &[&str]| -> Vec<String> {
             let open: Vec<String> = open.iter().map(ToString::to_string).collect();
-            let all = definitions(&open);
+            let all = definitions(&open, false);
             all.as_array()
                 .unwrap()
                 .iter()
@@ -417,7 +474,7 @@ mod tests {
 
     #[test]
     fn every_command_is_defined() {
-        let all = definitions(&[]);
+        let all = definitions(&[], false);
         let names: Vec<_> = all
             .as_array()
             .unwrap()
@@ -475,7 +532,7 @@ mod tests {
                 assert!((1..=100).contains(&length), "{text}");
             }
         }
-        for command in definitions(&[]).as_array().unwrap() {
+        for command in definitions(&[], false).as_array().unwrap() {
             check(command);
             command["options"]
                 .as_array()

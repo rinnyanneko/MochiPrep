@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use mochi_domain::{AccountVenue, DataSource, PaperAccount};
 use mochi_plugin_host::IntegrationSupervisor;
-use mochi_plugin_protocol::integration::{Answer, Origin, Scope};
+use mochi_plugin_protocol::integration::{Answer, Button, Origin, Scope};
 use mochi_store::{rows, IntegrationAccess, IntegrationRecord};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -26,6 +26,7 @@ use reply::Reply;
 use words::{words, Words};
 
 mod act;
+mod choices;
 mod confirm;
 mod gate;
 mod parse;
@@ -48,9 +49,24 @@ const LOGGED_MAX: usize = 120;
 
 /// What someone asked for.
 pub(super) enum Ask {
-    Command { name: String, args: String },
-    Press { value: String },
+    Command {
+        name: String,
+        args: String,
+    },
+    Press {
+        value: String,
+    },
+    /// Choices for `option` of the command `name`, having typed `typed`.
+    Suggest {
+        name: String,
+        option: String,
+        typed: String,
+    },
 }
+
+/// The longest an option's name, and what was typed in it, may be.
+const OPTION_MAX: usize = 32;
+const TYPED_MAX: usize = 100;
 
 /// Whether a command only lowers risk, by its text alone.
 pub(super) fn only_lowers_risk(name: &str, args: &str) -> bool {
@@ -80,7 +96,21 @@ pub(super) fn is_well_formed(origin: &Origin, ask: &Ask) -> bool {
             Ask::Command { name, args } => {
                 printable(name, NAME_MAX) && args.chars().count() <= ARGS_MAX
             }
-            Ask::Press { value } => printable(value, VALUE_MAX),
+            // A choice carries what it chose as typed, spaces included.
+            Ask::Press { value } => {
+                !value.trim().is_empty()
+                    && value.len() <= VALUE_MAX
+                    && value.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            }
+            Ask::Suggest {
+                name,
+                option,
+                typed,
+            } => {
+                printable(name, NAME_MAX)
+                    && printable(option, OPTION_MAX)
+                    && typed.chars().count() <= TYPED_MAX
+            }
         }
 }
 
@@ -133,10 +163,19 @@ pub(super) async fn answer(
     slots: Arc<Semaphore>,
 ) -> Option<(Answer, Option<OwnedSemaphorePermit>)> {
     let runtime = runtime.upgrade()?;
+    if let Ask::Suggest {
+        name,
+        option,
+        typed,
+    } = ask
+    {
+        return Some((suggest(&runtime, caller, name, option, typed).await, None));
+    }
     let who = caller.clone();
     let open = match &ask {
         Ask::Command { name, args } => parse::open_name(name, args),
         Ask::Press { value } => press_open_name(value),
+        Ask::Suggest { .. } => None,
     };
     let admitted = runtime.call(move |r| r.admit(&who, open)).await.ok()??;
     let listed = admitted.listed;
@@ -165,6 +204,7 @@ pub(super) async fn answer(
             match ask {
                 Ask::Command { name, args } => asked.command(&name, &args).await,
                 Ask::Press { value } => asked.press(&value).await,
+                Ask::Suggest { .. } => unreachable!("answered above"),
             }
         }
     };
@@ -195,12 +235,43 @@ pub(super) async fn answer(
     Some((answer, slot))
 }
 
+/// What `option` of `name` can be. Refused or not, the answer is choices: none says nothing.
+async fn suggest(
+    runtime: &RuntimeHandle,
+    caller: Caller,
+    name: String,
+    option: String,
+    typed: String,
+) -> Answer {
+    let open = match (name.as_str(), option.as_str()) {
+        ("chart", "account") => Some("chart_account"),
+        _ => parse::open_name(&name, ""),
+    };
+    let choices = runtime
+        .call(move |r| {
+            let (scopes, stranger) = r.admit_suggest(&caller, open)?;
+            let scope = parse::row(&name).map(|(_, _, scope)| *scope)?;
+            let granted = super::scope_names(&[scope].into());
+            if !granted.iter().all(|name| scopes.contains(name)) {
+                return None;
+            }
+            choices::choices(r, &option, &typed, stranger.as_deref()).ok()
+        })
+        .await;
+    Answer::Choices {
+        choices: choices.ok().flatten().unwrap_or_default(),
+    }
+}
+
 /// The open name a press needs from someone not on the list: only one that runs a read command.
 fn press_open_name(value: &str) -> Option<&'static str> {
     let (kind, rest) = value.split_once(':')?;
     match kind {
         "execute" | "dismiss" | "confirm" | "cancel" => None,
-        _ => parse::open_name(kind, rest).filter(|name| *name != "help"),
+        "agent" | "pause" | "start" | "resume" | "tell" | "mode" | "chart" => {
+            parse::open_name(kind, rest).filter(|name| *name != "help")
+        }
+        _ => None,
     }
 }
 
@@ -221,6 +292,19 @@ impl Asked<'_> {
         if !self.may(scope) {
             return Done::new(name, self.no_permission());
         }
+        // Without what it must name, a command asks which, with a button for each.
+        if args.is_empty() && usage.starts_with('<') {
+            let (words, stranger) = (self.words, self.open.map(<[String]>::to_vec));
+            let picked = self
+                .runtime
+                .call(move |r| choices::picker(r, name, words, stranger.as_deref()))
+                .await;
+            match picked {
+                Ok(Ok(Some(reply))) => return Done::new(name, reply),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) | Err(error) => return Done::new(name, self.failed(&error)),
+            }
+        }
         // What stops trading must not fail over a list it does not need.
         let known = match name {
             "stop_all" => Ok(Ok(Known::default())),
@@ -240,6 +324,21 @@ impl Asked<'_> {
         };
         match parse::parse(name, args, &known) {
             Ok(command) => self.run(asked, command).await,
+            // An agent without a mode: which mode, with a button each.
+            Err(Misread::Usage) if name == "mode" => match parse::parse("agent", args, &known) {
+                Ok(Command::Agent { agent }) => {
+                    let mut reply = Reply::new("👉", self.words.which_mode);
+                    reply.buttons = ["signal", "auto"]
+                        .map(|mode| Button {
+                            label: mode.into(),
+                            value: format!("mode:{agent} {mode}"),
+                        })
+                        .into();
+                    reply.outcome = "asked which".into();
+                    Done::new(asked, reply)
+                }
+                _ => Done::new(name, self.misread(name, usage, Misread::Usage)),
+            },
             Err(misread) => Done::new(name, self.misread(name, usage, misread)),
         }
     }
@@ -276,6 +375,10 @@ impl Asked<'_> {
                 }
                 let (command, plan) = (open.command, Some(open.plan));
                 return self.run_in(slot, asked, command, plan).await;
+            }
+            // A choice from a list or a chart: as if the command had been typed with it.
+            "agent" | "pause" | "start" | "resume" | "tell" | "mode" | "chart" => {
+                return Box::pin(self.command(kind, rest)).await;
             }
             _ => return gone("an unknown button"),
         };
@@ -397,6 +500,30 @@ impl Runtime {
 
     /// Decides about `caller` by the owner's records as they are now. `None`: the plugin was
     /// stopped or replaced.
+    /// Whether `caller` may be offered choices, and if so the plugin's scopes and, for someone
+    /// not on the list, what they may use. `None`: offer nothing.
+    fn admit_suggest(
+        &mut self,
+        caller: &Caller,
+        open: Option<&str>,
+    ) -> Option<(Vec<String>, Option<Vec<String>>)> {
+        let record = self.relay_record(caller)?;
+        let access: IntegrationAccess =
+            mochi_store::integration_access(self.connection(), &caller.id)
+                .unwrap_or_else(|_| IntegrationAccess::closed());
+        let started = self.integrations.started;
+        let gate = self
+            .integrations
+            .gates
+            .entry(caller.id.clone())
+            .or_insert_with(|| Gate::new(started));
+        if !gate.suggest(&access, &caller.origin, open, Instant::now()) {
+            return None;
+        }
+        let listed = gate::is_listed(&access, &caller.origin);
+        Some((record.scopes, (!listed).then_some(access.open)))
+    }
+
     fn admit(&mut self, caller: &Caller, open: Option<&str>) -> Option<Admitted> {
         let record = self.relay_record(caller)?;
         // A list that cannot be read allows no one, and opens nothing.

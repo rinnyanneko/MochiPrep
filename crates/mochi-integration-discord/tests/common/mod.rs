@@ -31,6 +31,7 @@ pub fn options(fake: &FakeDiscord) -> Options {
         .trim_end_matches("/api/v10");
     Options {
         check: Duration::from_millis(50),
+        suggest_wait: Duration::from_millis(300),
         ..Options::fake(address).unwrap()
     }
 }
@@ -46,6 +47,19 @@ impl Plugin {
             calls: 0,
             config: BTreeMap::from([("token".into(), TOKEN.into())]),
         }
+    }
+
+    /// Started by a core that can suggest, configured as [`Plugin::connected`] is.
+    pub async fn suggesting(fake: &FakeDiscord) -> Self {
+        let mut plugin = Plugin::start(options(fake));
+        let hello = IntegrationRequest::Hello {
+            protocol_version: 1,
+            features: vec!["suggest".into()],
+        };
+        plugin.call(hello).await.unwrap();
+        plugin.configure(&["42"], &["500"]).await;
+        assert_eq!(plugin.status().await, (ConnectionState::Connected, None));
+        plugin
     }
 
     /// Started, configured for user 42 and channel 500, and connected.

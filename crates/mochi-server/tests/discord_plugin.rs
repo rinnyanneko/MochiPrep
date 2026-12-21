@@ -241,7 +241,7 @@ async fn every_discord_command_is_one_the_core_knows() {
     // Discord would take the underline for markup.
     let help = help["embeds"][0]["description"].as_str().unwrap();
     let help = help.replace('\\', "");
-    let commands = definitions(&[]);
+    let commands = definitions(&[], true);
     for command in commands.as_array().unwrap() {
         let name = command["name"].as_str().unwrap();
         assert!(name == "help" || help.contains(name), "{name}: {help}");

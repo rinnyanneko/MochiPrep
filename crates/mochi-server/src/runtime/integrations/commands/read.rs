@@ -5,6 +5,7 @@ use mochi_core::paper::PaperStore;
 use mochi_decimal::Dec;
 use mochi_domain::time::iso_string;
 use mochi_domain::{DataSource, ExchangeId, OrderSide, PaperAccount, PositionView, Timeframe};
+use mochi_plugin_protocol::integration::Button;
 use mochi_store::rows::{self, Agent};
 use serde_json::Value;
 
@@ -23,6 +24,10 @@ use crate::runtime::Runtime;
 const DECISIONS: usize = 3;
 /// The characters of a suggestion's id that are shown, enough to name it.
 const SIGNAL_SHOWN: usize = 8;
+/// The timeframes a chart has buttons for.
+const CHART_TIMEFRAMES: [&str; 3] = ["15m", "1h", "4h"];
+/// The longest button value a platform carries.
+const BUTTON_VALUE_MAX: usize = 64;
 /// The fills `/trades` shows.
 const TRADES: usize = 10;
 /// The candles of a chart, and the account's latest fills it looks for marks in.
@@ -331,6 +336,19 @@ impl Asked<'_> {
         if let Some(account) = &account {
             reply = reply.field(w.account, account_label(w, account));
         }
+        // The same chart in the other timeframes, where its button value fits.
+        let on = account
+            .as_ref()
+            .map_or(String::new(), |a| format!(" {}", a.id));
+        reply.buttons = CHART_TIMEFRAMES
+            .iter()
+            .filter(|other| **other != timeframe)
+            .map(|other| Button {
+                label: (*other).into(),
+                value: format!("chart:{symbol} {other}{on}"),
+            })
+            .filter(|button| button.value.len() <= BUTTON_VALUE_MAX)
+            .collect();
         reply.image = Some(base64::engine::general_purpose::STANDARD.encode(png));
         Ok(reply)
     }

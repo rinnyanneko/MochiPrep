@@ -113,6 +113,26 @@ words! {
         "沒有持倉",
         "没有持仓",
         "ポジションはありません";
+    which_agent:
+        "Which agent?",
+        "哪個 Agent？",
+        "哪个 Agent？",
+        "どのエージェント？";
+    which_signal:
+        "Which suggestion?",
+        "哪個建議？",
+        "哪个建议？",
+        "どの提案？";
+    which_pair:
+        "Which pair?",
+        "哪個交易對？",
+        "哪个交易对？",
+        "どの銘柄？";
+    which_mode:
+        "Which mode?",
+        "哪種模式？",
+        "哪种模式？",
+        "どのモード？";
     recent_trades:
         "Recent trades",
         "最近成交",

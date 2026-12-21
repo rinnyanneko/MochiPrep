@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mochi_plugin_protocol::integration::{
-    Answer, Button, Card, CardDelivery, CardField, ConnectionState, FieldKind, IntegrationEnvelope,
-    IntegrationEvent, IntegrationLine, IntegrationManifest, IntegrationRequest, Origin, Scope,
+    choices_fit, Answer, Button, Card, CardDelivery, CardField, Choice, ConnectionState, FieldKind,
+    IntegrationEnvelope, IntegrationEvent, IntegrationLine, IntegrationManifest,
+    IntegrationRequest, Origin, Scope,
 };
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::Line;
@@ -316,4 +317,47 @@ fn configure_without_open_still_reads() {
         chats: Vec<String>,
     }
     serde_json::from_value::<OldConfigure>(wire["params"].clone()).unwrap();
+}
+
+#[test]
+fn hello_without_features_still_reads() {
+    let old = json!({ "method": "hello", "params": { "protocol_version": 1 } });
+    match serde_json::from_value::<IntegrationRequest>(old).unwrap() {
+        IntegrationRequest::Hello {
+            protocol_version,
+            features,
+        } => assert_eq!((protocol_version, features.len()), (1, 0)),
+        other => panic!("{other:?}"),
+    }
+    let suggest = json!({
+        "event": "suggest", "interaction": "i", "user": "42", "chat": "42", "private": true,
+        "sent_at_ms": 1, "name": "agent", "option": "agent", "typed": "mo"
+    });
+    let event: IntegrationEvent = serde_json::from_value(suggest).unwrap();
+    assert!(matches!(event, IntegrationEvent::Suggest { ref typed, .. } if typed == "mo"));
+}
+
+#[test]
+fn choices_are_limited() {
+    let choice = |name: &str, value: &str| Choice {
+        name: name.into(),
+        value: value.into(),
+    };
+    let fine: Vec<Choice> = (0..25)
+        .map(|n| choice(&format!("Bot {n}"), "agent_1"))
+        .collect();
+    assert!(choices_fit(&fine));
+    let mut many = fine.clone();
+    many.push(choice("one more", "x"));
+    assert!(!choices_fit(&many));
+    assert!(!choices_fit(&[choice(&"名".repeat(101), "x")]));
+    assert!(choices_fit(&[choice(&"名".repeat(100), "x")]));
+    assert!(!choices_fit(&[choice("Bot", "")]));
+    assert!(!choices_fit(&[choice("", "x")]));
+    assert!(!choices_fit(&[choice("Bot", &"x".repeat(101))]));
+    let wire = serde_json::to_value(Answer::Choices { choices: fine }).unwrap();
+    assert_eq!(
+        wire["choices"][0],
+        json!({ "name": "Bot 0", "value": "agent_1" })
+    );
 }
