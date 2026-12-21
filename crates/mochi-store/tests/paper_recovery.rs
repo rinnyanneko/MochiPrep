@@ -274,3 +274,40 @@ fn trailing_extreme_survives_reopen() {
     let ledger = second.store().list_ledger(&account_id, None).unwrap();
     assert!(audit_ledger(&account, &ledger).unwrap().is_empty());
 }
+
+#[test]
+fn stage_columns_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let plain: mochi_domain::Order = serde_json::from_value(json!({
+        "id": "plain", "accountId": "acc", "clientOrderId": "plain", "symbol": "BTCUSDT",
+        "side": "SELL", "type": "TRAILING_STOP_MARKET", "quantity": "1", "price": null,
+        "triggerPrice": null, "leverage": 3, "reduceOnly": true, "closePosition": true,
+        "status": "OPEN", "filledQuantity": "0", "avgFillPrice": null, "reservedMargin": "0",
+        "attachedStopLoss": null, "attachedTakeProfit": null, "trailingKind": "SPREAD",
+        "trailingCallback": "2", "trailingActivationPrice": null, "trailingExtreme": null,
+        "attachedTrailingStop": null, "rejectReason": null, "exchangeOrderId": null,
+        "agentId": null, "decisionId": null, "createdAt": 1, "updatedAt": 1,
+    }))
+    .unwrap();
+    let mut staged = plain.clone();
+    staged.id = "staged".into();
+    staged.client_order_id = "staged".into();
+    staged.trailing_stage = Some(2);
+    staged.trailing_size_pct = Some(50);
+    staged.attached_trailing_stages = serde_json::from_value(json!([
+        { "kind": "SPREAD", "callback": "2", "sizePct": 100, "start": null },
+        { "kind": "SPREAD", "callback": "1.2", "sizePct": 50, "start": "BREAKEVEN" },
+    ]))
+    .unwrap();
+    {
+        let db = open_database(&path).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        let store = SqlitePaperStore::new(db);
+        store.insert_order(&plain).unwrap();
+        store.insert_order(&staged).unwrap();
+    }
+    let store = SqlitePaperStore::new(open_database(&path).unwrap());
+    assert_eq!(store.get_order("plain").unwrap(), Some(plain));
+    assert_eq!(store.get_order("staged").unwrap(), Some(staged));
+}

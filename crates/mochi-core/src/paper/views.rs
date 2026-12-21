@@ -2,7 +2,8 @@
 //! equity history point. A port of the read-model section of `packages/core/src/paper/engine.ts`.
 
 use mochi_domain::{
-    AccountBalance, EquityPoint, LedgerEventType, Order, OrderType, PositionView, TrailingStopView,
+    AccountBalance, EquityPoint, LedgerEventType, Order, OrderType, PositionView,
+    TrailingStageView, TrailingStopView,
 };
 use serde::Serialize;
 
@@ -64,7 +65,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         })
     }
 
-    /// Open positions with their mark, open PnL and the first stop, target and trailing stop
+    /// Open positions with their mark, open PnL and the first stop, target and trailing stops
     /// protecting each.
     pub fn position_views(&self, account_id: &str) -> Result<Vec<PositionView>, EngineError> {
         let account = self.require_account(account_id)?;
@@ -90,35 +91,44 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             };
             let stop_loss = protection(OrderType::StopMarket);
             let take_profit = protection(OrderType::TakeProfitMarket);
-            let trailing = orders.iter().find(|o| {
-                o.symbol == position.symbol && o.order_type == OrderType::TrailingStopMarket
-            });
-            let trailing_stop = match trailing {
-                None => None,
-                Some(order) => {
-                    let spec = trailing_spec_of(order)?;
-                    let extreme = order.trailing_extreme.clone();
-                    let trigger_price = match &extreme {
-                        None => None,
-                        Some(extreme) => {
-                            let tick = dec(&self
-                                .instrument(&account.market(), &position.symbol)?
-                                .price_tick)?;
-                            let trigger =
-                                trailing_trigger(position.side, &spec, &dec(extreme)?, &tick)
-                                    .map_err(|e| math_error("the trailing trigger", e))?;
-                            Some(trigger.to_fixed())
-                        }
-                    };
-                    Some(TrailingStopView {
-                        spec,
-                        extreme,
-                        trigger_price,
-                    })
-                }
+            let view = |order: &Order| -> Result<TrailingStopView, EngineError> {
+                let spec = trailing_spec_of(order)?;
+                let extreme = order.trailing_extreme.clone();
+                let trigger_price = match &extreme {
+                    None => None,
+                    Some(extreme) => {
+                        let tick = dec(&self
+                            .instrument(&account.market(), &position.symbol)?
+                            .price_tick)?;
+                        let trigger = trailing_trigger(position.side, &spec, &dec(extreme)?, &tick)
+                            .map_err(|e| math_error("the trailing trigger", e))?;
+                        Some(trigger.to_fixed())
+                    }
+                };
+                Ok(TrailingStopView {
+                    spec,
+                    extreme,
+                    trigger_price,
+                })
             };
+            let (mut trailing_stop, mut trailing_stages) = (None, Vec::new());
+            for order in orders.iter().filter(|o| {
+                o.symbol == position.symbol && o.order_type == OrderType::TrailingStopMarket
+            }) {
+                match order.trailing_stage {
+                    Some(stage) => trailing_stages.push(TrailingStageView {
+                        stage,
+                        view: view(order)?,
+                        size_pct: order.trailing_size_pct.unwrap_or(100),
+                        quantity: order.quantity.clone(),
+                    }),
+                    None if trailing_stop.is_none() => trailing_stop = Some(view(order)?),
+                    None => {}
+                }
+            }
+            trailing_stages.sort_by_key(|s| s.stage);
             views.push(PositionView {
-                trailing_stages: Vec::new(),
+                trailing_stages,
                 margin_mode: None,
                 close_supported: None,
                 mark_price: quote.map(|q| q.mark),

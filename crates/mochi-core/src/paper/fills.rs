@@ -10,8 +10,8 @@ use mochi_domain::{
 use super::engine::PaperExecutionEngine;
 use super::store::PaperStore;
 use super::types::{
-    attached_protection, dec, given, liquidity_text, math_error, money, reject, side_of, zero,
-    Attempt, EngineError, EngineEvent, Posting,
+    attached_protection, dec, given, liquidity_text, math_error, money, reject, resolve_stages,
+    side_of, zero, Attempt, EngineError, EngineEvent, Posting,
 };
 use crate::perp;
 
@@ -227,9 +227,19 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             }
             let protected = given(&order.attached_stop_loss).is_some()
                 || given(&order.attached_take_profit).is_some()
-                || order.attached_trailing_stop.is_some();
+                || order.attached_trailing_stop.is_some()
+                || !order.attached_trailing_stages.is_empty();
             if let (Some(position), true) = (&position, protected) {
-                self.replace_protection(position, &attached_protection(order), last, ts)?;
+                let mut protection = attached_protection(order);
+                // Only now is the entry price known that BREAKEVEN starts are worked out from.
+                protection.trailing_stages = resolve_stages(
+                    position.side,
+                    &dec(&position.entry_price)?,
+                    &order.attached_trailing_stages,
+                    &account.config,
+                    &instrument.price_tick,
+                )?;
+                self.replace_protection(position, &protection, last, ts)?;
             }
         }
         self.queue(EngineEvent::Fill {

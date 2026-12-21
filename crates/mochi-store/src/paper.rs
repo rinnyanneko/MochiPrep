@@ -242,9 +242,6 @@ fn to_account(r: &Row) -> rusqlite::Result<PaperAccount> {
 
 fn to_order(r: &Row) -> rusqlite::Result<Order> {
     Ok(Order {
-        attached_trailing_stages: Vec::new(),
-        trailing_size_pct: None,
-        trailing_stage: None,
         id: r.get("id")?,
         account_id: r.get("account_id")?,
         client_order_id: r.get("client_order_id")?,
@@ -268,6 +265,9 @@ fn to_order(r: &Row) -> rusqlite::Result<Order> {
         trailing_activation_price: r.get("trailing_activation_price")?,
         trailing_extreme: r.get("trailing_extreme")?,
         attached_trailing_stop: json_col(r, "attached_trailing_stop")?,
+        trailing_stage: r.get("trailing_stage")?,
+        trailing_size_pct: r.get("trailing_size_pct")?,
+        attached_trailing_stages: json_col(r, "attached_trailing_stages")?.unwrap_or_default(),
         reject_reason: r.get("reject_reason")?,
         exchange_order_id: r.get("exchange_order_id")?,
         agent_id: r.get("agent_id")?,
@@ -479,8 +479,8 @@ impl PaperStore for SqlitePaperStore {
         self.run(
             "INSERT INTO orders (id,account_id,client_order_id,symbol,side,type,quantity,price,trigger_price,leverage,reduce_only,close_position,status,
               filled_quantity,avg_fill_price,reserved_margin,attached_stop_loss,attached_take_profit,trailing_kind,trailing_callback,trailing_activation_price,trailing_extreme,
-              attached_trailing_stop,reject_reason,exchange_order_id,agent_id,decision_id,created_at,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              attached_trailing_stop,trailing_stage,trailing_size_pct,attached_trailing_stages,reject_reason,exchange_order_id,agent_id,decision_id,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 o.id,
                 o.account_id,
@@ -507,6 +507,12 @@ impl PaperStore for SqlitePaperStore {
                 o.attached_trailing_stop
                     .as_ref()
                     .map(|spec| serde_json::to_string(spec).expect("a trailing spec is plain data")),
+                o.trailing_stage,
+                o.trailing_size_pct,
+                (!o.attached_trailing_stages.is_empty()).then(|| {
+                    serde_json::to_string(&o.attached_trailing_stages)
+                        .expect("trailing stages are plain data")
+                }),
                 o.reject_reason,
                 o.exchange_order_id,
                 o.agent_id,
