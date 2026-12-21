@@ -141,8 +141,9 @@ impl Asked<'_> {
             Ok::<_, ApiError>(found)
         });
         let mut found = read.await??;
-        // Newest first; of one time, the one recorded last.
-        found.sort_by(|(a, _), (b, _)| b.ts.cmp(&a.ts).then_with(|| b.id.cmp(&a.id)));
+        // Newest first. Of one time, an account's stay as they were read, the last recorded
+        // first: ids are random, so they say nothing about the order.
+        found.sort_by_key(|(fill, _)| std::cmp::Reverse(fill.ts));
         let mut reply = Reply::new("🧾", w.recent_trades);
         if found.is_empty() {
             return Ok(reply.note(w.no_trades));

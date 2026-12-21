@@ -1536,13 +1536,40 @@ async fn a_stranger_sees_no_buttons() {
 }
 
 #[tokio::test]
+async fn trades_of_one_time_show_the_last_recorded_first() {
+    let c = Chat::new(ALL).await;
+    for n in 1..=8 {
+        c.place(&c.main, "BUY", &format!("0.0{n}")).await;
+    }
+    c.rt()
+        .call(|r| {
+            let sql = "UPDATE fills SET ts=(SELECT max(ts) FROM fills)";
+            assert_eq!(r.connection().execute(sql, []).unwrap(), 8);
+        })
+        .await
+        .unwrap();
+    let card = c.ask("trades").await;
+    let sizes: Vec<_> = card
+        .fields
+        .iter()
+        .map(|field| field.value.lines().next().unwrap().to_string())
+        .collect();
+    let wanted: Vec<_> = (1..=8).rev().map(|n| format!("Quantity: 0.0{n}")).collect();
+    assert_eq!(sizes, wanted);
+    c.end().await;
+}
+
+#[tokio::test]
 async fn trades_shows_the_last_fills_newest_first() {
     let c = Chat::new(ALL).await;
     let other = new_account(&c.w, "Other one").await;
     assert_eq!(said(&c.ask("trades").await), "Recent trades\nNo trades yet");
     for n in 1..=6 {
         c.place(&c.main, "BUY", &format!("0.0{n}")).await;
+        // Two accounts' fills of the same millisecond have no order.
+        tokio::time::sleep(Duration::from_millis(2)).await;
         c.place(&other, "SELL", &format!("0.0{n}")).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let card = c.ask("trades").await;
     assert_eq!(card.fields.len(), 10, "{card:?}");
