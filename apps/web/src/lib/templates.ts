@@ -1,4 +1,4 @@
-import type { AgentTemplate, AgentTemplateFields } from '@mochiprep/shared';
+import type { AgentTemplate, AgentTemplateFields, RiskSettings } from '@mochiprep/shared';
 import { msg, t } from './i18n';
 
 /** The agent settings a template carries: everything in the template except its own name and description. */
@@ -34,6 +34,22 @@ export function settingsFromTemplate(template: AgentTemplate): AgentSettings {
     learnFromTrades: template.learnFromTrades === true,
   };
 }
+
+/** The staged exit off is absent, as for an agent that never had it. */
+export function withoutStagedExit({ stagedTrailingExit: _, ...risk }: RiskSettings): RiskSettings {
+  return risk;
+}
+
+/** Turning the staged exit on turns "Trail instead of take profit" off: an agent has one or the other. */
+export const withStagedExit = ({ risk }: Pick<AgentSettings, 'risk'>, on: boolean): Pick<AgentSettings, 'risk'> => ({
+  risk: on ? { ...risk, trailInsteadOfTakeProfit: false, stagedTrailingExit: { count: 3, exact: true } } : withoutStagedExit(risk),
+});
+
+/** Turning it on also turns trailing stops on, so the saved agent reads the same without it. */
+export const withTrailInstead = ({ risk, allowTrailingStop }: Pick<AgentSettings, 'risk' | 'allowTrailingStop'>, on: boolean): Pick<AgentSettings, 'risk' | 'allowTrailingStop'> => ({
+  allowTrailingStop: allowTrailingStop || on,
+  risk: { ...(on ? withoutStagedExit(risk) : risk), trailInsteadOfTakeProfit: on },
+});
 
 /** Exactly the fields the template routes accept, so no agent-only key reaches the strict schema. */
 export function templateBody(fields: AgentTemplateFields): AgentTemplateFields {

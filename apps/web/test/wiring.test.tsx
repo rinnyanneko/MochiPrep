@@ -150,6 +150,21 @@ describe('Agent form wiring', () => {
     expect(forOkx).toContain('Allow trailing stops');
   });
 
+  it('offers the staged exit on paper only, and says so elsewhere', () => {
+    const staged = (accountId: string) => ({ ...agent(accountId), risk: { ...DEFAULT_RISK_SETTINGS, stagedTrailingExit: { count: 2, exact: true } } }) as Agent;
+    const box = (html: string) => /<input[^>]*data-testid="staged-exit"[^>]*>/.exec(html)![0];
+    seed({ source: 'LIVE', accounts: [account('PAPER'), account('OKX_DEMO', 'a2')] });
+    const paper = renderToStaticMarkup(<AgentForm agent={staged('a1')} onClose={noop} />);
+    expect(box(paper)).toContain('checked=""');
+    expect(box(paper)).not.toContain('disabled');
+    expect(paper).toContain('data-testid="staged-count"');
+    const okx = renderToStaticMarkup(<AgentForm agent={staged('a2')} onClose={noop} />);
+    expect(box(okx)).not.toContain('checked');
+    expect(box(okx)).toContain('disabled=""');
+    expect(okx).toContain('only on paper accounts for now');
+    expect(okx).not.toContain('data-testid="staged-count"');
+  });
+
   it('keeps the picked pairs and says the list is not known while Bybit\'s list is unknown', () => {
     const html = renderToStaticMarkup(<AgentForm agent={agent('a1')} onClose={noop} />);
     expect(html).toContain('data-testid="pairs-unknown"');

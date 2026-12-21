@@ -23,6 +23,18 @@ A position can have one trailing stop as well as its fixed stop loss.
 - **Changing protection.** Changing the stop loss or take profit does not reset the trailing stop's best price. A different trailing stop starts fresh.
 - **Restarts.** The best price is saved, so a restart does not reset the trailing stop.
 
+### Several trailing stops at once
+
+A paper or replay position can have up to five trailing stops (stages) instead of one. Exchange accounts cannot have them yet.
+
+- **Each is an order of its own.** They all rest at once, and each follows its own best price by the rules above. A stage closes a share of the position, from 10% to 100%, measured when the stage is set.
+- **Closing in parts.** When a stage fills, the others stay with their best prices. No stage closes more than is left of the position, and once nothing is left the remaining ones are cancelled.
+- **Start.** A stage starts at once, at a price you give, or at break-even. Break-even is the price at which the first stage's trigger has moved past the entry by the round-trip fees and slippage plus a tenth of its callback, worked out from the real entry price.
+- **Changing them.** Stages you leave as they were keep their best price. A stage you change starts tracking again from the current price.
+- **One kind at a time.** A position has either one ordinary trailing stop or stages. Setting one replaces the other.
+
+An agent with **Staged trailing exit** on opens every position this way. Its first stage must close 100% and start at once, and the risk engine places the fixed stop at 1.1 times the first stage's callback from the entry, so the fixed stop only matters if the trailing one does not fill first. The trade is sized by that fixed stop.
+
 ## Positions, margin, PnL and fees
 
 - Notional value is quantity times price. Initial margin is notional divided by leverage.

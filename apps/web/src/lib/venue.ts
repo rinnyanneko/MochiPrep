@@ -49,6 +49,9 @@ export function supportsTrailingStop(venue: AccountVenue, plugins: ExchangePlugi
   return connect ? connect.trailingStop : id === 'okx';
 }
 
+/** Whether the account can hold several trailing stops on one position. Paper and replay only so far. */
+export const supportsTrailingStages = (venue: AccountVenue): boolean => exchangeIdOf(venue) === null;
+
 /**
  * Whether the venue's exchange can trail by a price spread, not only by a ratio, from its plugin's
  * manifest. Only a manifest that says it cannot (Binance's) takes the option away; paper, OKX
