@@ -796,6 +796,12 @@ fn num(field: &Option<VenueField>) -> Option<String> {
     plain_number(field)
 }
 
+/// A price for display. No contract trades at zero, so an exchange that sends `0` (in any
+/// spelling) for a price means it is not set, such as a trailing stop that is not active yet.
+fn shown_price(field: &Option<VenueField>) -> Option<String> {
+    num(field).filter(|price| Dec::parse(price).is_ok_and(|p| p.gt(&super::zero())))
+}
+
 fn is_alive(algo: &VenueAlgo) -> bool {
     strict(&algo.state).is_some_and(|state| ALIVE_STATES.contains(&state))
 }
@@ -839,7 +845,7 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
     if strict(&algo.order_type) == Some("move_order_stop") {
         let ratio = num(&algo.callback_ratio);
         let spread = num(&algo.callback_spread);
-        let from = num(&algo.activation_price);
+        let from = shown_price(&algo.activation_price);
         let distance = match ratio {
             Some(ratio) => {
                 let hundred = Dec::parse("100").expect("100 is a decimal");
@@ -851,7 +857,7 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
         let from = from.map(|f| format!(" from {f}")).unwrap_or_default();
         return vec![ExternalProtection {
             kind: ExternalProtectionKind::Trailing,
-            trigger_price: num(&algo.move_trigger_price),
+            trigger_price: shown_price(&algo.move_trigger_price),
             detail: format!("trailing {distance}{from}"),
         }];
     }
@@ -869,10 +875,11 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
         ),
     ];
     for (kind, label, field) in legs {
-        if truthy(field).is_none() {
+        // An empty or zero leg is not set. Any other unreadable one is still reported.
+        if truthy(field).is_none_or(|text| Dec::parse(text).is_ok_and(|p| p.is_zero())) {
             continue;
         }
-        let price = num(field);
+        let price = shown_price(field);
         let shown = price.clone().unwrap_or_else(|| "unknown".into());
         found.push(ExternalProtection {
             kind,
@@ -4755,7 +4762,7 @@ impl ExchangeEngine {
             let entry = result.entry(effective.symbol.clone()).or_default();
             entry.set(leg, effective.clone());
             if leg == Leg::Trail {
-                entry.trail_trigger = num(&last.1.move_trigger_price);
+                entry.trail_trigger = shown_price(&last.1.move_trigger_price);
             }
         }
 

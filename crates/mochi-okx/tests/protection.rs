@@ -554,6 +554,43 @@ async fn a_trailing_stop_is_added_while_disarmed_in_its_own_move_order_stop_algo
     );
 }
 
+#[tokio::test]
+async fn a_zero_trailing_trigger_is_shown_as_not_active_yet() {
+    let h = Harness::with_position().await;
+    h.set(Protection {
+        trailing_stop: Some(ratio("0.01")),
+        ..stop("74000")
+    })
+    .await
+    .unwrap();
+    let id = h
+        .protection_rows()
+        .into_iter()
+        .find(|o| o.order_type == OrderType::TrailingStopMarket)
+        .unwrap()
+        .id;
+    for (sent, shown) in [
+        ("0", None),
+        ("0.0", None),
+        ("0.00", None),
+        ("-1", None),
+        ("0.01", Some("0.01")),
+    ] {
+        h.okx
+            .state()
+            .algos
+            .get_mut(&to_algo_cl_ord_id(&id))
+            .unwrap()
+            .insert("moveTriggerPx".into(), json!(sent));
+        h.sync().await;
+        let trailing = h.view().trailing_stop.unwrap();
+        assert_eq!(trailing.trigger_price.as_deref(), shown, "sent {sent}");
+        assert_eq!(trailing.spec, ratio("0.01"));
+    }
+    assert_eq!(h.algo_placed().len(), 1);
+    assert!(h.canceled().is_empty());
+}
+
 /// An SL-only edit that keeps the trailing stop, started while a trailing edit is held on OKX,
 /// reads the trailing stop in its own queued step: it keeps the new one, never the one in force
 /// when it was called.
@@ -826,6 +863,40 @@ async fn an_algo_placed_in_the_okx_app_shows_as_external_and_is_never_cancelled(
     let app_id = app["algoId"].as_str().unwrap().to_string();
     assert!(!h.canceled().contains(&app_id));
     assert_eq!(h.okx.state().algos["fromtheapp1"]["state"], "live");
+}
+
+#[tokio::test]
+async fn zero_prices_on_an_external_algo_are_shown_as_unset() {
+    for zero in ["0", "0.0", "0.00", "-0"] {
+        let h = Harness::with_position().await;
+        h.okx.add_algo(row(json!({
+            "algoClOrdId": "fromtheapp1", "ordType": "move_order_stop", "callbackRatio": "0.01",
+            "activePx": zero, "moveTriggerPx": zero,
+        })));
+        h.okx.add_algo(row(json!({
+            "algoClOrdId": "fromtheapp2", "ordType": "oco",
+            "slTriggerPx": "73000", "tpTriggerPx": zero,
+        })));
+        h.sync().await;
+        let mut shown = h.view().external_protection;
+        shown.sort_by(|a, b| a.detail.cmp(&b.detail));
+        assert_eq!(
+            shown,
+            [
+                ExternalProtection {
+                    kind: ExternalProtectionKind::StopLoss,
+                    trigger_price: Some("73000".into()),
+                    detail: "SL trigger 73000".into(),
+                },
+                ExternalProtection {
+                    kind: ExternalProtectionKind::Trailing,
+                    trigger_price: None,
+                    detail: "trailing 1%".into(),
+                },
+            ],
+            "sent {zero}"
+        );
+    }
 }
 
 #[tokio::test]
