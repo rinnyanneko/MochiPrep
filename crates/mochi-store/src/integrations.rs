@@ -61,11 +61,47 @@ pub struct IntegrationChat {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The commands the owner can open to everyone in a listed group or channel. `chart` is the
+/// market alone; `chart_account` is a chart with an account's fills on it.
+pub const OPENABLE: [&str; 8] = [
+    "chart",
+    "chart_account",
+    "status",
+    "positions",
+    "agents",
+    "agent",
+    "signals",
+    "trades",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IntegrationAccess {
     pub users: Vec<IntegrationUser>,
     pub chats: Vec<IntegrationChat>,
+    /// Names of [`OPENABLE`] that anyone in a listed chat may use.
+    pub open: Vec<String>,
+}
+
+/// No one listed, and the market chart open, as a list saved before `open` existed reads.
+impl Default for IntegrationAccess {
+    fn default() -> IntegrationAccess {
+        IntegrationAccess {
+            open: vec!["chart".into()],
+            ..IntegrationAccess::closed()
+        }
+    }
+}
+
+impl IntegrationAccess {
+    /// No one, and nothing open: what a list that cannot be read allows.
+    pub fn closed() -> IntegrationAccess {
+        IntegrationAccess {
+            users: Vec::new(),
+            chats: Vec::new(),
+            open: Vec::new(),
+        }
+    }
 }
 
 /// Every recorded integration, by id.

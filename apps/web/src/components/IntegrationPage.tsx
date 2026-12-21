@@ -26,21 +26,35 @@ const SCOPE: Record<string, string> = {
 };
 export const scopeText = (scope: string) => (Object.hasOwn(SCOPE, scope) ? t(SCOPE[scope]!) : scope);
 
+/** What the owner can open to everyone in an allowed chat, in the backend's order: only commands that read. */
+const OPENABLE: [string, string][] = [
+  ['chart', msg('Market chart')],
+  ['chart_account', msg("Charts with an account's trades")],
+  ['status', msg('Status')],
+  ['positions', msg('Positions')],
+  ['agents', msg('Agents')],
+  ['agent', msg("An agent's card")],
+  ['signals', msg('Suggestions')],
+  ['trades', msg('Recent trades')],
+];
+
 /** The list as it is saved: trimmed, without rows left wholly empty. One with a name but no id stays, so the backend says what is missing. */
 export function cleanAccess(access: IntegrationAccess): IntegrationAccess {
   const trimmed = <T extends { id: string; label: string }>(rows: T[]) =>
     rows.map((row) => ({ ...row, id: row.id.trim(), label: row.label.trim() })).filter((row) => row.id || row.label);
-  return { users: trimmed(access.users), chats: trimmed(access.chats) };
+  const open = OPENABLE.map(([name]) => name).filter((name) => access.open.includes(name));
+  return { users: trimmed(access.users), chats: trimmed(access.chats), open };
 }
 
 const replaceAt = <T,>(rows: T[], at: number, change: Partial<T>) => rows.map((row, i) => (i === at ? { ...row, ...change } : row));
 
 /** Whom the plugin may serve, and where. */
-export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; help?: ReactNode; onSave(access: IntegrationAccess): Promise<boolean> }>) {
+export function AccessEditor({ access, busy, help, chatsHelp, onSave }: Readonly<{ access: IntegrationAccess; busy: boolean; help?: ReactNode; chatsHelp?: ReactNode; onSave(access: IntegrationAccess): Promise<boolean> }>) {
   const [draft, setDraft] = useState(access);
   const changed = JSON.stringify(cleanAccess(draft)) !== JSON.stringify(access);
   const setUsers = (users: IntegrationAccess['users']) => setDraft({ ...draft, users });
   const setChats = (chats: IntegrationAccess['chats']) => setDraft({ ...draft, chats });
+  const setOpen = (name: string, on: boolean) => setDraft({ ...draft, open: on ? [...draft.open, name] : draft.open.filter((open) => open !== name) });
   return (
     <div className="space-y-3" data-testid="integration-access">
       <div className="space-y-1.5">
@@ -61,6 +75,7 @@ export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: 
       </div>
       <div className="space-y-1.5">
         <p className="text-[13px] font-semibold">{t('Chats')}</p>
+        {chatsHelp}
         {draft.chats.map((chat, i) => (
           <div key={i} className="flex flex-wrap items-center gap-2">
             <Input className="w-48" value={chat.id} disabled={busy} placeholder={t('Chat id')} aria-label={t('Chat id')} onChange={(e) => setChats(replaceAt(draft.chats, i, { id: e.target.value }))} />
@@ -70,6 +85,18 @@ export function AccessEditor({ access, busy, help, onSave }: Readonly<{ access: 
         ))}
         <Button size="sm" disabled={busy} onClick={() => setChats([...draft.chats, { id: '', label: '' }])}><Plus /> {t('Add a chat')}</Button>
         <p className="text-xs text-ink-3">{t('Everyone in an allowed group sees the answers, whether or not they are on your list. Use a private chat with the bot for private answers.')}</p>
+      </div>
+      <div className="space-y-1.5">
+        <p className="text-[13px] font-semibold">{t('Who else can use what')}</p>
+        <p className="text-xs text-ink-3">{t('Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.')}</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {OPENABLE.map(([name, label]) => (
+            <label key={name} className="flex items-center gap-1.5 text-xs text-ink-2">
+              <input type="checkbox" className="accent-[var(--accent)]" aria-label={t(label)} checked={draft.open.includes(name)} disabled={busy} onChange={(e) => setOpen(name, e.target.checked)} />
+              {t(label)}
+            </label>
+          ))}
+        </div>
       </div>
       <Button size="sm" variant="primary" disabled={busy || !changed} onClick={() => void onSave(cleanAccess(draft))}>{t('Save access')}</Button>
     </div>
@@ -86,6 +113,30 @@ function DiscordHelp() {
       <a className="text-accent underline" href={DISCORD_GUIDE} target="_blank" rel="noreferrer">{t('Step-by-step guide')}</a>
     </p>
   );
+}
+
+const TELEGRAM_GUIDE = 'https://github.com/rinnyanneko/MochiPrep/blob/main/docs/TELEGRAM.md';
+
+/** Telegram shows no ids, so the bot names them: whoever writes to it, and a group it is used in. */
+function TelegramHelp() {
+  return (
+    <p className="max-w-xl text-xs text-ink-3" data-testid="telegram-help">
+      {t('Write to your bot in a private chat. You will appear in the plugin\'s status with your id; add it here.')}{' '}
+      <a className="text-accent underline" href={TELEGRAM_GUIDE} target="_blank" rel="noreferrer">{t('Step-by-step guide')}</a>
+    </p>
+  );
+}
+
+function TelegramChatsHelp() {
+  return <p className="max-w-xl text-xs text-ink-3">{t('A group\'s id starts with -. Send any command there and the bot tells you the id privately.')}</p>;
+}
+
+/** The help an official plugin's access list gets, for the people and for the chats. */
+function accessHelp(plugin: Readonly<{ id: string; official: boolean }>): { help?: ReactNode; chatsHelp?: ReactNode } {
+  if (!plugin.official) return {};
+  if (plugin.id === 'discord') return { help: <DiscordHelp /> };
+  if (plugin.id === 'telegram') return { help: <TelegramHelp />, chatsHelp: <TelegramChatsHelp /> };
+  return {};
 }
 
 const INVITE = /(https:\/\/discord\.com\/oauth2\/authorize\?[\w=&+.%-]+)/;
@@ -288,7 +339,7 @@ export function IntegrationPage({ plugin, locked, busy, hidden, onBack, onEnable
       )}
       <div className="border-t border-line px-5 py-4">
         {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} help={plugin.official && plugin.id === 'discord' && <DiscordHelp />} onSave={(access) => onAccess(plugin.id, access)} />
+        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} {...accessHelp(plugin)} onSave={(access) => onAccess(plugin.id, access)} />
       </div>
       <div className="space-y-2 border-t border-line px-5 py-4 text-xs text-ink-2">
         <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>

@@ -10,7 +10,7 @@ use mochi_core::paper::CreateAccountArgs;
 use mochi_decimal::Dec;
 use mochi_domain::{Candle, DataSource, FeedStatus, OrderRequest, Quote, Timeframe};
 use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
-use mochi_plugin_protocol::integration::{Answer, Origin};
+use mochi_plugin_protocol::integration::{Answer, Choice, Origin};
 use mochi_server::operation_log::OperationLog;
 use mochi_server::runtime::live_feed::FeedResult;
 use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime, ARM_PHRASE};
@@ -174,7 +174,7 @@ impl Chat {
     async fn card_for(&self, origin: &Origin) -> Card {
         match self.answer_to(origin).await {
             Answer::Card { card, .. } => card,
-            Answer::Denied => panic!("denied"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -1463,5 +1463,429 @@ async fn a_made_up_value_is_refused() {
     }
     let card = c.press("execute:").await;
     assert_eq!(card.title, "That did not work");
+    c.end().await;
+}
+
+// ---- open commands ------------------------------------------------------------------------------
+
+impl Chat {
+    /// Someone not on the list, in the listed group.
+    fn stranger(&self) -> Origin {
+        Origin {
+            user: "7".into(),
+            chat: "-100".into(),
+            private: false,
+            ..self.origin()
+        }
+    }
+
+    /// Opens `open` to everyone in the listed group.
+    async fn open(&self, open: &[&str]) {
+        let access = json!({
+            "users": [{ "id": "42", "label": "Me", "ping": false }],
+            "chats": [{ "id": "-100", "label": "Group" }],
+            "open": open,
+        });
+        self.w
+            .ok("PUT", "/api/integrations/acme/access", Some(access))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn help_lists_only_what_that_person_may_use() {
+    let c = Chat::new(ALL).await;
+    c.open(&["chart", "trades"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "help");
+    let help = said(&c.card_for(&stranger).await);
+    assert!(help.contains("chart <symbol> [timeframe]"), "{help}");
+    assert!(help.contains("trades [account]"), "{help}");
+    assert!(
+        !help.contains("status") && !help.contains("close"),
+        "{help}"
+    );
+    // With only accounts' charts open, a chart must name one.
+    c.open(&["chart_account"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "help");
+    let help = said(&c.card_for(&stranger).await);
+    assert!(
+        help.contains("chart <symbol> [timeframe] <account>"),
+        "{help}"
+    );
+    // The owner still sees everything.
+    assert!(said(&c.ask("help").await).contains("close"));
+    // A closed command gets nothing at all.
+    let asked = c.stranger();
+    c.send(&asked, "status");
+    assert_eq!(c.answer_to(&asked).await, Answer::Denied);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_stranger_sees_no_buttons() {
+    let c = Chat::new(ALL).await;
+    c.open(&["signals"]).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    let long = decision("BTCUSDT", "LONG", Some(69_000.), None).to_string();
+    c.model.model.answer(long);
+    let signal = cycle(c.rt()).await["id"].as_str().unwrap().to_string();
+    let stranger = c.stranger();
+    c.send(&stranger, "signals");
+    let card = c.card_for(&stranger).await;
+    assert!(said(&card).contains("LONG BTCUSDT"), "{card:?}");
+    assert!(card.buttons.is_empty(), "{card:?}");
+    // Nor can one press what the owner was shown.
+    let pressed = c.stranger();
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    events.press(pressed.clone(), format!("execute:{signal}"));
+    assert_eq!(c.answer_to(&pressed).await, Answer::Denied);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn trades_of_one_time_show_the_last_recorded_first() {
+    let c = Chat::new(ALL).await;
+    for n in 1..=8 {
+        c.place(&c.main, "BUY", &format!("0.0{n}")).await;
+    }
+    c.rt()
+        .call(|r| {
+            let sql = "UPDATE fills SET ts=(SELECT max(ts) FROM fills)";
+            assert_eq!(r.connection().execute(sql, []).unwrap(), 8);
+        })
+        .await
+        .unwrap();
+    let card = c.ask("trades").await;
+    let sizes: Vec<_> = card
+        .fields
+        .iter()
+        .map(|field| field.value.lines().next().unwrap().to_string())
+        .collect();
+    let wanted: Vec<_> = (1..=8).rev().map(|n| format!("Quantity: 0.0{n}")).collect();
+    assert_eq!(sizes, wanted);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn trades_shows_the_last_fills_newest_first() {
+    let c = Chat::new(ALL).await;
+    let other = new_account(&c.w, "Other one").await;
+    assert_eq!(said(&c.ask("trades").await), "Recent trades\nNo trades yet");
+    for n in 1..=6 {
+        c.place(&c.main, "BUY", &format!("0.0{n}")).await;
+        // Two accounts' fills of the same millisecond have no order.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        c.place(&other, "SELL", &format!("0.0{n}")).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let card = c.ask("trades").await;
+    assert_eq!(card.fields.len(), 10, "{card:?}");
+    // Newest first: the last order was Other one's 0.06.
+    assert!(
+        card.fields[0].name.contains("SELL BTCUSDT · Other one"),
+        "{card:?}"
+    );
+    assert!(card.fields[0].value.contains("Quantity: 0.06"), "{card:?}");
+    assert!(card.fields[0].value.contains("Price: "), "{card:?}");
+    assert!(card.fields[0].value.contains("Fee: "), "{card:?}");
+    let main = c.ask("trades main").await;
+    assert_eq!(main.fields.len(), 6, "{main:?}");
+    assert!(
+        main.fields.iter().all(|f| f.name.contains("Main")),
+        "{main:?}"
+    );
+    assert!(c
+        .ask("trades nowhere")
+        .await
+        .title
+        .starts_with("No account"));
+    c.end().await;
+}
+
+#[tokio::test]
+async fn open_commands_from_strangers_are_counted_not_named() {
+    let c = Chat::new(ALL).await;
+    c.open(&["trades"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "trades");
+    assert_eq!(c.card_for(&stranger).await.title, "Recent trades");
+    let log = c.logged().await;
+    assert!(
+        log.contains("1 open commands from people not on the list"),
+        "{log}"
+    );
+    assert!(!log.contains("user 7"), "{log}");
+    c.end().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_list_opens_nothing() {
+    let c = Chat::new(ALL).await;
+    c.rt()
+        .call(|r| {
+            let sql = "UPDATE integration_plugins SET access='not json' WHERE id='acme'";
+            r.connection().execute(sql, []).unwrap();
+        })
+        .await
+        .unwrap();
+    let stranger = c.stranger();
+    c.send(&stranger, "chart BTCUSDT");
+    assert_eq!(c.answer_to(&stranger).await, Answer::Denied);
+    c.end().await;
+}
+
+// ---- choosing from a list -----------------------------------------------------------------------
+
+impl Chat {
+    /// The choices `origin` is offered for `option` of `name`, having typed `typed`.
+    async fn suggest(&self, origin: &Origin, name: &str, option: &str, typed: &str) -> Vec<Choice> {
+        let events = self.w.plugin.status.lock().unwrap().clone().unwrap();
+        events.suggest(origin.clone(), name.into(), option.into(), typed.into());
+        match self.answer_to(origin).await {
+            Answer::Choices { choices } => choices,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn ids(choices: &[Choice]) -> Vec<&str> {
+    choices.iter().map(|choice| choice.value.as_str()).collect()
+}
+
+#[tokio::test]
+async fn agents_are_offered_with_nothing_typed() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    let offered = c.suggest(&c.origin(), "agent", "agent", "").await;
+    assert_eq!(
+        offered,
+        [Choice {
+            name: "agent".into(),
+            value: "agent".into()
+        }]
+    );
+    assert!(c
+        .suggest(&c.origin(), "pause", "agent", "zzz")
+        .await
+        .is_empty());
+    let accounts = c.suggest(&c.origin(), "positions", "account", "MA").await;
+    assert_eq!(ids(&accounts), [c.main.as_str()]);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn symbols_with_a_position_come_first() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["SOLUSDT"], "SIGNAL").await;
+    c.place(&c.main, "BUY", "0.01").await;
+    let offered = c.suggest(&c.origin(), "chart", "symbol", "").await;
+    assert_eq!(ids(&offered)[..2], ["BTCUSDT", "SOLUSDT"], "{offered:?}");
+    assert!(offered.len() > 2 && offered.len() <= 25, "{offered:?}");
+    let typed = c.suggest(&c.origin(), "chart", "symbol", "eth").await;
+    assert!(
+        typed.iter().all(|choice| choice.value.contains("ETH")),
+        "{typed:?}"
+    );
+    assert!(!typed.is_empty());
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_stranger_is_offered_only_what_is_open() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    c.open(&["chart", "agent"]).await;
+    assert!(!c
+        .suggest(&c.stranger(), "chart", "symbol", "")
+        .await
+        .is_empty());
+    // Accounts only with an account's chart open; never agents or suggestions.
+    assert!(c
+        .suggest(&c.stranger(), "chart", "account", "")
+        .await
+        .is_empty());
+    assert!(c
+        .suggest(&c.stranger(), "agent", "agent", "")
+        .await
+        .is_empty());
+    assert!(c
+        .suggest(&c.stranger(), "execute", "signal", "")
+        .await
+        .is_empty());
+    c.open(&["chart", "chart_account"]).await;
+    assert_eq!(
+        c.suggest(&c.stranger(), "chart", "account", "").await.len(),
+        1
+    );
+    // An account's chart needs a symbol too.
+    c.open(&["chart_account"]).await;
+    let symbols = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    assert!(!symbols.is_empty());
+    // In a private chat, nothing.
+    let private = Origin {
+        chat: "7".into(),
+        private: true,
+        ..c.stranger()
+    };
+    assert!(c.suggest(&private, "chart", "symbol", "").await.is_empty());
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_command_without_its_agent_offers_the_agents() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    let picker = c.ask("agent").await;
+    assert_eq!(picker.title, "Which agent?");
+    assert_eq!(picker.buttons.len(), 1);
+    assert_eq!(
+        (
+            picker.buttons[0].label.as_str(),
+            picker.buttons[0].value.as_str()
+        ),
+        ("agent", "agent:agent")
+    );
+    assert_eq!(
+        c.press("agent:agent").await.title,
+        c.ask("agent agent").await.title
+    );
+    // Pausing from a button is pausing.
+    assert_eq!(button(&c.ask("pause").await, "pause:"), "pause:agent");
+    assert_eq!(c.press("pause:agent").await.title, "agent paused");
+    let log = c.logged().await;
+    assert!(log.contains("pause agent -> done"), "{log}");
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_chosen_start_still_asks_to_confirm() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    c.ask("pause agent").await;
+    let question = c.press("start:agent").await;
+    assert!(
+        question
+            .buttons
+            .iter()
+            .any(|b| b.value.starts_with("confirm:")),
+        "{question:?}"
+    );
+    assert_eq!(
+        c.agent().await.status_detail.as_deref(),
+        Some("Paused from chat")
+    );
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_chosen_tell_explains_how() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    assert_eq!(button(&c.ask("tell").await, "tell:"), "tell:agent");
+    let how = said(&c.press("tell:agent").await);
+    assert!(how.contains("tell <agent> <text>"), "{how}");
+    // Choosing a mode is a second choice.
+    let modes = c.press("mode:agent").await;
+    let values: Vec<_> = modes.buttons.iter().map(|b| b.value.as_str()).collect();
+    assert_eq!(values, ["mode:agent signal", "mode:agent auto"]);
+    c.end().await;
+}
+
+#[tokio::test]
+async fn a_chart_offers_other_timeframes() {
+    let c = Chat::new(ALL).await;
+    let card = c.ask("chart BTCUSDT 4h").await;
+    let values: Vec<_> = card.buttons.iter().map(|b| b.value.as_str()).collect();
+    assert_eq!(values, ["chart:BTCUSDT 15m", "chart:BTCUSDT 1h"]);
+    let main = c.ask("chart BTCUSDT 1h main").await;
+    let values: Vec<_> = main.buttons.iter().map(|b| b.value.clone()).collect();
+    assert_eq!(
+        values,
+        [
+            format!("chart:BTCUSDT 15m {}", c.main),
+            format!("chart:BTCUSDT 4h {}", c.main)
+        ]
+    );
+    // Someone not on the list keeps the market chart's buttons, but not an account's.
+    c.open(&["chart"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "chart BTCUSDT");
+    assert_eq!(c.card_for(&stranger).await.buttons.len(), 2);
+    let pressed = c.stranger();
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    events.press(pressed.clone(), "chart:BTCUSDT 4h".into());
+    assert!(c.card_for(&pressed).await.title.starts_with("BTCUSDT · "));
+    let picked = c.stranger();
+    c.send(&picked, "chart");
+    let symbols = c.card_for(&picked).await;
+    assert_eq!(symbols.title, "Which pair?");
+    assert!(
+        symbols
+            .buttons
+            .iter()
+            .all(|b| b.value.starts_with("chart:")),
+        "{symbols:?}"
+    );
+    c.end().await;
+}
+
+#[tokio::test]
+async fn an_old_choice_for_something_gone_is_refused() {
+    let c = Chat::new(ALL).await;
+    let card = c.press("pause:agent_gone").await;
+    assert!(card.title.starts_with("No agent"), "{card:?}");
+    c.end().await;
+}
+
+#[tokio::test]
+async fn suggestions_are_not_commands() {
+    let c = Chat::new(ALL).await;
+    for _ in 0..100 {
+        c.suggest(&c.origin(), "chart", "symbol", "b").await;
+    }
+    assert_eq!(c.ask("status").await.title, "Status");
+    let log = c.logged().await;
+    assert!(!log.contains("suggest") && !log.contains("symbol"), "{log}");
+    c.end().await;
+}
+
+/// Suggestions come on every key, and a plugin may be slow to take their answers: commands and
+/// stopping never wait behind them.
+#[tokio::test(flavor = "multi_thread")]
+async fn suggestions_hold_up_no_command() {
+    let c = Chat::new(ALL).await;
+    c.w.plugin.slow_answers.store(true, Ordering::SeqCst);
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    for _ in 0..100 {
+        events.suggest(c.origin(), "chart".into(), "symbol".into(), "b".into());
+    }
+    until("some suggestions are answered", async || {
+        !c.w.plugin.answers.lock().unwrap().is_empty()
+    })
+    .await;
+    let asked = c.origin();
+    c.send(&asked, "status");
+    assert_eq!(c.card_for(&asked).await.title, "Status");
+    let stop = c.origin();
+    c.send(&stop, "stop_all");
+    assert_eq!(c.card_for(&stop).await.title, "Everything is stopped");
+    c.w.plugin.release.notify_waiters();
+    c.end().await;
+}
+
+/// The market chart opened to others shows them no account: neither does the order of its pairs.
+#[tokio::test]
+async fn a_stranger_is_not_shown_what_is_held() {
+    let c = Chat::new(ALL).await;
+    c.open(&["chart"]).await;
+    let before = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    add_agent(c.rt(), &c.main, &["SOLUSDT"], "SIGNAL").await;
+    c.place(&c.main, "BUY", "0.01").await;
+    let after = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    assert_eq!(ids(&after), ids(&before));
+    let mine = c.suggest(&c.origin(), "chart", "symbol", "").await;
+    assert_eq!(ids(&mine)[..2], ["BTCUSDT", "SOLUSDT"], "{mine:?}");
     c.end().await;
 }

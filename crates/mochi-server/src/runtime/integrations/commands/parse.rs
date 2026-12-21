@@ -13,6 +13,7 @@ pub(super) const TABLE: &[(&str, &str, Scope)] = &[
     ("agent", "<agent>", Scope::Read),
     ("signals", "", Scope::Read),
     ("chart", "<symbol> [timeframe] [account]", Scope::Read),
+    ("trades", "[account]", Scope::Read),
     ("pause", "<agent>", Scope::Act),
     ("stop_all", "", Scope::Act),
     ("disarm", "<account>", Scope::Act),
@@ -68,6 +69,9 @@ pub(super) enum Command {
         timeframe: Timeframe,
         account: Option<String>,
     },
+    Trades {
+        account: Option<String>,
+    },
     Pause {
         agent: String,
     },
@@ -111,7 +115,8 @@ impl Command {
             | Command::Agents
             | Command::Agent { .. }
             | Command::Signals
-            | Command::Chart { .. } => Scope::Read,
+            | Command::Chart { .. }
+            | Command::Trades { .. } => Scope::Read,
             Command::Pause { .. }
             | Command::StopAll
             | Command::Disarm { .. }
@@ -124,6 +129,52 @@ impl Command {
             Command::Mode { .. } => Scope::Settings,
         }
     }
+}
+
+impl Command {
+    /// The name of [`mochi_store::OPENABLE`] someone not on the list needs for it, if any.
+    pub(super) fn open_name(&self) -> Option<&'static str> {
+        Some(match self {
+            Command::Status => "status",
+            Command::Positions { .. } => "positions",
+            Command::Agents => "agents",
+            Command::Agent { .. } => "agent",
+            Command::Signals => "signals",
+            Command::Chart { account: None, .. } => "chart",
+            Command::Chart { .. } => "chart_account",
+            Command::Trades { .. } => "trades",
+            _ => return None,
+        })
+    }
+}
+
+/// The name of [`mochi_store::OPENABLE`] (or `help`) someone not on the list needs for the
+/// command `name` typed with `args`, by its text alone.
+pub(super) fn open_name(name: &str, args: &str) -> Option<&'static str> {
+    let args = args.trim();
+    if name.eq_ignore_ascii_case("help") || (name.eq_ignore_ascii_case("start") && args.is_empty())
+    {
+        return Some("help");
+    }
+    let (name, _, _) = row(name)?;
+    if *name == "chart" {
+        let (_, rest) = first_word(args);
+        let (word, after) = first_word(rest);
+        let account = if timeframe(word).is_some() {
+            after
+        } else {
+            rest
+        };
+        return Some(if account.is_empty() {
+            "chart"
+        } else {
+            "chart_account"
+        });
+    }
+    mochi_store::OPENABLE
+        .iter()
+        .copied()
+        .find(|open| open == name)
 }
 
 /// What kind of thing a command names.
@@ -172,6 +223,9 @@ pub(super) fn parse(name: &str, args: &str, known: &Known) -> Result<Command, Mi
         "signals" => nothing(Command::Signals),
         "stop_all" => nothing(Command::StopAll),
         "positions" => Ok(Command::Positions {
+            account: (!args.is_empty()).then(account).transpose()?,
+        }),
+        "trades" => Ok(Command::Trades {
             account: (!args.is_empty()).then(account).transpose()?,
         }),
         "agent" => Ok(Command::Agent { agent: agent()? }),
@@ -427,6 +481,7 @@ mod tests {
         let lines = [
             ("status", Command::Status),
             ("positions", Command::Positions { account: None }),
+            ("trades", Command::Trades { account: None }),
             (
                 "positions main okx",
                 Command::Positions {
@@ -504,6 +559,18 @@ mod tests {
             assert!(!scopes.is_empty(), "{name} is not read here");
             assert!(scopes.iter().all(|s| s == scope), "{name}");
         }
+    }
+
+    #[test]
+    fn an_open_name_is_read_from_the_text() {
+        assert_eq!(open_name("chart", "BTC"), Some("chart"));
+        assert_eq!(open_name("chart", "BTC 4h"), Some("chart"));
+        assert_eq!(open_name("chart", "BTC 4h Main"), Some("chart_account"));
+        assert_eq!(open_name("chart", "BTC Main"), Some("chart_account"));
+        assert_eq!(open_name("TRADES", "main"), Some("trades"));
+        assert_eq!(open_name("start", ""), Some("help"));
+        assert_eq!(open_name("start", "bot"), None);
+        assert_eq!(open_name("close", "Main BTC"), None);
     }
 
     #[test]

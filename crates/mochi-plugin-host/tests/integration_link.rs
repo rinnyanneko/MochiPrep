@@ -61,6 +61,7 @@ fn configure(token: &str) -> IntegrationRequest {
         config: BTreeMap::from([("token".to_string(), token.to_string())]),
         users: vec!["42".into()],
         chats: Vec::new(),
+        open: Vec::new(),
     }
 }
 
@@ -79,7 +80,7 @@ async fn an_integration_answers_hello_and_calls() {
     let answer = link.call(configure("abc"), TIMEOUT).await.unwrap();
     assert_eq!(
         answer,
-        json!({ "config": { "token": "abc" }, "users": ["42"], "chats": [] })
+        json!({ "config": { "token": "abc" }, "users": ["42"], "chats": [], "open": [] })
     );
     assert_eq!(
         link.call(IntegrationRequest::Destinations, TIMEOUT).await,

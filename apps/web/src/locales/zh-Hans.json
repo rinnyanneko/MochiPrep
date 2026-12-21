@@ -988,6 +988,8 @@
   "Settings for {name}": "{name} 的设置",
   "Install {name}": "安装 {name}",
   "Update to {version}": "更新到 {version}",
+  "Write to your bot in a private chat. You will appear in the plugin's status with your id; add it here.": "在私聊中给你的机器人发消息，你的 ID 就会出现在插件的状态里，再把它加到这里。",
+  "A group's id starts with -. Send any command there and the bot tells you the id privately.": "群组的 ID 以 - 开头。在群组里发送任一指令，机器人会私信告诉你这个 ID。",
   "Step-by-step guide": "分步说明",
   "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "在 Discord 的“用户设置 > 高级设置”打开开发者模式，再右键点击你的名字 >“复制用户 ID”，或右键点击频道 >“复制频道 ID”。",
   "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "安装时会停用所有 {name} 账户的下单并断开连接。有保存密钥的账户，在 MochiPrep 已解锁时会立即重新连接，否则在下次解锁时重新连接。真钱账户会维持下单未启用，直到你重新启用。已经在 {name} 上的委托会保留。",
@@ -995,5 +997,12 @@
   "Update {name}?": "更新 {name}？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "此交易所的交易对由 {name} 插件 {installed} 读取。上方有版本 {version} 可安装，可能会列出更多交易对。",
   "The Discord plugin from Dev stops too, and sends no notifications until you install the Stable one in Settings > Integrations.": "Dev 版的 Discord 插件也会停止，在你到“设置 > 集成”安装稳定版之前不会发送通知。",
-  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "稳定版不接受 Dev 版的交易所插件。安装稳定版后，交易所账户会保持断开连接，也无法通过 MochiPrep 平仓，直到你在“设置 > 交易所”安装稳定版的插件。"
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "稳定版不接受 Dev 版的交易所插件。安装稳定版后，交易所账户会保持断开连接，也无法通过 MochiPrep 平仓，直到你在“设置 > 交易所”安装稳定版的插件。",
+  "Market chart": "市场 K 线图",
+  "Charts with an account's trades": "标出账户成交的 K 线图",
+  "An agent's card": "单个 Agent 的信息",
+  "Who else can use what": "其他人可以用什么",
+  "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "允许的群组或频道里，任何人都能用这些指令。会交易或给 Agent 发消息的指令，一律只有名单上的人能用。",
+  "Positions": "持仓",
+  "Suggestions": "建议"
 }

@@ -71,6 +71,8 @@ mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
 # The Discord plugin, run in-process against the fake Discord, for its tests. Never a normal
 # dependency: the server reaches Discord through the installed plugin.
 mochi-integration-discord = { path = "../mochi-integration-discord", features = ["fake"] }
+# The Telegram plugin, likewise against the fake Telegram.
+mochi-integration-telegram = { path = "../mochi-integration-telegram", features = ["fake"] }
 # Paused time for the timing tests; socket reads and writes for the SSE shutdown test.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tower = { workspace = true }

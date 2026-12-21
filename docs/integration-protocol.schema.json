@@ -29,6 +29,14 @@
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0
+              },
+              "features": {
+                "description": "What this core can do beyond protocol 1 as it first was, such as\n[`FEATURE_SUGGEST`]. An older core sends none.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
               }
             },
             "required": [
@@ -69,6 +77,14 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "open": {
+                "description": "Commands anyone in a chat of `chats` may use, as MochiPrep names them (`chart` for the\nmarket alone, `chart_account` for a chart that names an account). Relay those from\npeople not in `users` too: MochiPrep checks them again. A core from before this field\nsends none.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
               }
             },
             "required": [
@@ -315,7 +331,43 @@
             "required": [
               "kind"
             ]
+          },
+          {
+            "description": "What a `suggest` may be filled in with, best first. At most [`CHOICES_MAX`].",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "choices"
+              },
+              "choices": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Choice"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "choices"
+            ]
           }
+        ]
+      },
+      "Choice": {
+        "description": "One thing a command's option can be: `name` is shown, `value` is filled in.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
         ]
       }
     }
@@ -552,6 +604,56 @@
               "private",
               "sent_at_ms",
               "value"
+            ]
+          },
+          {
+            "description": "Someone is filling in `option` of the command `name` and has typed `typed`. Answered by\none `respond` with [`Answer::Choices`]. Send it only to a core whose `hello` named\n[`FEATURE_SUGGEST`].",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "suggest"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "name": {
+                "type": "string"
+              },
+              "option": {
+                "type": "string"
+              },
+              "typed": {
+                "type": "string",
+                "default": ""
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "name",
+              "option"
             ]
           }
         ]

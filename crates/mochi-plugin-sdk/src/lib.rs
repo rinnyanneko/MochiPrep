@@ -56,8 +56,12 @@ mod tests {
         let dev: Manifest = manifest_at(json, Some("0.2.2-dev.31"));
         assert_eq!((dev.version.as_str(), dev.id), ("0.2.2-dev.31", own.id));
 
-        let json = include_str!("../../mochi-integration-discord/manifest.json");
-        let dev: IntegrationManifest = manifest_at(json, Some("0.2.2-dev.31"));
-        assert_eq!(dev.version, "0.2.2-dev.31");
+        for json in [
+            include_str!("../../mochi-integration-discord/manifest.json"),
+            include_str!("../../mochi-integration-telegram/manifest.json"),
+        ] {
+            let dev: IntegrationManifest = manifest_at(json, Some("0.2.2-dev.31"));
+            assert_eq!(dev.version, "0.2.2-dev.31");
+        }
     }
 }

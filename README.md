@@ -153,7 +153,7 @@ In **Settings > Notifications**, add a Discord webhook or a Telegram bot to hear
 
 For each event, choose **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for Discord and Telegram, separately. **Ping** mentions the Discord or Telegram user ids you list, so your phone rings. In a private Telegram chat, **On** arrives silently and **Ping** with sound. Use **Send test** to check the channel. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
 
-**Settings > Integrations** runs plugins that connect MochiPrep to a chat platform, for example as a bot that can write to you privately. A plugin can post these notifications and, if you allow it, take commands from the people you list: show accounts, positions, agents and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app. The official one is a [Discord bot of your own](docs/DISCORD.md), which you install there; it runs on your computer, so it works only while MochiPrep does. Anyone who wants to write another can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md). An integration plugin runs as you, with no sandbox, so install only ones you trust. One that passes on your commands also passes on your confirmations, so it could confirm one itself.
+**Settings > Integrations** runs plugins that connect MochiPrep to a chat platform, for example as a bot that can write to you privately. A plugin can post these notifications and, if you allow it, take commands from the people you list: show accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app. The official ones are a [Discord bot](docs/DISCORD.md) and a [Telegram bot](docs/TELEGRAM.md) of your own, which you install there; it runs on your computer, so it works only while MochiPrep does. Anyone who wants to write another can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md). An integration plugin runs as you, with no sandbox, so install only ones you trust. One that passes on your commands also passes on your confirmations, so it could confirm one itself.
 
 The desktop app also shows the same events as system notifications, with no setup and with its window closed. Turn this off, or send a test, in **Settings > General > Desktop**. If the test does not appear, check that your system allows notifications from MochiPrep. A browser without the desktop app shows none.
 
@@ -217,6 +217,7 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 - [How to get API keys](docs/API_KEYS.md)
 - [Exchanges, OKX, Bybit and Binance](docs/EXCHANGES.md)
 - [Use MochiPrep from Discord](docs/DISCORD.md)
+- [Use MochiPrep from Telegram](docs/TELEGRAM.md)
 - [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
 - [Integration plugin protocol](docs/INTEGRATION_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)

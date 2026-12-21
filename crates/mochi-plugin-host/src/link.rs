@@ -20,7 +20,7 @@ use std::time::Duration;
 #[cfg(feature = "test-seams")]
 use mochi_exchange::venue::BoxFuture;
 use mochi_plugin_protocol::integration::{
-    IntegrationError, IntegrationEvent, IntegrationManifest, IntegrationRequest,
+    IntegrationError, IntegrationEvent, IntegrationManifest, IntegrationRequest, FEATURE_SUGGEST,
     INTEGRATION_PROTOCOL_VERSION,
 };
 use mochi_plugin_protocol::manifest::Manifest;
@@ -158,6 +158,7 @@ impl Protocol for IntegrationProtocol {
     fn hello() -> IntegrationRequest {
         IntegrationRequest::Hello {
             protocol_version: INTEGRATION_PROTOCOL_VERSION,
+            features: vec![FEATURE_SUGGEST.into()],
         }
     }
 

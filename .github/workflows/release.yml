@@ -204,7 +204,7 @@ jobs:
           mkdir plugin-packages
           while IFS=$'\t' read -r asset_id name; do
             case "$name" in
-              okx-*.mochiplugin | bybit-*.mochiplugin | binance-*.mochiplugin | discord-*.mochiplugin)
+              okx-*.mochiplugin | bybit-*.mochiplugin | binance-*.mochiplugin | discord-*.mochiplugin | telegram-*.mochiplugin)
                 curl -sSfL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
                   -o "plugin-packages/$name" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
                 ;;

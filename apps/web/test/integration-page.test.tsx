@@ -33,7 +33,7 @@ const plugin: InstalledIntegration = {
   translations: { 'zh-Hant': { 'Bot token': '機器人權杖', Posting: '發送', Small: '小' } },
   configured: ['token'],
   values: {},
-  access: { users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '-100', label: 'Alerts' }] },
+  access: { users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '-100', label: 'Alerts' }], open: ['chart'] },
   destinations: [],
   state: 'running',
 };
@@ -119,6 +119,17 @@ describe("an integration plugin's page", () => {
     expect(page({ official: true })).not.toContain('Copy User ID');
   });
 
+  it('explains where Telegram ids come from, only for the official plugin', () => {
+    const official = page({ id: 'telegram', official: true });
+    expect(official).toContain('Write to your bot in a private chat');
+    expect(official).toContain('starts with -');
+    expect(official).toContain('docs/TELEGRAM.md');
+    expect(official).not.toContain('Copy User ID');
+    expect(page({ id: 'telegram' })).not.toContain('Write to your bot');
+    expect(page({ id: 'telegram' })).not.toContain('starts with -');
+    expect(page({ id: 'discord', official: true })).not.toContain('Write to your bot');
+  });
+
   it('shows the translation for the language in use, else English', () => {
     expect(page()).not.toContain('機器人權杖');
     activate('zh-Hant', {});
@@ -194,7 +205,36 @@ describe("an integration plugin's page", () => {
       cleanAccess({
         users: [{ id: ' 42 ', label: ' Me ', ping: true }, { id: ' ', label: '', ping: false }],
         chats: [{ id: '', label: '' }, { id: '', label: 'Forgot the id' }],
+        open: [],
       }),
-    ).toEqual({ users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '', label: 'Forgot the id' }] });
+    ).toEqual({ users: [{ id: '42', label: 'Me', ping: true }], chats: [{ id: '', label: 'Forgot the id' }], open: [] });
+  });
+
+  it('saves the commands opened to everyone with the list', () => {
+    const text = html(<AccessEditor access={{ ...plugin.access, open: ['chart', 'trades'] }} busy={false} onSave={done} />);
+    expect(text).toContain('Who else can use what');
+    expect(text).toContain('Commands that trade or talk to agents always need the list.');
+    const box = (name: string) => new RegExp(`<input[^>]*aria-label="${name}"[^>]*>`).exec(text)![0];
+    expect(box('Market chart')).toContain('checked=""');
+    expect(box('Recent trades')).toContain('checked=""');
+    expect(box('Status')).not.toContain('checked=""');
+    // Kept in one order, and only what can be opened.
+    expect(cleanAccess({ users: [], chats: [], open: ['trades', 'close', 'chart'] }).open).toEqual(['chart', 'trades']);
+  });
+
+  it('offers no switch for commands that trade', () => {
+    const text = html(<AccessEditor access={plugin.access} busy={false} onSave={done} />);
+    const boxes = text.match(/<input type="checkbox"[^>]*aria-label="[^"]*"/g) ?? [];
+    const labels = boxes.map((box) => /aria-label="([^"]*)"/.exec(box)![1]);
+    expect(labels).toEqual([
+      'Market chart',
+      "Charts with an account's trades",
+      'Status',
+      'Positions',
+      'Agents',
+      "An agent's card",
+      'Suggestions',
+      'Recent trades',
+    ]);
   });
 });

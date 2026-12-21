@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use mochi_domain::{AccountVenue, DataSource, PaperAccount};
 use mochi_plugin_host::IntegrationSupervisor;
-use mochi_plugin_protocol::integration::{Answer, Origin, Scope};
+use mochi_plugin_protocol::integration::{Answer, Button, Origin, Scope};
 use mochi_store::{rows, IntegrationAccess, IntegrationRecord};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -26,6 +26,7 @@ use reply::Reply;
 use words::{words, Words};
 
 mod act;
+mod choices;
 mod confirm;
 mod gate;
 mod parse;
@@ -48,9 +49,24 @@ const LOGGED_MAX: usize = 120;
 
 /// What someone asked for.
 pub(super) enum Ask {
-    Command { name: String, args: String },
-    Press { value: String },
+    Command {
+        name: String,
+        args: String,
+    },
+    Press {
+        value: String,
+    },
+    /// Choices for `option` of the command `name`, having typed `typed`.
+    Suggest {
+        name: String,
+        option: String,
+        typed: String,
+    },
 }
+
+/// The longest an option's name, and what was typed in it, may be.
+const OPTION_MAX: usize = 32;
+const TYPED_MAX: usize = 100;
 
 /// Whether a command only lowers risk, by its text alone.
 pub(super) fn only_lowers_risk(name: &str, args: &str) -> bool {
@@ -80,7 +96,21 @@ pub(super) fn is_well_formed(origin: &Origin, ask: &Ask) -> bool {
             Ask::Command { name, args } => {
                 printable(name, NAME_MAX) && args.chars().count() <= ARGS_MAX
             }
-            Ask::Press { value } => printable(value, VALUE_MAX),
+            // A choice carries what it chose as typed, spaces included.
+            Ask::Press { value } => {
+                !value.trim().is_empty()
+                    && value.len() <= VALUE_MAX
+                    && value.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            }
+            Ask::Suggest {
+                name,
+                option,
+                typed,
+            } => {
+                printable(name, NAME_MAX)
+                    && printable(option, OPTION_MAX)
+                    && typed.chars().count() <= TYPED_MAX
+            }
         }
 }
 
@@ -89,6 +119,9 @@ struct Admitted {
     entry: Entry,
     wording: Wording,
     scopes: Vec<String>,
+    /// On the owner's list; else only what `open` names may be used.
+    listed: bool,
+    open: Vec<String>,
 }
 
 /// Everything one command needs.
@@ -98,6 +131,8 @@ struct Asked<'a> {
     wording: &'a Wording,
     words: &'static Words,
     scopes: &'a [String],
+    /// `None` for someone on the list; else what they may use.
+    open: Option<&'a [String]>,
     slots: Arc<Semaphore>,
 }
 
@@ -128,8 +163,22 @@ pub(super) async fn answer(
     slots: Arc<Semaphore>,
 ) -> Option<(Answer, Option<OwnedSemaphorePermit>)> {
     let runtime = runtime.upgrade()?;
+    if let Ask::Suggest {
+        name,
+        option,
+        typed,
+    } = ask
+    {
+        return Some((suggest(&runtime, caller, name, option, typed).await, None));
+    }
     let who = caller.clone();
-    let admitted = runtime.call(move |r| r.admit(&who)).await.ok()??;
+    let open = match &ask {
+        Ask::Command { name, args } => parse::open_name(name, args),
+        Ask::Press { value } => press_open_name(value),
+        Ask::Suggest { .. } => None,
+    };
+    let admitted = runtime.call(move |r| r.admit(&who, open)).await.ok()??;
+    let listed = admitted.listed;
     let words = words(admitted.wording.locale);
     let done = match admitted.entry {
         Entry::Silent => return None,
@@ -142,25 +191,41 @@ pub(super) async fn answer(
             "a command",
             Reply::refused(words.slow_down, "refused: too many in a minute"),
         ),
-        Entry::Run => {
+        Entry::Run | Entry::Open => {
             let asked = Asked {
                 runtime: &runtime,
                 caller: &caller,
                 wording: &admitted.wording,
                 words,
                 scopes: &admitted.scopes,
+                open: (!listed).then_some(admitted.open.as_slice()),
                 slots,
             };
             match ask {
                 Ask::Command { name, args } => asked.command(&name, &args).await,
                 Ask::Press { value } => asked.press(&value).await,
+                Ask::Suggest { .. } => unreachable!("answered above"),
             }
         }
     };
-    let Done { asked, reply, slot } = done;
+    let Done {
+        asked,
+        mut reply,
+        slot,
+    } = done;
+    if !listed {
+        // Only what they may press: never what runs a trade, or reads what is closed to them.
+        let open = admitted.open;
+        reply.buttons.retain(|button| {
+            press_open_name(&button.value).is_some_and(|name| open.iter().any(|o| o == name))
+        });
+    }
     let answer = runtime
         .call(move |r| {
-            r.log_command(&caller, &asked, &reply.outcome);
+            // Those not on the list are counted by the gate, never named.
+            if listed {
+                r.log_command(&caller, &asked, &reply.outcome);
+            }
             let secrets = r.secrets();
             let clean = |text: &str| redact_secrets(text, secrets.iter().map(String::as_str));
             reply.answer(clean, words.more, unix_ms())
@@ -168,6 +233,48 @@ pub(super) async fn answer(
         .await
         .ok()?;
     Some((answer, slot))
+}
+
+/// What `option` of `name` can be. Refused or not, the answer is choices: none says nothing.
+async fn suggest(
+    runtime: &RuntimeHandle,
+    caller: Caller,
+    name: String,
+    option: String,
+    typed: String,
+) -> Answer {
+    let open = match (name.as_str(), option.as_str()) {
+        ("chart", "account") => vec!["chart_account"],
+        // Part of either chart.
+        ("chart", "symbol") => vec!["chart", "chart_account"],
+        _ => parse::open_name(&name, "").into_iter().collect(),
+    };
+    let choices = runtime
+        .call(move |r| {
+            let (scopes, stranger) = r.admit_suggest(&caller, &open)?;
+            let scope = parse::row(&name).map(|(_, _, scope)| *scope)?;
+            let granted = super::scope_names(&[scope].into());
+            if !granted.iter().all(|name| scopes.contains(name)) {
+                return None;
+            }
+            choices::choices(r, &option, &typed, stranger.as_deref()).ok()
+        })
+        .await;
+    Answer::Choices {
+        choices: choices.ok().flatten().unwrap_or_default(),
+    }
+}
+
+/// The open name a press needs from someone not on the list: only one that runs a read command.
+fn press_open_name(value: &str) -> Option<&'static str> {
+    let (kind, rest) = value.split_once(':')?;
+    match kind {
+        "execute" | "dismiss" | "confirm" | "cancel" => None,
+        "agent" | "pause" | "start" | "resume" | "tell" | "mode" | "chart" => {
+            parse::open_name(kind, rest).filter(|name| *name != "help")
+        }
+        _ => None,
+    }
 }
 
 impl Asked<'_> {
@@ -186,6 +293,19 @@ impl Asked<'_> {
         // Until it is understood, its text may be anything, so the log only gets the name.
         if !self.may(scope) {
             return Done::new(name, self.no_permission());
+        }
+        // Without what it must name, a command asks which, with a button for each.
+        if args.is_empty() && usage.starts_with('<') {
+            let (words, stranger) = (self.words, self.open.map(<[String]>::to_vec));
+            let picked = self
+                .runtime
+                .call(move |r| choices::picker(r, name, words, stranger.as_deref()))
+                .await;
+            match picked {
+                Ok(Ok(Some(reply))) => return Done::new(name, reply),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) | Err(error) => return Done::new(name, self.failed(&error)),
+            }
         }
         // What stops trading must not fail over a list it does not need.
         let known = match name {
@@ -206,6 +326,21 @@ impl Asked<'_> {
         };
         match parse::parse(name, args, &known) {
             Ok(command) => self.run(asked, command).await,
+            // An agent without a mode: which mode, with a button each.
+            Err(Misread::Usage) if name == "mode" => match parse::parse("agent", args, &known) {
+                Ok(Command::Agent { agent }) => {
+                    let mut reply = Reply::new("👉", self.words.which_mode);
+                    reply.buttons = ["signal", "auto"]
+                        .map(|mode| Button {
+                            label: mode.into(),
+                            value: format!("mode:{agent} {mode}"),
+                        })
+                        .into();
+                    reply.outcome = "asked which".into();
+                    Done::new(asked, reply)
+                }
+                _ => Done::new(name, self.misread(name, usage, Misread::Usage)),
+            },
             Err(misread) => Done::new(name, self.misread(name, usage, misread)),
         }
     }
@@ -243,6 +378,10 @@ impl Asked<'_> {
                 let (command, plan) = (open.command, Some(open.plan));
                 return self.run_in(slot, asked, command, plan).await;
             }
+            // A choice from a list or a chart: as if the command had been typed with it.
+            "agent" | "pause" | "start" | "resume" | "tell" | "mode" | "chart" => {
+                return Box::pin(self.command(kind, rest)).await;
+            }
             _ => return gone("an unknown button"),
         };
         self.run(format!("{kind} {rest} (button)"), command).await
@@ -274,7 +413,7 @@ impl Asked<'_> {
     ) -> Done {
         let scope = command.scope();
         // Again for a button: the owner may have taken the permission away since.
-        if !self.may(scope) {
+        if !self.may(scope) || !self.opened(&command) {
             return Done::new(asked, self.no_permission());
         }
         let reply = match scope {
@@ -299,6 +438,14 @@ impl Asked<'_> {
         names.iter().all(|name| self.scopes.contains(name))
     }
 
+    /// Whether someone not on the list may use `command`; anyone on it may.
+    fn opened(&self, command: &Command) -> bool {
+        self.open.is_none_or(|open| {
+            let name = command.open_name();
+            name.is_some_and(|name| open.iter().any(|o| o == name))
+        })
+    }
+
     fn no_permission(&self) -> Reply {
         Reply::refused(self.words.no_permission, "refused: no permission")
     }
@@ -307,12 +454,22 @@ impl Asked<'_> {
         Reply::failed(self.words.failed, error)
     }
 
-    /// The commands this plugin may relay.
+    /// The commands this plugin may relay, and that this person may use.
     fn help(&self, title: &str, outcome: &str) -> Reply {
+        let has = |name: &str| self.open.is_none_or(|open| open.iter().any(|o| o == name));
         let lines: Vec<String> = parse::TABLE
             .iter()
             .filter(|(_, _, scope)| self.may(*scope))
-            .map(|(name, usage, _)| format!("{name} {usage}").trim_end().to_string())
+            .filter_map(|(name, usage, _)| match *name {
+                // A chart with an account and one without are opened apart.
+                "chart" if !has("chart_account") => {
+                    has("chart").then(|| "chart <symbol> [timeframe]".to_string())
+                }
+                "chart" if !has("chart") => {
+                    Some("chart <symbol> [timeframe] <account>".to_string())
+                }
+                name => has(name).then(|| format!("{name} {usage}").trim_end().to_string()),
+            })
             .collect();
         let mut reply = Reply::new("ℹ️", title).note(lines.join("\n"));
         reply.outcome = outcome.into();
@@ -348,11 +505,36 @@ impl Runtime {
 
     /// Decides about `caller` by the owner's records as they are now. `None`: the plugin was
     /// stopped or replaced.
-    fn admit(&mut self, caller: &Caller) -> Option<Admitted> {
+    /// Whether `caller` may be offered choices, and if so the plugin's scopes and, for someone
+    /// not on the list, what they may use. `None`: offer nothing.
+    fn admit_suggest(
+        &mut self,
+        caller: &Caller,
+        open: &[&str],
+    ) -> Option<(Vec<String>, Option<Vec<String>>)> {
         let record = self.relay_record(caller)?;
-        // A list that cannot be read allows no one.
         let access: IntegrationAccess =
-            mochi_store::integration_access(self.connection(), &caller.id).unwrap_or_default();
+            mochi_store::integration_access(self.connection(), &caller.id)
+                .unwrap_or_else(|_| IntegrationAccess::closed());
+        let started = self.integrations.started;
+        let gate = self
+            .integrations
+            .gates
+            .entry(caller.id.clone())
+            .or_insert_with(|| Gate::new(started));
+        if !gate.suggest(&access, &caller.origin, open, Instant::now()) {
+            return None;
+        }
+        let listed = gate::is_listed(&access, &caller.origin);
+        Some((record.scopes, (!listed).then_some(access.open)))
+    }
+
+    fn admit(&mut self, caller: &Caller, open: Option<&str>) -> Option<Admitted> {
+        let record = self.relay_record(caller)?;
+        // A list that cannot be read allows no one, and opens nothing.
+        let access: IntegrationAccess =
+            mochi_store::integration_access(self.connection(), &caller.id)
+                .unwrap_or_else(|_| IntegrationAccess::closed());
         let (wording, at) = (self.notify_wording(), Instant::now());
         let started = self.integrations.started;
         let gate = self
@@ -360,11 +542,18 @@ impl Runtime {
             .gates
             .entry(caller.id.clone())
             .or_insert_with(|| Gate::new(started));
-        let entry = gate.enter(&access, &caller.origin, unix_ms(), at);
+        let entry = gate.enter(&access, &caller.origin, open, unix_ms(), at);
         let strangers = gate.strangers_to_log(at);
+        let opened = gate.open_to_log(at);
         if let (Some(count), Some(log)) = (strangers, &self.operation_logs) {
             log.record(format_args!(
                 "chat {}: {count} commands from people not on the list",
+                caller.id
+            ));
+        }
+        if let (Some(count), Some(log)) = (opened, &self.operation_logs) {
+            log.record(format_args!(
+                "chat {}: {count} open commands from people not on the list",
                 caller.id
             ));
         }
@@ -372,6 +561,8 @@ impl Runtime {
             entry,
             wording,
             scopes: record.scopes,
+            listed: gate::is_listed(&access, &caller.origin),
+            open: access.open,
         })
     }
 

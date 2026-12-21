@@ -27,7 +27,7 @@ While the bot is in no server, its page shows a link. Open it, choose your serve
 
 ## 4. Say who and where
 
-MochiPrep answers only the people you list, and in a server only in the channels you list.
+MochiPrep answers the people you list, and in a server only in the channels you list. Anyone else in a listed channel can use only the market chart, unless you change that (see [Who sees what](#who-sees-what)).
 
 1. In Discord, open **User Settings > Advanced** and turn on **Developer Mode**.
 2. Right-click your own name and choose **Copy User ID**. Add it under **People**.
@@ -47,19 +47,20 @@ Type `/` in a private chat with the bot or in a listed channel.
 | command | what it does |
 | --- | --- |
 | `/help` | Lists the commands. |
-| `/status`, `/positions`, `/agents`, `/agent`, `/signals` | Show your accounts, positions, agents and waiting suggestions. |
-| `/chart` | A candle chart as a picture. The plugin's settings choose the timeframe when you do not. |
+| `/status`, `/positions`, `/agents`, `/agent`, `/signals`, `/trades` | Show your accounts, positions, agents, waiting suggestions and the latest fills. |
+| `/chart` | A candle chart as a picture, with buttons for other timeframes. The plugin's settings choose the timeframe when you do not. |
 | `/pause`, `/stop_all`, `/disarm`, `/dismiss` | Run at once, since they only lower risk. |
 | `/start`, `/resume`, `/close`, `/execute` | Ask first. Nothing happens until you press **Confirm**, within 60 seconds. |
 | `/mode`, `/tell` | Switch an agent between signal and auto, or write to it. They ask first when that could lead to real orders. |
 
-You can give 20 commands a minute. A command that reaches MochiPrep too late is not run, and the answer says so. If Discord says that the application did not respond, the command did not reach MochiPrep and did not run.
+While you fill in a symbol, an account, an agent or a suggestion, Discord lists what fits: your open positions' pairs first, then your agents' pairs and the rest. A command that needs an agent or a suggestion and comes without one gets a button for each. You can give 20 commands a minute. A command that reaches MochiPrep too late is not run, and the answer says so. If Discord says that the application did not respond, the command did not reach MochiPrep and did not run.
 
 ## Who sees what
 
 - Everyone in a channel sees the answers given there, whether or not they are on your list. Turn on **Answer only to me in channels** in the plugin's settings, or use the private chat. Notifications to a channel are always visible to everyone in it.
-- Someone who is not on your list is told "Not available", and only they see that.
-- In a server, Discord shows the commands only to its administrators. To let someone else use them, open **Server Settings > Integrations**, choose the bot and add them there. They must also be on your list in MochiPrep: MochiPrep checks that itself, every time.
+- Someone who is not on your list is told "Not available", and only they see that, unless they use a command you opened in a listed channel.
+- Under **Who else can use what**, you choose which commands that only read anyone in your listed channels may use, with the buttons on their answers. The market chart is open unless you turn it off, also for a list you saved before this choice existed. Commands that trade or talk to agents always need the list. People not on the list may give 5 commands a minute each, and 30 a minute together, and Discord shows them only the commands you opened.
+- In a server, Discord shows the commands only to its administrators. To let someone else use them, open **Server Settings > Integrations**, choose the bot and add them there. Except for the commands you opened, they must also be on your list in MochiPrep: MochiPrep checks that itself, every time.
 
 ## If something goes wrong
 

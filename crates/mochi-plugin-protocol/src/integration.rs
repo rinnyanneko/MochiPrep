@@ -145,6 +145,10 @@ pub struct IntegrationManifest {
 pub enum IntegrationRequest {
     Hello {
         protocol_version: u32,
+        /// What this core can do beyond protocol 1 as it first was, such as
+        /// [`FEATURE_SUGGEST`]. An older core sends none.
+        #[serde(default)]
+        features: Vec<String>,
     },
     /// The owner's config values, and the user ids and chats they allow. Sent after every start
     /// and again whenever the owner changes any of it; it replaces what was sent before.
@@ -152,6 +156,12 @@ pub enum IntegrationRequest {
         config: BTreeMap<String, String>,
         users: Vec<String>,
         chats: Vec<String>,
+        /// Commands anyone in a chat of `chats` may use, as MochiPrep names them (`chart` for the
+        /// market alone, `chart_account` for a chart that names an account). Relay those from
+        /// people not in `users` too: MochiPrep checks them again. A core from before this field
+        /// sends none.
+        #[serde(default)]
+        open: Vec<String>,
     },
     /// Where the plugin can post: a list of [`Destination`].
     Destinations,
@@ -176,19 +186,25 @@ pub enum IntegrationRequest {
 impl fmt::Debug for IntegrationRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            IntegrationRequest::Hello { protocol_version } => f
+            IntegrationRequest::Hello {
+                protocol_version,
+                features,
+            } => f
                 .debug_struct("Hello")
                 .field("protocol_version", protocol_version)
+                .field("features", features)
                 .finish(),
             IntegrationRequest::Configure {
                 config,
                 users,
                 chats,
+                open,
             } => f
                 .debug_struct("Configure")
                 .field("config", &config.keys().collect::<Vec<_>>())
                 .field("users", users)
                 .field("chats", chats)
+                .field("open", open)
                 .finish(),
             IntegrationRequest::Destinations => f.write_str("Destinations"),
             IntegrationRequest::Deliver {
@@ -276,6 +292,33 @@ pub enum Answer {
     },
     /// Not someone the owner allows, or not there. Say nothing about why, or nothing at all.
     Denied,
+    /// What a `suggest` may be filled in with, best first. At most [`CHOICES_MAX`].
+    Choices { choices: Vec<Choice> },
+}
+
+/// What the core can do beyond protocol 1 as it first was, named in `hello`.
+pub const FEATURE_SUGGEST: &str = "suggest";
+pub const CHOICES_MAX: usize = 25;
+/// In characters.
+pub const CHOICE_NAME_MAX: usize = 100;
+/// In bytes.
+pub const CHOICE_VALUE_MAX: usize = 100;
+
+/// One thing a command's option can be: `name` is shown, `value` is filled in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Choice {
+    pub name: String,
+    pub value: String,
+}
+
+/// Whether `choices` is within what every platform shows.
+pub fn choices_fit(choices: &[Choice]) -> bool {
+    choices.len() <= CHOICES_MAX
+        && choices.iter().all(|choice| {
+            let name = choice.name.chars().count();
+            (1..=CHOICE_NAME_MAX).contains(&name)
+                && (1..=CHOICE_VALUE_MAX).contains(&choice.value.len())
+        })
 }
 
 impl fmt::Debug for Answer {
@@ -287,6 +330,10 @@ impl fmt::Debug for Answer {
                 .field("image_len", &image.as_ref().map(String::len))
                 .finish(),
             Answer::Denied => f.write_str("Denied"),
+            Answer::Choices { choices } => f
+                .debug_struct("Choices")
+                .field("count", &choices.len())
+                .finish(),
         }
     }
 }
@@ -350,6 +397,17 @@ pub enum IntegrationEvent {
         origin: Origin,
         value: String,
     },
+    /// Someone is filling in `option` of the command `name` and has typed `typed`. Answered by
+    /// one `respond` with [`Answer::Choices`]. Send it only to a core whose `hello` named
+    /// [`FEATURE_SUGGEST`].
+    Suggest {
+        #[serde(flatten)]
+        origin: Origin,
+        name: String,
+        option: String,
+        #[serde(default)]
+        typed: String,
+    },
 }
 
 /// What someone typed, and a confirmation's code, are shown as their lengths only.
@@ -371,6 +429,18 @@ impl fmt::Debug for IntegrationEvent {
                 .debug_struct("Press")
                 .field("origin", origin)
                 .field("value_len", &value.len())
+                .finish(),
+            IntegrationEvent::Suggest {
+                origin,
+                name,
+                option,
+                typed,
+            } => f
+                .debug_struct("Suggest")
+                .field("origin", origin)
+                .field("name", name)
+                .field("option", option)
+                .field("typed_len", &typed.len())
                 .finish(),
         }
     }

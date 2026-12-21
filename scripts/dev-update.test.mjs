@@ -102,9 +102,10 @@ test('the plugins are published only with the signed catalogs of this very build
   assert.equal(okx.version, version);
   assert.equal(okx.targets[KNOWN_TRIPLES[0]].url, `${base}/${version}-${commit}-r1/okx-${KNOWN_TRIPLES[0]}.mochiplugin`);
   assert.ok(existsSync(join(root, 'good', `binance-${KNOWN_TRIPLES[5]}.mochiplugin`)));
-  const [discord] = JSON.parse(readFileSync(join(root, 'good', 'integrations.json'), 'utf8')).plugins;
-  assert.deepEqual([discord.id, discord.version], ['discord', version]);
+  const integrations = JSON.parse(readFileSync(join(root, 'good', 'integrations.json'), 'utf8')).plugins;
+  assert.deepEqual(integrations.map((plugin) => [plugin.id, plugin.version]), [['discord', version], ['telegram', version]]);
   assert.ok(existsSync(join(root, 'good', `discord-${KNOWN_TRIPLES[5]}.mochiplugin`)));
+  assert.ok(existsSync(join(root, 'good', `telegram-${KNOWN_TRIPLES[5]}.mochiplugin`)));
 
   // Neither catalog is published when the other one is wrong.
   for (const [kind, file] of Object.entries(CATALOG_FILES)) {

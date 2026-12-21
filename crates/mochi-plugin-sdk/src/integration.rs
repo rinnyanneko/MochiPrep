@@ -40,6 +40,10 @@ pub struct Settings {
     pub users: Vec<String>,
     /// The chats the owner allows.
     pub chats: Vec<String>,
+    /// The commands anyone in those chats may use: relay them from people not in `users` too.
+    pub open: Vec<String>,
+    /// What MochiPrep said it can do in `hello`, such as `suggest`.
+    pub features: Vec<String>,
 }
 
 /// Tells MochiPrep what happens on the platform.
@@ -63,6 +67,18 @@ impl EventSender {
     /// Someone pressed the button with this `value`. Answered as a command is.
     pub fn press(&self, origin: Origin, value: String) {
         let _ = self.0.send(IntegrationEvent::Press { origin, value });
+    }
+
+    /// Someone is filling in `option` of `name` and typed `typed`; the choices come to
+    /// [`Integration::respond`]. Only when [`Settings::features`] has `suggest`.
+    pub fn suggest(&self, origin: Origin, name: String, option: String, typed: String) {
+        let event = IntegrationEvent::Suggest {
+            origin,
+            name,
+            option,
+            typed,
+        };
+        let _ = self.0.send(event);
     }
 }
 
@@ -150,6 +166,7 @@ where
     });
 
     let mut stopped_by = None;
+    let mut features = Vec::new();
     let mut line = Zeroizing::new(Vec::with_capacity(LINE_CAPACITY));
     loop {
         line.zeroize();
@@ -175,11 +192,15 @@ where
             continue;
         };
         match request {
-            IntegrationRequest::Hello { .. } => reply(&out, id, to_value(I::manifest())).await,
+            IntegrationRequest::Hello { features: said, .. } => {
+                features = said;
+                reply(&out, id, to_value(I::manifest())).await;
+            }
             IntegrationRequest::Configure {
                 config,
                 users,
                 chats,
+                open,
             } => {
                 let settings = Settings {
                     config: config
@@ -188,6 +209,8 @@ where
                         .collect(),
                     users,
                     chats,
+                    open,
+                    features: features.clone(),
                 };
                 let _ = configure.send((id, settings));
             }
@@ -409,6 +432,7 @@ mod tests {
             config: BTreeMap::from([("token".to_string(), token.to_string())]),
             users: Vec::new(),
             chats: Vec::new(),
+            open: Vec::new(),
         }
     }
 
@@ -434,6 +458,7 @@ mod tests {
         let (_, mut pipe) = Recorder::start();
         let hello = IntegrationRequest::Hello {
             protocol_version: 1,
+            features: Vec::new(),
         };
         assert_eq!(
             pipe.ok(1, hello).await,

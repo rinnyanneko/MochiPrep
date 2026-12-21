@@ -5,6 +5,7 @@ use mochi_core::paper::PaperStore;
 use mochi_decimal::Dec;
 use mochi_domain::time::iso_string;
 use mochi_domain::{DataSource, ExchangeId, OrderSide, PaperAccount, PositionView, Timeframe};
+use mochi_plugin_protocol::integration::Button;
 use mochi_store::rows::{self, Agent};
 use serde_json::Value;
 
@@ -23,6 +24,12 @@ use crate::runtime::Runtime;
 const DECISIONS: usize = 3;
 /// The characters of a suggestion's id that are shown, enough to name it.
 const SIGNAL_SHOWN: usize = 8;
+/// The timeframes a chart has buttons for.
+const CHART_TIMEFRAMES: [&str; 3] = ["15m", "1h", "4h"];
+/// The longest button value a platform carries.
+const BUTTON_VALUE_MAX: usize = 64;
+/// The fills `/trades` shows.
+const TRADES: usize = 10;
 /// The candles of a chart, and the account's latest fills it looks for marks in.
 const CANDLES: usize = 120;
 const FILLS: usize = 500;
@@ -40,6 +47,7 @@ impl Asked<'_> {
                 timeframe,
                 account,
             } => self.chart(symbol, timeframe, account).await,
+            Command::Trades { account } => self.trades(account).await,
             _ => unreachable!("not a command of this permission"),
         }
     }
@@ -115,6 +123,46 @@ impl Asked<'_> {
         }
         notes.extend(away);
         Ok(reply.note(notes.join("\n")))
+    }
+
+    /// The latest fills of the chat accounts, or of one, newest first.
+    async fn trades(&self, only: Option<String>) -> Result<Reply, ApiError> {
+        let w = self.words;
+        let read = self.runtime.call(move |r| {
+            let mut found = Vec::new();
+            for account in r.chat_accounts()? {
+                if only.as_ref().is_some_and(|id| *id != account.id) {
+                    continue;
+                }
+                let fills = r.engine().store().list_fills(&account.id, TRADES);
+                let fills = fills.map_err(|e| r.api_error(e))?;
+                found.extend(fills.into_iter().map(|fill| (fill, account.clone())));
+            }
+            Ok::<_, ApiError>(found)
+        });
+        let mut found = read.await??;
+        // Newest first. Of one time, an account's stay as they were read, the last recorded
+        // first: ids are random, so they say nothing about the order.
+        found.sort_by_key(|(fill, _)| std::cmp::Reverse(fill.ts));
+        let mut reply = Reply::new("🧾", w.recent_trades);
+        if found.is_empty() {
+            return Ok(reply.note(w.no_trades));
+        }
+        for (fill, account) in found.into_iter().take(TRADES) {
+            let side = match fill.side {
+                OrderSide::Buy => w.buy,
+                OrderSide::Sell => w.sell,
+            };
+            let name = format!("{side} {} · {}", fill.symbol, account_label(w, &account));
+            let lines = [
+                format!("{}: {}", w.quantity, grouped(&fill.quantity)),
+                format!("{}: {}", w.price, grouped(&fill.price)),
+                format!("{}: {}", w.fee, grouped(&fill.fee)),
+                iso_string(fill.ts),
+            ];
+            reply = reply.field(name, lines.join("\n"));
+        }
+        Ok(reply)
     }
 
     fn position_lines(&self, view: &PositionView) -> String {
@@ -289,6 +337,19 @@ impl Asked<'_> {
         if let Some(account) = &account {
             reply = reply.field(w.account, account_label(w, account));
         }
+        // The same chart in the other timeframes, where its button value fits.
+        let on = account
+            .as_ref()
+            .map_or(String::new(), |a| format!(" {}", a.id));
+        reply.buttons = CHART_TIMEFRAMES
+            .iter()
+            .filter(|other| **other != timeframe)
+            .map(|other| Button {
+                label: (*other).into(),
+                value: format!("chart:{symbol} {other}{on}"),
+            })
+            .filter(|button| button.value.len() <= BUTTON_VALUE_MAX)
+            .collect();
         reply.image = Some(base64::engine::general_purpose::STANDARD.encode(png));
         Ok(reply)
     }

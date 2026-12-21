@@ -113,6 +113,61 @@ words! {
         "沒有持倉",
         "没有持仓",
         "ポジションはありません";
+    which_agent:
+        "Which agent?",
+        "哪個 Agent？",
+        "哪个 Agent？",
+        "どのエージェント？";
+    which_signal:
+        "Which suggestion?",
+        "哪個建議？",
+        "哪个建议？",
+        "どの提案？";
+    which_pair:
+        "Which pair?",
+        "哪個交易對？",
+        "哪个交易对？",
+        "どの銘柄？";
+    which_mode:
+        "Which mode?",
+        "哪種模式？",
+        "哪种模式？",
+        "どのモード？";
+    recent_trades:
+        "Recent trades",
+        "最近成交",
+        "最近成交",
+        "最近の約定";
+    no_trades:
+        "No trades yet",
+        "還沒有成交",
+        "还没有成交",
+        "約定はまだありません";
+    buy:
+        "BUY",
+        "買入",
+        "买入",
+        "買い";
+    sell:
+        "SELL",
+        "賣出",
+        "卖出",
+        "売り";
+    quantity:
+        "Quantity",
+        "數量",
+        "数量",
+        "数量";
+    price:
+        "Price",
+        "價格",
+        "价格",
+        "価格";
+    fee:
+        "Fee",
+        "手續費",
+        "手续费",
+        "手数料";
     no_agents:
         "There are no agents yet",
         "還沒有代理",

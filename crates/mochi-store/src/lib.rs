@@ -16,7 +16,7 @@ pub use integrations::{
     integrations, save_integration_config, save_sealed_integration_config,
     saved_integration_config_ids, sealed_integration_configs, set_integration_access,
     set_integration_destinations, upsert_integration, IntegrationAccess, IntegrationChat,
-    IntegrationRecord, IntegrationUser,
+    IntegrationRecord, IntegrationUser, OPENABLE,
 };
 pub use paper::SqlitePaperStore;
 pub use plugins::{delete_plugin, key_line, plugins, upsert_plugin, PluginRecord};

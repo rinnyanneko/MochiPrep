@@ -988,6 +988,8 @@
   "Settings for {name}": "{name} の設定",
   "Install {name}": "{name} をインストール",
   "Update to {version}": "{version} に更新",
+  "Write to your bot in a private chat. You will appear in the plugin's status with your id; add it here.": "ボットに個別チャットでメッセージを送ると、プラグインの状態にあなたの ID が表示されます。それをここに追加してください。",
+  "A group's id starts with -. Send any command there and the bot tells you the id privately.": "グループの ID は - で始まります。グループでコマンドを送ると、ボットが ID を個別に知らせます。",
   "Step-by-step guide": "手順の説明",
   "In Discord, turn on Developer Mode in User Settings > Advanced. Then right-click your name > Copy User ID, or a channel > Copy Channel ID.": "Discord の「ユーザー設定 > 詳細設定」で開発者モードをオンにし、自分の名前を右クリック >「ユーザー ID をコピー」、またはチャンネルを右クリック >「チャンネル ID をコピー」を選びます。",
   "Installing it disarms and disconnects every {name} account. Accounts with saved keys reconnect at once while MochiPrep is unlocked, else at the next unlock. Real-money accounts stay disarmed until you arm them again. Orders already on {name} stay there.": "インストールすると、すべての {name} 口座の発注が無効になり切断されます。キー保存済みの口座は、MochiPrep がロック解除中ならすぐに、そうでなければ次の解除時に再接続します。本物のお金の口座は、もう一度有効にするまで発注無効のままです。{name} にある注文はそのまま残ります。",
@@ -995,5 +997,12 @@
   "Update {name}?": "{name} を更新しますか？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "この取引所のペアは {name} プラグイン {installed} が読み取っています。上でバージョン {version} をインストールでき、より多くのペアが表示される可能性があります。",
   "The Discord plugin from Dev stops too, and sends no notifications until you install the Stable one in Settings > Integrations.": "Dev 版の Discord プラグインも停止し、「設定 > 連携」で安定版をインストールするまで通知を送りません。",
-  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "安定版は Dev 版の取引所プラグインを受け付けません。安定版のインストール後は、「設定 > 取引所」で安定版のプラグインをインストールするまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できません。"
+  "Stable does not accept exchange plugins from Dev. After the Stable version installs, exchange accounts stay disconnected, and their positions cannot be closed through MochiPrep, until you install the Stable plugins in Settings > Exchanges.": "安定版は Dev 版の取引所プラグインを受け付けません。安定版のインストール後は、「設定 > 取引所」で安定版のプラグインをインストールするまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できません。",
+  "Market chart": "相場チャート",
+  "Charts with an account's trades": "口座の約定を示したチャート",
+  "An agent's card": "エージェントの詳細",
+  "Who else can use what": "ほかの人が使えるもの",
+  "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "許可したグループやチャンネルでは、だれでもこれらを使えます。取引やエージェントへの指示を行うコマンドは、常に一覧の人だけが使えます。",
+  "Positions": "ポジション",
+  "Suggestions": "提案"
 }

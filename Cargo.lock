@@ -2692,6 +2692,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-integration-telegram"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "mochi-integration-telegram",
+ "mochi-plugin-protocol",
+ "mochi-plugin-sdk",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "mochi-launcher"
 version = "0.2.1"
 dependencies = [
@@ -2850,6 +2864,7 @@ dependencies = [
  "mochi-exchange-bybit",
  "mochi-exchange-okx",
  "mochi-integration-discord",
+ "mochi-integration-telegram",
  "mochi-launcher-core",
  "mochi-market",
  "mochi-plugin-host",
