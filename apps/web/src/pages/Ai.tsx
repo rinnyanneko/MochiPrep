@@ -7,7 +7,7 @@ import { AgentsPage } from './Agents';
 import { DecisionsPage } from './Decisions';
 
 // Only the arena draws a chart, so the charting library waits for it.
-const ArenaPage = lazyPage(() => import('./Arena').then((m) => ({ default: m.ArenaPage })));
+const ArenaPage = lazyPage('arena', () => import('./Arena').then((m) => ({ default: m.ArenaPage })));
 
 export function AiPage() {
   const tab = useApp((s) => s.tab);

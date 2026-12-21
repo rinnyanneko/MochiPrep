@@ -35,6 +35,41 @@ test('a page that still cannot load says so, keeps the shell and does not reload
   await expect(page.getByTestId('time-zone')).toBeVisible();
 });
 
+test('a part of a page that still cannot load does not reload forever either', async ({ page }) => {
+  await open(page);
+  let loads = 0;
+  page.on('load', () => loads++);
+  // The AI page around the arena loads each time, which must not count as the arena's success.
+  await page.route(/\/src\/pages\/Arena\.tsx/, (route) => route.fulfill({ status: 404, json: { error: 'Not found' } }));
+  await page.evaluate(() => { location.hash = 'ai/arena'; });
+  await expect(page.getByTestId('page-error')).toBeVisible();
+  expect(loads).toBe(1);
+});
+
+test('a page that could not load does not reload another one opened meanwhile', async ({ page }) => {
+  await open(page);
+  let loads = 0;
+  page.on('load', () => loads++);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route(HISTORY_CHUNK, (route) => route.fulfill({ status: 404, json: { error: 'Not found' } }));
+  const asked = page.waitForRequest((request) => new URL(request.url()).pathname === '/');
+  await page.route((url) => url.pathname === '/', async (route) => {
+    await held;
+    await route.fulfill({ body: 'ok' });
+  }, { times: 1 });
+  await history(page).click();
+  await asked;
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByTestId('time-zone')).toBeVisible();
+  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === '/');
+  answer();
+  await answered;
+  await page.waitForTimeout(1000);
+  expect(loads).toBe(0);
+  await expect(page.getByTestId('time-zone')).toBeVisible();
+});
+
 test('a page that throws while rendering leaves the shell and the other pages working', async ({ page }) => {
   // An account without its balance: any data a page did not expect.
   await page.route('**/api/accounts', (route) => route.fulfill({ json: [{ id: 'x', name: 'X', source: 'REPLAY', venue: 'PAPER' }] }));

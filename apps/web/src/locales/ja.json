@@ -1011,5 +1011,6 @@
   "Suggestions": "提案",
   "This page stopped because of an error": "エラーのためこのページは停止しました",
   "Agents and orders run in the backend and are not affected. Reload to open the page again.": "エージェントと注文はバックエンドで動作しており、影響はありません。再読み込みするとページを開き直せます。",
-  "Reload the page": "ページを再読み込み"
+  "Reload the page": "ページを再読み込み",
+  "The backend's answer could not be read": "バックエンドの応答を読み取れませんでした"
 }

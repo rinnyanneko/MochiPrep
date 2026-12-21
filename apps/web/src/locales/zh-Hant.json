@@ -1011,5 +1011,6 @@
   "Suggestions": "建議",
   "This page stopped because of an error": "此頁面發生錯誤而停止",
   "Agents and orders run in the backend and are not affected. Reload to open the page again.": "代理與訂單在後端執行，不受影響。重新載入即可再次開啟此頁。",
-  "Reload the page": "重新載入頁面"
+  "Reload the page": "重新載入頁面",
+  "The backend's answer could not be read": "無法讀取後端的回應"
 }
