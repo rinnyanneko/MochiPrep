@@ -27,7 +27,7 @@ While the bot is in no server, its page shows a link. Open it, choose your serve
 
 ## 4. Say who and where
 
-MochiPrep answers only the people you list, and in a server only in the channels you list.
+MochiPrep answers the people you list, and in a server only in the channels you list. Anyone else in a listed channel can use only the market chart, unless you change that (see [Who sees what](#who-sees-what)).
 
 1. In Discord, open **User Settings > Advanced** and turn on **Developer Mode**.
 2. Right-click your own name and choose **Copy User ID**. Add it under **People**.
@@ -58,8 +58,8 @@ While you fill in a symbol, an account, an agent or a suggestion, Discord lists 
 ## Who sees what
 
 - Everyone in a channel sees the answers given there, whether or not they are on your list. Turn on **Answer only to me in channels** in the plugin's settings, or use the private chat. Notifications to a channel are always visible to everyone in it.
-- Someone who is not on your list is told "Not available", and only they see that.
-- Under **Who else can use what**, you can let anyone in your listed channels use some commands that only read, such as the market chart. Commands that trade or talk to agents always need the list. People not on the list may give 5 commands a minute each, and 30 a minute together, and Discord shows them only the commands you opened.
+- Someone who is not on your list is told "Not available", and only they see that, unless they use a command you opened in a listed channel.
+- Under **Who else can use what**, you choose which commands that only read anyone in your listed channels may use, with the buttons on their answers. The market chart is open unless you turn it off, also for a list you saved before this choice existed. Commands that trade or talk to agents always need the list. People not on the list may give 5 commands a minute each, and 30 a minute together, and Discord shows them only the commands you opened.
 - In a server, Discord shows the commands only to its administrators. To let someone else use them, open **Server Settings > Integrations**, choose the bot and add them there. They must also be on your list in MochiPrep: MochiPrep checks that itself, every time.
 
 ## If something goes wrong

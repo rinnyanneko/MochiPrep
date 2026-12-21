@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use common::{message, options, Plugin, GROUP};
 use mochi_integration_telegram::fake::{FakeTelegram, Reply, BOT_ID, TOKEN};
+use mochi_integration_telegram::plugin::Options;
 use mochi_plugin_protocol::integration::{
     CardDelivery, ConnectionState, Destination, IntegrationError, IntegrationEvent,
 };
@@ -421,6 +422,38 @@ async fn a_menu_change_that_failed_halfway_is_undone() {
         (set(state) >= before + 7).then_some(())
     })
     .await;
+    plugin.configure(&["42"], &[]).await;
+    let group = json!({ "type": "chat", "chat_id": -100500 });
+    fake.until("the group's menu removed", |state| {
+        state
+            .requests
+            .iter()
+            .any(|r| r.method == "deleteMyCommands" && r.json()["scope"] == group)
+            .then_some(())
+    })
+    .await;
+}
+
+/// The same for the very first menus, which nothing came before.
+#[tokio::test]
+async fn first_menus_that_failed_halfway_are_undone() {
+    let fake = FakeTelegram::start().await;
+    for _ in 0..6 {
+        fake.answer(
+            "setMyCommands",
+            Reply::Status(200, json!({ "ok": true, "result": true })),
+        );
+    }
+    let failed = json!({ "ok": false, "error_code": 500, "description": "try later" });
+    fake.answer("setMyCommands", Reply::Status(500, failed));
+    // No second try by itself before the group is taken off the list.
+    let mut plugin = Plugin::start(Options {
+        check: Duration::from_secs(60),
+        ..options(&fake)
+    });
+    plugin.configure_open(&["42"], &[GROUP], &["chart"]).await;
+    let problem = plugin.until(ConnectionState::Connected).await;
+    assert!(problem.is_some());
     plugin.configure(&["42"], &[]).await;
     let group = json!({ "type": "chat", "chat_id": -100500 });
     fake.until("the group's menu removed", |state| {

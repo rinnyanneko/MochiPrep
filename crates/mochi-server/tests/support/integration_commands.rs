@@ -1505,6 +1505,15 @@ async fn help_lists_only_what_that_person_may_use() {
         !help.contains("status") && !help.contains("close"),
         "{help}"
     );
+    // With only accounts' charts open, a chart must name one.
+    c.open(&["chart_account"]).await;
+    let stranger = c.stranger();
+    c.send(&stranger, "help");
+    let help = said(&c.card_for(&stranger).await);
+    assert!(
+        help.contains("chart <symbol> [timeframe] <account>"),
+        "{help}"
+    );
     // The owner still sees everything.
     assert!(said(&c.ask("help").await).contains("close"));
     // A closed command gets nothing at all.
@@ -1710,6 +1719,10 @@ async fn a_stranger_is_offered_only_what_is_open() {
         c.suggest(&c.stranger(), "chart", "account", "").await.len(),
         1
     );
+    // An account's chart needs a symbol too.
+    c.open(&["chart_account"]).await;
+    let symbols = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    assert!(!symbols.is_empty());
     // In a private chat, nothing.
     let private = Origin {
         chat: "7".into(),

@@ -11,6 +11,7 @@ use mochi_plugin_sdk::integration::tls_config;
 use reqwest::multipart::{Form, Part};
 use reqwest::Url;
 use serde_json::{json, Value};
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 /// Beyond this, a rate limit counts as a refusal.
@@ -282,17 +283,21 @@ impl Api {
     }
 
     /// One request, and a second one only when Telegram said to wait a moment: that is the only
-    /// answer which says that nothing was done and that trying again is right.
+    /// answer which says that nothing was done and that trying again is right. `limit` is for all
+    /// of it.
     async fn request(
         &self,
         method: &str,
         sent: Sent<'_>,
         limit: Duration,
     ) -> Result<Value, Failure> {
+        let deadline = Instant::now() + limit;
         for last in [false, true] {
-            match tokio::time::timeout(limit, self.once(method, &sent)).await {
+            match tokio::time::timeout_at(deadline, self.once(method, &sent)).await {
                 Ok(Once::Done(result)) => return result,
-                Ok(Once::Wait(wait)) if !last && wait <= RATE_WAIT_MAX => {
+                Ok(Once::Wait(wait))
+                    if !last && wait <= RATE_WAIT_MAX && Instant::now() + wait < deadline =>
+                {
                     tokio::time::sleep(wait).await;
                 }
                 Ok(Once::Wait(_)) => break,

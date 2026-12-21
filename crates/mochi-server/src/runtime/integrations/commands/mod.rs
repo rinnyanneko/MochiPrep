@@ -244,12 +244,14 @@ async fn suggest(
     typed: String,
 ) -> Answer {
     let open = match (name.as_str(), option.as_str()) {
-        ("chart", "account") => Some("chart_account"),
-        _ => parse::open_name(&name, ""),
+        ("chart", "account") => vec!["chart_account"],
+        // Part of either chart.
+        ("chart", "symbol") => vec!["chart", "chart_account"],
+        _ => parse::open_name(&name, "").into_iter().collect(),
     };
     let choices = runtime
         .call(move |r| {
-            let (scopes, stranger) = r.admit_suggest(&caller, open)?;
+            let (scopes, stranger) = r.admit_suggest(&caller, &open)?;
             let scope = parse::row(&name).map(|(_, _, scope)| *scope)?;
             let granted = super::scope_names(&[scope].into());
             if !granted.iter().all(|name| scopes.contains(name)) {
@@ -459,9 +461,12 @@ impl Asked<'_> {
             .iter()
             .filter(|(_, _, scope)| self.may(*scope))
             .filter_map(|(name, usage, _)| match *name {
-                // Without an account, a chart takes no account.
+                // A chart with an account and one without are opened apart.
                 "chart" if !has("chart_account") => {
                     has("chart").then(|| "chart <symbol> [timeframe]".to_string())
+                }
+                "chart" if !has("chart") => {
+                    Some("chart <symbol> [timeframe] <account>".to_string())
                 }
                 name => has(name).then(|| format!("{name} {usage}").trim_end().to_string()),
             })
@@ -505,7 +510,7 @@ impl Runtime {
     fn admit_suggest(
         &mut self,
         caller: &Caller,
-        open: Option<&str>,
+        open: &[&str],
     ) -> Option<(Vec<String>, Option<Vec<String>>)> {
         let record = self.relay_record(caller)?;
         let access: IntegrationAccess =

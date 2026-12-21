@@ -208,17 +208,17 @@ impl Gate {
         entry
     }
 
-    /// Whether `origin` may be offered choices for something that needs `open` from someone not
-    /// on the list. Apart from commands: never logged, never using up a command's minute.
+    /// Whether `origin` may be offered choices for something that needs one of `open` from someone
+    /// not on the list. Apart from commands: never logged, never using up a command's minute.
     pub(super) fn suggest(
         &mut self,
         access: &IntegrationAccess,
         origin: &Origin,
-        open: Option<&str>,
+        open: &[&str],
         at: Instant,
     ) -> bool {
         let listed = is_listed(access, origin);
-        let opened = open.is_some_and(|name| access.open.iter().any(|open| open == name));
+        let opened = access.open.iter().any(|name| open.contains(&name.as_str()));
         let in_chat = !origin.private && access.chats.iter().any(|chat| chat.id == origin.chat);
         if !listed && !(opened && in_chat) {
             return false;
@@ -581,9 +581,9 @@ mod tests {
                 user: format!("9{n}"),
                 ..stranger(n, "-100", false)
             };
-            assert!(door.0.suggest(&access(), &asking, Some("chart"), door.1));
+            assert!(door.0.suggest(&access(), &asking, &["chart"], door.1));
         }
-        assert!(door.0.suggest(&access(), &origin(1), None, door.1));
+        assert!(door.0.suggest(&access(), &origin(1), &[], door.1));
     }
 
     #[test]

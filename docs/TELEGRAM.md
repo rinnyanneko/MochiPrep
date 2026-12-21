@@ -62,8 +62,8 @@ A command that needs an agent, a suggestion or a pair and comes without one gets
 ## Who sees what
 
 - Everyone in a group sees the answers given there, whether or not they are on your list. Telegram has no message that only one person in a group sees, so use the private chat for anything private. Notifications to a group are visible to everyone in it.
-- Someone who is not on your list gets no answer at all, in a private chat or a group.
-- Under **Who else can use what**, you can let anyone in your listed groups use some commands that only read, such as the market chart. Commands that trade or talk to agents always need the list. People not on the list may give 5 commands a minute each, and 30 a minute together.
+- Someone who is not on your list gets no answer at all, in a private chat or a group, unless they use a command you opened in a listed group.
+- Under **Who else can use what**, you choose which commands that only read anyone in your listed groups may use, with the buttons on their answers. The market chart is open unless you turn it off. Commands that trade or talk to agents always need the list. People not on the list may give 5 commands a minute each, and 30 a minute together.
 - The command menu appears only in your listed people's private chats and in listed groups. In a group, everyone sees the commands you opened to them, and the people on your list see all of them.
 
 Telegram's **privacy mode** is on for a new bot: in a group, the bot receives only commands, not the rest of the talk. Leave it on. MochiPrep needs nothing else.

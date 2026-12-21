@@ -182,6 +182,15 @@ pub fn may_anyone_use(name: &str, args: &str, open: &[String]) -> bool {
     }
 }
 
+/// Whether someone not on the list may press a button that is worth `value`: one that runs an
+/// open command, such as `chart:BTCUSDT 4h`.
+pub fn may_anyone_press(value: &str, open: &[String]) -> bool {
+    value.split_once(':').is_some_and(|(name, args)| {
+        let wanted = open_name(name, args);
+        OPENABLE.contains(&wanted.as_str()) && open.contains(&wanted)
+    })
+}
+
 /// The `setMyCommands` bodies' `commands` for one place: English for everyone, then by language.
 pub fn definitions() -> Vec<(Option<&'static str>, Value)> {
     definitions_where(|_| true)

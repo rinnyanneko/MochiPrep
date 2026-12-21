@@ -57,7 +57,7 @@ The plugin decides nothing about a command. It says what was typed, by whom and 
 
 - `interaction` is the platform's own id of this message or press. `respond` names it, and the same id never runs twice.
 - `user` and `chat` are the platform's ids of who sent it and where. Take them from the platform, never from the text. `private` says that the chat is between the bot and that person.
-- `sent_at_ms` is the platform's time of the message, not the plugin's. A command older than 2 minutes, or sent before MochiPrep started, is not run: otherwise one typed while the computer was off would close a position hours later.
+- `sent_at_ms` is the platform's time of the message, not the plugin's. Where the platform gives none for a press, use the time you read it, and pass the press on only after the platform took your answer to it. A command older than 2 minutes, or sent before MochiPrep started, is not run: otherwise one typed while the computer was off would close a position hours later.
 - `args` is everything after the name, as typed. Do not split or trim it. A plugin that asks for the agent and the message of a `tell` apart puts the character U+001F (`\u001f` in JSON) between them, which ends the name: with a space, an agent called "Momo buy" would get the "buy less" meant for "Momo".
 - `value` is the pressed button's, unchanged.
 
@@ -91,7 +91,7 @@ Arming an account, limits, keys and adding or removing anything stay in the app.
 
 "Asks first" is a card with two buttons, **Confirm** and **Cancel**. Only the person who asked can press them, in the same chat, once, within 60 seconds. A press that is told too many commands are running does not count. If what would happen has changed by then, nothing is done. A card about a new suggestion has **Execute** (with `act_confirmed`) and **Dismiss** (with `act`). Pass on only real presses: the plugin relays the confirmation too, so nothing in MochiPrep can tell a press from one the plugin made up, and the owner is told that before approving these scopes.
 
-A command that needs an agent, a suggestion, a pair or a mode and comes without one gets a card with a button for each, which runs the command with it. A button's `value` may then hold spaces, such as `chart BTCUSDT 4h`: pass it on unchanged.
+A command that needs an agent, a suggestion, a pair or a mode and comes without one gets a card with a button for each, which runs the command with it. A button's `value` may then hold spaces, such as `chart:BTCUSDT 4h`: pass it on unchanged.
 
 MochiPrep writes the commands of people on the list to its operation log with the sender, the chat and the result. The text of a `tell` is left out, and so is everything after the name of a command that was not understood or not allowed. Attempts by anyone else are only counted, and a command that gets no answer is not logged.
 
@@ -155,7 +155,7 @@ Every value is a string: a number is written as `20`, a toggle is `true` or `fal
 
 The owner may let anyone in an allowed chat use some commands that only read. `configure` names them in `open`: `chart` (the market alone), `chart_account` (a chart that names an account), `status`, `positions`, `agents`, `agent`, `signals` and `trades`. Commands that trade, write to an agent or change a setting are never open. `help` is open whenever anything is.
 
-Pass on a command from someone not in `users` when it is one of `open` and was given in a chat of `chats`. MochiPrep checks it again, so a plugin that cannot tell a chart with an account from one without may pass both on. Elsewhere, a person not in `users` still gets nothing. People not on the list may give 5 commands a minute each and 30 a minute together; past that, they get no answer. Their commands are counted, not logged.
+Pass on a command from someone not in `users` when it is one of `open` and was given in a chat of `chats`. MochiPrep checks it again, so a plugin that cannot tell a chart with an account from one without may pass both on. Do the same with a press whose `value` is an open command, `:` and what it takes, such as `chart:BTCUSDT 4h`. Elsewhere, a person not in `users` still gets nothing. People not on the list may give 5 commands a minute each and 30 a minute together; past that, they get no answer. Their commands are counted, not logged.
 
 ## Choosing from a list
 

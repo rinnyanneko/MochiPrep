@@ -552,13 +552,15 @@ impl Work {
         let api = self.bot.api.clone();
         match asked {
             Asked::Press { value, id } => {
-                let relay = listed && (origin.private || in_group);
+                let anyone = in_group && commands::may_anyone_press(&value, &choices.open);
+                let relay = listed && (origin.private || in_group) || anyone;
                 let events = self.events.clone();
                 let bot = self.bot.clone();
                 tasks.spawn(async move {
-                    // The button stops spinning whoever pressed it.
-                    let _ = api.answer_press(&id).await;
-                    if relay {
+                    // The button stops spinning whoever pressed it. Telegram never says when
+                    // that was, but takes no answer to an old one: that is not relayed.
+                    let taken = api.answer_press(&id).await.is_ok();
+                    if relay && taken {
                         let waiting = Waiting {
                             chat: origin.chat.clone(),
                             reply_to,
@@ -642,7 +644,7 @@ impl Work {
                     problems.push(MENUS_FAILED.to_string());
                     // Set up in part: every place either may have touched, and never equal to
                     // any settings, so the next look sets them up again and removes the rest.
-                    menus.map(|before| touched(before, &choices))
+                    Some(touched(menus.unwrap_or_default(), &choices))
                 }
             }
         };

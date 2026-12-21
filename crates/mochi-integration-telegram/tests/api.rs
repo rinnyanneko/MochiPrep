@@ -9,9 +9,13 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 fn api(fake: &FakeTelegram) -> Api {
+    api_within(fake, Duration::from_millis(500))
+}
+
+fn api_within(fake: &FakeTelegram, call: Duration) -> Api {
     let base = Base::fake(&fake.address()).unwrap();
     let limits = Limits {
-        call: Duration::from_millis(500),
+        call,
         ..Limits::default()
     };
     Api::new(base, Zeroizing::new(TOKEN.into()))
@@ -39,8 +43,23 @@ async fn a_short_rate_limit_is_waited_out() {
     let fake = FakeTelegram::start().await;
     let slow = json!({ "ok": false, "error_code": 429, "description": "Too Many Requests: retry after 1", "parameters": { "retry_after": 1 } });
     fake.answer("sendMessage", Reply::Status(429, slow));
-    api(&fake).send(&hello()).await.unwrap();
+    let api = api_within(&fake, Duration::from_secs(10));
+    api.send(&hello()).await.unwrap();
     assert_eq!(fake.requests("sendMessage").len(), 2);
+}
+
+/// The limit is for the whole call, so a wait that does not fit in it is not begun.
+#[tokio::test]
+async fn a_rate_limit_longer_than_the_call_is_refused_at_once() {
+    let fake = FakeTelegram::start().await;
+    let slow = json!({ "ok": false, "error_code": 429, "description": "x", "parameters": { "retry_after": 1 } });
+    fake.answer("sendMessage", Reply::Status(429, slow));
+    let refused = api(&fake).send(&hello()).await;
+    assert!(
+        matches!(refused, Err(Failure::Refused { status: 429, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(fake.requests("sendMessage").len(), 1);
 }
 
 #[tokio::test]

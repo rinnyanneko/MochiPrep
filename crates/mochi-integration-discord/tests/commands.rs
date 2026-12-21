@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use common::{card, command, options, Plugin, SECRET};
 use mochi_integration_discord::fake::{FakeDiscord, Reply};
+use mochi_integration_discord::plugin::Options;
 use mochi_plugin_protocol::integration::{
     Answer, Button, Card, Choice, ConnectionState, IntegrationError, IntegrationEvent, Origin,
 };
@@ -402,6 +403,58 @@ async fn a_strangers_press_is_not_relayed() {
     assert_eq!(relayed(&mut plugin).await, "2");
 }
 
+/// An open chart's buttons work for whoever may ask for it.
+#[tokio::test]
+async fn a_strangers_press_of_an_open_commands_button_is_relayed() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    plugin.until(ConnectionState::Connected).await;
+    let press = |value: &str| {
+        json!({
+            "type": 3,
+            "member": { "user": { "id": "666" } },
+            "data": { "component_type": 2, "custom_id": value }
+        })
+    };
+    for (id, value) in [
+        ("1", "chart:BTCUSDT 4h paper_1"),
+        ("2", "pause:momo"),
+        ("3", "help:"),
+    ] {
+        fake.dispatch(EVENT, command(id, press(value)));
+        let said = fake.request(&callback(id), 1).await.json();
+        assert_eq!(said["data"]["content"], "Not available", "{value}");
+    }
+    fake.dispatch(EVENT, command("4", press("chart:BTCUSDT 4h")));
+    match plugin.event().await {
+        IntegrationEvent::Press { origin, value } => {
+            assert_eq!(origin.user, "666");
+            assert_eq!(value, "chart:BTCUSDT 4h");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Whether Discord took a change that failed is unknown, so going back sets them again.
+#[tokio::test]
+async fn commands_are_set_again_after_a_change_that_failed() {
+    let fake = FakeDiscord::start().await;
+    // No second try by itself before the owner goes back.
+    let mut plugin = Plugin::start(Options {
+        check: Duration::from_secs(60),
+        ..options(&fake)
+    });
+    plugin.configure(&["42"], &["500"]).await;
+    assert_eq!(plugin.until(ConnectionState::Connected).await, None);
+    fake.answer("PUT", Reply::Dropped);
+    plugin.configure_open(&["42"], &["500"], &["chart"]).await;
+    assert!(plugin.until(ConnectionState::Connected).await.is_some());
+    plugin.configure(&["42"], &["500"]).await;
+    assert_eq!(plugin.until(ConnectionState::Connected).await, None);
+    assert_eq!(fake.requests("PUT").len(), 3);
+}
+
 #[tokio::test]
 async fn opening_a_command_registers_the_commands_again() {
     let fake = FakeDiscord::start().await;
@@ -485,6 +538,27 @@ async fn typing_an_option_asks_the_core() {
         said,
         json!({ "type": 8, "data": { "choices": [{ "name": "momo", "value": "agent_1" }] } })
     );
+}
+
+/// An account's chart needs a symbol too.
+#[tokio::test]
+async fn a_symbol_is_suggested_when_only_account_charts_are_open() {
+    let fake = FakeDiscord::start().await;
+    let mut plugin = Plugin::suggesting(&fake).await;
+    let open = &["chart_account"];
+    plugin.configure_open(&["42"], &["500"], open).await;
+    plugin.until(ConnectionState::Connected).await;
+    let option = json!({ "name": "symbol", "type": 3, "value": "b", "focused": true });
+    let asking = json!({
+        "type": 4,
+        "member": { "user": { "id": "666" } },
+        "data": { "type": 1, "name": "chart", "options": [option] }
+    });
+    fake.dispatch(EVENT, command("1", asking));
+    match plugin.event().await {
+        IntegrationEvent::Suggest { option, .. } => assert_eq!(option, "symbol"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

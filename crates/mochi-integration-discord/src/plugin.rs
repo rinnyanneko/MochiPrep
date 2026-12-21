@@ -395,9 +395,8 @@ impl Work {
                 },
                 Some(found) = finds.recv() => {
                     looking = false;
-                    if found.commands_set.is_some() {
-                        commands_set = found.commands_set.clone();
-                    }
+                    // After a failure nobody knows which ones Discord has.
+                    commands_set = found.commands_set.clone();
                     let current = Arc::ptr_eq(&found.choices, &self.shared.choices());
                     if std::mem::take(&mut again) || !current {
                         start = true;
@@ -557,11 +556,14 @@ impl Work {
             Asked::Command { name, args } => {
                 in_listed_chat && commands::may_anyone_use(name, args, &choices.open)
             }
-            Asked::Press { .. } => false,
+            Asked::Press { value } => {
+                in_listed_chat && commands::may_anyone_press(value, &choices.open)
+            }
             Asked::Suggest { name, option, .. } => {
-                // An account's chart needs its own opening, as typing one would.
-                let args = if option == "account" { "_ _ _" } else { "" };
-                in_listed_chat && commands::may_anyone_use(name, args, &choices.open)
+                // An account's chart needs its own opening, as typing one would. A symbol is
+                // part of either chart.
+                let may = |args| commands::may_anyone_use(name, args, &choices.open);
+                in_listed_chat && (may("_ _ _") || option != "account" && may(""))
             }
         };
         if let Asked::Suggest {

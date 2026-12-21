@@ -171,6 +171,49 @@ async fn a_strangers_press_only_stops_the_spinner() {
     );
 }
 
+/// An open chart's buttons work for whoever may ask for it; nothing else does.
+#[tokio::test]
+async fn anyone_in_an_allowed_group_may_press_an_open_commands_button() {
+    let fake = FakeTelegram::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    plugin.configure_open(&["42"], &[GROUP], &["chart"]).await;
+    for (chat, value) in [
+        (-100500, "chart:BTCUSDT 4h paper_1"),
+        (-100500, "confirm:abc"),
+        (-100500, "pause:momo"),
+        (-100500, "start:"),
+        (7, "chart:BTCUSDT 4h"),
+        (-100500, "chart:BTCUSDT 4h"),
+    ] {
+        fake.update("callback_query", press("q7", 7, chat, value));
+    }
+    fake.request("answerCallbackQuery", 6).await;
+    match plugin.relayed().await {
+        IntegrationEvent::Press { origin, value } => {
+            assert_eq!((origin.user.as_str(), origin.chat.as_str()), ("7", GROUP));
+            assert_eq!(value, "chart:BTCUSDT 4h");
+        }
+        other => panic!("{other:?}"),
+    }
+    listed_command(&fake, &mut plugin, "/status").await;
+}
+
+/// Telegram does not say when a button was pressed, only that it is too late to answer.
+#[tokio::test]
+async fn a_press_telegram_no_longer_waits_for_is_not_relayed() {
+    let fake = FakeTelegram::start().await;
+    let mut plugin = Plugin::connected(&fake).await;
+    let old = json!({ "ok": false, "error_code": 400, "description": "Bad Request: query is too old and response timeout expired or query ID is invalid" });
+    fake.answer("answerCallbackQuery", Reply::Status(400, old));
+    fake.update("callback_query", press("q1", 42, 42, "pause:momo"));
+    fake.request("answerCallbackQuery", 1).await;
+    fake.update("callback_query", press("q2", 42, 42, "pause:nova"));
+    match plugin.relayed().await {
+        IntegrationEvent::Press { value, .. } => assert_eq!(value, "pause:nova"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn an_answer_replies_to_the_command() {
     let fake = FakeTelegram::start().await;
