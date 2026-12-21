@@ -2695,9 +2695,13 @@ dependencies = [
 name = "mochi-integration-telegram"
 version = "0.2.1"
 dependencies = [
+ "mochi-integration-telegram",
  "mochi-plugin-protocol",
  "mochi-plugin-sdk",
+ "reqwest",
  "serde_json",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

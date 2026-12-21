@@ -3,7 +3,10 @@
 //! It decides nothing about a command. It says who typed what and where, and shows the answer;
 //! MochiPrep holds the list of commands and checks the sender.
 
+pub mod api;
 pub mod commands;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod message;
 
 use mochi_plugin_protocol::integration::IntegrationManifest;
