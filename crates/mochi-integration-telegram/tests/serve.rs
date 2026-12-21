@@ -465,3 +465,21 @@ async fn first_menus_that_failed_halfway_are_undone() {
     })
     .await;
 }
+
+/// What removes the menus everyone would see is done again too.
+#[tokio::test]
+async fn a_failed_first_cleanup_is_done_again() {
+    let fake = FakeTelegram::start().await;
+    let failed = json!({ "ok": false, "error_code": 500, "description": "try later" });
+    fake.answer("deleteMyCommands", Reply::Status(500, failed));
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&["42"], &[]).await;
+    assert!(plugin.until(ConnectionState::Connected).await.is_some());
+    // The next check: the one that failed, then each language's.
+    assert_eq!(plugin.until(ConnectionState::Connected).await, None);
+    let cleaned = fake.requests("deleteMyCommands");
+    assert_eq!(cleaned.len(), 4);
+    assert!(cleaned
+        .iter()
+        .all(|r| r.json()["scope"] == json!({ "type": "default" })));
+}

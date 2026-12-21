@@ -83,6 +83,11 @@ impl Choices {
         self.users.iter().any(|listed| listed == user)
     }
 
+    /// Whether this is what [`touched`] made, and no settings of the owner's.
+    fn set_up_in_part(&self) -> bool {
+        self.open.iter().any(String::is_empty)
+    }
+
     fn allowed(&self, chat: &str) -> bool {
         self.chats.iter().any(|allowed| allowed == chat)
     }
@@ -715,7 +720,7 @@ impl Work {
             .into_iter()
             .map(|(language, _)| language)
             .collect();
-        if before.is_none() {
+        if before.is_none_or(Choices::set_up_in_part) {
             for language in &languages {
                 api.delete_commands(&json!({ "type": "default" }), *language)
                     .await?;
