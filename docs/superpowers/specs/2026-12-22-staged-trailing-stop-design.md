@@ -1,6 +1,7 @@
 # Staged trailing stop
 
-**Status:** draft for the owner's review. Nothing is built.
+**Status:** approved by the owner on 2026-12-22, with stages by hand in the position's protection
+dialog added at that point. Nothing is built.
 
 **Why:** the owner exits by trailing stops, not by a fixed stop and target. A wide trailing stop on
 the whole position stands in for the stop loss. Once it has moved up to a small profit, a tighter
@@ -10,15 +11,15 @@ an agent cannot trade this way.
 
 **Goal:** an agent can open a position with all its stages resting on the exchange, so no stage
 waits for the agent's next cycle. The number of stages is not fixed: the owner sets it, or lets the
-agent choose up to a limit.
+agent choose up to a limit. The owner can also set the stages by hand on an open position.
 
 **Not goals:** better entries or a promise of profit; more than five stages; stages on Bybit or
-Binance; setting stages by hand from the order ticket or the position dialog.
+Binance; setting stages in the order ticket, before a position exists.
 
 ## The stages
 
 A position has 1 to 5 stages. Each has a size (a percentage of the filled position), a callback and
-a start. These rules hold for any number:
+a start. These rules hold for any number an agent asks for (see "By hand" for the owner's own):
 
 - Stage 1 is always 100% and starts at once. It is what stands in for the stop loss.
 - Every later stage has a smaller callback than the one before and starts further into profit.
@@ -112,9 +113,18 @@ The 1.1 and the 10% are constants in the first version, not settings.
 - **While the position is open**, the agent sees each stage's state: waiting, tracking with its
   trigger, filled, or refused. It may HOLD, CLOSE, or PROTECT with a tighter fixed stop. It cannot
   change or remove a stage in the first version.
-- **By hand.** The position shows every stage. The dialog can replace the whole set with an
-  ordinary stop, target or single trailing stop, new protection first as today. Closing works as
-  today.
+- **By hand.** The protection dialog, opened by the position's pencil button, sets the stop loss, the
+  take profit and the trailing stops together. The trailing part becomes a list of 1 to 5 rows, each
+  with its callback, its size and its start: at once, at `BREAKEVEN`, or at a price.
+  - It is the owner's own decision, so only what cannot work is refused: a callback outside today's
+    limits, a start on the wrong side of the price, a size outside 10% to 100%. The agent's rules
+    on order and size do not apply, and a take profit may be set together with stages.
+  - With no stop loss and no 100% row that starts at once, the dialog warns that the position has no
+    stop from the start. It does not block, as leaving the stop loss empty does not today.
+  - Saving leaves the rows that did not change alone, so they keep the best price they tracked. A
+    changed row starts tracking again from the current price, and the dialog says so.
+  - One row that covers 100% is today's single trailing stop.
+  - An agent leaves stages set by hand in place unless its own decision replaces the trailing stop.
 
 ## What changes in the code
 
@@ -134,7 +144,7 @@ The 1.1 and the 10% are constants in the first version, not settings.
 - **`mochi-plugin-protocol`:** a capability, `native_protection.trailing_stages`, default `false`.
   The algo requests themselves already carry a size, a callback and an activation price.
 - **`mochi-ai`:** the reply key, its rules and the stage state, only when the setting is on.
-- **Web:** the switch in the agent form and templates, the stages on the position and in the
+- **Web:** the rows in the protection dialog, the switch in the agent form and templates, the stages on the position and in the
   decision details, all locale files.
 
 ## Check on OKX Demo before real money
@@ -155,8 +165,8 @@ If check 1 or 2 fails, OKX support stops there and comes back to the owner with 
 
 ## Delivery
 
-1. **Paper:** types, derived prices, risk checks, paper engine, prompt and web. Usable on paper and
-   replay accounts, so it can run beside the fixed-target and single-trailing templates.
+1. **Paper:** types, derived prices, risk checks, paper engine, prompt, the protection dialog and the
+   agent form. Usable on paper and replay accounts, so it can run beside the fixed-target and single-trailing templates.
 2. **OKX:** the exchange engine against the fake exchange, then the Demo checks, then real money.
 
 Each is its own PR to `dev`. Phase 2 starts only if the owner still wants it after seeing phase 1.
@@ -168,17 +178,18 @@ Each is its own PR to `dev`. Phase 2 starts only if the owner still wants it aft
 - One, three and five stages; exactly and up to; each risk check, refused and passed; both exit
   settings on; the setting off leaves the prompt and existing decisions unchanged.
 - Paper: every row of the example table; a gap through several stages on one quote; a restart keeps
-  each stage's best price; an odd size step; a stage too small to place; several partial stages in turn.
+  each stage's best price; an odd size step; a stage too small to place; several partial
+  stages in turn.
 - OKX, fake exchange: the stages do not replace each other on sync; one refused or unanswered
   stage; a partial stage filled and then another; a partly filled entry; a restart between stages;
   closing by hand; replacing the set from the dialog; cleanup after the close.
-- An exchange without the capability refuses the setting.
+- By hand: setting, editing one row while the others keep tracking, removing, and the warning.
+- An exchange without the capability refuses the setting and is not offered the rows.
 
 ## Risks
 
 - **More orders on real money.** Every stage can fail on its own, and more stages mean more to go
-  wrong. The fixed stop is the backstop,
-  so a change that weakens it is not acceptable in this work.
+  wrong. The fixed stop is the backstop, so a change that weakens it is not acceptable in this work.
 - **It does not create an edge.** In the owner's 130 agent trades, results before fees were about
   zero. Staging changes how wins and losses are spread; whether it helps has to be seen on paper.
 - **Wide first callback.** For the same risk per trade a wider stop means a smaller position.
@@ -190,4 +201,5 @@ Each is its own PR to `dev`. Phase 2 starts only if the owner still wants it aft
 - At most five stages. More would split a small position into pieces below the minimum size.
 - "Small profit" is costs plus 10% of the wide callback.
 - Only the last stage may close 100%, apart from stage 1.
-- Agents only. Setting the stages by hand would be a later addition.
+- By hand, the agent's order and size rules are not enforced; the dialog only warns about a missing
+  stop.
