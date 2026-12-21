@@ -1,5 +1,7 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/google-sans';
+/* The logo only, so its Latin letters are all that is needed. */
+@import '@fontsource/mochiy-pop-p-one/latin-400.css';
 @import '@fontsource-variable/intel-one-mono';
 @import '@fontsource-variable/noto-sans-tc';
 @import '@fontsource-variable/noto-sans-sc';
@@ -115,6 +117,7 @@
   --color-info-soft: var(--info-soft);
   --font-sans: 'Google Sans Variable', 'Noto Sans TC Variable', 'Noto Sans SC Variable', 'Noto Sans JP Variable', 'Noto Sans KR Variable', system-ui, sans-serif;
   --font-display: var(--font-sans);
+  --font-logo: 'Mochiy Pop P One', var(--font-sans);
   --font-mono: 'Intel One Mono Variable', 'Noto Sans TC Variable', 'Noto Sans SC Variable', 'Noto Sans JP Variable', 'Noto Sans KR Variable', ui-monospace, monospace;
   --radius-card: 8px;
 }
