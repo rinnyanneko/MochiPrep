@@ -8,13 +8,24 @@ one is added on half the position. At the price they expect to reach, a much tig
 whole position stands in for the take profit. MochiPrep holds one trailing stop per position, so
 an agent cannot trade this way.
 
-**Goal:** an agent can open a position with all three stages resting on the exchange, so no stage
-waits for the agent's next cycle.
+**Goal:** an agent can open a position with all its stages resting on the exchange, so no stage
+waits for the agent's next cycle. The number of stages is not fixed: the owner sets it, or lets the
+agent choose up to a limit.
 
-**Not goals:** better entries or a promise of profit; more than three stages; stages on Bybit or
+**Not goals:** better entries or a promise of profit; more than five stages; stages on Bybit or
 Binance; setting stages by hand from the order ticket or the position dialog.
 
-## The three stages
+## The stages
+
+A position has 1 to 5 stages. Each has a size (a percentage of the filled position), a callback and
+a start. These rules hold for any number:
+
+- Stage 1 is always 100% and starts at once. It is what stands in for the stop loss.
+- Every later stage has a smaller callback than the one before and starts further into profit.
+- No later stage starts before stage 1's trigger has reached a small profit.
+- Later stages may be 10% to 100%. A 100% stage ends the position, so only the last may be 100%.
+
+The owner's own way is three stages, and the examples below use it:
 
 | Stage | Size | Starts | Callback | Stands in for |
 |---|---|---|---|---|
@@ -41,7 +52,7 @@ A gap through a trigger fills worse than this.
 
 ## Approaches
 
-- **Chosen: three trailing stops resting at once, the later two with an activation price.** The
+- **Chosen: all trailing stops resting at once, the later ones with an activation price.** The
   exchange runs them, so they work between agent cycles and while MochiPrep is closed. The cost is
   that the engine must learn to hold several trailing stops for one position.
 - Not chosen: one trailing stop that the agent tightens. It needs almost no code, but the change
@@ -53,66 +64,70 @@ A gap through a trigger fills worse than this.
 ## Who decides what
 
 - **The owner** turns it on per agent: "Staged trailing exit", off by default, also kept in
-  templates. It cannot be on together with "Trail instead of take profit".
-- **The model** gives the three callbacks and the target price. It gives no fixed stop and no take
-  profit.
+  templates. It cannot be on together with "Trail instead of take profit". They also set the
+  number of stages, 1 to 5 (default 3), and choose one of:
+  - **Exactly this many** (default): a decision with another number is refused.
+  - **Up to this many**: the agent picks the number for each trade.
+- **The model** gives each stage's callback and, for the later stages, the size and the start:
+  either a price or `BREAKEVEN`. It gives no fixed stop and no take profit. The owner can ask for
+  particular sizes or widths in the strategy notes, as with everything else there.
 - **Code** works out the rest, so the model cannot get the arithmetic wrong:
   - Fixed stop: 1.1 times the stage 1 callback from the entry, rounded away from the entry.
-  - Stage 2 start: where stage 1's trigger equals the entry plus the round-trip cost plus a small
-    profit, which is 10% of the stage 1 callback distance. For a long with a price-distance
+  - The `BREAKEVEN` start: where stage 1's trigger equals the entry plus the round-trip cost plus a
+    small profit, which is 10% of the stage 1 callback distance. For a long with a price-distance
     callback `C1` that is `entry + C1 + cost + 0.1 * C1`; a ratio callback `r` gives
     `(entry + cost + small profit) / (1 - r)`. Shorts mirror it. Rounded away from the entry.
-  - Stage 2 size: half the filled quantity, rounded down to the size step.
+  - Each stage's quantity: its percentage of the filled quantity, rounded down to the size step.
 
-The 1.1, the 10% and the 50% are constants in the first version, not settings.
+The 1.1 and the 10% are constants in the first version, not settings.
 
 ## Behaviour
 
-- **Decision.** With the setting on, the reply may carry `trailingStages`:
-  `{kind, wide, middle, tight, target}`, one `kind` (RATIO or SPREAD) for all three. LONG and SHORT
-  must have it. With the setting off, the prompt stays byte for byte as it is now and a reply that
-  carries the key is refused.
+- **Decision.** With the setting on, the reply may carry `trailingStages`: `{kind, stages}`, one
+  `kind` (RATIO or SPREAD) for all, and `stages` a list of `{callback, sizePct, start}` in order.
+  Stage 1 has `sizePct` 100 and `start` null. LONG and SHORT must have the key. With the setting
+  off, the prompt stays byte for byte as it is now and a reply that carries the key is refused.
 - **Risk checks for a new position**, each shown like the current ones:
-  - each callback is within today's trailing limits, and `wide > middle > tight`;
-  - the target is beyond the stage 2 start, seen from the entry;
+  - the number of stages is the owner's number, or at most that, by the owner's choice;
+  - each callback is within today's trailing limits, and the stages follow the rules above;
   - `stopLoss`, `takeProfit` and `trailingStop` are absent or null;
   - the exchange can hold stages.
 
   The fixed stop is worked out before the existing checks run. "Require a stop loss", the
   liquidation check and position sizing then apply to it unchanged. Because it sits 10% outside
   stage 1, sizing is slightly conservative.
-- **After the fill.** Stage 2's start is worked out again from the real average entry price. The
+- **After the fill.** A `BREAKEVEN` start is worked out again from the real average entry price. The
   fixed stop keeps the price sent with the entry. If slippage puts stage 1's first trigger outside
   the fixed stop, the fixed stop simply fires first.
-- **Order of sending.** Fixed stop with the entry, then stage 1, 2 and 3. A stage that is refused
+- **Order of sending.** Fixed stop with the entry, then the stages in order. A stage that is refused
   is shown with its reason and is not sent again; the others are still sent. An unknown answer is
   resolved by lookup, never by resending.
-- **A position too small to halve.** If half rounds below the minimum size, stage 2 is left out and
-  the decision record says so. Stages 1 and 3 still apply.
-- **When stage 2 fills**, stages 1 and 3 stay as they are. Replacing one would restart its tracking
-  and could loosen it. They are reduce-only, so they should close only what is left (see "Check on
-  OKX Demo").
+- **A stage too small to place.** If a stage's quantity rounds below the minimum size, that stage is
+  left out and the decision record says so. The others still apply, stage 1 always among them.
+- **When a partial stage fills**, the others stay as they are. Replacing one would restart its
+  tracking and could loosen it. They are reduce-only, so they should close only what is left (see
+  "Check on OKX Demo").
 - **When the position is closed**, the remaining stages and the fixed stop are cancelled by the
   existing cleanup, and new positions on that pair wait for it as they do today.
 - **While the position is open**, the agent sees each stage's state: waiting, tracking with its
   trigger, filled, or refused. It may HOLD, CLOSE, or PROTECT with a tighter fixed stop. It cannot
   change or remove a stage in the first version.
-- **By hand.** The position shows the three stages. The dialog can replace the whole set with an
+- **By hand.** The position shows every stage. The dialog can replace the whole set with an
   ordinary stop, target or single trailing stop, new protection first as today. Closing works as
   today.
 
 ## What changes in the code
 
 - **`mochi-domain`:** a `TrailingStages` type, an optional field on `Protection`, `OrderRequest`,
-  `PositionView` and the AI decision, and `stagedTrailingExit` in `RiskSettings`. New fields are
-  left out of the JSON when unset, so existing golden fixtures stay valid and are not regenerated.
-- **`mochi-store`:** a migration adding a nullable `trailing_stage` (1, 2 or 3) and
+  `PositionView` and the AI decision, and an optional `stagedTrailingExit`
+  (`{count, exact}`) in `RiskSettings`. New fields are left out of the JSON when unset, so existing golden fixtures stay valid and are not regenerated.
+- **`mochi-store`:** a migration adding a nullable `trailing_stage` (1 to 5) and
   `attached_trailing_stages` to `orders`. Existing rows read as before.
 - **`mochi-core`:** one module for the derived prices, used by the risk engine, the paper engine and
   the exchange engine, so they cannot disagree. The paper engine tracks each stage's best price and
   closes `min(stage size, position)`; today every protection order closes the whole position.
 - **`mochi-exchange`:** the main risk. `SymbolProtection` has one `trail` slot, and sync groups rows
-  by leg: when the newest row covers the position, it cancels the older ones as replaced. Three
+  by leg: when the newest row covers the position, it cancels the older ones as replaced. The
   stages would therefore cancel each other. Grouping has to use the leg and the stage, and only an
   older row of the same stage may be replaced. The dialog's removal and the cleanup must still find
   every stage.
@@ -127,9 +142,10 @@ The 1.1, the 10% and the 50% are constants in the first version, not settings.
 Until the owner has seen these on a Demo account, an account trading real money refuses the setting
 with a clear reason. The owner enters the Demo keys.
 
-1. OKX accepts three trailing stops plus a fixed stop on one position, 350% of its size in total.
-2. After stage 2 closes half, stages 1 and 3 and the fixed stop close only the rest and never open
-   a position the other way.
+1. OKX accepts five trailing stops plus a fixed stop on one position, together several times its
+   size, and what limit it sets if not. A lower limit becomes the most stages allowed on OKX.
+2. After a partial stage closes, the other stages and the fixed stop close only the rest and never
+   open a position the other way.
 3. OKX does not cancel or resize the remaining orders when the position shrinks, or if it does,
    MochiPrep shows it and the position keeps a stop.
 4. A stage with an activation price starts tracking there, not from submission.
@@ -148,19 +164,20 @@ Each is its own PR to `dev`. Phase 2 starts only if the owner still wants it aft
 ## Tests
 
 - Derived prices for long and short, RATIO and SPREAD, with tick rounding; stage 1's trigger at the
-  stage 2 start is never below entry plus costs.
-- Each risk check, refused and passed; both exit settings on; the setting off leaves the prompt
-  and existing decisions unchanged.
+  `BREAKEVEN` start is never below entry plus costs.
+- One, three and five stages; exactly and up to; each risk check, refused and passed; both exit
+  settings on; the setting off leaves the prompt and existing decisions unchanged.
 - Paper: every row of the example table; a gap through several stages on one quote; a restart keeps
-  each stage's best price; an odd size step; a position too small to halve.
-- OKX, fake exchange: the three stages do not replace each other on sync; one refused or unanswered
-  stage; stage 2 filled and then stage 1 or 3; a partly filled entry; a restart between stages;
+  each stage's best price; an odd size step; a stage too small to place; several partial stages in turn.
+- OKX, fake exchange: the stages do not replace each other on sync; one refused or unanswered
+  stage; a partial stage filled and then another; a partly filled entry; a restart between stages;
   closing by hand; replacing the set from the dialog; cleanup after the close.
 - An exchange without the capability refuses the setting.
 
 ## Risks
 
-- **More orders on real money.** Every stage can fail on its own. The fixed stop is the backstop,
+- **More orders on real money.** Every stage can fail on its own, and more stages mean more to go
+  wrong. The fixed stop is the backstop,
   so a change that weakens it is not acceptable in this work.
 - **It does not create an edge.** In the owner's 130 agent trades, results before fees were about
   zero. Staging changes how wins and losses are spread; whether it helps has to be seen on paper.
@@ -168,7 +185,9 @@ Each is its own PR to `dev`. Phase 2 starts only if the owner still wants it aft
 
 ## Calls made here, for the owner to correct
 
-- The model picks the callbacks and target; the owner does not set them as ATR multiples.
+- The owner sets how many stages; the model picks callbacks, sizes and starts for each trade. The
+  owner does not set them as ATR multiples.
+- At most five stages. More would split a small position into pieces below the minimum size.
 - "Small profit" is costs plus 10% of the wide callback.
-- Stage 2 is always 50%.
+- Only the last stage may close 100%, apart from stage 1.
 - Agents only. Setting the stages by hand would be a later addition.
