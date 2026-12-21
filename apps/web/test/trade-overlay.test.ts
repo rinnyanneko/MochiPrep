@@ -110,6 +110,16 @@ describe('buildPriceLines', () => {
     expect(lines).toContainEqual({ id: 'trail:p1', price: 115, label: 'Trailing SL activates', tone: 'info' });
   });
 
+  it.each(['0', '0.00', '-1'])('never draws a trailing trigger of %s, only the activation price if there is one', (triggerPrice) => {
+    const trailing = { kind: 'RATIO', callback: '0.01', activationPrice: '115', extreme: null, triggerPrice } as const;
+    const waiting = buildPriceLines([position({ trailingStop: trailing })], [], 'BTCUSDT', 111).filter((l) => l.id === 'trail:p1');
+    expect(waiting).toEqual([{ id: 'trail:p1', price: 115, label: 'Trailing SL activates', tone: 'info' }]);
+    for (const activationPrice of [null, '0']) {
+      const lines = buildPriceLines([position({ trailingStop: { ...trailing, activationPrice } })], [], 'BTCUSDT', 111);
+      expect(lines.map((l) => l.id)).not.toContain('trail:p1');
+    }
+  });
+
   it('keeps the same line id as PnL moves, so the line updates in place', () => {
     const ids = (mark: number) => buildPriceLines([position()], [limit()], 'BTCUSDT', mark).map((l) => l.id);
     expect(ids(101)).toEqual(ids(150));

@@ -101,8 +101,9 @@ export function buildPriceLines(positions: PositionView[], orders: Order[], symb
     if (position.takeProfit) lines.push({ id: id('tp'), price: Number(position.takeProfit), label: 'TP', tone: 'rise' });
     if (position.stopLoss) lines.push({ id: id('sl'), price: Number(position.stopLoss), label: 'SL', tone: 'fall' });
     const trail = position.trailingStop;
-    if (trail?.triggerPrice) lines.push({ id: id('trail'), price: Number(trail.triggerPrice), label: t('Trailing SL'), tone: 'fall' });
-    else if (trail?.activationPrice) lines.push({ id: id('trail'), price: Number(trail.activationPrice), label: t('Trailing SL activates'), tone: 'info' });
+    // A line at 0 would flatten the candles: an exchange may send 0 until the stop is active.
+    if (trail && Number(trail.triggerPrice) > 0) lines.push({ id: id('trail'), price: Number(trail.triggerPrice), label: t('Trailing SL'), tone: 'fall' });
+    else if (trail && Number(trail.activationPrice) > 0) lines.push({ id: id('trail'), price: Number(trail.activationPrice), label: t('Trailing SL activates'), tone: 'info' });
     if (Number(position.liquidationPrice) > 0) lines.push({ id: id('liq'), price: Number(position.liquidationPrice), label: t('Liq'), tone: 'warn' });
   }
   for (const order of orders) {
