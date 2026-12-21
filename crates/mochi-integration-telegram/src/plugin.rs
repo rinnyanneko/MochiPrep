@@ -640,7 +640,9 @@ impl Work {
                 Ok(()) => Some((*choices).clone()),
                 Err(_) => {
                     problems.push(MENUS_FAILED.to_string());
-                    menus
+                    // Set up in part: every place either may have touched, and never equal to
+                    // any settings, so the next look sets them up again and removes the rest.
+                    menus.map(|before| touched(before, &choices))
                 }
             }
         };
@@ -740,6 +742,24 @@ impl Work {
         }
         Ok(())
     }
+}
+
+/// What a change from `before` to `after` that failed halfway may have left: the people and
+/// groups of both, and an open name no settings have.
+fn touched(before: Choices, after: &Choices) -> Choices {
+    let mut both = before;
+    for user in &after.users {
+        if !both.users.contains(user) {
+            both.users.push(user.clone());
+        }
+    }
+    for chat in &after.chats {
+        if !both.chats.contains(chat) {
+            both.chats.push(chat.clone());
+        }
+    }
+    both.open = vec![String::new()];
+    both
 }
 
 /// Every place with a menu, and whether it has all the commands (else the open ones).

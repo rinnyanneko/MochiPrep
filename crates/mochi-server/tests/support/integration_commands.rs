@@ -1810,3 +1810,42 @@ async fn suggestions_are_not_commands() {
     assert!(!log.contains("suggest") && !log.contains("symbol"), "{log}");
     c.end().await;
 }
+
+/// Suggestions come on every key, and a plugin may be slow to take their answers: commands and
+/// stopping never wait behind them.
+#[tokio::test(flavor = "multi_thread")]
+async fn suggestions_hold_up_no_command() {
+    let c = Chat::new(ALL).await;
+    c.w.plugin.slow_answers.store(true, Ordering::SeqCst);
+    let events = c.w.plugin.status.lock().unwrap().clone().unwrap();
+    for _ in 0..100 {
+        events.suggest(c.origin(), "chart".into(), "symbol".into(), "b".into());
+    }
+    until("some suggestions are answered", async || {
+        !c.w.plugin.answers.lock().unwrap().is_empty()
+    })
+    .await;
+    let asked = c.origin();
+    c.send(&asked, "status");
+    assert_eq!(c.card_for(&asked).await.title, "Status");
+    let stop = c.origin();
+    c.send(&stop, "stop_all");
+    assert_eq!(c.card_for(&stop).await.title, "Everything is stopped");
+    c.w.plugin.release.notify_waiters();
+    c.end().await;
+}
+
+/// The market chart opened to others shows them no account: neither does the order of its pairs.
+#[tokio::test]
+async fn a_stranger_is_not_shown_what_is_held() {
+    let c = Chat::new(ALL).await;
+    c.open(&["chart"]).await;
+    let before = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    add_agent(c.rt(), &c.main, &["SOLUSDT"], "SIGNAL").await;
+    c.place(&c.main, "BUY", "0.01").await;
+    let after = c.suggest(&c.stranger(), "chart", "symbol", "").await;
+    assert_eq!(ids(&after), ids(&before));
+    let mine = c.suggest(&c.origin(), "chart", "symbol", "").await;
+    assert_eq!(ids(&mine)[..2], ["BTCUSDT", "SOLUSDT"], "{mine:?}");
+    c.end().await;
+}

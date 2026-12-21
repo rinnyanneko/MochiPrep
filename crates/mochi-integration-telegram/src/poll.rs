@@ -40,13 +40,13 @@ pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>) {
     let mut offset = 0;
     let mut tries = 0;
     let mut healthy_since = Instant::now();
-    // What was said last, so a failure that goes on is said once.
-    let mut down: Option<bool> = None;
+    // What was said last, so a state that goes on is said once, and a change always is.
+    let mut said: Option<Said> = None;
     loop {
         match api.updates(offset).await {
             Ok(updates) => {
-                if down != Some(false) {
-                    down = Some(false);
+                if said != Some(Said::Ready) {
+                    said = Some(Said::Ready);
                     healthy_since = Instant::now();
                     if out.send(Signal::Ready).await.is_err() {
                         return;
@@ -71,26 +71,34 @@ pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>) {
                 return;
             }
             Err(Failure::Conflict) => {
-                if down != Some(true) && out.send(Signal::Conflict).await.is_err() {
+                if said != Some(Said::Conflict) && out.send(Signal::Conflict).await.is_err() {
                     return;
                 }
-                down = Some(true);
+                said = Some(Said::Conflict);
                 sleep(CONFLICT_WAIT).await;
             }
             Err(_) => {
                 if healthy_since.elapsed() >= HEALTHY {
                     tries = 0;
                 }
-                if down != Some(true) && out.send(Signal::Lost).await.is_err() {
+                if said != Some(Said::Lost) && out.send(Signal::Lost).await.is_err() {
                     return;
                 }
-                down = Some(true);
+                said = Some(Said::Lost);
                 sleep(backoff(tries)).await;
                 tries = tries.saturating_add(1);
                 healthy_since = Instant::now();
             }
         }
     }
+}
+
+/// The state `run` said last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Ready,
+    Lost,
+    Conflict,
 }
 
 /// What an update says, or `None` for one the plugin has no use for.

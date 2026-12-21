@@ -387,3 +387,48 @@ fn the_program_ends_when_its_input_does() {
     let said = String::from_utf8(ended.stdout).unwrap();
     assert!(said.contains("\"id\":\"telegram\""), "{said}");
 }
+
+/// Menus set up only in part are not taken as the earlier ones: going back to those still
+/// removes what the failed change added.
+#[tokio::test]
+async fn a_menu_change_that_failed_halfway_is_undone() {
+    let fake = FakeTelegram::start().await;
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&["42"], &[]).await;
+    plugin.until(ConnectionState::Connected).await;
+    // `until` holds the state: count from it, never through `fake` again.
+    let set = |state: &mochi_integration_telegram::fake::State| {
+        state
+            .requests
+            .iter()
+            .filter(|r| r.method == "setMyCommands")
+            .count()
+    };
+    fake.until("the first menus", |state| (set(state) >= 3).then_some(()))
+        .await;
+    let before = fake.requests("setMyCommands").len();
+    // Ann's menu and the group's go; the first for the group's listed members does not.
+    for _ in 0..6 {
+        fake.answer(
+            "setMyCommands",
+            Reply::Status(200, json!({ "ok": true, "result": true })),
+        );
+    }
+    let failed = json!({ "ok": false, "error_code": 500, "description": "try later" });
+    fake.answer("setMyCommands", Reply::Status(500, failed));
+    plugin.configure_open(&["42"], &[GROUP], &["chart"]).await;
+    fake.until("the failed change", |state| {
+        (set(state) >= before + 7).then_some(())
+    })
+    .await;
+    plugin.configure(&["42"], &[]).await;
+    let group = json!({ "type": "chat", "chat_id": -100500 });
+    fake.until("the group's menu removed", |state| {
+        state
+            .requests
+            .iter()
+            .any(|r| r.method == "deleteMyCommands" && r.json()["scope"] == group)
+            .then_some(())
+    })
+    .await;
+}

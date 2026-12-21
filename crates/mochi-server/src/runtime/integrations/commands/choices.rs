@@ -28,7 +28,7 @@ pub(super) fn choices(
 ) -> Result<Vec<Choice>, ApiError> {
     let opened = |name: &str| stranger.is_none_or(|open| open.iter().any(|o| o == name));
     let all = match option {
-        "symbol" if opened("chart") || opened("chart_account") => symbols(r)?,
+        "symbol" if opened("chart") || opened("chart_account") => symbols(r, stranger.is_none())?,
         "account" if opened("chart_account") || stranger.is_none() => accounts(r)?,
         "agent" if stranger.is_none() => agents(r)?,
         "signal" if stranger.is_none() => signals(r)?,
@@ -83,9 +83,10 @@ pub(super) fn picker(
     Ok(Some(reply))
 }
 
-/// Symbols with an open position first, then those an agent trades, then every pair the chat
-/// accounts' exchanges list.
-fn symbols(r: &Runtime) -> Result<Vec<Choice>, ApiError> {
+/// Every pair the chat accounts' exchanges list. For someone on the list (`listed`), symbols with
+/// an open position come first, then those an agent trades; others get the pairs in the
+/// exchange's order, which says nothing about the accounts.
+fn symbols(r: &Runtime, listed: bool) -> Result<Vec<Choice>, ApiError> {
     let accounts = r.chat_accounts()?;
     let mut ordered: Vec<String> = Vec::new();
     let mut add = |symbol: String| {
@@ -93,15 +94,17 @@ fn symbols(r: &Runtime) -> Result<Vec<Choice>, ApiError> {
             ordered.push(symbol);
         }
     };
-    for account in &accounts {
-        let positions = r.engine().store().list_open_positions(&account.id);
-        for position in positions.map_err(|e| r.api_error(e))? {
-            add(position.symbol);
+    if listed {
+        for account in &accounts {
+            let positions = r.engine().store().list_open_positions(&account.id);
+            for position in positions.map_err(|e| r.api_error(e))? {
+                add(position.symbol);
+            }
         }
-    }
-    let agents = rows::list_agents(r.connection()).map_err(|e| r.api_error(e))?;
-    for agent in agents {
-        agent.symbols.into_iter().for_each(&mut add);
+        let agents = rows::list_agents(r.connection()).map_err(|e| r.api_error(e))?;
+        for agent in agents {
+            agent.symbols.into_iter().for_each(&mut add);
+        }
     }
     let mut exchanges = Vec::new();
     for account in &accounts {

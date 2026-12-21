@@ -45,6 +45,10 @@ const STOPPING_MAX: usize = 512;
 /// How many may wait. Past this they are dropped; those that only lower risk are not, the
 /// plugin's events wait then.
 const WAITING_MAX: usize = 256;
+/// Suggestions answered at once, and waiting. Asked for on every key, so past these they are
+/// dropped: the platform shows nothing, as when the answer comes late.
+const SUGGESTING_MAX: usize = 8;
+const SUGGESTIONS_WAITING_MAX: usize = 32;
 /// Cards and answers in a row a plugin may leave unanswered before it is restarted.
 const SILENCE_MAX: usize = 3;
 /// A plugin's own text, as shown to the owner.
@@ -262,6 +266,9 @@ impl Task {
         let mut answering: FuturesUnordered<Answering> = FuturesUnordered::new();
         let mut waiting: VecDeque<(Origin, Ask)> = VecDeque::new();
         let mut stopping: VecDeque<(Origin, Ask)> = VecDeque::new();
+        // Apart from both: suggestions never take the room of a command or a stop.
+        let mut suggesting: FuturesUnordered<Answering> = FuturesUnordered::new();
+        let mut suggestions: VecDeque<(Origin, Ask)> = VecDeque::new();
         let mut unanswered = Unanswered::default();
         loop {
             if unanswered.in_a_row >= SILENCE_MAX && !link.is_stopped() {
@@ -285,6 +292,12 @@ impl Task {
                     break;
                 };
                 answering.extend(self.answer(link, origin, what, true));
+            }
+            while suggesting.len() < SUGGESTING_MAX {
+                let Some((origin, what)) = suggestions.pop_front() else {
+                    break;
+                };
+                suggesting.extend(self.answer(link, origin, what, true));
             }
             tokio::select! {
                 // In this order, so a stopped plugin is never given another card: those waiting
@@ -345,6 +358,11 @@ impl Task {
                         tracing::warn!(plugin = %self.id, %reason, "could not answer a command");
                     }
                 }
+                Some(given) = suggesting.next(), if !suggesting.is_empty() => {
+                    if let Ok(Some((number, Err(IntegrationCallError::TimedOut)))) = given {
+                        unanswered.add(number);
+                    }
+                }
                 event = events.recv(), if stopping.len() < WAITING_MAX => match event {
                     // From a connection the earlier settings made: these were refused.
                     Ok(IntegrationEvent::Status { state, .. })
@@ -372,12 +390,11 @@ impl Task {
                     Ok(IntegrationEvent::Press { origin, value }) => {
                         self.wait(&mut waiting, origin, Ask::Press { value });
                     }
-                    // Asked for on every key, and answered at once from what is known: never
-                    // behind commands that take a while.
+                    // Asked for on every key: in a lane of their own, never behind commands that
+                    // take a while, and never in front of one.
                     Ok(IntegrationEvent::Suggest { origin, name, option, typed }) => {
-                        let ask = Ask::Suggest { name, option, typed };
-                        if stopping.len() < WAITING_MAX {
-                            stopping.push_back((origin, ask));
+                        if suggestions.len() < SUGGESTIONS_WAITING_MAX {
+                            suggestions.push_back((origin, Ask::Suggest { name, option, typed }));
                         }
                     }
                     Err(RecvError::Lagged(_)) => {}

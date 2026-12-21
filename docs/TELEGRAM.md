@@ -73,7 +73,7 @@ Telegram's **privacy mode** is on for a new bot: in a group, the bot receives on
 - **"Telegram does not accept this bot token"**: the token is wrong or was revoked. Send `/token` to BotFather and save the one it gives.
 - **"... has not started a chat with the bot, or blocked it"**: that person must open a chat with the bot and press **Start**.
 - **"The bot is not in the group ..."**: the id is wrong, or the bot was removed. Add it to the group again.
-- **"Another program reads this bot's messages"**: a second copy of MochiPrep, or another program, uses the same token, or a webhook was set for it elsewhere. Notifications still go out, but commands may go to the other program. Stop the other one; MochiPrep never removes a webhook, since it may be yours.
+- **"Another program reads this bot's messages"**: a second copy of MochiPrep, or another program, uses the same token, or a webhook was set for it elsewhere. Notifications still go out, but commands may go to the other program. Stop the other one. A webhook stays until it is removed, even when the program that set it is gone: remove it where it was set, or open `https://api.telegram.org/bot<token>/deleteWebhook` in a browser yourself, with the bot's token in place of `<token>`. MochiPrep never removes a webhook, since it may be yours. If you are unsure, create a new bot for MochiPrep instead.
 - **It says its key is not accepted**: you changed between a Dev and a Stable version of MochiPrep, which sign the plugin with different keys. Press **Update to ...** beside Telegram in **Settings > Integrations** and approve it. The token and the lists stay.
 - **The token leaked**: send `/revoke` to BotFather and choose the bot. The old token stops working at once. Then save the new one in MochiPrep.
 

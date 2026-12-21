@@ -134,3 +134,13 @@ async fn an_unreadable_update_is_skipped() {
     let second = fake.request("getUpdates", 2).await.json();
     assert_eq!(second["offset"], odd + 2);
 }
+
+#[tokio::test]
+async fn another_reader_after_a_lost_read_is_still_reported() {
+    let fake = FakeTelegram::start().await;
+    fake.answer("getUpdates", Reply::Dropped);
+    fake.state().conflict = true;
+    let mut reading = read(&fake);
+    assert!(matches!(reading.next().await, Signal::Lost));
+    assert!(matches!(reading.next().await, Signal::Conflict));
+}

@@ -66,6 +66,9 @@ pub(in crate::runtime::integrations) struct Gate {
     strangers_logged: Option<Instant>,
     /// By user, those not on the list who asked for an open command.
     open_paces: HashMap<String, Pace>,
+    /// What those were answered, as `answered`: apart from it, so an id one of them gives can
+    /// never silence a listed person's command.
+    open_answered: HashMap<String, i64>,
     /// All of them together, in this minute.
     open_together: Pace,
     open_asked: usize,
@@ -84,6 +87,7 @@ impl Gate {
             strangers: 0,
             strangers_logged: None,
             open_paces: HashMap::new(),
+            open_answered: HashMap::new(),
             open_together: Pace {
                 since: Instant::now(),
                 count: 0,
@@ -147,8 +151,10 @@ impl Gate {
         {
             return Entry::Silent;
         }
-        self.answered.retain(|_, until| now_ms <= *until);
-        if self.answered.len() >= REMEMBERED || self.answered.contains_key(&origin.interaction) {
+        self.open_answered.retain(|_, until| now_ms <= *until);
+        if self.open_answered.len() >= STRANGERS_REMEMBERED
+            || self.open_answered.contains_key(&origin.interaction)
+        {
             return Entry::Silent;
         }
         let fresh = Pace {
@@ -183,7 +189,7 @@ impl Gate {
         if entry != Entry::Silent {
             self.open_asked += 1;
             let until = origin.sent_at_ms.max(now_ms).saturating_add(TOO_OLD_MS);
-            self.answered.insert(origin.interaction.clone(), until);
+            self.open_answered.insert(origin.interaction.clone(), until);
         }
         entry
     }
@@ -207,7 +213,11 @@ impl Gate {
             self.suggested
                 .retain(|_, pace| at.duration_since(pace.since) < MINUTE);
         }
-        if self.suggested.len() >= OPEN_PACES_MAX && !self.suggested.contains_key(&origin.user) {
+        // The list's own, at most 50, are always kept.
+        if !listed
+            && self.suggested.len() >= OPEN_PACES_MAX
+            && !self.suggested.contains_key(&origin.user)
+        {
             return false;
         }
         let fresh = Pace {
@@ -520,6 +530,26 @@ mod tests {
     }
 
     /// The platform may hand over the same message again, whatever became of it.
+    #[test]
+    fn a_strangers_open_command_never_silences_a_listed_one() {
+        let mut door = Door::new();
+        assert_eq!(door.ask(&stranger(5, "-100", false), "chart"), Entry::Open);
+        assert_eq!(door.enter(&origin(5)), Entry::Run);
+    }
+
+    #[test]
+    fn strangers_suggesting_never_shut_out_the_list() {
+        let mut door = Door::new();
+        for n in 0..OPEN_PACES_MAX {
+            let asking = Origin {
+                user: format!("9{n}"),
+                ..stranger(n, "-100", false)
+            };
+            assert!(door.0.suggest(&access(), &asking, Some("chart"), door.1));
+        }
+        assert!(door.0.suggest(&access(), &origin(1), None, door.1));
+    }
+
     #[test]
     fn a_refusal_is_said_once() {
         let mut door = Door::new();
