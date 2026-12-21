@@ -146,6 +146,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "025_integration_plugins.sql",
         include_str!("../migrations/025_integration_plugins.sql"),
     ),
+    (
+        "026_closed_position_details.sql",
+        include_str!("../migrations/026_closed_position_details.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

@@ -1,9 +1,11 @@
 import { CircleCheck, CircleX, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { INSTRUMENTS } from '@mochiprep/shared';
 import type {
   AccountVenue,
   DecisionOutcome,
   DecisionRecord,
+  ExchangeClosedPosition,
   ExchangePluginList,
   Fill,
   LedgerEvent,
@@ -18,7 +20,7 @@ import type {
 import { groupAccounts } from '@/lib/accountGroups';
 import { api } from '@/lib/api';
 import { actionLabel, sideLabel } from '@/lib/effect';
-import { money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
+import { UNKNOWN_TICK, money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
 import { externalBadgeLabel, trailingText } from '@/lib/protection';
 import { directionTerm } from '@/lib/terms';
 import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStop, venueSuffix } from '@/lib/venue';
@@ -340,25 +342,46 @@ export function FillsTable({ fills, emptyText = t('No fills yet.') }: { fills: F
   );
 }
 
-export function ClosedPositionsTable({ positions }: { positions: Position[] }) {
+const CLOSE_RESULT: Record<ExchangeClosedPosition['status'], string> = {
+  CLOSED: msg('Closed'),
+  PARTLY_CLOSED: msg('Partly closed'),
+  LIQUIDATED: msg('Liquidated'),
+  PARTLY_LIQUIDATED: msg('Partly liquidated'),
+  AUTO_DELEVERAGED: msg('Auto-deleveraged'),
+};
+
+/** The exchange's own net result where it gives one; a paper position's is worked out from its records. */
+const netOf = (p: Position | ExchangeClosedPosition) => ('netPnl' in p && p.netPnl !== undefined ? Number(p.netPnl) : Number(p.realizedPnl) - Number(p.feesPaid) - Number(p.fundingPaid));
+
+/** `price`, but a pair MochiPrep has no tick for shows its digits: rounded to 2 places, a cheap coin's price would read 0.00. */
+const closedPrice = (value: string | null, symbol: string, tick: string | undefined) =>
+  tick === UNKNOWN_TICK || (tick === undefined && !INSTRUMENTS[symbol]) ? (value ?? '–') : price(value, symbol, tick);
+
+export function ClosedPositionsTable({ positions, venue }: Readonly<{ positions: (Position | ExchangeClosedPosition)[]; venue: AccountVenue | undefined }>) {
   const tickOf = usePriceTicks();
+  const exchange = venue && exchangeIdOf(venue);
+  // Bybit's rows are closing orders, each with the size that order closed.
+  const size = exchange === 'bybit' ? t('Size') : t('Max size');
+  const emptyText = exchange === 'binance' ? t('Binance does not provide closed-position records. Trades placed by MochiPrep are under Fills.') : t('No closed positions yet.');
   return (
-    <Table head={[tc('time', 'Closed'), t('Symbol'), t('Side'), { figure: t('Max size') }, { figure: t('Entry') }, { figure: t('Exit') }, { figure: t('Gross {pnl}') }, { figure: t('Fees') }, { figure: t('Funding') }, { figure: t('Net {pnl}') }, t('Result')]} empty={positions.length === 0 && t('No closed positions yet.')}>
+    <Table head={[tc('time', 'Closed'), t('Symbol'), t('Side'), { figure: size }, { figure: t('Entry') }, { figure: t('Exit') }, { figure: t('Gross {pnl}') }, { figure: t('Fees') }, { figure: t('Funding') }, { figure: t('Net {pnl}') }, t('Result')]} empty={positions.length === 0 && emptyText}>
       {positions.map((p) => {
-        const net = Number(p.realizedPnl) - Number(p.feesPaid) - Number(p.fundingPaid);
+        const net = netOf(p);
+        const tick = tickOf(p.accountId, p.symbol);
+        const status = p.status === 'OPEN' ? 'CLOSED' : p.status;
         return (
           <tr key={p.id}>
             <td className="num text-ink-2"><When ts={p.closedAt} /></td>
             <td className="font-semibold">{p.symbol}</td>
-            <td>{sideBadge(p.side)}</td>
+            <td>{p.side ? sideBadge(p.side) : '–'}</td>
             <td className="num text-right">{qty(p.maxQuantity)}</td>
-            <td className="num text-right">{price(p.entryPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
-            <td className="num text-right">{price(p.exitPrice, p.symbol, tickOf(p.accountId, p.symbol))}</td>
+            <td className="num text-right">{closedPrice(p.entryPrice, p.symbol, tick)}</td>
+            <td className="num text-right">{closedPrice(p.exitPrice, p.symbol, tick)}</td>
             <td className={cn('num text-right', pnlClass(p.realizedPnl))}>{signedMoney(p.realizedPnl)}</td>
             <td className="num text-right">{money(p.feesPaid)}</td>
-            <td className="num text-right">{signedMoney(Number(p.fundingPaid) * -1, 4)}</td>
+            <td className="num text-right">{signedMoney(p.fundingPaid === null ? null : Number(p.fundingPaid) * -1, 4)}</td>
             <td className={cn('num text-right font-semibold', pnlClass(net))}>{signedMoney(net)}</td>
-            <td>{p.status === 'LIQUIDATED' ? <Badge tone="down">{t('Liquidated')}</Badge> : <Badge>{t('Closed')}</Badge>}</td>
+            <td><Badge tone={status === 'CLOSED' || status === 'PARTLY_CLOSED' ? undefined : 'down'}>{t(CLOSE_RESULT[status])}</Badge></td>
           </tr>
         );
       })}

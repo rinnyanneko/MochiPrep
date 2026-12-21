@@ -351,6 +351,14 @@ fn to_position_record(r: &Row) -> rusqlite::Result<ExchangePositionRecord> {
         realized_pnl: r.get("realized_pnl")?,
         close_type: r.get("close_type")?,
         opening_side: r.get("opening_side")?,
+        symbol: r.get("symbol")?,
+        side: opt_enum_col(r, "side")?,
+        size: r.get("size")?,
+        entry_price: r.get("entry_price")?,
+        exit_price: r.get("exit_price")?,
+        gross_pnl: r.get("gross_pnl")?,
+        fees_paid: r.get("fees_paid")?,
+        funding_paid: r.get("funding_paid")?,
     })
 }
 
@@ -993,11 +1001,16 @@ impl PaperStore for SqlitePaperStore {
     fn upsert_position_record(&self, r: &ExchangePositionRecord) -> Result<(), StoreFailure> {
         self.run(
             "INSERT INTO exchange_position_history
-               (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side)
-             VALUES (?,?,?,?,?,?,?,?)
+               (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side,
+                symbol,side,size,entry_price,exit_price,gross_pnl,fees_paid,funding_paid)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(account_id,pos_id,opened_at) DO UPDATE SET inst_id=excluded.inst_id,
                closed_at=excluded.closed_at, realized_pnl=excluded.realized_pnl,
-               close_type=excluded.close_type, opening_side=excluded.opening_side",
+               close_type=excluded.close_type, opening_side=excluded.opening_side,
+               symbol=excluded.symbol, side=excluded.side, size=excluded.size,
+               entry_price=excluded.entry_price, exit_price=excluded.exit_price,
+               gross_pnl=excluded.gross_pnl, fees_paid=excluded.fees_paid,
+               funding_paid=excluded.funding_paid",
             params![
                 r.account_id,
                 r.pos_id,
@@ -1006,7 +1019,15 @@ impl PaperStore for SqlitePaperStore {
                 r.closed_at,
                 r.realized_pnl,
                 r.close_type,
-                r.opening_side
+                r.opening_side,
+                r.symbol,
+                r.side.as_ref().map(enum_text),
+                r.size,
+                r.entry_price,
+                r.exit_price,
+                r.gross_pnl,
+                r.fees_paid,
+                r.funding_paid
             ],
         )
     }
@@ -1021,6 +1042,19 @@ impl PaperStore for SqlitePaperStore {
             "SELECT * FROM exchange_position_history WHERE account_id=? AND inst_id=? AND opened_at>=?
              ORDER BY opened_at, pos_id",
             params![account_id, inst_id, since],
+            to_position_record,
+        )
+    }
+
+    fn list_closed_position_records(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ExchangePositionRecord>, StoreFailure> {
+        self.query(
+            "SELECT * FROM exchange_position_history WHERE account_id=?
+             ORDER BY closed_at DESC, opened_at DESC, pos_id LIMIT ?",
+            params![account_id, limit_param(limit)],
             to_position_record,
         )
     }
@@ -1058,6 +1092,26 @@ impl PaperStore for SqlitePaperStore {
             "INSERT INTO exchange_history_cursor (account_id,backfill_before) VALUES (?,?)
              ON CONFLICT(account_id) DO UPDATE SET backfill_before=excluded.backfill_before",
             params![account_id, before],
+        )
+    }
+
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        Ok(self
+            .query(
+                "SELECT details_read FROM exchange_history_cursor WHERE account_id=?",
+                [account_id],
+                |r| r.get::<_, bool>("details_read"),
+            )?
+            .into_iter()
+            .next()
+            .unwrap_or(false))
+    }
+
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.run(
+            "INSERT INTO exchange_history_cursor (account_id,details_read) VALUES (?,1)
+             ON CONFLICT(account_id) DO UPDATE SET details_read=1",
+            [account_id],
         )
     }
 }

@@ -13,6 +13,7 @@ pub(crate) mod arena;
 pub(crate) mod attribution;
 mod candles;
 mod chart_image;
+mod closed_positions;
 mod exchange;
 mod exchange_sync;
 mod execution;

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Fill, LedgerEvent, Order, Position, Topic } from '@mochiprep/shared';
+import type { ExchangeClosedPosition, Fill, LedgerEvent, Order, Position, Topic } from '@mochiprep/shared';
 import { PageTitle } from '@/components/Shell';
 import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTable, useCurrentAccount } from '@/components/trading';
 import { Badge, Card, Tabs } from '@/components/ui';
@@ -58,7 +58,7 @@ export function HistoryPage() {
             ...(exchange ? [] : [{ id: 'ledger', label: t('Ledger') }]),
           ]}
         >
-          {tab === 'closed' && <Records<Position> key={id} id={id} path="closed-positions?limit=500" topics={['positions']}>{(rows) => <ClosedPositionsTable positions={rows} />}</Records>}
+          {tab === 'closed' && <Records<Position | ExchangeClosedPosition> key={id} id={id} path="closed-positions?limit=500" topics={['positions']}>{(rows) => <ClosedPositionsTable positions={rows} venue={account?.venue} />}</Records>}
           {tab === 'orders' && <Records<Order> key={id} id={id} path="orders?limit=500" topics={['orders']}>{(rows) => <OrdersTable orders={rows} exchange={exchange} emptyText={t('No orders yet.')} />}</Records>}
           {tab === 'fills' && <Records<Fill> key={id} id={id} path="fills?limit=500" topics={['orders']}>{(rows) => <FillsTable fills={rows} />}</Records>}
           {tab === 'ledger' && <Records<LedgerEvent> key={id} id={id} path="ledger?limit=1000" topics={['orders', 'positions']}>{(rows) => <LedgerTable events={rows} />}</Records>}

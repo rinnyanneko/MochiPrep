@@ -451,6 +451,13 @@ impl PaperStore for AuditedStore {
     ) -> Result<Vec<mochi_domain::ExchangePositionRecord>, StoreFailure> {
         self.inner.list_position_records(account_id, inst_id, since)
     }
+    fn list_closed_position_records(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<mochi_domain::ExchangePositionRecord>, StoreFailure> {
+        self.inner.list_closed_position_records(account_id, limit)
+    }
     fn latest_position_record_at(&self, account_id: &str) -> Result<Option<i64>, StoreFailure> {
         self.inner.latest_position_record_at(account_id)
     }
@@ -464,6 +471,13 @@ impl PaperStore for AuditedStore {
     ) -> Result<(), StoreFailure> {
         self.write("set_position_history_backfill");
         self.inner.set_position_history_backfill(account_id, before)
+    }
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        self.inner.position_details_read(account_id)
+    }
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.write("set_position_details_read");
+        self.inner.set_position_details_read(account_id)
     }
 }
 

@@ -1373,3 +1373,78 @@ async fn history_only_attributes_verified_isolated_net_directions() {
         assert_eq!(saved.realized_pnl, "-0.125");
     }
 }
+
+/// `closed` with everything OKX reports for the closed-positions list.
+fn detailed(pos_id: &str, c_time: i64, u_time: i64) -> serde_json::Map<String, Value> {
+    let mut row = closed(pos_id, "BTC-USDT-SWAP", c_time, u_time, "1.5");
+    for (key, value) in [
+        ("mgnMode", "isolated"),
+        ("posSide", "net"),
+        ("direction", "short"),
+        ("openMaxPos", "2"),
+        ("openAvgPx", "75000"),
+        ("closeAvgPx", "74900"),
+        ("pnl", "2"),
+        ("fee", "-0.6"),
+        ("fundingFee", "0.1"),
+    ] {
+        row.insert(key.into(), json!(value));
+    }
+    row
+}
+
+#[tokio::test]
+async fn a_closed_position_keeps_what_the_list_shows() {
+    let h = connect_default().await;
+    let mut unreadable = detailed("bad", 3000, 4000);
+    unreadable.insert("openAvgPx".into(), json!("n/a"));
+    unreadable.insert("fee".into(), json!(""));
+    h.okx.state().positions_history = vec![detailed("p", 1000, 2000), unreadable];
+    h.clock.fetch_add(60_000, Ordering::SeqCst);
+    h.engine.sync_position_history().await.unwrap();
+    let records = recorded(&h, "BTC-USDT-SWAP");
+    let kept = &records[0];
+    assert_eq!(kept.symbol.as_deref(), Some("BTCUSDT"));
+    assert_eq!(kept.side, Some(mochi_domain::PositionSide::Short));
+    assert_eq!(kept.size.as_deref(), Some("2"));
+    assert_eq!(kept.entry_price.as_deref(), Some("75000"));
+    assert_eq!(kept.exit_price.as_deref(), Some("74900"));
+    assert_eq!(kept.gross_pnl.as_deref(), Some("2"));
+    assert_eq!(kept.fees_paid.as_deref(), Some("0.6"));
+    assert_eq!(kept.funding_paid.as_deref(), Some("-0.1"));
+    // A value only shown never costs the record, whose result the arena counts.
+    assert_eq!(records[1].realized_pnl, "1.5");
+    assert_eq!(records[1].entry_price, None);
+    assert_eq!(records[1].fees_paid, None);
+    assert_eq!(records[1].exit_price.as_deref(), Some("74900"));
+}
+
+/// Records from before the plugin reported the list's fields are read again once, when it does,
+/// however long after MochiPrep itself was updated.
+#[tokio::test]
+async fn older_records_are_read_again_once_when_the_plugin_reports_the_details() {
+    let h = connect_default().await;
+    add_btc_closes(&h, 205);
+    for _ in 0..2 {
+        h.clock.fetch_add(60_000, Ordering::SeqCst);
+        h.engine.sync_position_history().await.unwrap();
+    }
+    assert!(recorded(&h, "BTC-USDT-SWAP")
+        .iter()
+        .all(|r| r.entry_price.is_none()));
+
+    for row in &mut h.okx.state().positions_history {
+        row.insert("openAvgPx".into(), json!("75000"));
+    }
+    h.clock.fetch_add(60_000, Ordering::SeqCst);
+    h.engine.sync_position_history().await.unwrap();
+    let records = recorded(&h, "BTC-USDT-SWAP");
+    assert_eq!(records.len(), 205);
+    assert!(records.iter().all(|r| r.entry_price.is_some()));
+
+    // Only once: from now on the newest page is enough.
+    let before = history_calls(&h);
+    h.clock.fetch_add(60_000, Ordering::SeqCst);
+    h.engine.sync_position_history().await.unwrap();
+    assert_eq!(history_calls(&h), before + 1);
+}

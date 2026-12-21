@@ -156,6 +156,8 @@ pub trait LiveRows {
         account_id: &str,
         before: Option<i64>,
     ) -> Result<(), StoreFailure>;
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure>;
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure>;
     /// The instrument registry: built-ins first, then added pairs in the order registered
     /// (Node's `listSymbols()` order), so an instId maps back to the symbol Node would pick.
     fn instruments(&self) -> Vec<InstrumentSpecification>;
@@ -328,6 +330,12 @@ impl<S: PaperStore> LiveRows for Rows<'_, S> {
         before: Option<i64>,
     ) -> Result<(), StoreFailure> {
         self.store.set_position_history_backfill(account_id, before)
+    }
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        self.store.position_details_read(account_id)
+    }
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.store.set_position_details_read(account_id)
     }
     fn instruments(&self) -> Vec<InstrumentSpecification> {
         self.instruments.to_vec()
