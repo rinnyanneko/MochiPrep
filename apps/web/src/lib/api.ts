@@ -48,7 +48,12 @@ async function request<T>(method: string, path: string, body?: unknown, retried 
     token = null;
     return request(method, path, body, true);
   }
-  const json = (await response.json().catch(() => ({}))) as T & { error?: string; code?: unknown };
+  const json = (await response.json().catch(() => {
+    // A read cut short, say by a backend that restarts, must not pass for data: a page would then
+    // look for a list in an empty object. A write may well answer without a body.
+    if (response.ok && method === 'GET') throw new Error('The backend\'s answer could not be read');
+    return {};
+  })) as T & { error?: string; code?: unknown };
   if (!response.ok) {
     throw new ApiRequestError(json.error ?? `Request failed (${response.status})`, response.status, typeof json.code === 'string' ? json.code : undefined);
   }

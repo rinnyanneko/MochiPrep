@@ -1008,5 +1008,8 @@
   "Who else can use what": "ほかの人が使えるもの",
   "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "許可したグループやチャンネルでは、だれでもこれらを使えます。取引やエージェントへの指示を行うコマンドは、常に一覧の人だけが使えます。",
   "Positions": "ポジション",
-  "Suggestions": "提案"
+  "Suggestions": "提案",
+  "This page stopped because of an error": "エラーのためこのページは停止しました",
+  "Agents and orders run in the backend and are not affected. Reload to open the page again.": "エージェントと注文はバックエンドで動作しており、影響はありません。再読み込みするとページを開き直せます。",
+  "Reload the page": "ページを再読み込み"
 }

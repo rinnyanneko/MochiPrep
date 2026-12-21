@@ -1,12 +1,13 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { Tabs } from '@/components/ui';
 import { t } from '@/lib/i18n';
+import { lazyPage } from '@/lib/load-page';
 import { useApp } from '@/store';
 import { AgentsPage } from './Agents';
 import { DecisionsPage } from './Decisions';
 
 // Only the arena draws a chart, so the charting library waits for it.
-const ArenaPage = lazy(() => import('./Arena').then((m) => ({ default: m.ArenaPage })));
+const ArenaPage = lazyPage(() => import('./Arena').then((m) => ({ default: m.ArenaPage })));
 
 export function AiPage() {
   const tab = useApp((s) => s.tab);
