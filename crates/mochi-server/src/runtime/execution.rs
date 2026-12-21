@@ -9,11 +9,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
-use mochi_core::staged;
 use mochi_decimal::Dec;
 use mochi_domain::{
     AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
-    PaperAccount, PositionView, Protection, StagePlan, Topic, TrailingStage,
+    PaperAccount, PositionView, Protection, StagePlan, Topic,
 };
 use mochi_exchange::engine::{
     EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
@@ -212,42 +211,6 @@ pub(super) fn stages_unavailable(exchange: &str) -> ApiError {
     ApiError::bad_request(format!(
         "Staged trailing stops are not available on {exchange} yet."
     ))
-}
-
-impl Runtime {
-    /// The stages the owner asked for on an open paper position, with starts worked out from its
-    /// entry price and the numbers of the unchanged ones kept.
-    fn stages_by_hand(
-        &self,
-        account_id: &str,
-        symbol: &str,
-        current: &[TrailingStage],
-        plans: &[StagePlan],
-    ) -> Result<Vec<TrailingStage>, ApiError> {
-        if plans.is_empty() {
-            return Ok(Vec::new());
-        }
-        let account = self.require_account(account_id)?;
-        let position = self
-            .engine()
-            .store()
-            .get_open_position(account_id, symbol)
-            .map_err(|e| self.api_error(e))?
-            .ok_or_else(|| ApiError::bad_request(format!("No open {symbol} position")))?;
-        let tick = self
-            .engine()
-            .market_instruments(&account.market())
-            .and_then(|registry| registry.get(symbol))
-            .map(|instrument| instrument.price_tick.clone())
-            .ok_or_else(|| ApiError::bad_request(format!("Unknown instrument {symbol}")))?;
-        let resolved = || {
-            let (entry, tick) = (Dec::parse(&position.entry_price)?, Dec::parse(&tick)?);
-            let cost = staged::round_trip_cost(&entry, &account.config)?;
-            let stages = staged::resolve(position.side, &entry, plans, &cost, &tick)?;
-            staged::number_stages(current, stages)
-        };
-        resolved().map_err(|e: mochi_core::CoreError| self.api_error(e))
-    }
 }
 
 /// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
@@ -716,9 +679,10 @@ impl ExecutionEngine for PaperExecution {
                         .protection_of(&account_id, &symbol)
                         .map_err(|e| r.api_error(e))?;
                     protection.trailing_stages = match &meta.stages {
-                        Some(plans) => {
-                            r.stages_by_hand(&account_id, &symbol, &current.trailing_stages, plans)?
-                        }
+                        Some(plans) => r
+                            .engine()
+                            .stages_by_hand(&account_id, &symbol, plans)
+                            .map_err(|e| r.api_error(e))?,
                         None if protection.trailing_stop.is_some() => Vec::new(),
                         None => current.trailing_stages,
                     };

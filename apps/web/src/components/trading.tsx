@@ -116,7 +116,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
               {row.start === 'PRICE' && <Field label={t('Start price')}><Input inputMode="decimal" value={row.price} onChange={(e) => set(i, { price: e.target.value })} /></Field>}
               <Button size="sm" variant="ghost" className="mb-1 justify-self-end max-sm:col-start-2" onClick={() => onChange(rows.filter((_, j) => j !== i))}><X /> {t('Remove')}</Button>
             </div>
-            {was && !sameRow(row, was) && <p className="mt-2 text-[11px] text-ink-3">{t('Changed: this one starts tracking again from the current price.')}</p>}
+            {was?.active && !sameRow(row, was) && <p className="mt-2 text-[11px] text-ink-3">{t('Changed: this one starts over and loses the best price it had tracked.')}</p>}
           </div>
         );
       })}

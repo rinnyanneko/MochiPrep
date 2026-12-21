@@ -117,6 +117,35 @@ pub fn resolve(
         .collect()
 }
 
+/// Why a callback is outside the trailing limits, or None. Asked before any price is worked out: a
+/// ratio of 1 has no trigger price, and the break-even price would divide by zero.
+pub fn callback_refusal(
+    side: PositionSide,
+    entry: &Dec,
+    plans: &[StagePlan],
+    tick: &Dec,
+) -> Result<Option<String>, CoreError> {
+    for (stage, plan) in (1..).zip(plans) {
+        let spec = TrailingStopSpec {
+            kind: plan.kind,
+            callback: plan.callback.clone(),
+            activation_price: None,
+        };
+        if let Some(refused) = validate_trailing(side, entry, &spec, tick)? {
+            return Ok(Some(format!("stage {stage}: {refused}")));
+        }
+    }
+    Ok(None)
+}
+
+/// `size_pct` of `quantity`, rounded down to a size that can be ordered.
+pub fn stage_quantity(quantity: &Dec, size_pct: u32, step: &Dec) -> Result<Dec, CoreError> {
+    Ok(quantity
+        .mul(&Dec::parse(&size_pct.to_string())?)
+        .div(&Dec::parse("100")?)?
+        .floor_to_step(step)?)
+}
+
 /// Gives wanted stages their numbers: one that is in force unchanged keeps its own, so its order is
 /// left alone, and the others take the free numbers in order. The numbers in `wanted` are ignored.
 pub fn number_stages(
@@ -204,6 +233,9 @@ pub fn agent_refusal(
             "stage {} closes everything, so it must be the last",
             i + 1
         )));
+    }
+    if let Some(refused) = callback_refusal(side, entry, plans, tick)? {
+        return Ok(Some(refused));
     }
     let stages = resolve(side, entry, plans, cost, tick)?;
     let breakeven = breakeven_start(side, entry, &plans[0], cost, tick)?;

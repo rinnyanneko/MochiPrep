@@ -1018,7 +1018,7 @@
   "At a price": "指定價格",
   "Start price": "開始價格",
   "Add trailing stop": "新增移動停損",
-  "Changed: this one starts tracking again from the current price.": "已修改：這一個會從目前價格重新開始追蹤。",
+  "Changed: this one starts over and loses the best price it had tracked.": "已修改：這一個會重新開始，之前追蹤到的最佳價格會清除。",
   "Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.": "目前沒有任何設定能從一開始就平掉整個倉位。請設定停損，或設定立即開始的 100% 移動停損。",
   "Enter the size as a whole percent from {min} to 100": "數量請輸入 {min} 到 100 的整數百分比",
   "Enter the price the trailing stop starts at": "請輸入移動停損開始的價格",

@@ -30,10 +30,10 @@ describe('trailing stop rows', () => {
 
   it('reads a single trailing stop and stages as rows, a ratio as a percent', () => {
     const single = { kind: 'RATIO', callback: '0.02', activationPrice: null, extreme: '104', triggerPrice: '101' } as const;
-    expect(rowsOf({ trailingStop: single })).toEqual([{ stage: 1, kind: 'RATIO', callback: '2', sizePct: '100', start: 'NOW', price: '' }]);
+    expect(rowsOf({ trailingStop: single })).toEqual([{ stage: 1, active: true, kind: 'RATIO', callback: '2', sizePct: '100', start: 'NOW', price: '' }]);
     expect(rowsOf({ trailingStop: null, trailingStages: [stage(1, 100, null), stage(3, 50, '105')] })).toEqual([
-      { stage: 1, kind: 'RATIO', callback: '1.2', sizePct: '100', start: 'NOW', price: '' },
-      { stage: 3, kind: 'RATIO', callback: '1.2', sizePct: '50', start: 'PRICE', price: '105' },
+      { stage: 1, active: false, kind: 'RATIO', callback: '1.2', sizePct: '100', start: 'NOW', price: '' },
+      { stage: 3, active: false, kind: 'RATIO', callback: '1.2', sizePct: '50', start: 'PRICE', price: '105' },
     ]);
     expect(rowsOf({ trailingStop: null })).toEqual([]);
   });
@@ -57,6 +57,17 @@ describe('trailing stop rows', () => {
     // Neither a part nor a break-even start can be said with the ordinary one.
     expect(trailingChange([row({ sizePct: '50' })], [], true)).toEqual({ trailingStages: [{ kind: 'RATIO', callback: '0.02', sizePct: 50, start: null }] });
     expect(trailingChange([row({ start: 'BREAKEVEN' })], [], true)).toEqual({ trailingStages: [{ kind: 'RATIO', callback: '0.02', sizePct: 100, start: 'BREAKEVEN' }] });
+  });
+
+  it('starts a changed row at once when it was already tracking from its price', () => {
+    const before = rowsOf({ trailingStop: null, trailingStages: [stage(1, 100, null, '108'), stage(2, 50, '105', '108'), stage(3, 100, '110')] });
+    const edited = (index: number, patch: Partial<StageRow>) => trailingChange(before.map((r, i) => (i === index ? { ...r, ...patch } : r)), before, true).trailingStages!.map((s) => s.start);
+    // The price passed 105 long ago, so asking for it again would be refused. The rest stay as they are.
+    expect(edited(1, { callback: '1' })).toEqual([null, null, '110']);
+    expect(edited(1, { price: '107' })).toEqual([null, '107', '110']);
+    expect(edited(2, { callback: '0.5' })).toEqual([null, '105', '110']);
+    const single = rowsOf({ trailingStop: { kind: 'RATIO', callback: '0.02', activationPrice: '105', extreme: '108', triggerPrice: '106' } });
+    expect(trailingChange([{ ...single[0]!, callback: '1' }], single, true).trailingStop).toEqual({ kind: 'RATIO', callback: '0.01', activationPrice: null });
   });
 
   it('never mentions stages where the exchange has none', () => {

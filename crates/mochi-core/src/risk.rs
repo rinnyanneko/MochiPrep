@@ -441,12 +441,28 @@ fn run_checks(
 
     let notional = perp::notional(&quantity, &reference);
     let margin = perp::initial_margin(&notional, leverage as u32)?;
+    let (min, step) = (
+        Dec::parse(&instrument.min_quantity)?,
+        Dec::parse(&instrument.quantity_step)?,
+    );
+    let mut left_out = String::new();
+    if let Some(ai) = decision.trailing_stages.as_ref().filter(|_| in_stages) {
+        for (n, stage) in (1..).zip(&ai.stages) {
+            if stage.size_pct < 100
+                && staged::stage_quantity(&quantity, stage.size_pct, &step)?.lt(&min)
+            {
+                left_out.push_str(&format!(
+                    "; stage {n} is below the minimum size and is left out"
+                ));
+            }
+        }
+    }
     let sized = checks.check(
         "sizing",
         "Position sized",
-        quantity.gte(&Dec::parse(&instrument.min_quantity)?),
+        quantity.gte(&min),
         format!(
-            "risk {} USDT over {} stop distance gives {} {} (min {})",
+            "risk {} USDT over {} stop distance gives {} {} (min {}){left_out}",
             risk_budget.to_fixed_dp(2),
             stop_distance.to_fixed(),
             quantity.to_fixed(),

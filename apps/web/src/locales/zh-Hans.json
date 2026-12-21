@@ -1018,7 +1018,7 @@
   "At a price": "指定价格",
   "Start price": "开始价格",
   "Add trailing stop": "新增移动止损",
-  "Changed: this one starts tracking again from the current price.": "已修改：这一个会从当前价格重新开始跟踪。",
+  "Changed: this one starts over and loses the best price it had tracked.": "已修改：这一个会重新开始，之前跟踪到的最佳价格会清除。",
   "Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.": "目前没有任何设置能从一开始就平掉整个仓位。请设置止损，或设置立即开始的 100% 移动止损。",
   "Enter the size as a whole percent from {min} to 100": "数量请输入 {min} 到 100 的整数百分比",
   "Enter the price the trailing stop starts at": "请输入移动止损开始的价格",

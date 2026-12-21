@@ -1,6 +1,8 @@
 use crate::{MarketContext, PastTrades};
 use mochi_domain::jsnum::js_number_string;
-use mochi_domain::{AssetKind, ExternalProtection, NewsItem, PositionView, StagedExit};
+use mochi_domain::{
+    AssetKind, ExternalProtection, NewsItem, OrderStatus, PositionView, StagedExit,
+};
 use serde_json::{json, Value};
 
 const TRAILING_KEY_SCHEMA: &str = r#", "trailingStop": {"kind": "RATIO"|"SPREAD", "callback": number, "activationPrice": number|null}|null (optional)"#;
@@ -158,11 +160,14 @@ fn position_json(position: Option<&PositionView>, allow_trailing_stop: bool) -> 
         value["trailingStop"]=p.trailing_stop.as_ref().map(|t|json!({"kind":t.spec.kind,"callback":t.spec.callback,"activationPrice":t.spec.activation_price,"triggerPrice":t.trigger_price})).unwrap_or(Value::Null);
     }
     if !p.trailing_stages.is_empty() {
-        value["trailingStages"] = p
+        let mut stages: Vec<(u32, Value)> = p
             .trailing_stages
             .iter()
-            .map(|s| json!({"stage":s.stage,"kind":s.view.spec.kind,"callback":s.view.spec.callback,"sizePct":s.size_pct,"quantity":s.quantity,"activationPrice":s.view.spec.activation_price,"triggerPrice":s.view.trigger_price}))
+            .map(|s| (s.stage, json!({"stage":s.stage,"status":if s.view.extreme.is_some() {"tracking"} else {"waiting"},"kind":s.view.spec.kind,"callback":s.view.spec.callback,"sizePct":s.size_pct,"quantity":s.quantity,"activationPrice":s.view.spec.activation_price,"triggerPrice":s.view.trigger_price})))
+            .chain(p.ended_stages.iter().map(|e| (e.stage, json!({"stage":e.stage,"status":if e.status == OrderStatus::Filled {"filled"} else {"refused"}}))))
             .collect();
+        stages.sort_by_key(|(stage, _)| *stage);
+        value["trailingStages"] = stages.into_iter().map(|(_, stage)| stage).collect();
     }
     let mut text = js_json(&value);
     text.pop();

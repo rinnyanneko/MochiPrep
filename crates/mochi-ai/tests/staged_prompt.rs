@@ -76,6 +76,9 @@ fn a_position_lists_its_stages() {
         { "stage": 3, "kind": "SPREAD", "callback": "0.5", "activationPrice": "105",
           "extreme": null, "triggerPrice": null, "sizePct": 100, "quantity": "1" },
     ]);
+    context["position"]["endedStages"] = json!([
+        { "stage": 2, "status": "FILLED" }, { "stage": 4, "status": "REJECTED" },
+    ]);
     let prompt = build_user_prompt(&read(&context), false);
     let start = prompt
         .find("\"trailingStages\":")
@@ -85,10 +88,12 @@ fn a_position_lists_its_stages() {
     assert_eq!(
         serde_json::from_str::<Value>(list).unwrap(),
         json!([
-            { "stage": 1, "kind": "SPREAD", "callback": "2", "sizePct": 100, "quantity": "1",
+            { "stage": 1, "status": "tracking", "kind": "SPREAD", "callback": "2", "sizePct": 100, "quantity": "1",
               "activationPrice": null, "triggerPrice": "102" },
-            { "stage": 3, "kind": "SPREAD", "callback": "0.5", "sizePct": 100, "quantity": "1",
+            { "stage": 2, "status": "filled" },
+            { "stage": 3, "status": "waiting", "kind": "SPREAD", "callback": "0.5", "sizePct": 100, "quantity": "1",
               "activationPrice": "105", "triggerPrice": null },
+            { "stage": 4, "status": "refused" },
         ])
     );
 }

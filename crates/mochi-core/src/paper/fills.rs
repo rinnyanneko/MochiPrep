@@ -239,6 +239,13 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                     &account.config,
                     &instrument.price_tick,
                 )?;
+                // An order that adds to the position and brings no trailing part of its own leaves
+                // the stages alone: the ticket cannot restate them, so they would just be gone.
+                if protection.trailing_stop.is_none() && protection.trailing_stages.is_empty() {
+                    protection.trailing_stages = self
+                        .protection_of(&position.account_id, &position.symbol)?
+                        .trailing_stages;
+                }
                 self.replace_protection(position, &protection, last, ts)?;
             }
         }

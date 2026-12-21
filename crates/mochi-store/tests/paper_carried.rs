@@ -290,6 +290,14 @@ impl PaperStore for AuditedStore {
     fn list_open_orders(&self, account_id: &str) -> Result<Vec<Order>, StoreFailure> {
         self.inner.list_open_orders(account_id)
     }
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.inner.list_ended_stages(account_id, symbol, since)
+    }
     fn list_open_orders_for_market(
         &self,
         source: DataSource,

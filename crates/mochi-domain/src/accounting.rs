@@ -151,6 +151,14 @@ pub struct TrailingStageView {
     pub quantity: String,
 }
 
+/// A stage of the open position that no longer rests: filled, or refused when it was placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedStage {
+    pub stage: u32,
+    pub status: OrderStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExternalProtectionKind {
@@ -541,6 +549,9 @@ pub struct PositionView {
     pub trailing_stop: Option<TrailingStopView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trailing_stages: Vec<TrailingStageView>,
+    /// Told only while other stages still rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_stages: Vec<EndedStage>,
     pub external_protection: Vec<ExternalProtection>,
 }
 

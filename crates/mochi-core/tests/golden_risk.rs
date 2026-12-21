@@ -456,3 +456,37 @@ fn staged_protect_only_tightens_the_stop() {
         i.decision.trailing_stages = staged_entry(&instruments).decision.trailing_stages
     }));
 }
+
+#[test]
+fn a_callback_of_everything_is_refused_not_an_error() {
+    let instruments = Instruments::with_defaults();
+    let mut input = staged_entry(&instruments);
+    // A model writing 1 for 1%.
+    input.decision.trailing_stages.as_mut().unwrap().stages[0].callback = 1.0;
+    assert_eq!(staged_check(&input, &instruments), Some(false));
+    let result = evaluate_risk(&input, &instruments);
+    assert!(result.checks.iter().all(|c| c.id != "input"), "{result:?}");
+}
+
+#[test]
+fn a_stage_too_small_to_place_is_in_the_record() {
+    let instruments = Instruments::with_defaults();
+    let mut input = staged_entry(&instruments);
+    let whole = evaluate_risk(&input, &instruments);
+    let detail = |result: &mochi_domain::RiskResult| {
+        let sizing = result.checks.iter().find(|c| c.id == "sizing").unwrap();
+        sizing.detail.clone()
+    };
+    assert!(!detail(&whole).contains("left out"));
+    // Room for the smallest order only: half of it cannot be placed.
+    let smallest = &instruments.get(&input.symbol).unwrap().min_quantity;
+    let price: f64 = whole.sized.unwrap().reference_price.parse().unwrap();
+    input.settings.max_notional = smallest.parse::<f64>().unwrap() * price * 1.01;
+    let result = evaluate_risk(&input, &instruments);
+    assert!(result.approved, "{result:?}");
+    assert!(
+        detail(&result).ends_with("stage 2 is below the minimum size and is left out"),
+        "{}",
+        detail(&result)
+    );
+}

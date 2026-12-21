@@ -2,7 +2,7 @@
 //! equity history point. A port of the read-model section of `packages/core/src/paper/engine.ts`.
 
 use mochi_domain::{
-    AccountBalance, EquityPoint, LedgerEventType, Order, OrderType, PositionView,
+    AccountBalance, EndedStage, EquityPoint, LedgerEventType, Order, OrderType, PositionView,
     TrailingStageView, TrailingStopView,
 };
 use serde::Serialize;
@@ -112,6 +112,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 })
             };
             let (mut trailing_stop, mut trailing_stages) = (None, Vec::new());
+            let held = dec(&position.quantity)?;
             for order in orders.iter().filter(|o| {
                 o.symbol == position.symbol && o.order_type == OrderType::TrailingStopMarket
             }) {
@@ -120,15 +121,40 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                         stage,
                         view: view(order)?,
                         size_pct: order.trailing_size_pct.unwrap_or(100),
-                        quantity: order.quantity.clone(),
+                        // It closes no more than is left of the position.
+                        quantity: match order.trailing_size_pct {
+                            Some(part) if part < 100 => dec(&order.quantity)?.min(&held).to_fixed(),
+                            _ => held.to_fixed(),
+                        },
                     }),
                     None if trailing_stop.is_none() => trailing_stop = Some(view(order)?),
                     None => {}
                 }
             }
             trailing_stages.sort_by_key(|s| s.stage);
+            let mut ended_stages: Vec<EndedStage> = Vec::new();
+            if !trailing_stages.is_empty() {
+                let (account, symbol) = (&position.account_id, &position.symbol);
+                let ended = self
+                    .store
+                    .list_ended_stages(account, symbol, position.opened_at)?;
+                for order in ended {
+                    let Some(stage) = order.trailing_stage else {
+                        continue;
+                    };
+                    // The owner may have used a number again since: then what rests now counts, or
+                    // else what happened to it last.
+                    ended_stages.retain(|e| e.stage != stage);
+                    if !trailing_stages.iter().any(|s| s.stage == stage) {
+                        let status = order.status;
+                        ended_stages.push(EndedStage { stage, status });
+                    }
+                }
+                ended_stages.sort_by_key(|e| e.stage);
+            }
             views.push(PositionView {
                 trailing_stages,
+                ended_stages,
                 margin_mode: None,
                 close_supported: None,
                 mark_price: quote.map(|q| q.mark),

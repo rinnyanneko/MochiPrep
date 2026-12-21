@@ -1,4 +1,4 @@
-import { BREAKEVEN, CANCEL_PENDING_PREFIX, MIN_STAGE_PCT, type AiTrailingStages, type AiTrailingStop, type ExternalProtection, type PositionView, type StagePlan, type TrailingKind, type TrailingStage, type TrailingStopSpec } from '@mochiprep/shared';
+import { BREAKEVEN, CANCEL_PENDING_PREFIX, MIN_STAGE_PCT, type AiTrailingStages, type AiTrailingStop, type ExternalProtection, type PositionView, type StagePlan, type TrailingKind, type TrailingStage, type TrailingStopSpec, type TrailingStopView } from '@mochiprep/shared';
 import { t } from './i18n';
 
 const KIND_LABEL = { STOP_LOSS: 'SL', TAKE_PROFIT: 'TP' } as const;
@@ -61,6 +61,8 @@ export const isDecimal = (v: string) => /^\d+(\.\d+)?$/.test(v.trim());
 export interface StageRow {
   /** The stage in force the row was read from. Absent on a new row. */
   stage?: number;
+  /** That stage is already following the price. */
+  active?: boolean;
   kind: TrailingKind;
   callback: string;
   sizePct: string;
@@ -70,8 +72,9 @@ export interface StageRow {
 
 export const NEW_ROW: StageRow = { kind: 'RATIO', callback: '', sizePct: '100', start: 'NOW', price: '' };
 
-const rowOf = (trail: TrailingStopSpec, stage: number, sizePct: number): StageRow => ({
+const rowOf = (trail: TrailingStopView, stage: number, sizePct: number): StageRow => ({
   stage,
+  active: trail.extreme !== null,
   kind: trail.kind,
   callback: trail.kind === 'RATIO' ? shiftPoint(trail.callback, 2) : trail.callback,
   sizePct: String(sizePct),
@@ -109,7 +112,12 @@ export const sameRow = (a: StageRow, b: StageRow): boolean => JSON.stringify(pla
  */
 export function trailingChange(rows: StageRow[], before: StageRow[], canStage: boolean): { trailingStop?: TrailingStopSpec | null; trailingStages?: StagePlan[] | null } {
   if (rows.length === before.length && rows.every((row, i) => sameRow(row, before[i]!))) return {};
-  const plans = rows.map(planOf);
+  // A changed stage that already follows the price has passed its start. Asking for that price
+  // again would be refused, and a stage that starts over does so from the current price.
+  const plans = rows.map((row) => {
+    const was = row.active ? before.find((b) => b.stage === row.stage) : undefined;
+    return was && !sameRow(row, was) && row.start === 'PRICE' && row.price.trim() === was.price ? { ...planOf(row), start: null } : planOf(row);
+  });
   const [only] = plans;
   if (canStage && only && (plans.length > 1 || only.sizePct !== 100 || only.start === BREAKEVEN)) return { trailingStages: plans };
   const trailingStop = only ? { kind: only.kind, callback: only.callback, activationPrice: only.start } : null;

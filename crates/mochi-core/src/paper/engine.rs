@@ -555,6 +555,16 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             };
             let side = side_of(order.side);
             let mut protection = attached_protection(&order);
+            let refused = staged::callback_refusal(
+                side,
+                &reference,
+                &order.attached_trailing_stages,
+                &dec(&instrument.price_tick)?,
+            )
+            .map_err(|e| math_error("the trailing stages", e))?;
+            if let Some(refused) = refused {
+                return Err(reject("INVALID_PROTECTION", refused));
+            }
             protection.trailing_stages = resolve_stages(
                 side,
                 &reference,

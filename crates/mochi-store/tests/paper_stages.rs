@@ -362,3 +362,112 @@ fn what_cannot_work_is_refused() {
         StageStart::Breakeven
     );
 }
+
+impl World {
+    fn add(&mut self, id: &str, side: &str, quantity: &str, more: Value) {
+        let mut request = json!({
+            "accountId": self.account, "clientOrderId": id, "symbol": "SOLUSDT", "side": side,
+            "type": "MARKET", "quantity": quantity, "leverage": 3,
+        });
+        for (key, value) in more.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let order = serde_json::from_value(request).unwrap();
+        let placed = self.engine.place_order(order).unwrap().order;
+        assert_eq!(placed.status, OrderStatus::Filled, "{placed:?}");
+    }
+}
+
+#[test]
+fn adding_to_a_position_keeps_its_stages() {
+    let mut w = world(false);
+    w.enter("1", stages(), json!({}));
+    w.at("104");
+    let before = w.rows();
+    // The order ticket has a stop loss but no way to restate the stages.
+    w.add("more", "BUY", "1", json!({ "stopLoss": "99" }));
+    assert_eq!(w.rows(), before);
+    assert_eq!(w.protection().stop_loss.as_deref(), Some("99"));
+    // An order that brings its own trailing stop replaces them.
+    let single = json!({ "kind": "SPREAD", "callback": "2", "activationPrice": null });
+    w.add("again", "BUY", "1", json!({ "trailingStop": single }));
+    assert!(w.rows().is_empty());
+}
+
+#[test]
+fn a_flip_leaves_the_old_stages_behind() {
+    let mut w = world(false);
+    w.enter("1", stages(), json!({}));
+    w.add("flip", "SELL", "2", json!({ "stopLoss": "105" }));
+    assert_eq!(w.held().as_deref(), Some("1"));
+    assert!(w.rows().is_empty());
+}
+
+#[test]
+fn a_callback_that_cannot_work_is_refused_before_breakeven_is_worked_out() {
+    // 1 is 100%: no trigger price exists, and the break-even price would divide by zero.
+    let plan = json!([
+        { "kind": "RATIO", "callback": "1", "sizePct": 100, "start": null },
+        { "kind": "RATIO", "callback": "0.01", "sizePct": 50, "start": "BREAKEVEN" },
+    ]);
+    let order = world(false).enter("1", plan, json!({}));
+    assert_eq!(order.status, OrderStatus::Rejected);
+    let reason = order.reject_reason.unwrap();
+    assert!(reason.starts_with("INVALID_PROTECTION"), "{reason}");
+}
+
+#[test]
+fn views_tell_what_ended_and_what_each_stage_still_closes() {
+    let mut w = world(false);
+    w.enter("1", stages(), json!({}));
+    w.at("104");
+    w.at("102.8");
+    let view = w.engine.position_views(&w.account).unwrap().remove(0);
+    let closes: Vec<_> = view
+        .trailing_stages
+        .iter()
+        .map(|s| (s.stage, s.quantity.as_str()))
+        .collect();
+    assert_eq!(closes, [(1, "0.5"), (3, "0.5")]);
+    let ended = |view: &mochi_domain::PositionView| {
+        let ended = view.ended_stages.iter();
+        ended.map(|s| (s.stage, s.status)).collect::<Vec<_>>()
+    };
+    assert_eq!(ended(&view), [(2, OrderStatus::Filled)]);
+
+    let mut w = world(false);
+    w.enter("0.01", stages(), json!({}));
+    let view = w.engine.position_views(&w.account).unwrap().remove(0);
+    assert_eq!(ended(&view), [(2, OrderStatus::Rejected)]);
+}
+
+#[test]
+fn stages_by_hand_start_at_once_when_breakeven_has_passed() {
+    let mut w = world(false);
+    w.enter("1", json!([]), json!({}));
+    let plans = |size: u32| -> Vec<mochi_domain::StagePlan> {
+        serde_json::from_value(json!([
+            { "kind": "SPREAD", "callback": "2", "sizePct": 100, "start": null },
+            { "kind": "SPREAD", "callback": "1", "sizePct": size, "start": "BREAKEVEN" },
+        ]))
+        .unwrap()
+    };
+    let starts = |w: &World| -> Vec<Option<String>> {
+        let stages = w.engine.stages_by_hand(&w.account, "SOLUSDT", &plans(50));
+        let stages = stages.unwrap().into_iter();
+        stages.map(|s| s.spec.activation_price).collect()
+    };
+    assert_eq!(starts(&w), [None, Some("102.2".into())]);
+    w.at("104");
+    assert_eq!(starts(&w), [None, None]);
+
+    let mut tiny = world(false);
+    tiny.enter("0.01", json!([]), json!({}));
+    let refused = tiny
+        .engine
+        .stages_by_hand(&tiny.account, "SOLUSDT", &plans(50));
+    assert!(refused
+        .unwrap_err()
+        .to_string()
+        .contains("below the minimum size"));
+}

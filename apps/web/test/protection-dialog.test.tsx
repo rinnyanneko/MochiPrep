@@ -9,7 +9,7 @@ vi.hoisted(() => {
   vi.stubGlobal('location', { hash: '' });
 });
 
-const row = (patch: Partial<StageRow> = {}): StageRow => ({ stage: 1, kind: 'RATIO', callback: '2', sizePct: '100', start: 'NOW', price: '', ...patch });
+const row = (patch: Partial<StageRow> = {}): StageRow => ({ stage: 1, active: true, kind: 'RATIO', callback: '2', sizePct: '100', start: 'NOW', price: '', ...patch });
 const render = (rows: StageRow[], before: StageRow[] = rows, stopLoss = '90') => renderToStaticMarkup(<TrailingRows rows={rows} before={before} stopLoss={stopLoss} canSpread onChange={() => {}} />);
 const count = (html: string, text: string) => html.split(text).length - 1;
 
@@ -28,12 +28,14 @@ describe('TrailingRows', () => {
     expect(render([row({ start: 'PRICE', price: '105' })])).toContain('value="105"');
   });
 
-  it('says that a changed row starts tracking again, and only that row', () => {
+  it('says that a changed row loses its best price, and only that row', () => {
     const before = [row(), row({ stage: 2, sizePct: '50' })];
-    const note = 'starts tracking again';
+    const note = 'starts over';
     expect(render(before)).not.toContain(note);
     expect(count(render([before[0]!, { ...before[1]!, callback: '1' }], before), note)).toBe(1);
-    // A new row has nothing to lose.
+    // A row still waiting for its price, or a new one, has nothing to lose.
+    const waiting = row({ stage: 3, active: false, start: 'PRICE', price: '105' });
+    expect(render([{ ...waiting, callback: '1' }], [waiting])).not.toContain(note);
     expect(render([...before, row({ stage: undefined })], before)).not.toContain(note);
   });
 

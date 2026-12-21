@@ -631,6 +631,21 @@ impl PaperStore for SqlitePaperStore {
         )
     }
 
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.query(
+            "SELECT * FROM orders WHERE account_id=? AND symbol=? AND created_at>=?
+             AND trailing_stage IS NOT NULL AND status IN ('FILLED','REJECTED')
+             ORDER BY created_at, rowid",
+            params![account_id, symbol, since],
+            to_order,
+        )
+    }
+
     fn list_open_orders_for_market(
         &self,
         source: DataSource,

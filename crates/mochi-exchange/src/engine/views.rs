@@ -91,6 +91,7 @@ impl ExchangeEngine {
             .into_iter()
             .find(|o| o.symbol == symbol && !o.reduce_only && o.status == OrderStatus::Filled);
         Ok(vec![PositionView {
+            ended_stages: Vec::new(),
             trailing_stages: Vec::new(),
             position: Position {
                 id: position_id(venue, p, side),

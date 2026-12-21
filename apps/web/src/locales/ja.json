@@ -1018,7 +1018,7 @@
   "At a price": "指定価格",
   "Start price": "開始価格",
   "Add trailing stop": "トレーリングストップを追加",
-  "Changed: this one starts tracking again from the current price.": "変更済み：現在の価格から追従をやり直します。",
+  "Changed: this one starts over and loses the best price it had tracked.": "変更済み：最初からやり直し、これまでの最良価格は失われます。",
   "Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.": "最初からポジション全体を決済するものがありません。損切り、またはすぐに始まる 100% のトレーリングストップを設定してください。",
   "Enter the size as a whole percent from {min} to 100": "数量は {min} から 100 までの整数（%）で入力してください",
   "Enter the price the trailing stop starts at": "トレーリングストップを開始する価格を入力してください",
