@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { restoreLanguage, useApp } from './store';
 
 useApp.getState().connect();
@@ -9,7 +10,10 @@ useApp.getState().connect();
 void restoreLanguage().catch(() => undefined).then(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      {/* For the frame around the pages; a page has a boundary of its own in `App`. */}
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   ),
 );

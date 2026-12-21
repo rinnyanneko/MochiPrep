@@ -1008,5 +1008,9 @@
   "Who else can use what": "其他人可以用什麼",
   "Anyone in an allowed group or channel can use these. Commands that trade or talk to agents always need the list.": "允許的群組或頻道裡，任何人都能用這些指令。會交易或傳訊息給 Agent 的指令，一律只有名單上的人能用。",
   "Positions": "持倉",
-  "Suggestions": "建議"
+  "Suggestions": "建議",
+  "This page stopped because of an error": "此頁面發生錯誤而停止",
+  "Agents and orders run in the backend and are not affected. Reload to open the page again.": "代理與訂單在後端執行，不受影響。重新載入即可再次開啟此頁。",
+  "Reload the page": "重新載入頁面",
+  "The backend's answer could not be read": "無法讀取後端的回應"
 }
