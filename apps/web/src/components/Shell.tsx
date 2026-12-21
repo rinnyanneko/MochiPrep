@@ -106,7 +106,7 @@ function Brand({ collapsed }: { collapsed: boolean }) {
     <div className={cn('items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex', collapsed && 'justify-center px-0')} title={collapsed ? t(MOOD_LABEL[mood]) : undefined}>
       <Mochi mood={mood} size={30} />
       <div className={cn('min-w-0', collapsed && 'sr-only')}>
-        <div className="text-[15px] leading-none font-semibold">
+        <div className="font-logo text-[15px] leading-none">
           Mochi<span className="text-brand">Prep</span>
         </div>
         <div className="mt-1 truncate text-[11px] text-ink-3" data-testid="mochi-mood">{t(MOOD_LABEL[mood])}</div>
