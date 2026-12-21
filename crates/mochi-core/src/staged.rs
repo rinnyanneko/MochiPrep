@@ -117,6 +117,52 @@ pub fn resolve(
         .collect()
 }
 
+/// Gives wanted stages their numbers: one that is in force unchanged keeps its own, so its order is
+/// left alone, and the others take the free numbers in order. The numbers in `wanted` are ignored.
+pub fn number_stages(
+    current: &[TrailingStage],
+    wanted: Vec<TrailingStage>,
+) -> Result<Vec<TrailingStage>, CoreError> {
+    let mut free: Vec<u32> = (1..=current.len() as u32 + wanted.len() as u32 + MAX_STAGES as u32)
+        .rev()
+        .collect();
+    let mut kept = vec![None; wanted.len()];
+    for (stage, kept) in wanted.iter().zip(&mut kept) {
+        for was in current {
+            if free.contains(&was.stage)
+                && was.size_pct == stage.size_pct
+                && same_spec(&was.spec, &stage.spec)?
+            {
+                free.retain(|n| *n != was.stage);
+                *kept = Some(was.stage);
+                break;
+            }
+        }
+    }
+    let mut stages: Vec<TrailingStage> = wanted
+        .into_iter()
+        .zip(kept)
+        .map(|(stage, kept)| TrailingStage {
+            stage: kept.or_else(|| free.pop()).unwrap_or(stage.stage),
+            ..stage
+        })
+        .collect();
+    stages.sort_by_key(|s| s.stage);
+    Ok(stages)
+}
+
+/// Same kind, callback and activation, compared as numbers so `0.01` equals `0.010`.
+fn same_spec(a: &TrailingStopSpec, b: &TrailingStopSpec) -> Result<bool, CoreError> {
+    if a.kind != b.kind || !Dec::parse(&a.callback)?.eq_value(&Dec::parse(&b.callback)?) {
+        return Ok(false);
+    }
+    Ok(match (&a.activation_price, &b.activation_price) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Dec::parse(x)?.eq_value(&Dec::parse(y)?),
+        _ => false,
+    })
+}
+
 /// What no staged trailing stop may be, whoever asks for it.
 pub fn shape_refusal(sizes: impl ExactSizeIterator<Item = u32>) -> Option<String> {
     if sizes.len() > MAX_STAGES {

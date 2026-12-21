@@ -18,7 +18,8 @@ use mochi_decimal::Dec;
 use mochi_domain::{
     AccountBalance, AiAction, AiDecisionData, AiTrailingStop, DataSource, EntryOrderType,
     ExchangeId, Order, OrderRequest, OrderResult, OrderSide, OrderStatus, PaperAccount, Position,
-    PositionSide, PositionView, Protection, Quote, RiskResult, RiskSettings, TrailingStopSpec,
+    PositionSide, PositionView, Protection, Quote, RiskResult, RiskSettings, StagedExit,
+    TrailingStopSpec,
 };
 use mochi_store::rows;
 use serde_json::{json, Value};
@@ -52,9 +53,25 @@ fn trailing(t: &AiTrailingStop) -> TrailingStopSpec {
         activation_price: plain(t.activation_price),
     }
 }
-pub(super) fn target_protection(d: &AiDecisionData, current: &Protection) -> Protection {
+/// The protection a PROTECT decision asks for. A staged agent moves the stop and nothing else, so
+/// the nulls it writes for the other legs keep them. Any other agent leaves stages alone, which
+/// only the owner can have set there, unless it sets a trailing stop of its own.
+pub(super) fn target_protection(
+    d: &AiDecisionData,
+    current: &Protection,
+    staged: bool,
+) -> Protection {
+    if staged {
+        return Protection {
+            stop_loss: plain(d.stop_loss),
+            ..current.clone()
+        };
+    }
     Protection {
-        trailing_stages: Vec::new(),
+        trailing_stages: match &d.trailing_stop {
+            Some(Some(_)) => Vec::new(),
+            _ => current.trailing_stages.clone(),
+        },
         stop_loss: plain(d.stop_loss),
         take_profit: plain(d.take_profit),
         trailing_stop: match &d.trailing_stop {
@@ -85,6 +102,7 @@ pub(super) fn same_protection(a: &Protection, b: &Protection) -> bool {
             }
             _ => false,
         }
+        && a.trailing_stages == b.trailing_stages
 }
 pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSettings {
     match c {
@@ -434,14 +452,31 @@ impl Runtime {
     /// Never on an exchange that cannot hold a trailing stop: there every entry would need one
     /// and every one would be refused, so the agent could never open a position.
     pub(super) fn trails_instead(&self, a: &rows::Agent) -> bool {
-        let own = serde_json::from_str::<RiskSettings>(a.risk.get())
-            .is_ok_and(|r| r.trail_instead_of_take_profit);
-        (own || self
-            .require_account(&a.account_id)
-            .ok()
-            .and_then(|account| account.live_limits)
-            .is_some_and(|limits| limits.trail_instead_of_take_profit))
+        let Ok(own) = serde_json::from_str::<RiskSettings>(a.risk.get()) else {
+            return false;
+        };
+        if own.staged_trailing_exit.is_some() {
+            return false;
+        }
+        (own.trail_instead_of_take_profit
+            || self
+                .require_account(&a.account_id)
+                .ok()
+                .and_then(|account| account.live_limits)
+                .is_some_and(|limits| limits.trail_instead_of_take_profit))
             && self.venue_trails(&a.account_id)
+    }
+
+    /// How many stages the agent exits in, when it exits in stages.
+    pub(super) fn staged_exit_of(a: &rows::Agent) -> Option<StagedExit> {
+        serde_json::from_str::<RiskSettings>(a.risk.get())
+            .ok()
+            .and_then(|r| r.staged_trailing_exit)
+    }
+
+    /// Whether `account` can hold several trailing stops on one position. Paper only so far.
+    pub(super) fn account_stages(account: &PaperAccount) -> bool {
+        super::execution::exchange_of(&account.venue).is_none()
     }
 
     /// Whether the account's exchange can hold a trailing stop for us, by its plugin's manifest
@@ -597,6 +632,12 @@ impl Runtime {
                         self.exchange_name(account)
                     )
                 }),
+                stages_unavailable: (!Self::account_stages(account)).then(|| {
+                    format!(
+                        "{} does not hold trailing stages",
+                        self.exchange_name(account)
+                    )
+                }),
             },
             // The account's own exchange's contracts, never another's.
             &self.risk_instruments(account),
@@ -671,19 +712,24 @@ impl Runtime {
             return Ok(Act::Protect {
                 account_id: a.account_id.clone(),
                 symbol: a.symbol.clone(),
-                target: target_protection(d, &before),
+                target: target_protection(d, &before, Self::staged_exit_of(a).is_some()),
                 meta: ProtectionMeta {
                     client_order_id: format!("protect:{}", r["id"].as_str().unwrap_or_default()),
                     agent_id: Some(a.id.clone()),
                     decision_id,
                     keep_trailing: d.trailing_stop.is_none(),
+                    stages: None,
                     keep_take_profit: false,
                     checked,
                 },
             });
         }
         let mut request = OrderRequest {
-            trailing_stages: Vec::new(),
+            trailing_stages: d
+                .trailing_stages
+                .as_ref()
+                .map(mochi_core::staged::plans_of)
+                .unwrap_or_default(),
             account_id: a.account_id.clone(),
             client_order_id: format!("agent:{}:{}", a.id, r["id"].as_str().unwrap()),
             symbol: a.symbol.clone(),
@@ -736,6 +782,7 @@ impl Runtime {
             request.stop_loss = None;
             request.take_profit = None;
             request.trailing_stop = None;
+            request.trailing_stages = Vec::new();
         } else {
             let risk: RiskResult =
                 serde_json::from_value(r["risk"].clone()).map_err(|e| self.api_error(e))?;
@@ -744,6 +791,10 @@ impl Runtime {
                 .ok_or_else(|| ApiError::bad_request("Approved entry has no sizing"))?;
             request.quantity = sized.quantity;
             request.leverage = sized.leverage;
+            // The stop behind a staged entry is the risk engine's; the model gives none.
+            if sized.stop_loss.is_some() {
+                request.stop_loss = sized.stop_loss;
+            }
         }
         Ok(Act::Place(request))
     }

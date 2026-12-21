@@ -938,6 +938,7 @@ fn meta(id: &str) -> ProtectionMeta {
         agent_id: Some("agent_1".into()),
         decision_id: Some(id.into()),
         keep_trailing: false,
+        stages: None,
         keep_take_profit: false,
         checked: None,
     }
@@ -1689,4 +1690,28 @@ async fn an_okx_accounts_closed_positions_come_from_okx_history() {
     let (_, one) = send(&w.state, "GET", &format!("{path}?limit=1"), None).await;
     assert_eq!(one.as_array().unwrap().len(), 1);
     assert_eq!(one[0]["symbol"], "ZZZUSDT");
+}
+
+/// Staged trailing stops are paper only so far: an exchange account says so, and sends nothing.
+#[tokio::test]
+async fn an_okx_account_refuses_trailing_stages() {
+    let w = world_with_position().await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let stages = json!([
+        { "kind": "RATIO", "callback": "0.02", "sizePct": 100, "start": null },
+        { "kind": "RATIO", "callback": "0.01", "sizePct": 50, "start": "BREAKEVEN" },
+    ]);
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages });
+    let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        refused["error"],
+        "Staged trailing stops are not available on OKX yet."
+    );
+    assert!(posts(&w).is_empty());
+
+    // Removing stages that cannot exist is no reason to refuse the rest of the edit.
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": null });
+    assert_eq!(send(&w.state, "PUT", &path, Some(body)).await.0, 200);
+    w.state.runtime.shutdown().await;
 }

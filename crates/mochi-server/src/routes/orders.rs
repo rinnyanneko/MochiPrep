@@ -174,6 +174,16 @@ async fn protection(
     // drop it; an explicit null removes it. The engine reads the current one in the same
     // serialized step as the change, so a trailing edit landing in between is not undone.
     let keep_trailing = input.trailing_stop.is_none();
+    // Trailing stages follow the same rule. Setting either kind of trailing stop replaces the
+    // other, so only both at once is a contradiction.
+    let stages = input.trailing_stages.map(Option::unwrap_or_default);
+    if matches!(input.trailing_stop, Some(Some(_)))
+        && stages.as_ref().is_some_and(|s| !s.is_empty())
+    {
+        return Err(ApiError::bad_request(
+            "A trailing stop and trailing stages cannot be set together",
+        ));
+    }
     let protection = mochi_domain::Protection {
         trailing_stages: Vec::new(),
         stop_loss: input.stop_loss,
@@ -185,6 +195,7 @@ async fn protection(
         agent_id: None,
         decision_id: None,
         keep_trailing,
+        stages,
         keep_take_profit: input.keep_take_profit,
         checked: None,
     };

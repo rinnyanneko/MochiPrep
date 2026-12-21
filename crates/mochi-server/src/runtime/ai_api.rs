@@ -35,6 +35,14 @@ impl Runtime {
     /// Ruling 2: an agent on an exchange that cannot hold a trailing stop may neither send one
     /// nor exit by one. The agent cycle ignores both there anyway; this says so when saving.
     pub fn assert_agent_trailing(&self, input: &AgentInput) -> Result<(), ApiError> {
+        if input.risk.staged_trailing_exit.is_some() {
+            let account = self.require_account(&input.account_id)?;
+            if !Self::account_stages(&account) {
+                return Err(super::execution::stages_unavailable(
+                    &self.exchange_name(&account),
+                ));
+            }
+        }
         if !(input.allow_trailing_stop || input.risk.trail_instead_of_take_profit) {
             return Ok(());
         }
