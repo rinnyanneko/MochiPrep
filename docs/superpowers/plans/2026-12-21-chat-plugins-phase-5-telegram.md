@@ -1,10 +1,10 @@
-# Chat plugins, phase 5: the Telegram plugin — Implementation Plan
+# Chat plugins, phase 5: open commands and the Telegram plugin — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The owner installs an official Telegram plugin from Settings, gives it a bot token, and then gets notifications and uses every chat command from Telegram, as they already can from Discord.
+**Goal:** The owner can open chosen read commands to everyone in an allowed group or server (the market chart by default), on Discord and Telegram; and installs an official Telegram plugin from Settings, gives it a bot token, and then gets notifications and uses every chat command from Telegram, as they already can from Discord.
 
-**Architecture:** A new program, `mochi-integration-telegram`, implements the SDK's `Integration` trait, like `mochi-integration-discord`. It reads updates by long polling `getUpdates` (MochiPrep runs at home and has no public address for a webhook) and posts through the Bot API. It decides nothing about a command: the core's command table does. The core changes only where it names Discord: the catalog, the release workflows and the help on the plugin's page.
+**Architecture:** A new program, `mochi-integration-telegram`, implements the SDK's `Integration` trait, like `mochi-integration-discord`. It reads updates by long polling `getUpdates` (MochiPrep runs at home and has no public address for a webhook) and posts through the Bot API. It decides nothing about a command: the core's command table does. Before it, the core learns which commands are open to people not on the list (Task 1) and tells plugins in `configure` (Task 2); otherwise the core changes only where it names Discord: the catalog, the release workflows and the help on the plugin's page.
 
 **Tech Stack:** Rust (tokio, reqwest, serde_json), Node release scripts, React + vitest.
 
@@ -12,24 +12,43 @@
 
 **Phases:** 1 routing, 2 protocol and host, 3 command table, 4 Discord (merged: PR 65, 67, 68, 71), 5 Telegram (this plan).
 
+## Who may use what (asked by the owner, 2026-12-21)
+
+Three tiers, the same on Discord and Telegram:
+
+| Tier | Commands | Default | The owner can |
+|---|---|---|---|
+| No risk | `chart` without an account (market only), `help` | open | close it |
+| Low risk, read only | `status`, `positions`, `agents`, `agent`, `signals`, `trades` (new), `chart` with an account (shows its fills) | the list only | open each one |
+| Moves or instructs | every `Act`, `ActConfirmed`, `Instruct` and `Settings` command | the list only | nothing: never open |
+
+"Open" means: anyone **in a group or channel on the list** (owner's choice A). A private chat with someone not on the list, and any group not on the list, still get nothing. Every button press still needs the list. `help` is open whenever anything is: it lists only what that person may use.
+
+The openable names are `chart`, `chart_account`, `status`, `positions`, `agents`, `agent`, `signals`, `trades`. The owner's choice is stored as `IntegrationAccess.open: Vec<String>`; an access row written before this phase has no `open` and reads as `["chart"]`.
+
 ## Decisions
 
 The owner reviews these with the plan; each changes what someone sees.
 
 1. **No library, long polling.** `getUpdates` with a 50 second wait. The plugin needs a few calls and no cache; `reqwest` is already used. No webhook: it would need an address reachable from the internet.
-2. **Strangers get nothing, and are not relayed** (spec: Telegram stays silent). As on Discord since phase 4, the plugin drops them itself, so a flood never reaches the core; the operation log does not count them.
+2. **Strangers get nothing, and are not relayed** (spec: Telegram stays silent), except an open command in an allowed group. As on Discord since phase 4, the plugin drops the rest itself, so a flood never reaches the core; the operation log does not count what is dropped.
 3. **Someone on the list in a group that is not** gets that group's id in a private message from the bot, not in the group. If they never started a chat with the bot, nothing is sent.
 4. **The page shows who was turned away.** Telegram shows no user ids anywhere in its app, so finding one's own is the hardest step. The plugin's status lists the last 3 people who wrote to it privately and are not on the list, with name and id, for 10 minutes. Only the owner sees that page.
 5. **A button press carries the time the plugin read it.** Telegram gives a message's time but not a press's. The core's own 60 second limit on a confirmation still holds, and confirmations do not survive a restart, so an old press cannot run anything.
-6. **The command menu is set for each listed person's private chat and each allowed group only.** Others see no menu. Descriptions in English, Japanese (`ja`) and Traditional Chinese (`zh`: Telegram's language codes do not tell Traditional from Simplified).
+6. **The command menu is set for each listed person's private chat and each allowed group only.** In an allowed group everyone sees the open commands, and each listed person sees all of them (scope `chat_member`). Others see no menu. Descriptions in English, Japanese (`ja`) and Traditional Chinese (`zh`: Telegram's language codes do not tell Traditional from Simplified).
 7. **An answer replies to the command,** as a new message. A pressed card stays as it is, as on Discord (a "busy" answer must leave Confirm usable). While the core works, the chat shows "typing…".
 8. **Another program reading the same bot** (Telegram's 409: a second copy, or a webhook set elsewhere) is reported in the status, and notifications keep going. The plugin never deletes a webhook: it may be the owner's other setup.
 9. **One setting: the bot token.** No "answer only to me": Telegram has no message only one person in a group sees. Privacy is the private chat, as the spec says.
 10. **Text goes with `entities`, not HTML.** A card is plain text plus bold ranges and mentions, so nothing needs escaping and cutting a long text cannot break markup.
+11. **What people not on the list may ask is limited.** 5 a minute each, and 30 a minute for all of them together, per plugin; the first over-limit command of a person is told to slow down, the rest get nothing. A chart takes one of the plugin's `AT_ONCE` places like any other.
+12. **The operation log does not name them.** It counts open commands from people not on the list, once a minute, as it counts strangers today; a person on the list is logged as now.
+13. **Answers to them carry no buttons.** A suggestion card shown to someone not on the list has no Execute or Dismiss button.
+14. **`/trades [account]`** shows the last 10 fills of the accounts chat commands can see (or of one), newest first: time, account, symbol, side, quantity, price, fee.
+15. **On Discord, an open command is visible to everyone in the servers the bot is in** (`default_member_permissions` left out); the others stay hidden behind "0" as now. The bot registers its commands again when the open set changes. In a channel not on the list, an open command gets the same "not available here" as today.
 
 ## Commands on Telegram
 
-`/<name> <args>`, args as typed after the name, passed as the protocol's one `args` string. In a group, `/<name>@<bot username>` too; one addressed to another bot is ignored. The names are the core's 17 (`help`, `status`, `positions`, `agents`, `agent`, `chart`, `signals`, `pause`, `stop_all`, `disarm`, `dismiss`, `resume`, `start`, `close`, `execute`, `tell`, `mode`). Telegram's Start button sends `/start` with no agent, which the core answers with the command list.
+`/<name> <args>`, args as typed after the name, passed as the protocol's one `args` string. In a group, `/<name>@<bot username>` too; one addressed to another bot is ignored. The names are the core's 18 (`help`, `status`, `positions`, `agents`, `agent`, `chart`, `signals`, `trades`, `pause`, `stop_all`, `disarm`, `dismiss`, `resume`, `start`, `close`, `execute`, `tell`, `mode`). Telegram's Start button sends `/start` with no agent, which the core answers with the command list.
 
 ## Global Constraints
 
@@ -40,7 +59,8 @@ The owner reviews these with the plan; each changes what someone sees.
 - Message text 4096, photo caption 1024, counted in UTF-16 units after entities, as are entity offsets. `callback_data` at most 64 bytes (the protocol already limits a button's value to that). Every message sets `link_preview_options: {"is_disabled": true}`.
 - A message is never sent again after an unknown outcome (timeout, lost connection, 5xx): answer `unknown`. A 429 is a definite refusal: wait `parameters.retry_after` and send once more if that is at most 10 seconds, else answer `refused`.
 - The plugin process stays under the 20 MiB gate of `PLUGIN_GATE_MIB`, measured on Windows x86_64.
-- The integration protocol, the exchange protocol, their schemas and `plugins.json` do not change.
+- The integration protocol changes only by one field: `configure` gains `open: Vec<String>`, `#[serde(default)]`, so old and new cores and plugins still understand each other; `protocol_version` stays 1; `docs/integration-protocol.schema.json` is regenerated. The exchange protocol and `plugins.json` do not change.
+- Defense in depth: a plugin relays someone not on the list only for an open name in an allowed group, and the core checks the same again. A list that cannot be read opens nothing (not `["chart"]`).
 - CI never talks to Telegram. Tests wait for a signal or a request, never for a fixed time, and never block a runtime thread.
 - Interface text goes through `t`/`msg`, with entries in `zh-Hant`, `zh-Hans` and `ja`.
 - Before the PR: CodeRabbit CLI against `dev`, fix valid findings; the GitHub login is `rinnyanneko`; PR targets `dev`; do not merge.
@@ -48,16 +68,97 @@ The owner reviews these with the plan; each changes what someone sees.
 
 ## Review Focus
 
-1. The plugin restarts after relaying a command but before Telegram learned it was read, and Telegram sends it again: it runs once → Task 4, `a_redelivered_update_keeps_its_interaction`; Task 6, `a_command_telegram_sends_twice_runs_once`.
-2. A group becomes a supergroup and its id changes: the status names the new id; nothing is posted to an id not on the list → Task 3, `a_migrated_group_is_named`.
-3. A long card full of emoji: it fits 4096 UTF-16 units, every entity range stays inside the text → Task 1, `a_long_card_still_fits`.
-4. Another copy of the bot is polling (409): notifications still go out, and the status says why → Task 3, `another_reader_is_reported_and_posting_goes_on`.
-5. A token pasted with a space, a newline or `/` in it: refused, and no request is made → Task 2, `a_token_that_is_not_one_is_never_sent`.
-6. `/status@SomeOtherBot` in an allowed group: not relayed → Task 1, `a_command_for_another_bot_is_ignored`.
+1. The plugin restarts after relaying a command but before Telegram learned it was read, and Telegram sends it again: it runs once → Task 6, `a_redelivered_update_keeps_its_interaction`; Task 8, `a_command_telegram_sends_twice_runs_once`.
+2. A group becomes a supergroup and its id changes: the status names the new id; nothing is posted to an id not on the list → Task 5, `a_migrated_group_is_named`.
+3. A long card full of emoji: it fits 4096 UTF-16 units, every entity range stays inside the text → Task 3, `a_long_card_still_fits`.
+4. Another copy of the bot is polling (409): notifications still go out, and the status says why → Task 5, `another_reader_is_reported_and_posting_goes_on`.
+5. A token pasted with a space, a newline or `/` in it: refused, and no request is made → Task 4, `a_token_that_is_not_one_is_never_sent`.
+6. `/status@SomeOtherBot` in an allowed group: not relayed → Task 3, `a_command_for_another_bot_is_ignored`.
+7. Someone not on the list types `/chart BTC 1h Main` when only the market chart is open: no fills are shown → Task 1, `an_account_chart_needs_its_own_opening`.
+8. A plugin from before this phase (no `open` in its code) under the new core, and the new plugin under an old core: both still work, opening nothing → Task 2, `configure_without_open_still_reads`.
+9. A stranger presses a button on a card someone on the list was shown: nothing runs → Task 1, `a_press_always_needs_the_list`.
 
 ---
 
-### Task 1: The crate, the manifest, the cards and the commands
+### Task 1: Open commands in the core, and /trades
+
+**Files:**
+- Modify: `crates/mochi-store/src/integrations.rs` (`IntegrationAccess.open`), `crates/mochi-server/src/runtime/integrations/{manage.rs,mod.rs,keeper.rs}`, `commands/{gate.rs,mod.rs,parse.rs,read.rs,reply.rs,words.rs}`
+- Test: in those files, and `crates/mochi-server/tests/integration_commands.rs` (or the existing command test file)
+
+**Interfaces:**
+- `pub const OPENABLE: [&str; 8]` in `mochi-store` (the names above). `IntegrationAccess { users, chats, open }`; `Default` has `open: vec!["chart"]`; `IntegrationAccess::closed()` has none, and is what `admit` uses when the list cannot be read.
+- `Gate::enter(&mut self, access, origin, ask: Asked<'_>, now_ms, at) -> Entry` where `Asked` is the command name (with `chart_account` when `chart` names an account) or a press. `Entry` gains `Open`: a person not on the list, in a listed group, asking an open name, within Decision 11's limits.
+- `Admitted`/`Asked` carry `listed: bool`; a reply to someone not listed is built with no buttons.
+- Settings to plugins (`keeper::Settings`) gain `open: Vec<String>`.
+- `trades` joins `TABLE` as `("trades", "[account]", Scope::Read)`, with words in every locale.
+- `PUT` access refuses an `open` name not in `OPENABLE`, or twice, with 400.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+// gate.rs
+#[test] fn an_open_command_is_run_for_anyone_in_a_listed_group() {}   // Entry::Open
+#[test] fn an_open_command_is_denied_in_private_and_unlisted_groups() {}
+#[test] fn a_closed_command_still_needs_the_list() {}                 // "status" not open → Denied
+#[test] fn an_account_chart_needs_its_own_opening() {}                // chart_account not open → Denied; open → Open
+#[test] fn a_press_always_needs_the_list() {}                         // a stranger's press in a listed group → Denied
+#[test] fn people_not_listed_are_limited_each_and_together() {}       // 6th of one person: SlowDown then Silent; 31st of all: Silent
+// store
+#[test] fn an_old_access_row_opens_the_market_chart() {}              // JSON without "open" → ["chart"]
+// mod.rs / manage.rs
+#[test] fn an_unreadable_list_opens_nothing() {}
+#[test] fn only_openable_names_are_saved() {}                         // "close" → 400; "chart" twice → 400
+// commands (through the runtime)
+#[tokio::test] async fn help_lists_only_what_that_person_may_use() {}
+#[tokio::test] async fn a_stranger_sees_no_buttons() {}               // signals opened: the card has no buttons
+#[tokio::test] async fn trades_shows_the_last_fills_newest_first() {} // 12 fills → 10 rows, exact columns; one account; an unknown account
+#[tokio::test] async fn open_commands_from_strangers_are_counted_not_named() {}  // the log has a count, no user id
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-store integrations` and `cargo test -p mochi-server integrations`. Expected: does not compile.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the same commands. Expected: pass.
+- [ ] **Step 5:** Commit: `Let the owner open read commands to everyone in a listed group`.
+
+---
+
+### Task 2: Open commands in the protocol, Discord and Settings
+
+**Files:**
+- Modify: `crates/mochi-plugin-protocol/src/integration.rs`, `tests/integration_wire.rs`, `docs/integration-protocol.schema.json`, `crates/mochi-plugin-sdk/src/integration.rs` (`Settings.open`), `crates/mochi-server/src/runtime/integrations/mod.rs` (send it), `crates/mochi-integration-discord/src/{plugin.rs,commands.rs,interactions.rs}` and its tests, `packages/shared` (`IntegrationAccess.open`), `apps/web/src/components/IntegrationPage.tsx`, `apps/web/test/integration-page.test.tsx`, `apps/web/src/locales/*.json`
+
+**Interfaces:**
+- `IntegrationRequest::Configure { config, users, chats, #[serde(default)] open: Vec<String> }`; `Debug` shows it. SDK `Settings { config, users, chats, open }`.
+- Discord: a command from someone not on the list, in a listed channel, whose name (`chart_account` for a chart with an account) is in `open`, is acknowledged and relayed as a listed one is; a press never. `commands::definitions(open: &[String])` leaves `default_member_permissions` out for open names; the plugin registers again when `open` changes. `trades` joins its commands.
+- Settings: under the access list, "Who else can use what": one switch per openable name, with its tier's sentence: "Anyone in a listed group or channel can use these. Commands that trade or talk to agents always need the list." Saved with the list.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+// integration_wire.rs
+#[test] fn configure_without_open_still_reads() {}       // old JSON → open empty; new JSON read by the old struct shape
+// Discord
+#[tokio::test] async fn an_open_command_from_anyone_in_a_listed_channel_is_relayed() {}
+#[tokio::test] async fn a_closed_command_from_a_stranger_is_not_relayed() {}
+#[tokio::test] async fn a_strangers_press_is_not_relayed() {}
+#[test]        fn only_open_commands_are_visible_to_everyone() {}
+#[tokio::test] async fn opening_a_command_registers_the_commands_again() {}
+```
+```ts
+// integration-page.test.tsx
+it('saves the commands opened to everyone with the list')
+it('offers no switch for commands that trade')
+```
+
+- [ ] **Step 2:** Run `cargo test -p mochi-plugin-protocol`, `cargo test -p mochi-integration-discord --features fake`, `pnpm test -- integration`. Expected: FAIL.
+- [ ] **Step 3:** Implement; regenerate the schema the way `INTEGRATION_PROTOCOL.md` says.
+- [ ] **Step 4:** Run them again, plus `cargo test -p mochi-server --test discord_plugin` and `pnpm typecheck`. Expected: pass.
+- [ ] **Step 5:** Commit: `Tell plugins which commands are open, and let the owner choose them`.
+
+---
+
+### Task 3: The crate, the manifest, the cards and the commands
 
 **Files:**
 - Create: `crates/mochi-integration-telegram/{Cargo.toml,manifest.json}`, `src/{lib.rs,message.rs,commands.rs}`
@@ -94,7 +195,7 @@ A card's text: `<mark> <title>` in bold, then `name: value` per field with the v
 #[test] fn only_a_ping_mentions() {}                 // Ping::None: no text_link; Users([("42","Ann")]): "Ann" linked to tg://user?id=42
 #[test] fn buttons_keep_their_value() {}             // callback_data == value; 3 buttons make rows of 2 and 1
 // commands.rs
-#[test] fn every_command_is_defined() {}             // the 17 names, in each of the 3 languages and the default
+#[test] fn every_command_is_defined() {}             // the 18 names, in each of the 3 languages and the default
 #[test] fn definitions_fit_telegram() {}             // names ^[a-z0-9_]{1,32}$, descriptions 1..=256 characters
 #[test] fn a_command_and_its_args_are_read() {}      // "/close Main BTC long", "/close@MochiBot  Main", "/tell a\nb" keeps the newline
 #[test] fn a_command_for_another_bot_is_ignored() {} // "/status@OtherBot" → None; bot names compare without case
@@ -110,7 +211,7 @@ A card's text: `<mark> <title>` in bold, then `name: value` per field with the v
 
 ---
 
-### Task 2: The Bot API client and a fake Telegram
+### Task 4: The Bot API client and a fake Telegram
 
 **Files:**
 - Create: `crates/mochi-integration-telegram/src/{api.rs,fake.rs}` (`fake` behind the feature of that name), `tests/api.rs`
@@ -160,7 +261,7 @@ impl From<Failure> for IntegrationError   // fixed texts; 403: "This person has 
 
 ---
 
-### Task 3: Reading updates
+### Task 5: Reading updates
 
 **Files:**
 - Create: `crates/mochi-integration-telegram/src/poll.rs`, `tests/poll.rs`
@@ -173,7 +274,7 @@ pub enum Signal { Ready, Lost, Conflict, Refused(&'static str), Migrated { from:
 pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>);
 ```
 
-- The offset is the last `update_id` + 1, asked for only after the update was handed on, so a crash re-reads it (Task 4 keeps that harmless).
+- The offset is the last `update_id` + 1, asked for only after the update was handed on, so a crash re-reads it (Task 6 keeps that harmless).
 - A failed read sends `Lost` once, then waits the SDK's `feed::backoff`, reset after 60 healthy seconds; the next good read sends `Ready`.
 - 401 is final: `Refused("Telegram does not accept this bot token")`. 409 sends `Conflict` and is tried again every 60 seconds.
 - A message with `migrate_to_chat_id` sends `Migrated`.
@@ -196,7 +297,7 @@ pub async fn run(api: Arc<Api>, out: mpsc::Sender<Signal>);
 
 ---
 
-### Task 4: Settings, destinations and notifications
+### Task 6: Settings, destinations and notifications
 
 **Files:**
 - Create: `crates/mochi-integration-telegram/src/{plugin.rs,main.rs}`, `tests/serve.rs`
@@ -219,6 +320,7 @@ On `configure`, the plugin answers at once, then works in its own task: `getMe`,
 #[tokio::test] async fn a_place_that_is_not_allowed_gets_nothing() {}      // Invalid, and no request
 #[tokio::test] async fn a_wrong_token_is_refused_and_a_new_one_works() {}  // 401 → refused; configure → connected, same process
 #[tokio::test] async fn a_new_access_list_keeps_reading() {}               // one reader; `connected` twice; new destinations and menus
+#[tokio::test] async fn a_group_menu_shows_open_commands_to_all() {}       // scope chat: open ones; chat_member per listed user: all
 #[tokio::test] async fn another_token_replaces_the_reader() {}             // nothing more uses the old token
 #[tokio::test] async fn a_person_who_never_wrote_to_the_bot_is_named() {}
 #[tokio::test] async fn people_turned_away_are_shown_to_the_owner() {}     // last 3, name and id, gone after 10 min and once listed
@@ -234,7 +336,7 @@ On `configure`, the plugin answers at once, then works in its own task: `getMe`,
 
 ---
 
-### Task 5: Commands and answers
+### Task 7: Commands and answers
 
 **Files:**
 - Create: `crates/mochi-integration-telegram/src/updates.rs`, `tests/commands.rs`
@@ -252,7 +354,7 @@ pub struct Open { /* interaction → (chat, reply_to) */ }
 ```
 
 - `origin.user` is `from.id`; `chat` is `chat.id`; `private` is `chat.type == "private"`; `sent_at_ms` is `date` × 1000 for a message and `now_ms` for a press (Decision 5).
-- Listed user in a private chat or an allowed group: send `typing`, put it in `Open`, relay. A press is answered with `answerCallbackQuery` first, always, so the button stops spinning.
+- Listed user in a private chat or an allowed group, or anyone in an allowed group giving an open command (`chart_account` for a chart with an account, read as Task 1 does): send `typing`, put it in `Open`, relay. A press is answered with `answerCallbackQuery` first, always, so the button stops spinning.
 - Anyone else: nothing, and not relayed. A listed user's command in a group not on the list: the group's id by private message (Decision 3), at most once a minute per group.
 - `respond`: a card is a new message replying to `reply_to` (`allow_sending_without_reply`), with its buttons; with an image, `sendPhoto` with the card as caption when it fits 1024, else the photo with the title, then the card. `Denied`: nothing is sent. An interaction not in `Open` is `Invalid`.
 
@@ -261,6 +363,7 @@ pub struct Open { /* interaction → (chat, reply_to) */ }
 ```rust
 #[tokio::test] async fn a_command_is_relayed_with_its_origin() {}      // exact Origin, name and args; typing sent
 #[tokio::test] async fn a_stranger_gets_nothing() {}                   // private and group: no request to Telegram, no event
+#[tokio::test] async fn anyone_in_an_allowed_group_may_use_an_open_command() {}  // relayed; a closed one is not; nor in another group
 #[tokio::test] async fn a_listed_user_in_another_group_gets_its_id_privately() {}  // once a minute; nothing in the group
 #[tokio::test] async fn a_press_is_answered_then_relayed() {}         // answerCallbackQuery first; value unchanged; card not edited
 #[tokio::test] async fn a_strangers_press_only_stops_the_spinner() {} // answered, not relayed
@@ -279,7 +382,7 @@ pub struct Open { /* interaction → (chat, reply_to) */ }
 
 ---
 
-### Task 6: Catalog, release, Settings and the owner's guide
+### Task 8: Catalog, release, Settings and the owner's guide
 
 **Files:**
 - Modify: `scripts/plugins-catalog.mjs` and its test, `scripts/dev-update.test.mjs`, `.github/workflows/{build,release}.yml`, `apps/web/src/components/IntegrationPage.tsx`, `apps/web/test/integration-page.test.tsx`, `apps/web/src/locales/*.json`, `crates/mochi-plugin-sdk/src/lib.rs` (its manifest test also reads Telegram's)
@@ -316,15 +419,15 @@ it('explains where Telegram ids come from, only for the official plugin')
 
 ---
 
-### Task 7: The documents, the checks and the PR
+### Task 9: The documents, the checks and the PR
 
 **Files:**
-- Modify: `docs/INTEGRATION_PROTOCOL.md` (status), `AGENTS.md`, `README.md`, `docs/dev/ROADMAP.md`, the spec (an "Amendments, phase 5" section with the decisions above)
+- Modify: `docs/INTEGRATION_PROTOCOL.md` (status), `AGENTS.md`, `README.md`, `docs/dev/ROADMAP.md`, the spec (an "Amendments, phase 5" section with the tiers and the decisions above), `docs/DISCORD.md` (open commands)
 
 - [ ] **Step 1:** Update the documents. Claim only what was run.
 - [ ] **Step 2:** Run every check: `cargo fmt --all --check`; `cargo clippy --workspace --exclude mochi-launcher --all-targets -- -D warnings`; `cargo test --workspace --exclude mochi-launcher`; `pnpm test`; `pnpm typecheck`; `node --test "scripts/*.test.mjs"`; `pnpm test:e2e`. Expected: pass.
 - [ ] **Step 3:** Build the plugin in release and, with nothing else running, measure its memory while reading from the fake. Expected: at most 20 MiB working set.
-- [ ] **Step 4: Live check with the owner.** Start a separate backend with its own data folder and port, never the owner's installed app. The owner creates a test bot and types its token into Settings themselves. Check: finding one's id through the status, `/status` in a private chat, the menu, `/chart`, a confirmation on a paper account, a silent and a sounding private notification, a group ping, a stranger getting nothing, and the group id sent privately. Write down anything not tried in the PR. Afterwards, delete the test data and remind the owner to revoke the test token.
+- [ ] **Step 4: Live check with the owner.** Start a separate backend with its own data folder and port, never the owner's installed app. The owner creates a test bot and types its token into Settings themselves. Check: a second account not on the list using `/chart` in an allowed group and Discord server, and being refused `/status`; finding one's id through the status, `/status` in a private chat, the menu, `/chart`, a confirmation on a paper account, a silent and a sounding private notification, a group ping, a stranger getting nothing, and the group id sent privately. Write down anything not tried in the PR. Afterwards, delete the test data and remind the owner to revoke the test token.
 - [ ] **Step 5:** CodeRabbit CLI against `dev`; fix valid findings; check the GitHub login; push; open the PR to `dev`. Do not merge.
 
 ## After this phase
