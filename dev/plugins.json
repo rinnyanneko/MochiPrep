@@ -4,96 +4,96 @@
     {
       "id": "okx",
       "name": "OKX",
-      "version": "0.2.2-dev.35",
+      "version": "0.2.2-dev.37",
       "protocol_version": 1,
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-x86_64-pc-windows-msvc.mochiplugin",
-          "sha256": "bf09892ba49039b6ad94ace1ddd92026262094a3b06c926e47b23c850cfe0496"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "e17dff62550a057f634558bfefe60af054742623821755db783de423cb55e273"
         },
         "aarch64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-aarch64-pc-windows-msvc.mochiplugin",
-          "sha256": "e5cd0b4f5f3f4714642297c0f2f8f5a55e29c77696199ce9a2c0c0fb8355eb4a"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "7ffb7029a81131b67d7d6aced6882fd2fc1c6e2fe55ed759fb3899774917396e"
         },
         "x86_64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-x86_64-apple-darwin.mochiplugin",
-          "sha256": "9f7490fd6fc33cb6d3722534c32e4234763374bd7395600d31346fc3c00e6679"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-x86_64-apple-darwin.mochiplugin",
+          "sha256": "b213ce729da36da571cb6c4aeac67bb14811d1176f2420377678669c2e2a477c"
         },
         "aarch64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-aarch64-apple-darwin.mochiplugin",
-          "sha256": "3cf90697f50bf3c4c2f48234e9b2411f64041eff3c8cb5c67f0338adac6ae9ba"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-aarch64-apple-darwin.mochiplugin",
+          "sha256": "07265e14daaf3ad6459342f1c9a084659753a553a904fd6fd6d999e861103a0f"
         },
         "x86_64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-x86_64-unknown-linux-gnu.mochiplugin",
-          "sha256": "aac00965f1c7e62f4487da9e897eb72e5f8905a46248815e1cd283081e9f9dab"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "f1f122279fa079236f521b89c2ec676d50b8d8582971b86f888fdf746f1d5af4"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/okx-aarch64-unknown-linux-gnu.mochiplugin",
-          "sha256": "30cbf67262feba4c73f0decd3a3bfbc26fc245569ba6746329df63fb9050dd5d"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/okx-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "427b16ff79177722e56c1670e7ae73e863324c8d8c0e286ac1b321bd70c97793"
         }
       }
     },
     {
       "id": "bybit",
       "name": "Bybit",
-      "version": "0.2.2-dev.35",
+      "version": "0.2.2-dev.37",
       "protocol_version": 1,
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-x86_64-pc-windows-msvc.mochiplugin",
-          "sha256": "819bc7fd85af31555243c5c113fd81d563abb9203d8fb9d896c46590fbef3883"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "5a1c2950dbd59438dae5e17d28cbfd3b25e4f6b4a761216ca3460b6eb56beabf"
         },
         "aarch64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-aarch64-pc-windows-msvc.mochiplugin",
-          "sha256": "ab053b17b49716b1955c8c13622fee34b3a2839224c2aff66e87433b475aac51"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "bc5c220e7d2467e26968ea8b72fd7e311ef8bb5719b3f4423060cedda1deafbf"
         },
         "x86_64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-x86_64-apple-darwin.mochiplugin",
-          "sha256": "e7171120ff353d3fe9f008ab522062c8f1e6fd70953d5265c58a0fba372d5bb0"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-x86_64-apple-darwin.mochiplugin",
+          "sha256": "0c17cd6c2897ad4fd259a40366c3026b396343df234956d677664e8dd1048e41"
         },
         "aarch64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-aarch64-apple-darwin.mochiplugin",
-          "sha256": "1bfdd769abf1e61f13bc2e85643339798a018e83aadeef425dad24e65f8648ed"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-aarch64-apple-darwin.mochiplugin",
+          "sha256": "3ec96f47e025c8a26cc88335b02b7365a78f557673cec1cf95225af0cc8de19a"
         },
         "x86_64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-x86_64-unknown-linux-gnu.mochiplugin",
-          "sha256": "830f8df1d5749384ebc6749a6ef57b0ad847cf912b2d8913f58d5d75f94c68fe"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "3bb9f9704dead313f0ebe0fd14253336272a3e5597009b5df2170ac465133640"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/bybit-aarch64-unknown-linux-gnu.mochiplugin",
-          "sha256": "49c16d5d1c490cdc167503b7ac257f1cfaac58e9bbda604e2d4e7139483789a4"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/bybit-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "d1161f16d377500f2f7155cafad6b4a43272be68f7437f63d0e63d7adbc22ec3"
         }
       }
     },
     {
       "id": "binance",
       "name": "Binance",
-      "version": "0.2.2-dev.35",
+      "version": "0.2.2-dev.37",
       "protocol_version": 1,
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-x86_64-pc-windows-msvc.mochiplugin",
-          "sha256": "b372c4a87a7de2ca1dd9c86635a3839a79ab719eb5ac1623660ab243f33bce8f"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "e6f1f1c2a97854f9eccbd4cd2e0071a5950b2cea9292aec2e7b2561706d5a276"
         },
         "aarch64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-aarch64-pc-windows-msvc.mochiplugin",
-          "sha256": "d19d527e64210e20663bd3ee52b1b6c6dda50dc7211ea8e25a654c60fa7d6931"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "773b21ef92a355376537e8a7974aac7b825bb62b2edbff2d521361c95ecf0ff8"
         },
         "x86_64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-x86_64-apple-darwin.mochiplugin",
-          "sha256": "055fc506a4f3049b2967ec3d403ca403b839f7e84aae3dd72ddba017bb3a8269"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-x86_64-apple-darwin.mochiplugin",
+          "sha256": "21be6eddcd4828d0f35cecc2e8206d3588e038eec37c847178cc86c5d94a1757"
         },
         "aarch64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-aarch64-apple-darwin.mochiplugin",
-          "sha256": "a96f0a642c14b6c5358399e50891bd671a556669c0fd3edad3d11cdd28c35343"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-aarch64-apple-darwin.mochiplugin",
+          "sha256": "aeba69adad86c13316d420e111abc531aa464cef5d4c14235d1b8ca1c6271572"
         },
         "x86_64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-x86_64-unknown-linux-gnu.mochiplugin",
-          "sha256": "12b0e08e53ab88cd9c410552bd8801e262768dcafbf7a771c49b0392adbc5dce"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "88d3ae84a6b94f954984e929ba15cbaaebbe2f837ceab346361578bea013351d"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.35-eca08b377e0e8818c2639977726b429caf862f0c-r1/binance-aarch64-unknown-linux-gnu.mochiplugin",
-          "sha256": "985dd8df31a19b8d118e36fbb56aeeb32bf2c79a2e5b0c25ad79eac11121fa72"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.2.2-dev.37-2b20be11bf283a34dc7f7401dff3dc327222b725-r1/binance-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "0b86b698e933f19689869069075cc2d9a5644a338d0fb3c5792444bfa73dc8d0"
         }
       }
     }
