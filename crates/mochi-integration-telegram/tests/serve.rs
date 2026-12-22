@@ -235,7 +235,7 @@ async fn a_person_who_never_wrote_to_the_bot_is_named() {
         "{reason}"
     );
     assert!(
-        reason.contains("The bot is not in the group -100999"),
+        reason.contains("The bot is not in the group or channel -100999"),
         "{reason}"
     );
     let places = plugin.places().await;

@@ -1,6 +1,6 @@
 //! Where each outside notification goes: for every event, the desktop launcher, the Discord
-//! webhook, the Telegram chat and each place an integration plugin can post to get it off, on, or
-//! on with a ping.
+//! webhook and each place an integration plugin can post to (Telegram among them) get it off, on,
+//! or on with a ping.
 //!
 //! Until the owner saves a routing, the old per-event switches (`notifications.events`) decide:
 //! an event switched on goes to every destination unpinged, as it did before routing existed.
@@ -15,7 +15,7 @@ use crate::error::ApiError;
 pub const NOTIFY_ROUTING_SETTING: &str = "notifications.routing";
 /// User ids pinged per platform, at most.
 const PING_MAX: usize = 10;
-/// Discord snowflakes and Telegram user ids both fit in 20 decimal digits.
+/// Discord snowflakes fit in 20 decimal digits.
 const ID_DIGITS_MAX: usize = 20;
 /// A plugin id and a destination id are at most this long.
 const KEY_PART_MAX: usize = 64;
@@ -35,7 +35,6 @@ pub struct EventRoute {
     /// Only off or on: the launcher's notifications have no one to ping.
     pub desktop: Delivery,
     pub discord: Delivery,
-    pub telegram: Delivery,
     /// The integration plugins' destinations, by `<plugin id>/<destination id>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, Delivery>,
@@ -55,13 +54,12 @@ impl EventRoute {
         EventRoute {
             desktop: delivery,
             discord: delivery,
-            telegram: delivery,
             plugins: BTreeMap::new(),
         }
     }
 
     pub fn is_off(&self) -> bool {
-        [self.desktop, self.discord, self.telegram]
+        [self.desktop, self.discord]
             .iter()
             .chain(self.plugins.values())
             .all(|delivery| *delivery == Delivery::Off)
@@ -79,8 +77,6 @@ pub struct NotifyRouting {
     pub ip_refused: EventRoute,
     /// Discord user ids a ping mentions.
     pub ping_discord: Vec<String>,
-    /// Telegram user ids a ping mentions in a group.
-    pub ping_telegram: Vec<String>,
     /// When an exchange refuses the key's IP without saying which, ask a public service.
     pub lookup_public_ip: bool,
 }
@@ -102,29 +98,13 @@ impl NotifyRouting {
             signal_new: route(new_events_on),
             ip_refused: route(new_events_on),
             ping_discord: Vec::new(),
-            ping_telegram: Vec::new(),
             lookup_public_ip: false,
         }
     }
 
-    /// [`Self::from_legacy`] for the saved Telegram chat: a private chat rang for every alert
-    /// before routing, and still does (a ping there is only a sound).
-    pub fn from_legacy_for(events: Option<NotifyEvents>, telegram_private: bool) -> NotifyRouting {
-        let mut routing = NotifyRouting::from_legacy(events);
-        if telegram_private {
-            for route in routing.routes_mut() {
-                if route.telegram == Delivery::On {
-                    route.telegram = Delivery::Ping;
-                }
-            }
-        }
-        routing
-    }
-
     /// The routing as saved. An event missing from it (added since) is off, and a field this
-    /// version does not know (written by a newer one) is ignored. It is checked as on saving,
-    /// except that a Telegram ping needs no ids: the chat may have changed or not be readable yet,
-    /// and such a ping then just sends. `None` when it is not a routing at all.
+    /// version does not know (written by a newer one, or the built-in Telegram chat an older one
+    /// had) is ignored. It is checked as on saving. `None` when it is not a routing at all.
     pub fn from_stored(value: serde_json::Value) -> Option<NotifyRouting> {
         let serde_json::Value::Object(stored) = value else {
             return None;
@@ -133,11 +113,11 @@ impl NotifyRouting {
         let fields = base.as_object_mut()?;
         for (key, value) in stored {
             if let Some(field) = fields.get_mut(&key) {
-                *field = without_bad_plugins(value);
+                *field = usable_route(value);
             }
         }
         let routing: NotifyRouting = serde_json::from_value(base).ok()?;
-        routing.validate(true).ok()
+        routing.validate().ok()
     }
 
     fn all_off() -> NotifyRouting {
@@ -150,7 +130,6 @@ impl NotifyRouting {
             signal_new: off(),
             ip_refused: off(),
             ping_discord: Vec::new(),
-            ping_telegram: Vec::new(),
             lookup_public_ip: false,
         }
     }
@@ -198,12 +177,9 @@ impl NotifyRouting {
         self
     }
 
-    /// Refuses a routing that could not be carried out. `telegram_ping_without_ids`: a Telegram
-    /// ping needs no ids, because the chat is private (where a ping rings rather than mentions)
-    /// or there is no Telegram chat to ping in.
-    pub fn validate(mut self, telegram_ping_without_ids: bool) -> Result<NotifyRouting, ApiError> {
+    /// Refuses a routing that could not be carried out.
+    pub fn validate(mut self) -> Result<NotifyRouting, ApiError> {
         check_ids("Discord", &self.ping_discord)?;
-        check_ids("Telegram", &self.ping_telegram)?;
         let routes = self.routes();
         if routes.iter().any(|r| r.desktop == Delivery::Ping) {
             return Err(ApiError::bad_request(
@@ -212,14 +188,6 @@ impl NotifyRouting {
         }
         if self.ping_discord.is_empty() && routes.iter().any(|r| r.discord == Delivery::Ping) {
             return Err(ApiError::bad_request("Add a Discord user id to ping first"));
-        }
-        if !telegram_ping_without_ids
-            && self.ping_telegram.is_empty()
-            && routes.iter().any(|r| r.telegram == Delivery::Ping)
-        {
-            return Err(ApiError::bad_request(
-                "Add a Telegram user id to ping first",
-            ));
         }
         if routes
             .iter()
@@ -240,11 +208,13 @@ impl NotifyRouting {
 }
 
 /// A stored event's route without the plugin routes that cannot be used, so one of them never
-/// costs the owner the rest of the routing.
-fn without_bad_plugins(mut value: serde_json::Value) -> serde_json::Value {
+/// costs the owner the rest of the routing, and without the built-in Telegram chat an older
+/// version kept there.
+fn usable_route(mut value: serde_json::Value) -> serde_json::Value {
     let Some(route) = value.as_object_mut() else {
         return value;
     };
+    route.remove("telegram");
     match route.get_mut("plugins") {
         Some(serde_json::Value::Object(plugins)) => plugins.retain(|key, delivery| {
             plugin_key(key).is_some() && Delivery::deserialize(&*delivery).is_ok()
@@ -287,13 +257,11 @@ mod tests {
     const ON: EventRoute = EventRoute {
         desktop: Delivery::On,
         discord: Delivery::On,
-        telegram: Delivery::On,
         plugins: BTreeMap::new(),
     };
     const OFF: EventRoute = EventRoute {
         desktop: Delivery::Off,
         discord: Delivery::Off,
-        telegram: Delivery::Off,
         plugins: BTreeMap::new(),
     };
 
@@ -301,12 +269,12 @@ mod tests {
     #[test]
     fn a_routing_without_plugins_is_stored_as_before() {
         let mut routing = NotifyRouting::from_legacy(None);
-        let event = r#"{"desktop":"on","discord":"on","telegram":"on"}"#;
+        let event = r#"{"desktop":"on","discord":"on"}"#;
         let expected = format!(
             concat!(
                 r#"{{"agentPaused":{0},"syncLost":{0},"reconnectFailed":{0},"#,
                 r#""positionChanged":{0},"signalNew":{0},"ipRefused":{0},"#,
-                r#""pingDiscord":[],"pingTelegram":[],"lookupPublicIp":false}}"#
+                r#""pingDiscord":[],"lookupPublicIp":false}}"#
             ),
             event
         );
@@ -316,7 +284,7 @@ mod tests {
             .sync_lost
             .plugins
             .insert("acme/c1".into(), Delivery::Off);
-        let saved = routing.validate(true).unwrap();
+        let saved = routing.validate().unwrap();
         assert_eq!(serde_json::to_string(&saved).unwrap(), expected);
     }
 
@@ -344,7 +312,7 @@ mod tests {
         assert_eq!(read.ip_refused, ON);
         let mut bad = read.clone();
         bad.sync_lost.plugins.insert("acme".into(), Delivery::On);
-        assert!(bad.validate(true).is_err());
+        assert!(bad.validate().is_err());
     }
 
     #[test]
@@ -363,7 +331,7 @@ mod tests {
         // Saved legacy settings never start sending events that did not exist then.
         assert_eq!(r.signal_new, OFF);
         assert_eq!(r.ip_refused, OFF);
-        assert!(r.ping_discord.is_empty() && r.ping_telegram.is_empty() && !r.lookup_public_ip);
+        assert!(r.ping_discord.is_empty() && !r.lookup_public_ip);
     }
 
     #[test]
@@ -381,15 +349,34 @@ mod tests {
         }
     }
 
-    /// A routing saved with a private Telegram chat stays as saved when the chat changes or is
-    /// not readable yet: a Telegram ping without ids then just sends, never resets the routing.
+    /// A routing an older version saved, with the built-in Telegram chat and its ping list, reads
+    /// as it was for everything else.
     #[test]
-    fn stored_telegram_ping_without_ids_survives_a_group_chat() {
-        let mut saved = NotifyRouting::from_legacy(None);
-        saved.sync_lost.telegram = Delivery::Ping;
-        saved.agent_paused = OFF;
-        let read = NotifyRouting::from_stored(serde_json::to_value(&saved).unwrap());
-        assert_eq!(read, Some(saved));
+    fn a_stored_built_in_telegram_route_is_ignored() {
+        let mut value = serde_json::to_value(NotifyRouting::from_legacy(None)).unwrap();
+        for route in [
+            "agentPaused",
+            "syncLost",
+            "reconnectFailed",
+            "positionChanged",
+            "signalNew",
+            "ipRefused",
+        ] {
+            value[route]["telegram"] = "ping".into();
+        }
+        value["syncLost"]["desktop"] = "off".into();
+        value["syncLost"]["discord"] = "off".into();
+        value["syncLost"]["plugins"] = serde_json::json!({ "telegram/dm:42": "on" });
+        value["pingTelegram"] = serde_json::json!(["42"]);
+        let read = NotifyRouting::from_stored(value).unwrap();
+        let mut expected = NotifyRouting::from_legacy(None);
+        expected.sync_lost.desktop = Delivery::Off;
+        expected.sync_lost.discord = Delivery::Off;
+        expected
+            .sync_lost
+            .plugins
+            .insert("telegram/dm:42".into(), Delivery::On);
+        assert_eq!(read, expected);
     }
 
     /// A routing saved before an event existed reads with that event off, and a field this
@@ -410,63 +397,30 @@ mod tests {
         assert_eq!(NotifyRouting::from_stored(serde_json::json!("x")), None);
     }
 
-    /// An owner whose bot writes to them privately heard every alert ring before routing: the
-    /// legacy routing keeps that, as a ping (which needs no ids there).
-    #[test]
-    fn legacy_private_telegram_still_rings() {
-        let legacy = NotifyEvents {
-            agent_paused: true,
-            sync_lost: false,
-            reconnect_failed: true,
-            position_changed: false,
-        };
-        let r = NotifyRouting::from_legacy_for(Some(legacy), true);
-        assert_eq!(r.agent_paused.telegram, Delivery::Ping);
-        assert_eq!(r.agent_paused.discord, Delivery::On);
-        assert_eq!(r.agent_paused.desktop, Delivery::On);
-        assert_eq!(r.sync_lost, OFF);
-        assert!(r.clone().validate(true).is_ok());
-        assert_eq!(
-            NotifyRouting::from_legacy_for(Some(legacy), false),
-            NotifyRouting::from_legacy(Some(legacy))
-        );
-        assert_eq!(
-            NotifyRouting::from_legacy_for(None, true)
-                .signal_new
-                .telegram,
-            Delivery::Ping
-        );
-    }
-
     #[test]
     fn validate_refuses_bad_routes() {
         let base = NotifyRouting::from_legacy(None);
         let mut desktop_ping = base.clone();
         desktop_ping.sync_lost.desktop = Delivery::Ping;
-        assert!(desktop_ping.validate(false).is_err());
+        assert!(desktop_ping.validate().is_err());
         let mut discord_ping_no_ids = base.clone();
         discord_ping_no_ids.sync_lost.discord = Delivery::Ping;
-        assert!(discord_ping_no_ids.validate(false).is_err());
-        let mut tg_group_ping_no_ids = base.clone();
-        tg_group_ping_no_ids.sync_lost.telegram = Delivery::Ping;
-        assert!(tg_group_ping_no_ids.clone().validate(false).is_err());
-        // In a private chat a ping is only "with sound": no ids needed.
-        assert!(tg_group_ping_no_ids.validate(true).is_ok());
+        assert!(discord_ping_no_ids.validate().is_err());
         for bad in ["", "12a", "123456789012345678901", "-5"] {
             let mut r = base.clone();
             r.ping_discord = vec![bad.into()];
-            assert!(r.validate(false).is_err(), "{bad:?}");
+            assert!(r.validate().is_err(), "{bad:?}");
         }
         let mut dup = base.clone();
-        dup.ping_telegram = vec!["7".into(), "7".into()];
-        assert!(dup.validate(false).is_err());
+        dup.ping_discord = vec!["7".into(), "7".into()];
+        assert!(dup.validate().is_err());
         let mut eleven = base.clone();
         eleven.ping_discord = (1..=11).map(|n| n.to_string()).collect();
-        assert!(eleven.validate(false).is_err());
+        assert!(eleven.validate().is_err());
         let mut fine = base.clone();
         fine.ping_discord = vec!["111".into()];
         fine.sync_lost.discord = Delivery::Ping;
-        assert!(fine.validate(false).is_ok());
+        assert!(fine.validate().is_ok());
     }
 
     #[test]

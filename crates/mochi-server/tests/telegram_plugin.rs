@@ -340,7 +340,7 @@ async fn a_new_suggestion_can_be_executed_from_telegram() {
     w.model.answer(long);
     let mut routing = w.ok("GET", "/api/settings/notifications", None).await["routing"].clone();
     routing["signalNew"] = json!({
-        "desktop": "off", "discord": "off", "telegram": "off",
+        "desktop": "off", "discord": "off",
         "plugins": { "telegram/dm:42": "ping" }
     });
     w.ok("PUT", "/api/settings/notifications/routing", Some(routing))

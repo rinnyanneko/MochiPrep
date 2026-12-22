@@ -4141,11 +4141,11 @@ async fn notification_events_can_be_turned_off() {
 
 /// Every event on, to every destination, unpinged: what an owner with nothing saved gets.
 fn all_on_routing() -> Value {
-    let on = json!({ "desktop": "on", "discord": "on", "telegram": "on" });
+    let on = json!({ "desktop": "on", "discord": "on" });
     json!({
         "agentPaused": on, "syncLost": on, "reconnectFailed": on, "positionChanged": on,
         "signalNew": on, "ipRefused": on,
-        "pingDiscord": [], "pingTelegram": [], "lookupPublicIp": false,
+        "pingDiscord": [], "lookupPublicIp": false,
     })
 }
 
@@ -4171,7 +4171,7 @@ async fn notification_routing_api() {
     assert_eq!(status, 200, "{body}");
     let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
     assert_eq!(read["routing"], routing);
-    assert_eq!(read["telegramPrivate"], false);
+    assert!(read.get("telegram").is_none() && read.get("telegramPrivate").is_none());
     let mut no_ids = routing.clone();
     no_ids["pingDiscord"] = json!([]);
     let (status, _) = w
@@ -4218,48 +4218,21 @@ async fn notification_routing_api() {
     w.rt.shutdown().await;
 }
 
-/// A Telegram ping saved for a private chat needs no ids. Removing Telegram afterwards must not
-/// make every later routing save fail; a group chat still needs ids.
+/// Telegram is the integration plugin now: the built-in bot can no longer be saved, nor routed to.
 #[tokio::test]
-async fn removing_telegram_does_not_block_routing_saves() {
+async fn the_built_in_telegram_bot_is_gone() {
     let w = World::new().await;
     let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
-    let telegram = |chat: &str| json!({ "token": token, "chatId": chat });
     let (status, _) = w
         .send(
             "PUT",
             "/api/settings/notifications/telegram",
-            Some(telegram("123456")),
+            Some(json!({ "token": token, "chatId": "123456" })),
         )
         .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 404);
     let mut routing = all_on_routing();
-    routing["syncLost"]["telegram"] = json!("ping");
-    let (status, body) = w
-        .send(
-            "PUT",
-            "/api/settings/notifications/routing",
-            Some(routing.clone()),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    w.send("DELETE", "/api/settings/notifications/telegram", None)
-        .await;
-    routing["lookupPublicIp"] = json!(true);
-    let (status, body) = w
-        .send(
-            "PUT",
-            "/api/settings/notifications/routing",
-            Some(routing.clone()),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    w.send(
-        "PUT",
-        "/api/settings/notifications/telegram",
-        Some(telegram("-100123")),
-    )
-    .await;
+    routing["syncLost"]["telegram"] = json!("on");
     let (status, _) = w
         .send("PUT", "/api/settings/notifications/routing", Some(routing))
         .await;
@@ -4314,7 +4287,6 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
             "discord",
             json!({ "url": "https://evil.example/api/webhooks/1/x" }),
         ),
-        ("telegram", json!({ "token": "nope", "chatId": "1" })),
         ("discord", json!({ "url": DISCORD_URL, "extra": 1 })),
     ] {
         let (status, _) = w
@@ -4326,13 +4298,6 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
             .await;
         assert_eq!(status, 400);
     }
-    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
-    w.send(
-        "PUT",
-        "/api/settings/notifications/telegram",
-        Some(json!({ "token": token, "chatId": "-100123" })),
-    )
-    .await;
     let (_, body) = w
         .send(
             "PUT",
@@ -4341,27 +4306,24 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
         )
         .await;
     assert_eq!(body["discord"], true);
-    assert_eq!(body["telegram"], true);
-    assert_eq!(body["telegramChatId"], "-100123");
     let text = body.to_string();
-    assert!(
-        !text.contains("secret-webhook-token") && !text.contains(token),
-        "{text}"
-    );
+    assert!(!text.contains("secret-webhook-token"), "{text}");
     // Secrets are redacted from any text the runtime sends out.
     let redacted =
         w.rt.call(move |r| r.redact(&format!("failed at {DISCORD_URL}")))
             .await
             .unwrap();
     assert!(!redacted.contains("secret-webhook-token"), "{redacted}");
-    let (_, body) = w
-        .send("DELETE", "/api/settings/notifications/telegram", None)
-        .await;
-    assert_eq!(body["telegram"], false);
-    let (status, _) = w
-        .send("DELETE", "/api/settings/notifications/slack", None)
-        .await;
-    assert_eq!(status, 404);
+    for channel in ["slack", "telegram"] {
+        let (status, _) = w
+            .send(
+                "DELETE",
+                &format!("/api/settings/notifications/{channel}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{channel}");
+    }
     w.rt.shutdown().await;
 }
 

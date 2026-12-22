@@ -1387,7 +1387,7 @@ async fn suggested(c: &Chat) -> (Vec<String>, String) {
     c.w.reachable_places().await;
     let mut routing = c.w.notifications().await["routing"].clone();
     routing["signalNew"] = json!({
-        "desktop": "off", "discord": "off", "telegram": "off",
+        "desktop": "off", "discord": "off",
         "plugins": { "acme/room": "on" }
     });
     assert_eq!(c.w.send("PUT", ROUTING, Some(routing)).await.0, 200);

@@ -31,7 +31,7 @@ pub enum Signal {
     Refused(&'static str),
     /// A group became a supergroup.
     Migrated { from: String, to: String },
-    /// A `message` or `callback_query`, as Telegram sent it.
+    /// A `message`, `callback_query` or `my_chat_member`, as Telegram sent it.
     Update(Value),
 }
 
@@ -121,9 +121,8 @@ fn read(update: Value) -> Option<Signal> {
         }
         return Some(Signal::Update(update));
     }
-    update["callback_query"]
-        .is_object()
-        .then_some(Signal::Update(update))
+    let used = update["callback_query"].is_object() || update["my_chat_member"].is_object();
+    used.then_some(Signal::Update(update))
 }
 
 fn id(value: &Value) -> Option<String> {

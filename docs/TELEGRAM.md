@@ -1,6 +1,6 @@
 # Use MochiPrep from Telegram
 
-The official Telegram plugin runs a bot of your own. It posts your notifications to a private chat or a group, and takes commands from the people you list: see accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app.
+The official Telegram plugin runs a bot of your own. It posts your notifications to a private chat, a group or a channel, and takes commands from the people you list: see accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app.
 
 The bot runs on your computer. It works only while MochiPrep is running and online there. Nobody else runs a server for it, and MochiPrep's authors cannot see it.
 
@@ -40,9 +40,19 @@ The bot can write only to people who started a chat with it. Until you do, its s
 
 When a group becomes a supergroup, Telegram gives it a new id. The plugin's status names the new one; put it in place of the old.
 
-## 5. Choose the notifications
+## 5. Add a channel
 
-In **Settings > Notifications**, the bot's private chats and groups now appear beside the other places. **On** arrives silently in a private chat and without a mention in a group. **Ping** makes a sound in a private chat, and in a group mentions the people whose **Ping** box is ticked. Press **Send test** to check.
+A channel only receives notifications: nobody sends the bot commands there, and its posts have no buttons, since anyone who follows the channel could press them.
+
+1. In the channel's settings, add the bot as an admin and let it post messages.
+2. The bot tells you the channel's id in your private chat, if you are on the list. A channel's id starts with `-100`. For a public channel you can instead use its name, such as `@yourchannel`.
+3. Add that id or name under **Chats** and press **Save access**.
+
+If the bot is not an admin who may post, the plugin's status says so.
+
+## 6. Choose the notifications
+
+In **Settings > Notifications**, the bot's private chats, groups and channels now appear beside the other places. **On** arrives silently in a private chat and in a channel, and without a mention in a group. **Ping** makes a sound in a private chat and in a channel, and in a group mentions the people whose **Ping** box is ticked. Press **Send test** to check.
 
 ## Commands
 
@@ -72,7 +82,8 @@ Telegram's **privacy mode** is on for a new bot: in a group, the bot receives on
 
 - **"Telegram does not accept this bot token"**: the token is wrong or was revoked. Send `/token` to BotFather and save the one it gives.
 - **"... has not started a chat with the bot, or blocked it"**: that person must open a chat with the bot and press **Start**.
-- **"The bot is not in the group ..."**: the id is wrong, or the bot was removed. Add it to the group again.
+- **"The bot is not in the group or channel ..."**: the id is wrong, or the bot was removed. Add it again.
+- **"The bot cannot post in the channel ..."**: make the bot an admin of the channel who may post messages.
 - **"Another program reads this bot's messages"**: a second copy of MochiPrep, or another program, uses the same token, or a webhook was set for it elsewhere. Notifications still go out, but commands may go to the other program. Stop the other one. A webhook stays until it is removed, even when the program that set it is gone: remove it with the program or service that set it, or create a new bot for MochiPrep. MochiPrep never removes a webhook, since it may be yours.
 - **It says its key is not accepted**: you changed between a Dev and a Stable version of MochiPrep, which sign the plugin with different keys. Press **Update to ...** beside Telegram in **Settings > Integrations** and approve it. The token and the lists stay.
 - **The token leaked**: send `/revoke` to BotFather and choose the bot. The old token stops working at once. Then save the new one in MochiPrep.

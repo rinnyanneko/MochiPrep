@@ -15,6 +15,9 @@ use tokio::task::{JoinHandle, JoinSet};
 pub const TOKEN: &str = "123456:AAfakefakefakefakefakefakefakefake01";
 pub const BOT_ID: i64 = 1000;
 pub const USERNAME: &str = "MochiBot";
+/// A channel the bot may post in, also known by its name.
+pub const CHANNEL: &str = "-100700";
+pub const CHANNEL_NAME: &str = "@mochinews";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// One request.
@@ -112,6 +115,8 @@ pub struct State {
     pub token: String,
     /// `getChat` answers, by chat id.
     pub chats: BTreeMap<String, Value>,
+    /// `getChatMember` answers for the bot, by chat id.
+    pub bot_in: BTreeMap<String, Value>,
     /// Every `getUpdates` is answered 409, as when another program reads the bot.
     pub conflict: bool,
     /// Every request, oldest first.
@@ -157,11 +162,25 @@ impl FakeTelegram {
                 "-100500".to_string(),
                 json!({ "id": -100500, "type": "supergroup", "title": "Traders" }),
             ),
+            (
+                CHANNEL.to_string(),
+                json!({ "id": -100700, "type": "channel", "title": "News" }),
+            ),
+            (
+                CHANNEL_NAME.to_string(),
+                json!({ "id": -100700, "type": "channel", "title": "News", "username": "mochinews" }),
+            ),
+        ]);
+        let admin = json!({ "status": "administrator", "can_post_messages": true });
+        let bot_in = BTreeMap::from([
+            (CHANNEL.to_string(), admin.clone()),
+            (CHANNEL_NAME.to_string(), admin),
         ]);
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
                 token: TOKEN.into(),
                 chats,
+                bot_in,
                 conflict: false,
                 requests: Vec::new(),
                 updates: Vec::new(),
@@ -413,6 +432,17 @@ async fn usual(inner: &Inner, request: &Request) -> (u16, Value, String) {
             match inner.state.lock().unwrap().chats.get(&id) {
                 Some(chat) => ok(chat.clone()),
                 None => failed(400, "Bad Request: chat not found"),
+            }
+        }
+        "getChatMember" => {
+            let id = match &body["chat_id"] {
+                Value::String(id) => id.clone(),
+                other => other.to_string(),
+            };
+            let state = inner.state.lock().unwrap();
+            match state.bot_in.get(&id) {
+                Some(member) if body["user_id"] == BOT_ID => ok(member.clone()),
+                _ => failed(400, "Bad Request: member not found"),
             }
         }
         "setMyCommands" | "deleteMyCommands" | "sendChatAction" | "answerCallbackQuery" => {

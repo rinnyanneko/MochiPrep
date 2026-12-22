@@ -509,3 +509,28 @@ fn closed_position_details_keep_older_records_and_wait_for_the_plugin() {
     assert!(!store.position_details_read("a").unwrap());
     assert_eq!(store.position_history_backfill("a").unwrap(), None);
 }
+
+#[test]
+fn the_built_in_telegram_channel_is_deleted_and_discord_kept() {
+    let conn = open_in_memory_bare();
+    let removal = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "028_remove_builtin_telegram.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..removal]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO notification_channels (channel,config,updated_at)
+           VALUES ('telegram','{}',1), ('discord','{}',1);
+         INSERT INTO sealed_notification_channels (channel,sealed,updated_at)
+           VALUES ('telegram','x',1), ('discord','y',1);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    assert_eq!(
+        mochi_store::saved_notification_channel_names(&conn).unwrap(),
+        vec!["discord".to_string()]
+    );
+    let sealed = mochi_store::sealed_notification_channels(&conn).unwrap();
+    assert_eq!(sealed.len(), 1);
+    assert_eq!(sealed[0].0, "discord");
+}
