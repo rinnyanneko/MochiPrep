@@ -204,7 +204,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 ## Memory
 
-Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The release notes list the numbers. The budgets are split:
+Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The budgets are split:
 
 - the backend (`mochi-server`) must stay at or under 32 MiB of working set;
 - each exchange plugin process must stay at or under 20 MiB. The OKX plugin, which delivers the live feed, is one such process.

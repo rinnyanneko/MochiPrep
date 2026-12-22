@@ -238,8 +238,9 @@ jobs:
               "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name"
           done
 
+  # Written while the builds still run, so the owner can add what changed without waiting for them.
   notes:
-    needs: [draft, build]
+    needs: draft
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -248,14 +249,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: memory-*
-          path: memory-reports
-      # A leg whose reference measurement failed uploads no report; the notes say so.
-      - run: mkdir -p memory-reports && node scripts/release-notes.mjs memory-reports "$GITHUB_REF_NAME" > notes.md
+      - run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
       - name: Set the draft release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.draft.outputs.release-id }}
-        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F body=@notes.md --silent
+        # GitHub drops a draft's tag from an edit that does not name it, and the draft would then
+        # be published under a made-up tag.
+        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f tag_name="$GITHUB_REF_NAME" -F body=@notes.md --silent
