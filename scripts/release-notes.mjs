@@ -18,15 +18,15 @@ export function buildNotes(tag) {
   const bundle = (kind, arch) => updaterBundles(version).find((b) => b.kind === kind && b.arch === arch).asset;
   // The .dmg and .deb names are the Tauri bundler's too. The updater's list leaves them out.
   const own = (suffix) => `MochiPrep_${version}_${suffix}`;
-  const windows = (name, arch) => `${link(`**${name} .exe**`, bundle('nsis', arch))} |`;
+  const windows = (name, arch) => link(`**${name} .exe**`, bundle('nsis', arch));
   const linux = (name, deb, arch) =>
     `${link(`**${name} .deb**`, own(deb))} (Debian, Ubuntu) | ${link('AppImage', bundle('appimage', arch))} (other distributions)`;
   return `## Install
 
 | System | Processor | Installer | Also available |
 | --- | --- | --- | --- |
-| Windows | Intel or AMD (most PCs) | ${windows('x64', 'x86_64')} |
-| Windows | ARM | ${windows('ARM64', 'aarch64')} |
+| Windows | Intel or AMD (most PCs) | ${windows('x64', 'x86_64')} | |
+| Windows | ARM | ${windows('ARM64', 'aarch64')} | |
 | macOS | Apple silicon (M1 or later) | ${link('**Apple silicon .dmg**', own('aarch64.dmg'))} | |
 | macOS | Intel | ${link('**Intel .dmg**', own('x64.dmg'))} | |
 | Linux | Intel or AMD | ${linux('x64', 'amd64.deb', 'x86_64')} |

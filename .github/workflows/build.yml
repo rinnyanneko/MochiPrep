@@ -274,10 +274,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARCH: ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x64' }}
         run: |
-          gh release download v0.2.1 --repo rinnyanneko/MochiPrep --dir old-installers \
+          mkdir -p installer-check/new
+          cp target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe installer-check/new/
+          gh release download v0.2.1 --repo rinnyanneko/MochiPrep --dir installer-check/old \
             --pattern "*_$ARCH-setup.exe" --pattern "*_${ARCH}_en-US.msi"
-          node scripts/check-windows-installer.mjs --setup target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe \
-            --old-setup old-installers/*-setup.exe --old-msi old-installers/*.msi
+          node scripts/check-windows-installer.mjs
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.upload-release }}
         with:

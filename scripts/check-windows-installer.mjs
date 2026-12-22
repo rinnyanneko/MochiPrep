@@ -3,19 +3,19 @@
 // exactly once each time (crates/mochi-launcher/windows/install-scope.nsh). For CI's Windows
 // machines: it refuses to run where MochiPrep is already installed.
 //
-//   node scripts/check-windows-installer.mjs --setup <setup.exe> [--old-setup <setup.exe>] [--old-msi <file.msi>]
-//        [--name MochiPrep]
+//   node scripts/check-windows-installer.mjs
 //
-// The old installers are from a release before the .exe asked who to install for. Without
+// It takes the installers from two folders where it is started: `installer-check/new` has the
+// setup .exe to check, and `installer-check/old` may have the .exe and the .msi of a release from
+// before the .exe asked who to install for. The product is what their names start with. Without
 // administrator rights, the checks that need them are skipped and say so.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import { isMain } from './is-main.mjs';
 
-const UNINSTALL = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+const UNINSTALL = String.raw`Software\Microsoft\Windows\CurrentVersion\Uninstall`;
 const NEEDS_ADMIN = 740;
 const CONFLICT = 2;
 
@@ -23,7 +23,7 @@ const CONFLICT = 2;
 export function parseReg(text) {
   const keys = [];
   for (const line of text.split(/\r?\n/)) {
-    if (/^HKEY_/.test(line)) keys.push({ key: line.trim(), values: {} });
+    if (line.startsWith('HKEY_')) keys.push({ key: line.trim(), values: {} });
     const value = /^ {4}(.+?) {4}REG_\w+(?: {4}(.*))?$/.exec(line);
     if (value && keys.length) keys.at(-1).values[value[1]] = value[2] ?? '';
   }
@@ -39,22 +39,26 @@ export function installsIn(keys, name) {
   }));
 }
 
+/** Windows's own program, by full path: Git Bash has another whoami. */
+const system = (program) => path.join(process.env.SystemRoot, 'System32', program);
+
 function main() {
-  const { values: args } = parseArgs({ options: {
-    setup: { type: 'string' }, 'old-setup': { type: 'string' }, 'old-msi': { type: 'string' },
-    name: { type: 'string', default: 'MochiPrep' },
-  } });
-  assert.ok(args.setup, 'usage: --setup <setup.exe>');
-  const { name } = args;
-  const setup = path.resolve(args.setup);
-  const oldSetup = args['old-setup'] && path.resolve(args['old-setup']);
-  const oldMsi = args['old-msi'] && path.resolve(args['old-msi']);
+  const installer = (folder, ending) => {
+    const directory = path.resolve('installer-check', folder);
+    const files = existsSync(directory) ? readdirSync(directory).filter((file) => file.endsWith(ending)) : [];
+    assert.ok(files.length < 2, `more than one *${ending} in ${directory}`);
+    return files[0] && path.join(directory, files[0]);
+  };
+  const setup = installer('new', '-setup.exe');
+  assert.ok(setup, 'no *-setup.exe in installer-check/new');
+  const oldSetup = installer('old', '-setup.exe');
+  const oldMsi = installer('old', '.msi');
+  const name = path.basename(setup).split('_')[0];
   const mine = path.join(process.env.LOCALAPPDATA, name);
   const everyones = path.join(process.env.ProgramW6432 ?? process.env.ProgramFiles, name);
   // The mandatory level in this process's token: high or system. An administrator's ordinary
-  // process has a lower one. By full path, because Git Bash has another whoami.
-  const whoami = path.join(process.env.SystemRoot, 'System32', 'whoami.exe');
-  const groups = spawnSync(whoami, ['/groups'], { encoding: 'utf8' });
+  // process has a lower one.
+  const groups = spawnSync(system('whoami.exe'), ['/groups'], { encoding: 'utf8' });
   assert.equal(groups.status, 0, 'whoami /groups failed');
   const admin = /S-1-16-(12288|16384)\b/.test(groups.stdout);
 
@@ -64,7 +68,7 @@ function main() {
     return done.status;
   };
   const hive = (root) => installsIn(parseReg(
-    spawnSync('reg', ['query', `${root}\\${UNINSTALL}`, '/s', '/reg:64'], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout), name);
+    spawnSync(system('reg.exe'), ['query', `${root}\\${UNINSTALL}`, '/s', '/reg:64'], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout), name);
   const programs = (folder) => (existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.exe') && f !== 'uninstall.exe') : []);
   const state = () => ({
     user: hive('HKCU').map((i) => i.kind), all: hive('HKLM').map((i) => i.kind),
@@ -129,11 +133,11 @@ function main() {
   });
   for (const [how, options] of [['an update', ['/P', '/UPDATE']], ['a silent install', ['/S']]]) {
     check(`${how} replaces the .msi install, for everyone`, oldMsi && 'admin', () => {
-      assert.equal(run('msiexec', '/i', oldMsi, '/qn', '/norestart'), 0);
+      assert.equal(run(system('msiexec.exe'), '/i', oldMsi, '/qn', '/norestart'), 0);
       assert.deepEqual(state(), EVERYONE_MSI);
       assert.equal(run(setup, ...options), 0);
       assert.deepEqual(state(), EVERYONE);
-      const shortcut = path.join(process.env.ProgramData, 'Microsoft\\Windows\\Start Menu\\Programs', `${name}.lnk`);
+      const shortcut = path.join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${name}.lnk`);
       assert.ok(existsSync(shortcut), `${shortcut} is missing`);
       uninstall(everyones);
     });
