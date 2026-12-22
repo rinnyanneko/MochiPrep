@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { TRADING_NAV } from './seed';
+import { freshAccount, freshAgent, removeAccount, removeAgent, stopAll, TRADING_NAV } from './seed';
 
 const usdt = (text: string | null) => Number((text ?? '').replace(/[^\d.-]/g, ''));
 
@@ -73,4 +73,48 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await page.getByLabel('Paper account').selectOption({ label: 'E2E paper' });
   await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'SHORT', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Leverage', { exact: true })).toHaveValue('20');
+});
+
+test('a paper account is deleted after a confirmation, but not while an agent trades it', async ({ page, request }) => {
+  await freshAccount(request, 'Spare paper');
+  const gone = await freshAccount(request, 'Gone paper');
+  await freshAgent(request, 'Kept Mochi', 'momentum');
+  await stopAll(request);
+  await page.goto('/');
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  const picker = page.getByLabel('Paper account');
+  const dialog = page.getByRole('dialog');
+  // A confirmation open while another window deletes its account closes, instead of moving to the next account.
+  await picker.selectOption({ label: 'Gone paper' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dialog).toContainText('Delete Gone paper?');
+  await removeAccount(request, gone);
+  await expect(picker.locator('option', { hasText: 'Gone paper' })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+
+  await picker.selectOption({ label: 'Spare paper' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dialog).toContainText('Delete Spare paper?');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Spare paper' })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Spare paper' })).toHaveCount(0);
+  await expect(picker).not.toHaveValue('');
+
+  await picker.selectOption({ label: 'Kept Mochi account' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(page.getByText('Delete the agents using this account first')).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(picker.locator('option', { hasText: 'Kept Mochi account' })).toHaveCount(1);
+
+  // Without its agent, the same account goes.
+  await removeAgent(request, 'Kept Mochi');
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Kept Mochi account' })).toHaveCount(0);
 });
