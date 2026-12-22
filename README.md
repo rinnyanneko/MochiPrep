@@ -114,7 +114,7 @@ Each agent has one of two modes:
 
 A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
 
-MochiPrep includes four built-in templates: **Conservative**, **Balanced**, **Trend following** and **Range reversion**. They are starting points, not proven strategies. All of them use Suggest mode, require a stop loss, and keep leverage and risk per trade at or below the defaults.
+MochiPrep includes seven built-in templates: **Conservative**, **Balanced**, **Trend following**, **Range reversion**, and three 10x ones: **High leverage**, **High leverage trailing** (exits by trailing stop) and **High leverage trailing + news** (also reads headlines). They are starting points, not proven strategies. All of them use Suggest mode, require a stop loss, and keep risk per trade and the daily loss at or below the defaults. The first four also keep leverage at or below the default; the 10x ones use less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more.
 
 Open **AI > Agents > Templates** to manage them:
 
