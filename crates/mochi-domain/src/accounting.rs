@@ -62,6 +62,60 @@ pub struct TrailingStopSpec {
     pub activation_price: Option<String>,
 }
 
+/// When a requested trailing stage starts. JSON: `null`, `"BREAKEVEN"` or a decimal string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageStart {
+    AtOnce,
+    /// Where stage 1's trigger has locked in a small profit after costs. It depends on the entry
+    /// price, so it only becomes a price once the entry has filled.
+    Breakeven,
+    Price(String),
+}
+
+const BREAKEVEN: &str = "BREAKEVEN";
+
+impl Serialize for StageStart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            StageStart::AtOnce => serializer.serialize_none(),
+            StageStart::Breakeven => serializer.serialize_str(BREAKEVEN),
+            StageStart::Price(price) => serializer.serialize_str(price),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StageStart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Option::<String>::deserialize(deserializer)? {
+            None => StageStart::AtOnce,
+            Some(text) if text == BREAKEVEN => StageStart::Breakeven,
+            Some(price) => StageStart::Price(price),
+        })
+    }
+}
+
+/// One stage of a staged trailing stop as it is asked for, before the entry price is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagePlan {
+    pub kind: TrailingKind,
+    pub callback: String,
+    /// Percent of the position this stage closes.
+    pub size_pct: u32,
+    pub start: StageStart,
+}
+
+/// One stage in force: a trailing stop with a plain activation price.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailingStage {
+    /// 1 to 5. A stage that has filled leaves a gap, so the number is not the list index.
+    pub stage: u32,
+    #[serde(flatten)]
+    pub spec: TrailingStopSpec,
+    pub size_pct: u32,
+}
+
 /// What a position is protected by. None means that leg is not set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +123,9 @@ pub struct Protection {
     pub stop_loss: Option<String>,
     pub take_profit: Option<String>,
     pub trailing_stop: Option<TrailingStopSpec>,
+    /// Several trailing stops at once, in stage order. Never set together with `trailing_stop`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailing_stages: Vec<TrailingStage>,
 }
 
 /// A `TrailingStopSpec` plus its live state. TS uses `extends`, so the JSON is one flat object.
@@ -81,6 +138,25 @@ pub struct TrailingStopView {
     pub extreme: Option<String>,
     /// Current trigger price; None until active.
     pub trigger_price: Option<String>,
+}
+
+/// A stage in force plus its live state and what it closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrailingStageView {
+    pub stage: u32,
+    #[serde(flatten)]
+    pub view: TrailingStopView,
+    pub size_pct: u32,
+    pub quantity: String,
+}
+
+/// A stage of the open position that no longer rests: filled, or refused when it was placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedStage {
+    pub stage: u32,
+    pub status: OrderStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +421,8 @@ pub struct OrderRequest {
     pub take_profit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailing_stop: Option<TrailingStopSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailing_stages: Vec<StagePlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +464,14 @@ pub struct Order {
     pub trailing_extreme: Option<String>,
     /// Trailing stop to arm when this entry order fills.
     pub attached_trailing_stop: Option<TrailingStopSpec>,
+    /// Which stage of a staged trailing stop this order is, 1 to 5, and the percent it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_stage: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_size_pct: Option<u32>,
+    /// Trailing stages to arm when this entry order fills.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_trailing_stages: Vec<StagePlan>,
     pub reject_reason: Option<String>,
     /// OKX ordId once the exchange has acknowledged the order.
     pub exchange_order_id: Option<String>,
@@ -461,6 +547,11 @@ pub struct PositionView {
     pub stop_loss: Option<String>,
     pub take_profit: Option<String>,
     pub trailing_stop: Option<TrailingStopView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailing_stages: Vec<TrailingStageView>,
+    /// Told only while other stages still rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_stages: Vec<EndedStage>,
     pub external_protection: Vec<ExternalProtection>,
 }
 
@@ -514,6 +605,19 @@ pub struct RiskSettings {
     /// turns trailing stops on for the agent. Off is left out when written, like `min_confidence`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub trail_instead_of_take_profit: bool,
+    /// New positions exit by several trailing stops at once, the fixed stop derived from the
+    /// first. Never on together with `trail_instead_of_take_profit`. Absent is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_trailing_exit: Option<StagedExit>,
+}
+
+/// How many trailing stages an agent may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedExit {
+    pub count: u32,
+    /// True: exactly `count`. False: 1 to `count`, the agent's choice.
+    pub exact: bool,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -535,6 +639,7 @@ pub fn default_risk_settings() -> RiskSettings {
         max_notional: 100_000.0,
         min_confidence: 0.0,
         trail_instead_of_take_profit: false,
+        staged_trailing_exit: None,
     }
 }
 
@@ -704,6 +809,62 @@ pub struct AiDecisionData {
         deserialize_with = "deserialize_present"
     )]
     pub trailing_stop: Option<Option<AiTrailingStop>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_stages: Option<AiTrailingStages>,
+}
+
+/// Staged trailing stops as the model writes them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTrailingStages {
+    pub kind: TrailingKind,
+    pub stages: Vec<AiTrailingStage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTrailingStage {
+    #[serde(serialize_with = "serialize_js_number")]
+    pub callback: f64,
+    pub size_pct: u32,
+    pub start: AiStageStart,
+}
+
+/// `StageStart` with the price as a number. JSON: `null`, `"BREAKEVEN"` or a number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AiStageStart {
+    AtOnce,
+    Breakeven,
+    Price(f64),
+}
+
+impl Serialize for AiStageStart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            AiStageStart::AtOnce => serializer.serialize_none(),
+            AiStageStart::Breakeven => serializer.serialize_str(BREAKEVEN),
+            AiStageStart::Price(price) => serialize_js_number(price, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AiStageStart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Price(f64),
+            Word(String),
+        }
+        match Option::<Raw>::deserialize(deserializer)? {
+            None => Ok(AiStageStart::AtOnce),
+            Some(Raw::Price(price)) => Ok(AiStageStart::Price(price)),
+            Some(Raw::Word(word)) if word == BREAKEVEN => Ok(AiStageStart::Breakeven),
+            Some(Raw::Word(word)) => Err(serde::de::Error::custom(format!(
+                "unknown stage start {word}"
+            ))),
+        }
+    }
 }
 
 /// A trailing stop as the model writes it: numbers, converted to decimal strings before use.
@@ -746,6 +907,9 @@ pub struct SizedTrade {
     pub risk_amount: String,
     pub reference_price: String,
     pub estimated_liquidation_price: String,
+    /// The fixed stop worked out from a staged trailing exit, which the order must carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_loss: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

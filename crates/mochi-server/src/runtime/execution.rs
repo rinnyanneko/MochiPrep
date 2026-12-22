@@ -12,7 +12,7 @@ use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
 use mochi_decimal::Dec;
 use mochi_domain::{
     AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
-    PaperAccount, PositionView, Protection, Topic,
+    PaperAccount, PositionView, Protection, StagePlan, Topic,
 };
 use mochi_exchange::engine::{
     EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
@@ -37,6 +37,9 @@ pub struct ProtectionMeta {
     /// Keep the trailing stop in force and ignore the one in the change. The engine reads it in
     /// the same serialized step as the change, so a concurrent trailing edit is never undone.
     pub keep_trailing: bool,
+    /// Trailing stages to set, an empty list to remove them. None keeps those in force, unless
+    /// the change sets a trailing stop, which replaces them.
+    pub stages: Option<Vec<StagePlan>>,
     pub keep_take_profit: bool,
     pub checked: Option<mochi_exchange::engine::CheckedProtection>,
 }
@@ -201,6 +204,13 @@ pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environme
             environment,
         } => Some((exchange.clone(), *environment)),
     }
+}
+
+/// Trailing stages are paper only so far.
+pub(super) fn stages_unavailable(exchange: &str) -> ApiError {
+    ApiError::bad_request(format!(
+        "Staged trailing stops are not available on {exchange} yet."
+    ))
 }
 
 /// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
@@ -664,17 +674,25 @@ impl ExecutionEngine for PaperExecution {
             let result = self
                 .runtime
                 .call(move |r| {
-                    if meta.keep_trailing || meta.keep_take_profit {
-                        let current = r
+                    let current = r
+                        .engine()
+                        .protection_of(&account_id, &symbol)
+                        .map_err(|e| r.api_error(e))?;
+                    protection.trailing_stages = match &meta.stages {
+                        Some(plans) => r
                             .engine()
-                            .protection_of(&account_id, &symbol)
-                            .map_err(|e| r.api_error(e))?;
-                        if meta.keep_trailing {
-                            protection.trailing_stop = current.trailing_stop;
-                        }
-                        if meta.keep_take_profit {
-                            protection.take_profit = current.take_profit;
-                        }
+                            .stages_by_hand(&account_id, &symbol, plans)
+                            .map_err(|e| r.api_error(e))?,
+                        None if protection.trailing_stop.is_some() => Vec::new(),
+                        None => current.trailing_stages,
+                    };
+                    if meta.keep_trailing {
+                        protection.trailing_stop = current
+                            .trailing_stop
+                            .filter(|_| protection.trailing_stages.is_empty());
+                    }
+                    if meta.keep_take_profit {
+                        protection.take_profit = current.take_profit;
                     }
                     r.engine_mut()
                         .set_protection(&account_id, &symbol, &protection)
@@ -755,7 +773,17 @@ impl ExchangeExecution {
 
 impl ExecutionEngine for ExchangeExecution {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
-        Box::pin(async move { self.submit(self.engine.place_order(request)).await })
+        Box::pin(async move {
+            // The risk engine refuses these first; an entry must never go out without its exits.
+            if !request.trailing_stages.is_empty() {
+                let name = self
+                    .runtime
+                    .call(move |r| r.exchange_name_of(&request.account_id))
+                    .await?;
+                return Err(stages_unavailable(&name));
+            }
+            self.submit(self.engine.place_order(request)).await
+        })
     }
 
     fn reduce_position(
@@ -842,6 +870,17 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
+            if meta.stages.as_ref().is_some_and(|s| !s.is_empty())
+                || !protection.trailing_stages.is_empty()
+            {
+                let id = account_id.clone();
+                let name = self
+                    .runtime
+                    .call(move |r| r.exchange_name_of(&id))
+                    .await
+                    .map_err(ProtectionFailure::refused)?;
+                return Err(ProtectionFailure::refused(stages_unavailable(&name)));
+            }
             // An edit can place a stop that covers an unprotected fill, or have one refused.
             let before = self.engine.unprotected_fills();
             let result = self

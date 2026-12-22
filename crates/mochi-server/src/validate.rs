@@ -12,7 +12,7 @@
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING};
 use axum::http::{HeaderMap, StatusCode};
 use mochi_domain::jsnum::{is_js_space, js_number_string, js_string_to_number, js_trim};
-use mochi_domain::{DataSource, Timeframe, TrailingStopSpec};
+use mochi_domain::{DataSource, StagePlan, Timeframe, TrailingStopSpec};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -163,6 +163,9 @@ pub struct ProtectionInput {
     /// Some(None): explicit null, which removes it.
     #[serde(default, deserialize_with = "present")]
     pub trailing_stop: Option<Option<TrailingStopSpec>>,
+    /// Absent, null and present as for `trailing_stop`. An empty list removes the stages too.
+    #[serde(default, deserialize_with = "present")]
+    pub trailing_stages: Option<Option<Vec<StagePlan>>>,
     #[serde(default)]
     pub keep_take_profit: bool,
 }
@@ -398,7 +401,51 @@ fn protection(input: Input) -> Checked {
     fields.optional("keepTakeProfit", check_bool);
     // `.nullable().optional()` behaves as `.nullish()`.
     fields.nullish("trailingStop", trailing_stop);
+    fields.nullish("trailingStages", |v| list(v, stage_plan));
     fields.strict()
+}
+
+/// One stage of a staged trailing stop. How many there may be is the engine's to refuse.
+fn stage_plan(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("kind", |v| check_enum(v, TRAILING_KINDS));
+    fields.required("callback", decimal);
+    fields.required("sizePct", stage_size);
+    fields.nullable("start", |v| match v {
+        Some(Value::String(s)) if s == "BREAKEVEN" => Ok(json!(s)),
+        other => decimal(other),
+    });
+    fields.strict()
+}
+
+fn stage_size(input: Input) -> Checked {
+    let min = f64::from(mochi_core::staged::MIN_STAGE_PCT);
+    check_number(input, &NumberRule::int(min, 100.0))
+}
+
+/// An array whose items all pass `item`, with each issue's path under its index.
+fn list(input: Input, item: impl Fn(Input) -> Checked) -> Checked {
+    let Some(Value::Array(items)) = input else {
+        return Err(vec![Issue::new(msg::invalid_type(
+            "array",
+            received(input),
+        ))]);
+    };
+    let (mut output, mut issues) = (Vec::new(), Vec::new());
+    for (i, value) in items.iter().enumerate() {
+        match item(Some(value)) {
+            Ok(value) => output.push(value),
+            Err(found) => issues.extend(found.into_iter().map(|mut issue| {
+                issue.path.insert(0, i.to_string());
+                issue
+            })),
+        }
+    }
+    if issues.is_empty() {
+        Ok(Value::Array(output))
+    } else {
+        Err(issues)
+    }
 }
 
 /// Require a close fraction in (0, 1] and the client's idempotency identifier.

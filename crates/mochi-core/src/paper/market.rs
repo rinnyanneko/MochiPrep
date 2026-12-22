@@ -193,6 +193,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
 
         self.store.transaction(|| {
             let request = OrderRequest {
+                trailing_stages: Vec::new(),
                 account_id: account.id.clone(),
                 client_order_id: format!("liquidation:{}", position.id),
                 symbol: position.symbol.clone(),
@@ -350,7 +351,13 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         if !triggered {
             return Ok(());
         }
-        let quantity = dec(&position.quantity)?;
+        let held = dec(&position.quantity)?;
+        // A partial stage closes the size it was given, or what an earlier stage left of it.
+        // Everything else that protects closes the whole position.
+        let quantity = match order.trailing_size_pct {
+            Some(size) if size < 100 => dec(&order.quantity)?.min(&held),
+            _ => held,
+        };
         let price = fill_model::market_fill_price(
             order.side,
             &quantity,

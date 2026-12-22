@@ -11,10 +11,10 @@ import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from 
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
-import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
+import { settingsFromTemplate, withStagedExit, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
-import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
+import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStages, supportsTrailingStop } from '@/lib/venue';
 import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
@@ -101,6 +101,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
+  const canStage = supportsTrailingStages(selectedAccount?.venue ?? 'PAPER');
   const stopGap = stopAfterFillNote(selectedAccount?.venue ?? 'PAPER', plugins);
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
@@ -131,6 +132,11 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     if (canTrail) return;
     setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
   }, [canTrail]);
+  // Nor a staged exit, which only paper has. A template picked later can bring it back, so it is watched too.
+  const { stagedTrailingExit } = form.risk;
+  useEffect(() => {
+    if (!canStage && stagedTrailingExit) setForm((f) => ({ ...f, ...withStagedExit(f, false) }));
+  }, [canStage, stagedTrailingExit]);
 
   // A new account on another exchange is made before the agent: only once its pairs are known and
   // picked, so a refused agent never leaves an account behind.
@@ -222,7 +228,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         </div>
       </div>
       <div className="mt-3">
-        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} />
+        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} />
       </div>
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (

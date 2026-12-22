@@ -232,6 +232,7 @@ fn order() -> OrderRequest {
 
 fn stop(price: &str) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some(price.into()),
         take_profit: None,
         trailing_stop: None,
@@ -240,6 +241,7 @@ fn stop(price: &str) -> Protection {
 
 fn none() -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -1518,6 +1520,7 @@ async fn a_tighter_older_stop_is_kept_as_the_full_size_stops_level() {
 #[tokio::test]
 async fn a_nearer_older_target_is_kept_as_the_full_size_targets_level() {
     let target = |price: &str| Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: Some(price.into()),
         trailing_stop: None,
@@ -1535,6 +1538,7 @@ async fn a_nearer_older_target_is_kept_as_the_full_size_targets_level() {
 #[tokio::test]
 async fn stacked_trailing_stops_are_never_covered_by_a_new_one() {
     let trail = || Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: Some(ratio("0.01")),
@@ -1791,6 +1795,7 @@ async fn combined_entry_keeps_fixed_stop_while_a_deferred_response_is_lost() {
     assert_eq!(
         h.engine.protection_of("BTCUSDT"),
         Protection {
+            trailing_stages: Vec::new(),
             stop_loss: Some("74000".into()),
             take_profit: Some("78000".into()),
             trailing_stop: Some(ratio("0.015")),
@@ -2215,6 +2220,7 @@ async fn protection_edits_do_not_cancel_trailing_for_a_resting_entry() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: None,
                 take_profit: None,
                 trailing_stop: None,
@@ -2230,6 +2236,7 @@ async fn protection_edits_do_not_cancel_trailing_for_a_resting_entry() {
         .unwrap();
     assert_eq!(h.order_row(&id).status, OrderStatus::Open);
     h.set(Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,

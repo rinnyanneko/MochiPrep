@@ -25,8 +25,8 @@ use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
     indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message,
-    with_past_trades, with_ratio_only_trailing, with_refusal, with_trailing_exit, AiProvider,
-    AiRequest, AiResponse, MarketContext, ProviderError, UnprotectedFillNote,
+    with_past_trades, with_ratio_only_trailing, with_refusal, with_staged_exit, with_trailing_exit,
+    AiProvider, AiRequest, AiResponse, MarketContext, ProviderError, UnprotectedFillNote,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -608,13 +608,17 @@ impl Runtime {
         }
         let trail = self.trails_instead(&c.agent);
         let venue_trails = self.venue_trails(&c.agent.account_id);
-        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails;
+        let staged = Self::staged_exit_of(&c.agent);
+        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
         let base = AiRequest {
             model: c.agent.model.clone(),
             system: with_past_trades(
                 with_ratio_only_trailing(
                     with_no_venue_trailing(
-                        with_trailing_exit(build_system_prompt(trailing), trail),
+                        with_staged_exit(
+                            with_trailing_exit(build_system_prompt(trailing), trail),
+                            staged.as_ref(),
+                        ),
                         venue_trails,
                     ),
                     !trailing || self.venue_trails_spread(&c.agent.account_id),
@@ -886,7 +890,10 @@ impl Runtime {
             })?;
             // Identical active OKX protection can still hide an unsent leg to remove.
             if matches!(target, ExecutionTarget::Paper)
-                && same_protection(&target_protection(&d, &p), &p)
+                && same_protection(
+                    &target_protection(&d, &p, Self::staged_exit_of(&c.agent).is_some()),
+                    &p,
+                )
             {
                 settle(
                     &mut c.record,
@@ -1461,12 +1468,16 @@ impl Runtime {
         }
         let trail = self.trails_instead(&agent);
         let venue_trails = self.venue_trails(&agent.account_id);
-        let trailing = (agent.allow_trailing_stop || trail) && venue_trails;
+        let staged = Self::staged_exit_of(&agent);
+        let trailing = (agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
         let prompt = BatchPrompt {
             system: with_past_trades(
                 with_ratio_only_trailing(
                     with_no_venue_trailing(
-                        with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                        with_staged_exit(
+                            with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                            staged.as_ref(),
+                        ),
                         venue_trails,
                     ),
                     !trailing || self.venue_trails_spread(&agent.account_id),

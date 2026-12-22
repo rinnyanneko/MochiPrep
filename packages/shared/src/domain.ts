@@ -165,11 +165,32 @@ export interface TrailingStopSpec {
   activationPrice: string | null;
 }
 
+/** One stage of a staged trailing stop as it is asked for. `start`: null is at once. */
+export interface StagePlan {
+  kind: TrailingKind;
+  callback: string;
+  sizePct: number;
+  start: string | null;
+}
+
+/** `StagePlan.start` for the price at which stage 1 has locked in a small profit after costs. */
+export const BREAKEVEN = 'BREAKEVEN';
+export const MAX_TRAILING_STAGES = 5;
+export const MIN_STAGE_PCT = 10;
+
+/** One stage in force. A stage that has filled leaves a gap in the numbers. */
+export interface TrailingStage extends TrailingStopSpec {
+  stage: number;
+  sizePct: number;
+}
+
 /** What a position is protected by. Null means that leg is not set. */
 export interface Protection {
   stopLoss: string | null;
   takeProfit: string | null;
   trailingStop: TrailingStopSpec | null;
+  /** Several trailing stops at once, instead of `trailingStop`. Absent when there are none. */
+  trailingStages?: TrailingStage[];
 }
 
 export interface TrailingStopView extends TrailingStopSpec {
@@ -177,6 +198,13 @@ export interface TrailingStopView extends TrailingStopSpec {
   extreme: string | null;
   /** Current trigger price; null until active. */
   triggerPrice: string | null;
+}
+
+export interface TrailingStageView extends TrailingStopView {
+  stage: number;
+  sizePct: number;
+  /** What this stage closes, in the base currency. */
+  quantity: string;
 }
 
 /**
@@ -347,6 +375,8 @@ export interface PositionView extends Position {
   stopLoss: string | null;
   takeProfit: string | null;
   trailingStop: TrailingStopView | null;
+  /** Absent when there are none. */
+  trailingStages?: TrailingStageView[];
   externalProtection: ExternalProtection[];
 }
 
@@ -463,6 +493,15 @@ export interface RiskSettings {
    * PROTECT cannot set a new take profit. Turns trailing stops on for the agent. Absent is off.
    */
   trailInsteadOfTakeProfit?: boolean;
+  /** New positions exit by several trailing stops at once. Never together with the one above. Absent is off. */
+  stagedTrailingExit?: StagedExit;
+}
+
+export interface StagedExit {
+  /** 1 to MAX_TRAILING_STAGES. */
+  count: number;
+  /** True: exactly `count` stages. False: 1 to `count`, the agent's choice. */
+  exact: boolean;
 }
 
 export const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -490,6 +529,8 @@ export interface SizedTrade {
   riskAmount: string;
   referencePrice: string;
   estimatedLiquidationPrice: string;
+  /** The fixed stop worked out for a staged entry, whose proposal gives none. */
+  stopLoss?: string;
 }
 
 export interface RiskResult {
@@ -649,6 +690,12 @@ export interface AiTrailingStop {
   activationPrice: number | null;
 }
 
+/** A staged agent's trailing stops as the model writes them. A null start is at once. */
+export interface AiTrailingStages {
+  kind: TrailingKind;
+  stages: { callback: number; sizePct: number; start: number | 'BREAKEVEN' | null }[];
+}
+
 export interface AiDecisionData {
   symbol: string;
   /** PROTECT sets the full protection of the open position: a value sets a leg, null removes it. */
@@ -662,6 +709,8 @@ export interface AiDecisionData {
   expiresAt: string | null;
   /** Absent keeps the current trailing stop (or none); null removes it. */
   trailingStop?: AiTrailingStop | null;
+  /** Only from an agent with a staged exit. */
+  trailingStages?: AiTrailingStages | null;
 }
 
 /** One refused try of a cycle, as it stood before the model was asked again. */

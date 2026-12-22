@@ -94,6 +94,13 @@ pub trait PaperStore {
         client_order_id: &str,
     ) -> Result<Option<Order>, StoreFailure>;
     fn list_open_orders(&self, account_id: &str) -> Result<Vec<Order>, StoreFailure>;
+    /// Trailing stages on `symbol` made since `since` that filled or were refused, oldest first.
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure>;
     /// Open orders on `symbol` of the paper accounts trading `market` on `source`.
     fn list_open_orders_for_market(
         &self,

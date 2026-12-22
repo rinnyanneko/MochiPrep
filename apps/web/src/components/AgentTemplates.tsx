@@ -1,10 +1,10 @@
 import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskSettings, type Timeframe } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskSettings, type Timeframe } from '@mochiprep/shared';
 import { ExportDialog } from '@/components/ExportDialog';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
-import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, templateBody, type AgentSettings } from '@/lib/templates';
+import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
 import { attempt, useApp, useQuery } from '@/store';
 import { t, tn } from '@/lib/i18n';
 
@@ -21,16 +21,18 @@ export function useAgentTemplates() {
  * The agent settings shared by the agent form and the template editor. `source` is the data
  * source of the agent being edited; a template has none, since it can be used on either.
  */
-function trailingNote(trails: boolean, allowed: boolean): string {
+function trailingNote(trails: boolean, allowed: boolean, staged: boolean): string {
+  if (staged) return t('Not used: this agent exits in stages.');
   if (trails) return t('On, because this agent trails instead of taking profit.');
   if (allowed) return t('On: this agent can set, change and remove trailing stops.');
   return t('Off: this agent cannot set, change or remove trailing stops.');
 }
 
-/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. */
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean }>) {
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for any exchange account: the staged exit is then shown as not available yet. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
+  const staged = stages ? value.risk.stagedTrailingExit : undefined;
   const number = (label: string, key: keyof RiskSettings) => (
     <Field label={label}>
       <Input type="number" step="any" min={0} value={value.risk[key] as number} onChange={(e) => setRisk({ [key]: Number(e.target.value) })} />
@@ -112,22 +114,21 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
       {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
         <input
           type="checkbox"
-          checked={value.allowTrailingStop || trails}
-          disabled={trails}
+          checked={!staged && (value.allowTrailingStop || trails)}
+          disabled={trails || !!staged}
           onChange={(e) => onChange({ allowTrailingStop: e.target.checked })}
           className="mt-0.5 accent-[var(--accent)]"
         />
         <span>
           {t('Allow trailing stops')}
-          <span className="block text-[11px] text-ink-3">{trailingNote(trails, value.allowTrailingStop)}</span>
+          <span className="block text-[11px] text-ink-3">{trailingNote(trails, value.allowTrailingStop, !!staged)}</span>
         </span>
       </label>}
       {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
         <input
           type="checkbox"
           checked={trails}
-          // Turning it on also turns trailing stops on, so the saved agent reads the same without it.
-          onChange={(e) => onChange({ allowTrailingStop: value.allowTrailingStop || e.target.checked, risk: { ...value.risk, trailInsteadOfTakeProfit: e.target.checked } })}
+          onChange={(e) => onChange(withTrailInstead(value, e.target.checked))}
           className="mt-0.5 accent-[var(--accent)]"
           data-testid="trail-instead"
         />
@@ -138,6 +139,39 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           </span>
         </span>
       </label>}
+      <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+        <input
+          type="checkbox"
+          checked={!!staged}
+          disabled={!stages}
+          onChange={(e) => onChange(withStagedExit(value, e.target.checked))}
+          className="mt-0.5 accent-[var(--accent)]"
+          data-testid="staged-exit"
+        />
+        <span>
+          {t('Staged trailing exit')}
+          <span className="block text-[11px] text-ink-3">
+            {t('Closes in stages with several trailing stops. It changes how wins and losses are spread and does not promise better results.')}{' '}
+            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper accounts for now.')}
+          </span>
+        </span>
+      </label>
+      {staged && (
+        <div className="mt-2 ml-5 flex flex-wrap items-center gap-2">
+          <Segmented
+            label={t('Number of stages')}
+            value={staged.exact ? 'EXACT' : 'UP_TO'}
+            onChange={(mode) => setRisk({ stagedTrailingExit: { ...staged, exact: mode === 'EXACT' } })}
+            options={[
+              { value: 'EXACT', label: t('Exactly') },
+              { value: 'UP_TO', label: t('The agent picks, up to') },
+            ]}
+          />
+          <Select aria-label={t('Stages')} className="w-20" data-testid="staged-count" value={staged.count} onChange={(e) => setRisk({ stagedTrailingExit: { ...staged, count: Number(e.target.value) } })}>
+            {Array.from({ length: MAX_TRAILING_STAGES }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+          </Select>
+        </div>
+      )}
     </>
   );
 }

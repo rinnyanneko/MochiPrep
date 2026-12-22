@@ -150,6 +150,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "026_closed_position_details.sql",
         include_str!("../migrations/026_closed_position_details.sql"),
     ),
+    (
+        "027_trailing_stages.sql",
+        include_str!("../migrations/027_trailing_stages.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

@@ -1003,6 +1003,7 @@ async fn unattached_lost_stop_not_placed_again_once_the_stop_is_removed() {
     h.advance(60);
     h.sync().await;
     let none = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -1041,6 +1042,7 @@ async fn unattached_lost_stop_not_placed_again_at_an_old_level_after_a_stop_chan
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("73000".into()),
                 take_profit: None,
                 trailing_stop: None,
@@ -1093,6 +1095,7 @@ async fn unattached_lost_stop_not_placed_again_after_a_stop_change_with_an_unkno
                 ACCOUNT,
                 "BTCUSDT",
                 Protection {
+                    trailing_stages: Vec::new(),
                     stop_loss: Some("73000".into()),
                     take_profit: None,
                     trailing_stop: None,
@@ -1158,6 +1161,7 @@ async fn unattached_lost_stop_removal_survives_a_restart() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: None,
                 take_profit: None,
                 trailing_stop: None,
@@ -1390,6 +1394,7 @@ async fn unattached_lost_stop_removal_that_failed_to_record_can_be_retried() {
     h.sync().await;
     let reported = h.unprotected().expect("reported");
     let none = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -1537,6 +1542,7 @@ async fn unattached_lost_replacement_can_be_removed() {
 
 fn no_protection() -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -1545,6 +1551,7 @@ fn no_protection() -> Protection {
 
 fn stop_at(level: &str) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some(level.into()),
         take_profit: None,
         trailing_stop: None,
@@ -2162,6 +2169,7 @@ async fn spread_trailing_refused_without_support() {
     h.sync().await;
     h.okx.state().calls.clear();
     let spread = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some("74000".into()),
         take_profit: None,
         trailing_stop: Some(trailing(TrailingKind::Spread, "100")),
@@ -2200,6 +2208,7 @@ async fn spread_trailing_refused_without_support() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74000".into()),
                 take_profit: None,
                 trailing_stop: Some(trailing(TrailingKind::Ratio, "0.01")),
@@ -2300,6 +2309,7 @@ async fn unattached_refused_stop_is_reported_until_covered() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74500".into()),
                 take_profit: None,
                 trailing_stop: None,
@@ -2381,6 +2391,7 @@ async fn unattached_crossed_stop_retired_by_a_stop_change() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("73000".into()),
                 take_profit: None,
                 trailing_stop: None,
@@ -2523,6 +2534,7 @@ async fn unattached_covered_position_not_reported_after_a_restart() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74500".into()),
                 take_profit: None,
                 trailing_stop: None,
@@ -2819,6 +2831,7 @@ async fn unattached_crossed_stop_retired_by_removing_the_stop() {
     let id = h.fill_stops(&opened.order)[0].id.clone();
     assert!(h.stop_loss().is_none());
     let none = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -2865,6 +2878,7 @@ async fn unattached_report_kept_while_a_stop_covers_part() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: Some("74500".into()),
                 take_profit: None,
                 trailing_stop: None,
