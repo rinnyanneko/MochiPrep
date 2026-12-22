@@ -19,7 +19,8 @@ test('the notes link each installer of that release, and nothing else', () => {
   );
   // Each system's row has its own processor's files.
   const row = (start) => notes.split('\n').find((l) => l.startsWith(start));
-  assert.match(row('| Windows | ARM |'), /_arm64-setup\.exe\).*_arm64_en-US\.msi\)/);
+  assert.match(row('| Windows | ARM |'), /_arm64-setup\.exe\)/);
+  assert.doesNotMatch(notes, /\.msi/);
   assert.match(row('| macOS | Intel |'), /_x64\.dmg\)/);
   assert.match(row('| Linux | ARM |'), /_arm64\.deb\).*_aarch64\.AppImage\)/);
 });

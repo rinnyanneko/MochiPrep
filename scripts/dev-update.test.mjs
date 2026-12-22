@@ -18,8 +18,8 @@ const bytes = 'MochiPrep signed updater fixture\n';
 const publicKey = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFQzNFMTYzQjMxMjhBNDIKUldSQ2loS3pZK0hERGdiNXU3V1dMeHlZVEtwWnFOQkJtWFh0QVl2SVY1R2V2MjFUVVdsSm85Y2IK';
 const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSQ2loS3pZK0hERHExSXNwTjV6ekR4UVVSV0c5RUhLYStEbkJHcldHdWdDeE1uN29veTVHcUFUeXQ5bTh4K0o2RzRLN3JYNHFoR1BmbWU3OEsyM2VYUjFOZkhHRVBibVFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzE2Nzk2CWZpbGU6Zml4dHVyZS50eHQJdmVyc2lvbjowLjEuMi1kZXYuNDIKQzFpQ2FncHRrUkhrQjc1MHNKWkRYdHliQ2pxWjRCZ0Y3OUJkT0lwYSs5OWNYeWZUbUpQbnFPcnc3S0d0em5KMnBJMlloQlVmUEcwMnk0YXVrV3Z6QWc9PQo=';
 const bundles = [
-  ['x86_64-pc-windows-msvc', 'MochiPrep_0.1.2-dev.42_x64-setup.exe', 'MochiPrep_0.1.2-dev.42_x64_en-US.msi'],
-  ['aarch64-pc-windows-msvc', 'MochiPrep_0.1.2-dev.42_arm64-setup.exe', 'MochiPrep_0.1.2-dev.42_arm64_en-US.msi'],
+  ['x86_64-pc-windows-msvc', 'MochiPrep_0.1.2-dev.42_x64-setup.exe'],
+  ['aarch64-pc-windows-msvc', 'MochiPrep_0.1.2-dev.42_arm64-setup.exe'],
   ['x86_64-apple-darwin', 'MochiPrep.app.tar.gz'],
   ['aarch64-apple-darwin', 'MochiPrep.app.tar.gz'],
   ['x86_64-unknown-linux-gnu', 'MochiPrep_0.1.2-dev.42_amd64.AppImage'],
@@ -55,7 +55,7 @@ test('prepare finds all six target trees and refuses a wrong key or changed bund
   assert.equal(manifest.commit, commit);
   assert.match(manifest.platforms['darwin-x86_64-app'].url, /MochiPrep_x64\.app\.tar\.gz$/);
   assert.match(manifest.platforms['darwin-aarch64-app'].url, /MochiPrep_aarch64\.app\.tar\.gz$/);
-  assert.equal(readFileSync(join(out, 'MochiPrep_0.1.2-dev.42_arm64_en-US.msi'), 'utf8'), bytes);
+  assert.equal(readFileSync(join(out, 'MochiPrep_0.1.2-dev.42_arm64-setup.exe'), 'utf8'), bytes);
   const wrong = generateKey();
   const wrongPublic = Buffer.from(publicKeyText(wrong.publicKey, wrong.keyId)).toString('base64');
   const wrongOut = join(root, 'wrong-key');

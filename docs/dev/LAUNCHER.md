@@ -57,6 +57,14 @@ Builds without a configured Forgejo base still check GitHub for Stable. Debug bu
   uses the same backend stop confirmation as Quit and restarts the previous backend on
   failure. Checks time out after 30 seconds and downloads after 15 minutes. On Windows,
   the installer runs in passive mode.
+- Windows has one installer, the NSIS `.exe`. `crates/mochi-launcher/windows/install-scope.nsh`
+  stands in for NSIS's MultiUser.nsh in Tauri's template: a new install is only for the current
+  user unless they choose everyone, only that choice asks for administrator rights, and an
+  existing install keeps its scope. `latest.json` still has the `windows-<arch>-msi` keys, which
+  point at the `.exe`: a launcher that an older `.msi` installed asks for them, and the installer
+  removes the `.msi` first. Unattended: `/S`, with `/CurrentUser` or `/AllUsers` for a new install.
+  `scripts/check-windows-installer.mjs` tests all of it on CI's Windows machines. After a Tauri CLI
+  upgrade, check that its template still uses the same MultiUser macros.
 - Any other Linux install (a `.deb` or a distribution package) belongs to the package manager: the item reads `v<version> available` and opens `https://github.com/rinnyanneko/MochiPrep/releases/latest`.
 
 Stable uses the public key in `tauri.conf.json` (`plugins.updater.pubkey`). Dev uses the public key compiled from `MOCHIPREP_DEV_UPDATER_PUBKEY`. The publisher verifies Dev bundles against that key before advancing its feed.
@@ -111,9 +119,10 @@ These need the owner's machines and cannot run in CI. They are not done yet.
 
 | # | Check | Expected |
 |---|---|---|
-| 37 | Install and launch each unsigned artifact (Windows `.msi` and NSIS `.exe`, macOS `.dmg` for each architecture, Linux `.deb` and `.AppImage`) | The OS warning in README "Unsigned builds" appears and the documented steps get past it; the launcher starts and the terms window opens. |
+| 37 | Install and launch each unsigned artifact (Windows `.exe`, once only for you and once for everyone, macOS `.dmg` for each architecture, Linux `.deb` and `.AppImage`) | The OS warning in README "Unsigned builds" appears and the documented steps get past it; the launcher starts and the terms window opens. |
 | 38 | Test an older Stable install against the GitHub bridge, then update a Forgejo-enabled install from the mirrored Stable feed | Both clients finish downloading before showing the install action. Choosing it installs and relaunches on the new version. |
-| 39 | Test Stable → Dev A → Dev B → Stable on the six targets using the Forgejo feeds | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers. A Stable already published at the switch is ignored, and the next eligible Stable installs over Dev, including equal Windows MSI ProductVersions. |
+| 39 | Test Stable → Dev A → Dev B → Stable on the six targets using the Forgejo feeds | Version and SHA identify each build. A prepared download waits for a click. Switching to Stable discards Dev offers. A Stable already published at the switch is ignored, and the next eligible Stable installs over Dev. |
+| 40 | On Windows, update an install made by an older `.msi`, as a standard user and as an administrator | Windows asks for administrator rights once. MochiPrep is installed once, for everyone, and starts with its data. Saying no leaves the old install as it was. |
 
 ## Forgejo update hosting
 

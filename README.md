@@ -14,7 +14,7 @@ Download the build for your system from the [latest GitHub release](https://gith
 
 | System | Download |
 | --- | --- |
-| Windows | `.msi` or the NSIS `.exe` installer |
+| Windows | `.exe` installer, one per CPU type. It shows the license, then asks who to install for (only you, or everyone on the computer) and where |
 | macOS | `.dmg`, one per CPU type (Apple silicon or Intel) |
 | Linux | `.deb` (`sudo apt install ./MochiPrep_*.deb`) or `.AppImage` (`chmod +x MochiPrep_*.AppImage`, then run it) |
 
