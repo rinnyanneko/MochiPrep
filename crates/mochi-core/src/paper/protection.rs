@@ -197,7 +197,12 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 PositionSide::Long => dec(start)?.gt(&last),
                 PositionSide::Short => dec(start)?.lt(&last),
             };
-            if plan.start == StageStart::Breakeven && !ahead {
+            // A stage in force with this very start is the one asked for again: keeping its price
+            // lets it be matched and left alone, best price and all.
+            let in_force = current
+                .iter()
+                .any(|c| c.size_pct == stage.size_pct && c.spec == stage.spec);
+            if plan.start == StageStart::Breakeven && !ahead && !in_force {
                 stage.spec.activation_price = None;
             }
         }

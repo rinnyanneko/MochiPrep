@@ -471,3 +471,50 @@ fn stages_by_hand_start_at_once_when_breakeven_has_passed() {
         .to_string()
         .contains("below the minimum size"));
 }
+
+/// The dialog sends every row it keeps. Removing one must leave the others as they were, even one
+/// whose start price is behind the price now.
+#[test]
+fn removing_a_stage_by_hand_keeps_the_others_tracking() {
+    let mut w = world(false);
+    w.enter("1", stages(), json!({}));
+    w.at("104");
+    w.at("103.5");
+    let before = w.rows();
+    let plans: Vec<mochi_domain::StagePlan> = serde_json::from_value(json!([
+        { "kind": "SPREAD", "callback": "1.2", "sizePct": 50, "start": "102.32" },
+        { "kind": "SPREAD", "callback": "0.5", "sizePct": 100, "start": "105" },
+    ]))
+    .unwrap();
+    let mut protection = w.protection();
+    protection.trailing_stages = w
+        .engine
+        .stages_by_hand(&w.account, "SOLUSDT", &plans)
+        .unwrap();
+    w.set(&protection).unwrap();
+    assert_eq!(w.rows(), before[1..]);
+}
+
+/// Asking again for a break-even stage that already follows the price is asking for the same stage:
+/// it keeps its best price instead of starting over.
+#[test]
+fn a_tracking_breakeven_stage_asked_for_again_is_left_alone() {
+    let mut w = world(false);
+    let plans = json!([
+        { "kind": "SPREAD", "callback": "2", "sizePct": 100, "start": null },
+        { "kind": "SPREAD", "callback": "1", "sizePct": 50, "start": "BREAKEVEN" },
+    ]);
+    w.enter("1", plans.clone(), json!({}));
+    w.at("104");
+    w.at("103.5");
+    let before = w.rows();
+    assert_eq!(before[1].2.as_deref(), Some("104"));
+    let plans: Vec<mochi_domain::StagePlan> = serde_json::from_value(plans).unwrap();
+    let mut protection = w.protection();
+    protection.trailing_stages = w
+        .engine
+        .stages_by_hand(&w.account, "SOLUSDT", &plans)
+        .unwrap();
+    w.set(&protection).unwrap();
+    assert_eq!(w.rows(), before);
+}
