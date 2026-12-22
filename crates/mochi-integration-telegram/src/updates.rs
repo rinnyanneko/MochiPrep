@@ -49,6 +49,11 @@ pub fn read(update: &Value, me: &Me, now_ms: i64) -> Option<Incoming> {
         let message = &press["message"];
         let chat = &message["chat"];
         let from = &press["from"];
+        // Anyone who follows a channel could press: its posts get no buttons, and a press on
+        // an old one is not read.
+        if chat["type"] == "channel" {
+            return None;
+        }
         return Some(Incoming {
             origin: Origin {
                 interaction,
@@ -80,6 +85,18 @@ pub fn read(update: &Value, me: &Me, now_ms: i64) -> Option<Incoming> {
         asked: Asked::Command { name, args },
         reply_to: message["message_id"].as_i64(),
     })
+}
+
+/// Who made the bot an admin of a channel, and the channel, when the update says so.
+pub fn added_to_channel(update: &Value) -> Option<(String, String)> {
+    let changed = &update["my_chat_member"];
+    let chat = &changed["chat"];
+    let admin = changed["new_chat_member"]["status"] == "administrator";
+    if chat["type"] != "channel" || !admin || changed["from"]["is_bot"] == true {
+        return None;
+    }
+    let user = changed["from"]["id"].as_i64()?.to_string();
+    Some((user, chat["id"].as_i64()?.to_string()))
 }
 
 /// The person who wrote a message.

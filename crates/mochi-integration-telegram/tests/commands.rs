@@ -403,6 +403,8 @@ fn an_odd_update_is_not_read() {
     blank.as_object_mut().unwrap().remove("data");
     let mut inline = press("q", 42, 42, "x");
     inline.as_object_mut().unwrap().remove("message");
+    let mut in_channel = press("q", 42, -100700, "x");
+    in_channel["message"]["chat"]["type"] = "channel".into();
     for update in [
         json!({ "update_id": 1, "message": nobody }),
         json!({ "update_id": 2, "edited_message": message(42, 42, "/status") }),
@@ -410,6 +412,7 @@ fn an_odd_update_is_not_read() {
         json!({ "update_id": 4, "callback_query": blank }),
         json!({ "update_id": 5, "callback_query": inline }),
         json!({ "update_id": 6, "message": message(42, 42, "hello") }),
+        json!({ "update_id": 8, "callback_query": in_channel }),
     ] {
         assert!(read(update.clone()).is_none(), "{update}");
     }

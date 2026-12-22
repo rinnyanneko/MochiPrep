@@ -1002,6 +1002,6 @@
   "Reload the page": "重新加载页面",
   "The backend's answer could not be read": "无法读取后端的响应",
   "Sends alerts to Discord from this computer, so you hear about them away from the screen. They are sent only while MochiPrep is running and online. The webhook URL is saved like an AI key: encrypted once a master password is set, and never sent back to the browser.": "从这台电脑把提醒发送到 Discord，让你离开屏幕时也能收到。只有在 MochiPrep 运行且联网时才会发送。Webhook 地址和 AI 密钥一样保存：设置主密码后会加密，且永远不会发回浏览器。",
-  "For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat or a group, and takes commands.": "要用 Telegram，请在“设置 > 集成”安装 Telegram 插件：它会把这些提醒发到私聊或群组，也能接收指令。",
+  "For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat, a group or a channel, and takes commands.": "要用 Telegram，请在“设置 > 集成”安装 Telegram 插件：它会把这些提醒发到私聊、群组或频道，也能接收指令。",
   "Ping on Discord mentions the user ids below.": "Discord 的“提醒”会提及下面的用户 ID。"
 }

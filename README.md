@@ -181,7 +181,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 - MochiPrep keeps its database and launcher settings in your operating system's application data folder. Only your user account should be able to read them. See [the launcher guide](docs/LAUNCHER.md#where-things-live).
 - **AI keys** are unencrypted unless you set a master password. Anyone who can read the database, including backups and copies, can read unencrypted keys. Do not keep the data folder in iCloud, Dropbox or other sync folders.
-- **Notification channels** (a Discord webhook URL or a Telegram bot token) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token.
+- **Notification channels** (a Discord webhook URL) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
 - Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, OKX's replay history and OKX paper accounts; a paper account or replayed pair on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, to Discord or Telegram when you set up notifications, to the sites an integration plugin you installed connects to, and to `api.ipify.org` only if you turn on the public IP lookup.

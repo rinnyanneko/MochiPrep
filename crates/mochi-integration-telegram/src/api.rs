@@ -117,6 +117,8 @@ pub struct Me {
 pub struct Chat {
     pub name: String,
     pub private: bool,
+    /// A channel: only its admins post, and nobody there sends the bot commands.
+    pub channel: bool,
 }
 
 /// A chat's id as Telegram takes it: a number when it is one.
@@ -198,7 +200,7 @@ impl Api {
         let body = json!({
             "offset": offset,
             "timeout": POLL_SECONDS,
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": ["message", "callback_query", "my_chat_member"],
         });
         let updates = self
             .request("getUpdates", Sent::Json(&body), self.limits.poll)
@@ -211,6 +213,7 @@ impl Api {
             .call("getChat", &json!({ "chat_id": chat_id(id) }))
             .await?;
         let private = chat["type"] == "private";
+        let channel = chat["type"] == "channel";
         let name = if private {
             let first = chat["first_name"].as_str().unwrap_or_default();
             match chat["last_name"].as_str() {
@@ -225,7 +228,26 @@ impl Api {
         } else {
             name
         };
-        Ok(Chat { name, private })
+        Ok(Chat {
+            name,
+            private,
+            channel,
+        })
+    }
+
+    /// Whether the bot `me` may post in the channel `id`: its creator, or an admin allowed to.
+    pub async fn may_post(&self, id: &str, me: &str) -> Result<bool, Failure> {
+        let member = self
+            .call(
+                "getChatMember",
+                &json!({ "chat_id": chat_id(id), "user_id": chat_id(me) }),
+            )
+            .await?;
+        Ok(match member["status"].as_str() {
+            Some("creator") => true,
+            Some("administrator") => member["can_post_messages"] == true,
+            _ => false,
+        })
     }
 
     pub async fn set_commands(

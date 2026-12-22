@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use mochi_integration_telegram::api::{Api, Base, Failure, Limits};
-use mochi_integration_telegram::fake::{FakeTelegram, Reply, TOKEN};
+use mochi_integration_telegram::fake::{FakeTelegram, Reply, CHANNEL, TOKEN};
 use mochi_plugin_protocol::integration::IntegrationError;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -164,8 +164,36 @@ async fn the_bot_and_its_places_are_read() {
     assert_eq!(asked["timeout"], 50);
     assert_eq!(
         asked["allowed_updates"],
-        json!(["message", "callback_query"])
+        json!(["message", "callback_query", "my_chat_member"])
     );
+}
+
+#[tokio::test]
+async fn a_channel_and_whether_the_bot_may_post_there_are_read() {
+    let fake = FakeTelegram::start().await;
+    let api = api(&fake);
+    let news = api.chat(CHANNEL).await.unwrap();
+    assert_eq!(
+        (news.name.as_str(), news.private, news.channel),
+        ("News", false, true)
+    );
+    assert!(!api.chat("-100500").await.unwrap().channel);
+    assert_eq!(api.may_post(CHANNEL, "1000").await, Ok(true));
+    let asked = fake.requests("getChatMember")[0].json();
+    assert_eq!(asked, json!({ "chat_id": -100700, "user_id": 1000 }));
+    for (member, may) in [
+        (json!({ "status": "creator" }), true),
+        (
+            json!({ "status": "administrator", "can_post_messages": false }),
+            false,
+        ),
+        (json!({ "status": "administrator" }), false),
+        (json!({ "status": "member" }), false),
+    ] {
+        fake.state().bot_in.insert(CHANNEL.into(), member.clone());
+        assert_eq!(api.may_post(CHANNEL, "1000").await, Ok(may), "{member}");
+    }
+    assert!(api.may_post("-100500", "1000").await.is_err());
 }
 
 #[test]

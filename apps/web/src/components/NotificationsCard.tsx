@@ -215,7 +215,7 @@ export function NotificationsCard() {
               </div>
             )}
           </div>
-          {!data.plugins.some((p) => p.key.startsWith('telegram/')) && <p className="text-xs text-ink-3" data-testid="telegram-moved">{t('For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat or a group, and takes commands.')}</p>}
+          {!data.plugins.some((p) => p.key.startsWith('telegram/')) && <p className="text-xs text-ink-3" data-testid="telegram-moved">{t('For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat, a group or a channel, and takes commands.')}</p>}
           {(() => {
             const current = routing ?? data.routing;
             const destinations: { key: Destination; name: string }[] = [

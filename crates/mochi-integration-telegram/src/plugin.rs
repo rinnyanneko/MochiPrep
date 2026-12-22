@@ -1,5 +1,5 @@
 //! The plugin: the owner's settings, the places it posts to, notifications, and what comes from
-//! Telegram.
+//! Telegram. A place is a listed person's private chat, or an allowed group or channel.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -125,6 +125,8 @@ struct Shared {
     places: Mutex<Vec<Destination>>,
     /// The names of listed people, by id, as Telegram gave them.
     names: Mutex<BTreeMap<String, String>>,
+    /// The allowed chats Telegram said are channels.
+    channels: Mutex<BTreeSet<String>>,
 }
 
 impl Shared {
@@ -188,6 +190,7 @@ impl Integration for Telegram {
         *running = None;
         lock(&self.shared.places).clear();
         lock(&self.shared.names).clear();
+        lock(&self.shared.channels).clear();
         let api = match Api::new(self.options.base.clone(), token.clone()) {
             Ok(api) => api.limits(self.options.limits),
             Err(failure) => {
@@ -244,6 +247,15 @@ impl Integration for Telegram {
                 body
             }
             Some(_) => return Err(invalid("This person is not on the list")),
+            // A channel has nobody to mention, and no buttons, which any follower could press.
+            None if choices.allowed(&destination)
+                && lock(&self.shared.channels).contains(&destination) =>
+            {
+                let (text, entities) = message::text(&card, Ping::None, TEXT_MAX);
+                let mut body = text_body(&destination, text, entities);
+                body["disable_notification"] = (delivery != CardDelivery::Ping).into();
+                return Ok(api.send(&body).await?);
+            }
             None if choices.allowed(&destination) => {
                 let people: Vec<(String, String)> = {
                     let names = lock(&self.shared.names);
@@ -353,6 +365,7 @@ struct Found {
     choices: Arc<Choices>,
     places: Vec<Destination>,
     names: BTreeMap<String, String>,
+    channels: BTreeSet<String>,
     problems: Vec<String>,
     /// The settings the menus were last set up for.
     menus: Option<Choices>,
@@ -494,6 +507,7 @@ impl Work {
                         let moved = *lock(&self.shared.places) != found.places;
                         *lock(&self.shared.places) = found.places;
                         *lock(&self.shared.names) = found.names;
+                        *lock(&self.shared.channels) = found.channels;
                         status.looked = Some(found.problems);
                         said = std::mem::take(&mut asked) || moved;
                     }
@@ -539,6 +553,17 @@ impl Work {
             return;
         };
         let choices = self.shared.choices();
+        if let Some((user, chat)) = updates::added_to_channel(update) {
+            if choices.listed(&user) && !choices.allowed(&chat) {
+                let text = format!(
+                    "The bot was made an admin of a channel. To send MochiPrep's notifications \
+                     there, let it post messages, and add the channel's id in MochiPrep's \
+                     settings: {chat}"
+                );
+                self.tell_id(&user, &chat, text, tasks);
+            }
+            return;
+        }
         let Some(Incoming {
             origin,
             asked,
@@ -581,7 +606,12 @@ impl Work {
                 if listed && (origin.private || in_group) || anyone {
                     self.relay(origin, name, args, reply_to, tasks);
                 } else if listed && !origin.private {
-                    self.tell_group_id(&origin, tasks);
+                    let text = format!(
+                        "This group is not on MochiPrep's list. To use the bot there, add its id \
+                         in MochiPrep's settings: {}",
+                        origin.chat
+                    );
+                    self.tell_id(&origin.user, &origin.chat, text, tasks);
                 } else if origin.private {
                     live.turn_away(origin.user.clone(), sender_name(update), Instant::now());
                 }
@@ -610,24 +640,20 @@ impl Work {
         self.events.command(origin, name, args);
     }
 
-    /// Someone on the list used the bot in a group that is not: they are told its id privately,
-    /// at most once a minute for each group. Nothing is said in the group.
-    fn tell_group_id(&self, origin: &Origin, tasks: &mut JoinSet<()>) {
+    /// Someone on the list used the bot in a group that is not, or made it a channel's admin:
+    /// they are told `text`, with its id, privately, at most once a minute for each chat.
+    /// Nothing is said in the chat.
+    fn tell_id(&self, user: &str, chat: &str, text: String, tasks: &mut JoinSet<()>) {
         let now = Instant::now();
         {
             let mut told = lock(&self.bot.told);
             told.retain(|_, at| now.saturating_duration_since(*at) < TELL_EVERY);
-            if told.contains_key(&origin.chat) || told.len() >= AT_ONCE {
+            if told.contains_key(chat) || told.len() >= AT_ONCE {
                 return;
             }
-            told.insert(origin.chat.clone(), now);
+            told.insert(chat.to_string(), now);
         }
-        let text = format!(
-            "This group is not on MochiPrep's list. To use the bot there, add its id in \
-             MochiPrep's settings: {}",
-            origin.chat
-        );
-        let body = text_body(&origin.user, text, Vec::new());
+        let body = text_body(user, text, Vec::new());
         let api = self.bot.api.clone();
         tasks.spawn(async move {
             // Someone who never started a chat with the bot cannot be told.
@@ -635,24 +661,11 @@ impl Work {
         });
     }
 
-    /// Sets up the menus unless that is done, and looks at every place the owner allows.
+    /// Looks at every place the owner allows, and sets up the menus unless that is done.
     async fn look(&self, menus: Option<Choices>) -> Found {
         let choices = self.shared.choices();
         let api = &self.bot.api;
         let mut problems = Vec::new();
-        let menus = if menus.as_ref() == Some(&*choices) {
-            menus
-        } else {
-            match self.menus(&choices, menus.as_ref()).await {
-                Ok(()) => Some((*choices).clone()),
-                Err(_) => {
-                    problems.push(MENUS_FAILED.to_string());
-                    // Set up in part: every place either may have touched, and never equal to
-                    // any settings, so the next look sets them up again and removes the rest.
-                    Some(touched(menus.unwrap_or_default(), &choices))
-                }
-            }
-        };
         let mut places = Vec::new();
         let mut names = BTreeMap::new();
         for user in &choices.users {
@@ -678,11 +691,33 @@ impl Work {
                 true,
             ));
         }
+        // A channel Telegram cannot be asked about now is still taken for one.
+        let known = lock(&self.shared.channels).clone();
+        let mut channels = BTreeSet::new();
         for chat in &choices.chats {
             let name = match api.chat(chat).await {
-                Ok(found) if !found.private => found.name,
+                Ok(found) if found.channel => {
+                    channels.insert(chat.clone());
+                    match self.may_post(chat).await {
+                        Ok(true) => {}
+                        Ok(false) => problems.push(format!(
+                            "The bot cannot post in the channel {chat}. Make it an admin who may \
+                             post messages."
+                        )),
+                        Err(_) => problems.push(UNREACHABLE.to_string()),
+                    }
+                    format!("{} (channel)", found.name)
+                }
+                Ok(found) if !found.private => {
+                    if chat.starts_with('@') {
+                        problems.push(format!(
+                            "{chat} is a group: allow it by its id, which starts with -."
+                        ));
+                    }
+                    found.name
+                }
                 Ok(_) => {
-                    problems.push(format!("{chat} is a person, not a group."));
+                    problems.push(format!("{chat} is a person, not a group or a channel."));
                     chat.clone()
                 }
                 Err(Failure::Migrated(to)) => {
@@ -692,24 +727,51 @@ impl Work {
                     chat.clone()
                 }
                 Err(Failure::Refused { .. }) => {
-                    problems.push(format!("The bot is not in the group {chat}."));
+                    problems.push(format!("The bot is not in the group or channel {chat}."));
                     chat.clone()
                 }
                 Err(_) => {
+                    if known.contains(chat) {
+                        channels.insert(chat.clone());
+                    }
                     problems.push(UNREACHABLE.to_string());
                     chat.clone()
                 }
             };
             places.push(place(chat.clone(), &name, false));
         }
+        // A channel has no menus: nobody there sends the bot commands. One a failed setup
+        // remembered is not cleaned up either, which Telegram would refuse each time.
+        let wanted = without(&choices, &channels);
+        let menus = menus.map(|before| without(&before, &channels));
+        let menus = if menus.as_ref() == Some(&wanted) {
+            menus
+        } else {
+            match self.menus(&wanted, menus.as_ref()).await {
+                Ok(()) => Some(wanted),
+                Err(_) => {
+                    problems.push(MENUS_FAILED.to_string());
+                    // Set up in part: every place either may have touched, and never equal to
+                    // any settings, so the next look sets them up again and removes the rest.
+                    Some(touched(menus.unwrap_or_default(), &wanted))
+                }
+            }
+        };
         problems.dedup();
         Found {
             choices,
             places,
             names,
+            channels,
             problems,
             menus,
         }
+    }
+
+    /// Whether the bot may post in the channel `chat`.
+    async fn may_post(&self, chat: &str) -> Result<bool, Failure> {
+        let me = self.bot.me.get().ok_or(Failure::Unknown)?;
+        self.bot.api.may_post(chat, &me.id).await
     }
 
     /// The command menus: none for everyone, all of them in a listed person's private chat and
@@ -748,6 +810,17 @@ impl Work {
             }
         }
         Ok(())
+    }
+}
+
+/// `choices` but for the chats in `channels`.
+fn without(choices: &Choices, channels: &BTreeSet<String>) -> Choices {
+    Choices {
+        chats: (choices.chats.iter())
+            .filter(|chat| !channels.contains(*chat))
+            .cloned()
+            .collect(),
+        ..choices.clone()
     }
 }
 

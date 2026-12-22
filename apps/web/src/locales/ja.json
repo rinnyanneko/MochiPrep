@@ -1002,6 +1002,6 @@
   "Reload the page": "ページを再読み込み",
   "The backend's answer could not be read": "バックエンドの応答を読み取れませんでした",
   "Sends alerts to Discord from this computer, so you hear about them away from the screen. They are sent only while MochiPrep is running and online. The webhook URL is saved like an AI key: encrypted once a master password is set, and never sent back to the browser.": "このコンピューターから Discord に通知を送り、画面を離れていても気づけるようにします。送信は MochiPrep が起動していてオンラインのときだけです。Webhook URL は AI キーと同じように保存されます。マスターパスワードを設定すると暗号化され、ブラウザーに送り返されることはありません。",
-  "For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat or a group, and takes commands.": "Telegram を使うには、「設定 > 連携」で Telegram プラグインをインストールしてください。これらの通知を個人チャットやグループに送り、コマンドも受け付けます。",
+  "For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat, a group or a channel, and takes commands.": "Telegram を使うには、「設定 > 連携」で Telegram プラグインをインストールしてください。これらの通知を個人チャット、グループ、チャンネルに送り、コマンドも受け付けます。",
   "Ping on Discord mentions the user ids below.": "Discord の「通知」は下のユーザー ID をメンションします。"
 }
