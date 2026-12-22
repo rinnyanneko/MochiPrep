@@ -52,8 +52,9 @@ function main() {
   const mine = path.join(process.env.LOCALAPPDATA, name);
   const everyones = path.join(process.env.ProgramW6432 ?? process.env.ProgramFiles, name);
   // The mandatory level in this process's token: high or system. An administrator's ordinary
-  // process has a lower one.
-  const groups = spawnSync('whoami', ['/groups'], { encoding: 'utf8' });
+  // process has a lower one. By full path, because Git Bash has another whoami.
+  const whoami = path.join(process.env.SystemRoot, 'System32', 'whoami.exe');
+  const groups = spawnSync(whoami, ['/groups'], { encoding: 'utf8' });
   assert.equal(groups.status, 0, 'whoami /groups failed');
   const admin = /S-1-16-(12288|16384)\b/.test(groups.stdout);
 
