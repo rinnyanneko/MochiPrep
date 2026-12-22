@@ -281,7 +281,7 @@ async fn a_new_suggestion_can_be_executed_from_discord() {
     w.model.answer(long);
     let mut routing = w.ok("GET", "/api/settings/notifications", None).await["routing"].clone();
     routing["signalNew"] = json!({
-        "desktop": "off", "discord": "off", "telegram": "off",
+        "desktop": "off", "discord": "off",
         "plugins": { "discord/500": "ping" }
     });
     w.ok("PUT", "/api/settings/notifications/routing", Some(routing))

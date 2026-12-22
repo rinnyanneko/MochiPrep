@@ -1,9 +1,11 @@
-//! Outside notifications: a Discord webhook or a Telegram bot the owner sets up, told when agents
+//! Outside notifications: a Discord webhook the owner sets up, told when agents
 //! pause, a sync is lost, a reconnect fails, or an exchange position opens, changes or closes. The
 //! in-app toasts only reach someone looking at the page; these reach a phone. The same messages are
 //! kept a while for the desktop launcher, which shows them as the system's own notifications.
 //!
-//! A channel's config holds a secret (the webhook URL, the bot token), so it is stored as an AI
+//! A Telegram or Discord bot is an integration plugin (`runtime::integrations`), not a channel here.
+//!
+//! A channel's config holds a secret (the webhook URL), so it is stored as an AI
 //! key is: plaintext while no master password is set, only sealed once one is, and in memory only
 //! after an unlock. The reasons in a message are redacted by its caller, as the toasts are, and it
 //! never carries a channel's own config. Each channel sends from its own task and queue, so nothing holds up the
@@ -32,7 +34,6 @@ pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
 /// The app's language, position words and colours, for the messages (English until it sends them).
 pub const NOTIFY_WORDING_SETTING: &str = "notifications.wording";
 pub const DISCORD: &str = "discord";
-pub const TELEGRAM: &str = "telegram";
 /// Messages waiting to be sent, per channel. Past this, that channel's new ones are dropped: a
 /// channel that cannot keep up must not grow memory without bound.
 const QUEUE: usize = 64;
@@ -43,7 +44,6 @@ const DESKTOP_KEPT: usize = 64;
 const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
-const TELEGRAM_API: &str = "https://api.telegram.org";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotifyKind {
@@ -79,17 +79,10 @@ impl Default for NotifyEvents {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ChannelConfig {
-    Discord {
-        url: String,
-    },
-    Telegram {
-        token: String,
-        #[serde(rename = "chatId")]
-        chat_id: String,
-    },
+    Discord { url: String },
 }
 
-/// Names the channel only: the webhook URL and bot token are secrets, and a `{:?}` in a log or an
+/// Names the channel only: the webhook URL is a secret, and a `{:?}` in a log or an
 /// error must not print them.
 impl std::fmt::Debug for ChannelConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -101,7 +94,6 @@ impl ChannelConfig {
     pub fn channel(&self) -> &'static str {
         match self {
             ChannelConfig::Discord { .. } => DISCORD,
-            ChannelConfig::Telegram { .. } => TELEGRAM,
         }
     }
 
@@ -109,11 +101,10 @@ impl ChannelConfig {
     fn secrets(&self) -> Vec<String> {
         match self {
             ChannelConfig::Discord { url } => vec![url.clone()],
-            ChannelConfig::Telegram { token, .. } => vec![token.clone()],
         }
     }
 
-    /// Refuses anything but a Discord webhook address, or a Telegram bot token and chat id. Only
+    /// Refuses anything but a Discord webhook address. Only
     /// those hosts are ever posted to, so a typo cannot send the owner's alerts elsewhere.
     pub fn validate(self) -> Result<Self, ApiError> {
         match self {
@@ -143,36 +134,6 @@ impl ChannelConfig {
                 }
                 Ok(ChannelConfig::Discord { url })
             }
-            ChannelConfig::Telegram { token, chat_id } => {
-                let token = token.trim().to_string();
-                let chat_id = chat_id.trim().to_string();
-                let token_ok = token.split_once(':').is_some_and(|(id, rest)| {
-                    !id.is_empty()
-                        && id.bytes().all(|b| b.is_ascii_digit())
-                        && rest.len() >= 30
-                        && rest
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                });
-                if !token_ok {
-                    return Err(ApiError::bad_request(
-                        "Enter the bot token BotFather gave you, like 123456:ABC…",
-                    ));
-                }
-                let digits = chat_id.strip_prefix('-').unwrap_or(&chat_id);
-                let chat_ok = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                    || (chat_id.len() > 1
-                        && chat_id.starts_with('@')
-                        && chat_id[1..]
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-                if !chat_ok {
-                    return Err(ApiError::bad_request(
-                        "Enter a Telegram chat id (a number) or a channel name like @mychannel",
-                    ));
-                }
-                Ok(ChannelConfig::Telegram { token, chat_id })
-            }
         }
     }
 }
@@ -182,11 +143,6 @@ impl ChannelConfig {
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSettings {
     pub discord: bool,
-    pub telegram: bool,
-    /// The Telegram chat id, which is not a secret, so the owner can see where alerts go.
-    pub telegram_chat_id: Option<String>,
-    /// The saved Telegram chat is a private one: a ping there rings instead of mentioning.
-    pub telegram_private: bool,
     pub routing: NotifyRouting,
     /// A master password is set and not unlocked: saved channels cannot be read, so nothing is
     /// sent and none can be saved until it is.
@@ -249,7 +205,6 @@ impl Notifier {
             .filter_map(|channel| {
                 let (delivery, pings) = match channel {
                     ChannelConfig::Discord { .. } => (route.discord, &routing.ping_discord),
-                    ChannelConfig::Telegram { .. } => (route.telegram, &routing.ping_telegram),
                 };
                 (delivery != Delivery::Off).then(|| (channel.clone(), delivery, pings.clone()))
             })
@@ -295,7 +250,7 @@ pub(super) fn client() -> reqwest::Client {
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(SEND_TIMEOUT)
-        // Both services answer directly; following a redirect could carry the message elsewhere.
+        // Discord answers directly; following a redirect could carry the message elsewhere.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("an HTTP client with a preconfigured TLS config always builds")
@@ -321,7 +276,7 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
 }
 
 /// Posts one message. The error says only what kind of failure it was: a reqwest error prints
-/// its URL, which holds the webhook token or bot token.
+/// its URL, which holds the webhook token.
 pub async fn deliver(
     client: &reqwest::Client,
     channel: &ChannelConfig,
@@ -333,8 +288,7 @@ pub async fn deliver(
     post(client, url, &body).await
 }
 
-/// Where a message to `channel` goes, and what is posted. A ping mentions exactly `pings`, or,
-/// in a private Telegram chat, rings where an ordinary message arrives silently.
+/// Where a message to `channel` goes, and what is posted. A ping mentions exactly `pings`.
 fn request_for(
     channel: &ChannelConfig,
     message: &Message,
@@ -353,27 +307,6 @@ fn request_for(
             }
             (url.clone(), body)
         }
-        ChannelConfig::Telegram { token, chat_id } => {
-            let mut text = message.telegram_html();
-            let private = telegram_private(chat_id);
-            if ping && !private && !pings.is_empty() {
-                let mentions: Vec<String> = pings
-                    .iter()
-                    .map(|id| format!("<a href=\"tg://user?id={id}\">🔔</a>"))
-                    .collect();
-                text = format!("{}\n{text}", mentions.join(" "));
-            }
-            let mut body = serde_json::json!({
-                "chat_id": chat_id,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": true,
-            });
-            if private {
-                body["disable_notification"] = (!ping).into();
-            }
-            (format!("{TELEGRAM_API}/bot{token}/sendMessage"), body)
-        }
     }
 }
 
@@ -389,8 +322,7 @@ async fn post(
         .body(body.to_string());
     match request.send().await {
         Ok(response) if response.status().is_success() => {
-            // Telegram answers `{"ok":false,...}` for a message it did not send; Discord's 204
-            // has no body.
+            // Discord's 204 has no body; an `{"ok":false,...}` answer still means it was not sent.
             let body = response.text().await.unwrap_or_default();
             let refused = serde_json::from_str::<serde_json::Value>(&body)
                 .is_ok_and(|v| v.get("ok") == Some(&serde_json::Value::Bool(false)));
@@ -482,12 +414,6 @@ pub(super) fn position_changes(
         .collect()
 }
 
-/// A private chat's id is the person's own id, a positive number; groups and channels have
-/// negative ids, and `@name` is a public channel.
-pub(super) fn telegram_private(chat_id: &str) -> bool {
-    chat_id.parse::<i64>().is_ok_and(|id| id > 0)
-}
-
 fn notification_context(channel: &str) -> String {
     format!("notification-channel:{channel}")
 }
@@ -553,9 +479,8 @@ impl Runtime {
     }
 
     /// The saved routing, or what the old event switches stand for. A stored routing is checked
-    /// again (the database file is not trusted to hold only what this code wrote), but never
-    /// against the Telegram chat: changing or locking the chat must not reset the owner's choices
-    /// (see [`NotifyRouting::from_stored`]).
+    /// again: the database file is not trusted to hold only what this code wrote (see
+    /// [`NotifyRouting::from_stored`]).
     pub fn notify_routing(&self) -> NotifyRouting {
         get_setting::<serde_json::Value>(self.connection(), NOTIFY_ROUTING_SETTING)
             .ok()
@@ -565,16 +490,12 @@ impl Runtime {
                 let legacy = get_setting::<NotifyEvents>(self.connection(), NOTIFY_EVENTS_SETTING)
                     .ok()
                     .flatten();
-                NotifyRouting::from_legacy_for(legacy, self.telegram_chat_private())
+                NotifyRouting::from_legacy(legacy)
             })
     }
 
     pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
-        // Ids are needed only to ping a Telegram group. Without a Telegram chat a ping there goes
-        // nowhere, and must not block saving the rest.
-        let telegram_group =
-            self.notifier.channels.contains_key(TELEGRAM) && !self.telegram_chat_private();
-        let routing = routing.validate(!telegram_group)?;
+        let routing = routing.validate()?;
         let saved = self.notify_routing();
         for (route, saved) in routing.routes().into_iter().zip(saved.routes()) {
             self.check_plugin_routes(&route.plugins, &saved.plugins)?;
@@ -606,14 +527,6 @@ impl Runtime {
         self.notify(NotifyKind::AgentPaused, |words, at| {
             Message::agent_paused(words, agent, reason, at)
         });
-    }
-
-    /// Whether the saved Telegram chat is a private chat with one person.
-    fn telegram_chat_private(&self) -> bool {
-        match self.notifier.channels.get(TELEGRAM) {
-            Some(ChannelConfig::Telegram { chat_id, .. }) => telegram_private(chat_id),
-            _ => false,
-        }
     }
 
     /// The configured channels' secrets, for redaction.
@@ -735,23 +648,16 @@ impl Runtime {
         let set_up = |channel: &str| {
             self.notifier.channels.contains_key(channel) || saved.iter().any(|c| c == channel)
         };
-        let (discord, telegram) = (set_up(DISCORD), set_up(TELEGRAM));
-        let unreadable = [(DISCORD, discord), (TELEGRAM, telegram)]
+        let discord = set_up(DISCORD);
+        let unreadable = [(DISCORD, discord)]
             .into_iter()
             .filter(|(channel, set)| {
                 !locked && *set && !self.notifier.channels.contains_key(channel)
             })
             .map(|(channel, _)| channel)
             .collect();
-        let telegram_chat_id = match self.notifier.channels.get(TELEGRAM) {
-            Some(ChannelConfig::Telegram { chat_id, .. }) => Some(chat_id.clone()),
-            _ => None,
-        };
         Ok(NotificationSettings {
             discord,
-            telegram,
-            telegram_chat_id,
-            telegram_private: self.telegram_chat_private(),
             routing: self.notify_routing(),
             locked,
             unreadable,
@@ -801,7 +707,6 @@ impl Runtime {
     pub fn delete_notification_channel(&mut self, channel: &str) -> Result<(), ApiError> {
         let channel = match channel {
             DISCORD => DISCORD,
-            TELEGRAM => TELEGRAM,
             _ => return Err(ApiError::not_found("No such notification channel")),
         };
         mochi_store::delete_notification_channel(self.connection(), channel)
@@ -958,28 +863,11 @@ mod tests {
     }
 
     #[test]
-    fn telegram_posts_to_its_bot_and_debug_hides_secrets() {
-        let channel = ChannelConfig::Telegram {
-            token: "123:secret-token".into(),
-            chat_id: "-100".into(),
-        };
-        let (url, body) = request_for(
-            &channel,
-            &Message::test(&Wording::default(), 0),
-            Delivery::On,
-            &[],
-        );
-        assert_eq!(
-            url,
-            "https://api.telegram.org/bot123:secret-token/sendMessage"
-        );
-        assert_eq!(body["chat_id"], "-100");
-        assert_eq!(body["parse_mode"], "HTML");
-        assert_eq!(format!("{channel:?}"), "ChannelConfig(telegram)");
+    fn debug_hides_the_webhook() {
         let discord = ChannelConfig::Discord {
             url: "https://discord.com/api/webhooks/1/abc".into(),
         };
-        assert!(!format!("{discord:?}").contains("webhooks"));
+        assert_eq!(format!("{discord:?}"), "ChannelConfig(discord)");
     }
 
     /// A stored config is checked again on load: a row edited to point elsewhere is ignored.
@@ -1051,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn only_discord_webhooks_and_telegram_bots_are_accepted() {
+    fn only_discord_webhooks_are_accepted() {
         let discord = |url: &str| ChannelConfig::Discord { url: url.into() }.validate();
         assert!(discord("https://discord.com/api/webhooks/1/abc").is_ok());
         assert!(discord(" https://discordapp.com/api/webhooks/1/abc ").is_ok());
@@ -1066,22 +954,6 @@ mod tests {
         ] {
             assert!(discord(bad).is_err(), "{bad}");
         }
-        let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
-        let telegram = |token: &str, chat: &str| {
-            ChannelConfig::Telegram {
-                token: token.into(),
-                chat_id: chat.into(),
-            }
-            .validate()
-        };
-        assert!(telegram(token, "12345").is_ok());
-        assert!(telegram(token, "-100123").is_ok());
-        assert!(telegram(token, "@my_channel").is_ok());
-        assert!(telegram("123456:short", "1").is_err());
-        assert!(telegram("abc:ABCdefGHIjklMNOpqrSTUvwxYZ0123456", "1").is_err());
-        assert!(telegram(token, "@").is_err());
-        assert!(telegram(token, "12a").is_err());
-        assert!(telegram(&format!("{token}/x"), "1").is_err());
     }
 
     #[test]
@@ -1091,20 +963,12 @@ mod tests {
         };
         let text = serde_json::to_string(&discord).unwrap();
         assert_eq!(parse_config(DISCORD, &text), Some(discord));
-        assert_eq!(parse_config(TELEGRAM, &text), None);
-        let telegram = ChannelConfig::Telegram {
-            token: "1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-            chat_id: "5".into(),
-        };
-        let text = serde_json::to_string(&telegram).unwrap();
-        assert_eq!(
-            text,
-            r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#
-        );
-        assert_eq!(parse_config(TELEGRAM, &text), Some(telegram));
+        // Nothing is read under another name, nor a built-in Telegram bot, which is gone.
+        assert_eq!(parse_config("telegram", &text), None);
+        let telegram = r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#;
+        assert_eq!(parse_config("telegram", telegram), None);
+        assert_eq!(parse_config(DISCORD, telegram), None);
     }
-
-    const TOKEN: &str = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
 
     #[test]
     fn discord_ping_keeps_parse_empty() {
@@ -1124,43 +988,5 @@ mod tests {
             plain["allowed_mentions"],
             serde_json::json!({ "parse": [] })
         );
-    }
-
-    #[test]
-    fn telegram_private_chat_on_is_silent_and_ping_rings() {
-        let ch = ChannelConfig::Telegram {
-            token: TOKEN.into(),
-            chat_id: "123456".into(),
-        };
-        let msg = Message::test(&Wording::default(), 0);
-        let (_, on) = request_for(&ch, &msg, Delivery::On, &[]);
-        assert_eq!(on["disable_notification"], true);
-        let (_, ping) = request_for(&ch, &msg, Delivery::Ping, &[]);
-        assert_eq!(ping["disable_notification"], false);
-    }
-
-    #[test]
-    fn telegram_group_ping_mentions_by_id() {
-        let ch = ChannelConfig::Telegram {
-            token: TOKEN.into(),
-            chat_id: "-1001234".into(),
-        };
-        let msg = Message::test(&Wording::default(), 0);
-        let (_, ping) = request_for(&ch, &msg, Delivery::Ping, &["42".into()]);
-        assert!(ping["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("<a href=\"tg://user?id=42\">🔔</a>"));
-        let (_, on) = request_for(&ch, &msg, Delivery::On, &["42".into()]);
-        assert!(!on["text"].as_str().unwrap().contains("tg://user"));
-        assert!(on.get("disable_notification").is_none());
-    }
-
-    #[test]
-    fn telegram_group_ids_are_not_private() {
-        for id in ["-5", "-1001234", "@my_channel", "0"] {
-            assert!(!telegram_private(id), "{id}");
-        }
-        assert!(telegram_private("123456"));
     }
 }

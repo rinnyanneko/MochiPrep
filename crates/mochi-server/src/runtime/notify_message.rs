@@ -1,5 +1,5 @@
-//! What an outside notification says and how each service shows it: a Discord embed, Telegram
-//! HTML, or a card for an integration plugin. The position words and colours are the ones the owner sees in the app. They are kept
+//! What an outside notification says and how each service shows it: a Discord embed, or a card
+//! for an integration plugin. The position words and colours are the ones the owner sees in the app. They are kept
 //! there, in the browser, which hands over a copy because nothing is open when a message is sent.
 
 use mochi_domain::time::iso_string;
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::notify::PositionSeen;
 
-/// Discord's limits for an embed, and one for a Telegram line. Discord refuses a longer message
+/// Discord's limits for an embed. Discord refuses a longer message
 /// outright, so a cut one is the only way it arrives.
 const TITLE_MAX: usize = 256;
 const VALUE_MAX: usize = 256;
@@ -299,7 +299,7 @@ pub(super) enum PositionChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     color: u32,
-    /// Telegram has no coloured bar, so a mark says how urgent a message is.
+    /// A plugin's service may have no coloured bar, so a mark says how urgent a message is.
     mark: &'static str,
     title: String,
     fields: Vec<(&'static str, String)>,
@@ -595,25 +595,6 @@ impl Message {
         }
     }
 
-    /// Telegram's HTML: a bold title, then a line per field.
-    pub(super) fn telegram_html(&self) -> String {
-        let mut lines = vec![format!(
-            "{} <b>{}</b>",
-            self.mark,
-            escape_html(&truncate(&self.title, TITLE_MAX))
-        )];
-        for (name, value) in self.filled() {
-            lines.push(format!("{name}: <b>{}</b>", escape_html(&value)));
-        }
-        if let Some(note) = self.note() {
-            lines.push(String::new());
-            lines.push(escape_html(&note));
-        }
-        lines.push(String::new());
-        lines.push("<i>MochiPrep</i>".into());
-        lines.join("\n")
-    }
-
     /// The title and text of a desktop notification, which has room for a few short lines: the
     /// fields share one, then the reason.
     pub(super) fn desktop(&self) -> (String, String) {
@@ -674,12 +655,6 @@ fn plain_markdown(text: &str) -> String {
         out.push(c);
     }
     out
-}
-
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// A decimal with its thousands grouped and no trailing zeros, digit for digit: `64200.50` reads
@@ -869,18 +844,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn telegram_text_is_escaped() {
-        let message = Message::agent_paused(&Wording::default(), "<b>A&B", "x < y", 0);
-        assert_eq!(
-            message.telegram_html(),
-            "⏸️ <b>Agent paused</b>\nAgent: <b>&lt;b&gt;A&amp;B</b>\n\nx &lt; y\n\n<i>MochiPrep</i>"
-        );
-    }
-
     /// Discord refuses the whole message past these, so the longest one must still fit.
     #[test]
-    fn the_longest_texts_fit_both_services() {
+    fn the_longest_texts_fit_discord() {
         let long = "_".repeat(9000);
         let message = Message::sync_lost(&Wording::default(), &long, &long, &long, 0);
         let embed = &message.discord()["embeds"][0];
@@ -888,7 +854,6 @@ mod tests {
         assert!(chars(&embed["title"]) <= 256);
         assert!(chars(&embed["description"]) <= 4096);
         assert!(chars(&embed["fields"][0]["value"]) <= 1024);
-        assert!(message.telegram_html().chars().count() <= 4096);
     }
 
     #[test]

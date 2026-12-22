@@ -1,5 +1,5 @@
-//! Outside notifications (see `runtime::notify`): which events are sent, the Discord and
-//! Telegram channels, a test message, and what the desktop launcher shows. Nothing here ever returns a channel's secret.
+//! Outside notifications (see `runtime::notify`): which events are sent, the Discord webhook,
+//! a test message, and what the desktop launcher shows. Nothing here ever returns a channel's secret.
 
 use axum::extract::{
     rejection::{JsonRejection, QueryRejection},
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{timeout_at, Duration, Instant};
 
 use crate::runtime::notify::{
-    deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, DISCORD, TELEGRAM,
+    deliver, send_client, ChannelConfig, DesktopNote, NotificationSettings, DISCORD,
 };
 use crate::runtime::notify_message::{Message, Wording};
 use crate::runtime::notify_routing::{Delivery, NotifyRouting};
@@ -24,13 +24,6 @@ const PLUGIN_TEST_WAIT: Duration = Duration::from_secs(30);
 #[serde(deny_unknown_fields)]
 struct Discord {
     url: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Telegram {
-    token: String,
-    chat_id: String,
 }
 
 /// The app's words and colours, and whether they only fill in for none kept yet.
@@ -50,7 +43,7 @@ struct After {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TestResult {
-    /// `discord`, `telegram`, or a plugin's destination as `<plugin id>/<destination id>`.
+    /// `discord`, or a plugin's destination as `<plugin id>/<destination id>`.
     channel: String,
     ok: bool,
     /// Why it failed: a status code or the kind of network failure, never the service's text. A
@@ -66,10 +59,6 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/settings/notifications/discord",
             put(discord).delete(|state| remove(state, DISCORD)),
-        )
-        .route(
-            "/api/settings/notifications/telegram",
-            put(telegram).delete(|state| remove(state, TELEGRAM)),
         )
         .route("/api/settings/notifications/test", post(test))
         .route("/api/notifications/desktop", get(desktop))
@@ -141,15 +130,6 @@ async fn discord(
     save(&state, ChannelConfig::Discord { url }).await
 }
 
-async fn telegram(
-    State(state): State<AppState>,
-    input: Result<Json<Telegram>, JsonRejection>,
-) -> Result<Json<NotificationSettings>, ApiError> {
-    let Json(Telegram { token, chat_id }) =
-        input.map_err(|_| ApiError::bad_request("Enter a Telegram bot token and chat id"))?;
-    save(&state, ChannelConfig::Telegram { token, chat_id }).await
-}
-
 async fn remove(
     State(state): State<AppState>,
     channel: &'static str,
@@ -201,7 +181,7 @@ async fn test(State(state): State<AppState>) -> Result<Json<Vec<TestResult>>, Ap
         .await??;
     if channels.is_empty() && plugins.is_empty() {
         return Err(ApiError::bad_request(
-            "Set up Discord, Telegram or an integration first",
+            "Set up Discord or an integration first",
         ));
     }
     let client = send_client();

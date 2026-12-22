@@ -6,7 +6,7 @@ vi.hoisted(() => {
   vi.stubGlobal('location', { hash: '' });
 });
 
-const on = { desktop: 'on', discord: 'on', telegram: 'on' } as const;
+const on = { desktop: 'on', discord: 'on' } as const;
 const routing: NotifyRouting = {
   agentPaused: on,
   syncLost: on,
@@ -15,7 +15,6 @@ const routing: NotifyRouting = {
   signalNew: on,
   ipRefused: on,
   pingDiscord: ['111'],
-  pingTelegram: [],
   lookupPublicIp: false,
 };
 
@@ -26,7 +25,7 @@ describe('notifications card', () => {
 
   it('saves a ping for one event and one destination', () => {
     const next = setDelivery(routing, 'syncLost', 'discord', 'ping');
-    expect(next.syncLost).toEqual({ desktop: 'on', discord: 'ping', telegram: 'on' });
+    expect(next.syncLost).toEqual({ desktop: 'on', discord: 'ping' });
     expect(next.agentPaused).toEqual(on);
     expect(routing.syncLost.discord).toBe('on');
   });
@@ -34,7 +33,6 @@ describe('notifications card', () => {
   it('offers only off and on for the desktop column', () => {
     expect(deliveryOptions('desktop')).toEqual(['off', 'on']);
     expect(deliveryOptions('discord')).toEqual(['off', 'on', 'ping']);
-    expect(deliveryOptions('telegram')).toEqual(['off', 'on', 'ping']);
   });
 
   it('offers only what the destination can do', () => {
@@ -87,9 +85,9 @@ describe('notifications card', () => {
     expect(
       testSummary([
         { channel: 'discord', ok: true, error: null },
-        { channel: 'telegram', ok: false, error: 'HTTP 401' },
+        { channel: 'acme/c1', ok: false, error: 'HTTP 401' },
       ]),
-    ).toBe('Discord: sent · Telegram: failed (HTTP 401)');
+    ).toBe('Discord: sent · acme/c1: failed (HTTP 401)');
     // A plugin's place is named as its column is.
     const places = [{ key: 'acme/c1', plugin: 'Acme', name: 'Alerts', private: false, deliveries: ['on' as const] }];
     expect(testSummary([{ channel: 'acme/c1', ok: true, error: null }], places)).toBe('Acme · Alerts: sent');

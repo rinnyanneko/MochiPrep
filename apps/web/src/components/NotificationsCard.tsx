@@ -6,7 +6,7 @@ import { attempt, useApp, useQuery } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 export type Delivery = 'off' | 'on' | 'ping';
-export type Destination = 'desktop' | 'discord' | 'telegram';
+export type Destination = 'desktop' | 'discord';
 export type EventRoute = Record<Destination, Delivery> & {
   /** The integration plugins' destinations, by `PluginDestination.key`. One not listed is off. */
   plugins?: Record<string, Delivery>;
@@ -24,21 +24,16 @@ export type NotifyEvent = 'agentPaused' | 'syncLost' | 'reconnectFailed' | 'posi
 /** Where each event goes, and whom a ping mentions. */
 export type NotifyRouting = Record<NotifyEvent, EventRoute> & {
   pingDiscord: string[];
-  pingTelegram: string[];
   lookupPublicIp: boolean;
 };
 
-/** What `/api/settings/notifications` answers. It never holds a webhook URL or bot token. */
+/** What `/api/settings/notifications` answers. It never holds a webhook URL. */
 export interface NotificationSettings {
   discord: boolean;
-  telegram: boolean;
-  telegramChatId: string | null;
-  /** The saved Telegram chat is a private one: a ping there rings instead of mentioning. */
-  telegramPrivate: boolean;
   routing: NotifyRouting;
   locked: boolean;
   /** Saved but unreadable even unlocked (a damaged row): nothing is sent to it, and it can only be removed. */
-  unreadable: ('discord' | 'telegram')[];
+  unreadable: 'discord'[];
   plugins: PluginDestination[];
 }
 
@@ -105,7 +100,7 @@ export class SaveGate {
 const DELIVERY_LABELS: Record<Delivery, string> = { off: msg('Off'), on: msg('On'), ping: msg('Ping') };
 
 interface TestResult {
-  /** `discord`, `telegram`, or a plugin destination's key. */
+  /** `discord`, or a plugin destination's key. */
   channel: string;
   ok: boolean;
   error: string | null;
@@ -115,7 +110,6 @@ interface TestResult {
 export function testSummary(results: TestResult[], places: PluginDestination[] = []): string {
   const name = (channel: string) => {
     if (channel === 'discord') return 'Discord';
-    if (channel === 'telegram') return 'Telegram';
     const place = places.find((p) => p.key === channel);
     return place ? placeName(place) : channel;
   };
@@ -125,8 +119,6 @@ export function testSummary(results: TestResult[], places: PluginDestination[] =
 export function NotificationsCard() {
   const { data, error, reload } = useQuery(() => api.get<NotificationSettings>('/settings/notifications'), [], ['vault', 'integrations']);
   const [discordUrl, setDiscordUrl] = useState('');
-  const [token, setToken] = useState('');
-  const [chatId, setChatId] = useState('');
   const [busy, setBusy] = useState(false);
   // The routing as last set here: a second change before the reload lands builds on the first.
   const [routing, setRouting] = useState<NotifyRouting | null>(null);
@@ -134,16 +126,14 @@ export function NotificationsCard() {
   // save may hold an older one.
   const confirmed = useRef<NotifyRouting | null>(null);
   const [pingDiscord, setPingDiscord] = useState('');
-  const [pingTelegram, setPingTelegram] = useState('');
-  // Which ping-id field holds text not saved yet.
-  const editing = useRef({ pingDiscord: false, pingTelegram: false });
+  // Whether the ping-id field holds text not saved yet.
+  const editing = useRef({ pingDiscord: false });
   const saves = useRef(new SaveGate());
   // Shows `next` as the server's routing, keeping ping ids still being typed.
   const show = (next: NotifyRouting | null) => {
     confirmed.current = next;
     setRouting(next);
     setPingDiscord((draft) => pingDraft(draft, editing.current.pingDiscord, next?.pingDiscord ?? []));
-    setPingTelegram((draft) => pingDraft(draft, editing.current.pingTelegram, next?.pingTelegram ?? []));
   };
   useEffect(() => {
     if (saves.current.acceptsLoad()) show(data?.routing ?? null);
@@ -164,13 +154,7 @@ export function NotificationsCard() {
       setDiscordUrl('');
       useApp.getState().toast('info', t('Discord webhook saved'));
     });
-  const saveTelegram = () =>
-    run(() => api.put<NotificationSettings>('/settings/notifications/telegram', { token, chatId }), () => {
-      setToken('');
-      setChatId('');
-      useApp.getState().toast('info', t('Telegram bot saved'));
-    });
-  const remove = (channel: 'discord' | 'telegram') => run(() => api.del<NotificationSettings>(`/settings/notifications/${channel}`));
+  const removeDiscord = () => run(() => api.del<NotificationSettings>('/settings/notifications/discord'));
   const saveRouting = (next: NotifyRouting) => {
     setRouting(next);
     void (async () => {
@@ -192,13 +176,13 @@ export function NotificationsCard() {
   const changePlugin = (event: NotifyEvent, key: string, delivery: Delivery) => {
     if (routing) saveRouting(setPluginDelivery(routing, event, key, delivery));
   };
-  // The ping-id fields stay usable during a save: leaving one saves it, and the next one must
-  // still take what is typed into it.
-  const savePings = (key: 'pingDiscord' | 'pingTelegram', text: string) => {
-    editing.current[key] = false;
+  // The ping-id field stays usable during a save: leaving it saves it, and it must still take
+  // what is typed into it next.
+  const savePings = (text: string) => {
+    editing.current.pingDiscord = false;
     if (!routing) return;
     const ids = parsePingIds(text);
-    if (ids.join(',') !== routing[key].join(',')) saveRouting({ ...routing, [key]: ids });
+    if (ids.join(',') !== routing.pingDiscord.join(',')) saveRouting({ ...routing, pingDiscord: ids });
   };
   const test = () =>
     run(
@@ -210,8 +194,8 @@ export function NotificationsCard() {
     <Card>
       <CardHeader
         title={t('Notifications')}
-        description={t('Sends alerts to Discord or Telegram from this computer, so you hear about them away from the screen. They are sent only while MochiPrep is running and online. The webhook URL and bot token are saved like AI keys: encrypted once a master password is set, and never sent back to the browser.')}
-        action={(data?.discord || data?.telegram || !!data?.plugins.length) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
+        description={t('Sends alerts to Discord from this computer, so you hear about them away from the screen. They are sent only while MochiPrep is running and online. The webhook URL is saved like an AI key: encrypted once a master password is set, and never sent back to the browser.')}
+        action={(data?.discord || !!data?.plugins.length) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
       />
       {error && <p className="px-5 pb-4 text-sm text-down">{error}</p>}
       {data?.locked && <p className="px-5 pb-3 text-xs text-warn">{t('Unlock your master password to send notifications or change channels.')}</p>}
@@ -221,7 +205,7 @@ export function NotificationsCard() {
             <p className="flex items-center gap-2 text-[13px] font-semibold">Discord {data.discord && (data.unreadable.includes('discord') ? <Badge tone="down">{t('Unreadable')}</Badge> : <Badge tone="up">{t('Set up')}</Badge>)}</p>
             {data.unreadable.includes('discord') && <p className="text-xs text-down">{t('This saved webhook could not be read, so nothing is sent to it. Remove it, then add it again.')}</p>}
             {data.discord ? (
-              <Button size="sm" disabled={busy || data.locked} onClick={() => remove('discord')}><Trash2 /> {t('Remove Discord')}</Button>
+              <Button size="sm" disabled={busy || data.locked} onClick={removeDiscord}><Trash2 /> {t('Remove Discord')}</Button>
             ) : (
               <div className="flex flex-wrap items-end gap-3">
                 <Field label={t('Webhook URL')} hint={t('Channel settings → Integrations → Webhooks → Copy Webhook URL')} className="min-w-72 flex-1">
@@ -231,32 +215,12 @@ export function NotificationsCard() {
               </div>
             )}
           </div>
-          <div className="space-y-2">
-            <p className="flex items-center gap-2 text-[13px] font-semibold">
-              Telegram {data.telegram && (data.unreadable.includes('telegram') ? <Badge tone="down">{t('Unreadable')}</Badge> : <Badge tone="up">{t('Set up')}</Badge>)}
-              {data.telegramChatId && <span className="text-xs font-normal text-ink-3">{t('chat {id}', { id: data.telegramChatId })}</span>}
-            </p>
-            {data.unreadable.includes('telegram') && <p className="text-xs text-down">{t('This saved bot could not be read, so nothing is sent to it. Remove it, then add it again.')}</p>}
-            {data.telegram ? (
-              <Button size="sm" disabled={busy || data.locked} onClick={() => remove('telegram')}><Trash2 /> {t('Remove Telegram')}</Button>
-            ) : (
-              <div className="flex flex-wrap items-end gap-3">
-                <Field label={t('Bot token')} hint={t('From @BotFather')} className="min-w-60 flex-1">
-                  <Input type="password" autoComplete="off" value={token} disabled={busy || data.locked} onChange={(e) => setToken(e.target.value)} placeholder="123456:ABC…" />
-                </Field>
-                <Field label={t('Chat id')} hint={t('Your user or group id, or @channel')} className="w-48">
-                  <Input value={chatId} disabled={busy || data.locked} onChange={(e) => setChatId(e.target.value)} />
-                </Field>
-                <Button disabled={busy || data.locked || !token.trim() || !chatId.trim()} onClick={saveTelegram}>{t('Save Telegram')}</Button>
-              </div>
-            )}
-          </div>
+          {!data.plugins.some((p) => p.key.startsWith('telegram/')) && <p className="text-xs text-ink-3" data-testid="telegram-moved">{t('For Telegram, install the Telegram plugin in Settings > Integrations: it posts these alerts to a private chat or a group, and takes commands.')}</p>}
           {(() => {
             const current = routing ?? data.routing;
             const destinations: { key: Destination; name: string }[] = [
               { key: 'desktop', name: t('Desktop') },
               ...(data.discord ? [{ key: 'discord' as const, name: 'Discord' }] : []),
-              ...(data.telegram ? [{ key: 'telegram' as const, name: 'Telegram' }] : []),
             ];
             return (
               <div className="space-y-3">
@@ -308,7 +272,7 @@ export function NotificationsCard() {
                   </tbody>
                 </table>
                 </div>
-                <p className="text-xs text-ink-3">{t('Ping mentions the user ids below in a channel or group. In a private Telegram chat, "On" arrives silently and "Ping" with sound.')}</p>
+                {data.discord && <p className="text-xs text-ink-3">{t('Ping on Discord mentions the user ids below.')}</p>}
                 {!!data.plugins.length && <p className="text-xs text-ink-3">{t('Whom a plugin pings is set in Settings > Integrations.')}</p>}
                 <div className="flex flex-wrap gap-3">
                   {data.discord && (
@@ -316,15 +280,7 @@ export function NotificationsCard() {
                       <Input value={pingDiscord} disabled={data.locked} onChange={(e) => {
                           editing.current.pingDiscord = true;
                           setPingDiscord(e.target.value);
-                        }} onBlur={() => savePings('pingDiscord', pingDiscord)} placeholder="123456789012345678" />
-                    </Field>
-                  )}
-                  {data.telegram && !data.telegramPrivate && (
-                    <Field label={t('Ping these Telegram user ids')} hint={t('Comma separated. Your numeric user id, not your @name')} className="min-w-60 flex-1">
-                      <Input value={pingTelegram} disabled={data.locked} onChange={(e) => {
-                          editing.current.pingTelegram = true;
-                          setPingTelegram(e.target.value);
-                        }} onBlur={() => savePings('pingTelegram', pingTelegram)} placeholder="123456789" />
+                        }} onBlur={() => savePings(pingDiscord)} placeholder="123456789012345678" />
                     </Field>
                   )}
                 </div>

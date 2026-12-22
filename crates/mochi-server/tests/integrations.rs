@@ -1272,8 +1272,7 @@ impl World {
     /// Sends the agent-paused event to each `(key, delivery)`, and to nothing else.
     async fn route(&self, plugins: Value) -> (u16, Value) {
         let mut routing = self.notifications().await["routing"].clone();
-        routing["agentPaused"] =
-            json!({ "desktop": "on", "discord": "on", "telegram": "off", "plugins": plugins });
+        routing["agentPaused"] = json!({ "desktop": "on", "discord": "on", "plugins": plugins });
         self.send("PUT", ROUTING, Some(routing)).await
     }
 
@@ -1457,7 +1456,7 @@ async fn removing_a_plugin_clears_its_routes() {
     let notifications = w.notifications().await;
     assert_eq!(
         notifications["routing"]["agentPaused"],
-        json!({ "desktop": "on", "discord": "on", "telegram": "off" })
+        json!({ "desktop": "on", "discord": "on" })
     );
     assert_eq!(notifications["plugins"], json!([]));
     w.shutdown().await;
