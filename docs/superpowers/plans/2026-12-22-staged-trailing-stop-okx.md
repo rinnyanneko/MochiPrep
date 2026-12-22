@@ -145,7 +145,7 @@ pub fn by_hand(on: &ByHand, plans: &[StagePlan]) -> Result<Result<Vec<TrailingSt
 
 **Interfaces (produces):** `supportsTrailingStages(venue, plugins): boolean`: paper, or a Demo account of an exchange whose plugin has `connect.trailingStages`.
 
-- [ ] **Step 1:** Tests: true for `PAPER` and for `OKX_DEMO` with the key; false for `OKX_LIVE`, for `OKX_DEMO` without the key or without a plugin list, and for Bybit and Binance.
+- [ ] **Step 1:** Tests: true for `PAPER` and for `OKX_DEMO` with the key; false for `OKX_LIVE`, for `OKX_DEMO` with a manifest that lacks the key, and for Bybit and Binance. Before the plugin list loads, `OKX_DEMO` counts as true, or an open form would drop an agent's saved setting.
 - [ ] **Step 2:** Implement. The agent form's hint for an account without stages becomes `Works only on paper accounts and OKX Demo Trading for now.`
 - [ ] **Step 3:** EXCHANGES.md gets the five Demo checks from the spec as steps the owner can follow, marked unconfirmed, and says that real money waits for them.
 - [ ] **Step 4:** `pnpm test` and `pnpm typecheck` pass. Commit.

@@ -1824,10 +1824,8 @@ async fn stages_are_set_kept_and_removed_on_okx_demo() {
     w.state.runtime.shutdown().await;
 }
 
-/// The whole way: the model's stages, the fixed stop the risk engine puts behind them, the entry,
-/// and each stage on OKX.
-#[tokio::test]
-async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
+/// One cycle of an automatic agent that exits in three stages, on an account of `venue`.
+async fn staged_agent_cycle(venue: AccountVenue) -> (World, Value) {
     let decision = json!({
         "symbol": "BTCUSDT", "action": "LONG", "orderType": "MARKET", "entryPrice": null,
         "stopLoss": null, "takeProfit": null, "reason": "test", "confidence": 0.5,
@@ -1839,13 +1837,13 @@ async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
         ]},
     });
     let provider = Arc::new(Says(decision.to_string()));
-    let w = world_as(AccountVenue::okx_demo(), true, Some(provider)).await;
+    let w = world_as(venue, true, Some(provider)).await;
     add_provider(&w).await;
     let mut agent = okx_agent("staged", "AUTO");
     let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
     risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
     agent.risk = serde_json::value::to_raw_value(&risk).unwrap();
-    let runtime = &w.state.runtime;
+    let runtime = w.state.runtime.clone();
     runtime
         .call(move |r| rows::insert_agent(r.connection(), &agent).unwrap())
         .await
@@ -1855,6 +1853,15 @@ async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
         .await
         .unwrap()
         .unwrap();
+    (w, record)
+}
+
+/// The whole way: the model's stages, the fixed stop the risk engine puts behind them, the entry,
+/// and each stage on OKX.
+#[tokio::test]
+async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
+    let (w, record) = staged_agent_cycle(AccountVenue::okx_demo()).await;
+    let runtime = &w.state.runtime;
     assert_eq!(record["outcome"], "EXECUTED", "{record}");
     runtime
         .execution(ACCOUNT)
@@ -1863,16 +1870,29 @@ async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
         .positions(ACCOUNT.into())
         .await
         .unwrap();
-    let okx = w.okx.state();
-    let stop = &okx.placed[0]["attachAlgoOrds"][0]["slTriggerPx"];
-    assert_eq!(*stop, record["risk"]["sized"]["stopLoss"], "{record}");
-    let trails: Vec<_> = okx
-        .algo_placed
-        .iter()
-        .filter(|a| a["ordType"] == "move_order_stop")
-        .map(|a| a["callbackRatio"].clone())
-        .collect();
+    let (stop, trails) = {
+        let okx = w.okx.state();
+        let trails: Vec<_> = okx
+            .algo_placed
+            .iter()
+            .filter(|a| a["ordType"] == "move_order_stop")
+            .map(|a| a["callbackRatio"].clone())
+            .collect();
+        let entry = &okx.placed[0]["attachAlgoOrds"][0];
+        (entry["slTriggerPx"].clone(), trails)
+    };
+    assert_eq!(stop, record["risk"]["sized"]["stopLoss"], "{record}");
     assert_eq!(trails, ["0.02", "0.012", "0.005"]);
-    drop(okx);
     runtime.shutdown().await;
+}
+
+/// The setting outlives a move of the agent's account to real money. The entry is then refused
+/// with the reason, never sent without its stages.
+#[tokio::test]
+async fn a_staged_agent_on_a_real_money_account_sends_nothing() {
+    let (w, record) = staged_agent_cycle(AccountVenue::okx_live()).await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    assert!(record["risk"].to_string().contains(REAL_MONEY), "{record}");
+    assert!(w.okx.state().placed.is_empty());
+    w.state.runtime.shutdown().await;
 }
