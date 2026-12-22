@@ -163,9 +163,10 @@ when the release list or the workflow run number moves backwards. The build comp
   keeps each bundle whole.
 - The Dev feed also carries the plugins of the same build. Each build leg signs its plugins with the
   Dev key, at the Dev version. The `plugins` job lists the exchange plugins in `plugins.json` and
-  the Discord plugin in `integrations.json`, and signs both lists in `dev-updater-build`. The
-  publisher checks all of it again, uploads the plugins to `mochiprep-dev`, and puts the two lists
-  and their `.minisig` files under `dev/` on `update-feed` in the same commit as `dev/latest.json`.
+  the Discord and Telegram plugins in `integrations.json`, and signs both lists in
+  `dev-updater-build`. The publisher checks all of it again, uploads the plugins to
+  `mochiprep-dev`, and puts the two lists and their `.minisig` files under `dev/` on
+  `update-feed` in the same commit as `dev/latest.json`.
   A target without a plugin stops the whole update.
 - A Dev backend reads those lists and takes the Dev key as official beside the release key. Both are
   compiled in, only when `MOCHIPREP_BUILD_VERSION` is a Dev version. A Stable backend reads the
