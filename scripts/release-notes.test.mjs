@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { checkTag, workspaceVersion } from './check-version.mjs';
 import { buildNotes, readReports } from './release-notes.mjs';
+import { updaterBundles } from './updater-manifest.mjs';
 
 const win = { target: 'win32-x64', metric: 'workingSet', bytes: 19327352, mib: 18.4, liveFeed: 'connected', idleSeconds: 12, measuredAt: '2026-11-16T00:00:00Z', commit: 'abc1234' };
 const mac = { target: 'darwin-arm64', metric: 'footprint', bytes: 25165824, mib: 24, liveFeed: 'degraded', idleSeconds: 12, measuredAt: '2026-11-16T00:00:00Z', commit: 'abc1234' };
@@ -61,6 +62,30 @@ test('notes have Install and exchange sections', () => {
   assert.match(notes, /Bybit Demo Trading/);
   assert.match(notes, /Binance Demo/);
   assert.match(notes, /Bybit and Binance have only ever run against a simulated exchange/);
+});
+
+test('a tag\'s notes begin with a link to each installer of that release', () => {
+  const notes = buildNotes([win], 'v0.4.0');
+  assert.match(notes, /^## Download\n/);
+  const links = [...notes.matchAll(/\]\((https:[^)]+\/releases\/download\/[^)]+)\)/g)].map((m) => m[1]);
+  const base = 'https://github.com/rinnyanneko/MochiPrep/releases/download/v0.4.0/';
+  assert.ok(links.every((link) => link.startsWith(base)), links.join('\n'));
+  // The macOS updater archives are not for people: they download the .dmg.
+  const updater = updaterBundles('0.4.0').filter((b) => b.kind !== 'app').map((b) => b.asset);
+  assert.deepEqual(
+    links.map((link) => link.slice(base.length)).sort(),
+    [...updater, 'MochiPrep_0.4.0_x64.dmg', 'MochiPrep_0.4.0_aarch64.dmg', 'MochiPrep_0.4.0_amd64.deb', 'MochiPrep_0.4.0_arm64.deb', 'PKGBUILD'].sort(),
+  );
+  // Each system's row has its own processor's files.
+  const row = (start) => notes.split('\n').find((l) => l.startsWith(start));
+  assert.match(row('| Windows | ARM |'), /_arm64-setup\.exe\).*_arm64_en-US\.msi\)/);
+  assert.match(row('| macOS | Intel |'), /_x64\.dmg\)/);
+  assert.match(row('| Linux | ARM |'), /_arm64\.deb\).*_aarch64\.AppImage\)/);
+});
+
+test('notes made without a tag link no download, and a tag that is no release is refused', () => {
+  assert.doesNotMatch(buildNotes([win]), /## Download|releases\/download/);
+  assert.throws(() => buildNotes([win], 'v0.4.0-rc.1'), /is not vX\.Y\.Z/);
 });
 
 test('no reports still yields a notes file that says so', () => {
