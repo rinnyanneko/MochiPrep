@@ -521,6 +521,31 @@ async fn refuses_to_connect_if_a_saved_pair_changed_on_okx() {
     w.rt.shutdown().await;
 }
 
+/// The account is disarmed after the owner was asked and before they agreed: nothing is sent, and
+/// the suggestion is still there to accept once it is armed again.
+#[tokio::test]
+async fn a_suggestion_agreed_to_after_a_disarm_is_kept() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    w.can_execute(&record).await.unwrap();
+    w.rt.call(|r| r.disarm(None)).await.unwrap();
+    let id = record["id"].as_str().unwrap();
+    let refused = w.rt.execute_signal(id).await;
+    assert_eq!(w.placed(), 0);
+    assert_eq!(
+        refused.unwrap_err().message(),
+        "OKX is not armed. Arm it in Settings first."
+    );
+    assert_eq!(w.pending_signals().await, 1);
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let done = w.rt.execute_signal(id).await.unwrap();
+    assert_eq!(done["outcome"], "EXECUTED", "{done}");
+    w.rt.shutdown().await;
+}
+
 /// Node's `removeInstrument` reads `positionsOf`, so a pair held on OKX cannot be removed.
 #[tokio::test]
 async fn a_pair_held_on_okx_cannot_be_removed() {

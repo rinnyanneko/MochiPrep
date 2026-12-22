@@ -11,8 +11,8 @@ use futures_util::future::BoxFuture;
 use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
 use mochi_decimal::Dec;
 use mochi_domain::{
-    AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
-    PaperAccount, PositionView, Protection, StagePlan, Topic,
+    AccountBalance, AccountVenue, DataSource, Environment, ExchangeId, Order, OrderRequest,
+    OrderResult, PaperAccount, PositionView, Protection, StagePlan, Topic,
 };
 use mochi_exchange::engine::{
     EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
@@ -533,9 +533,14 @@ impl ExecutionEngine for PaperExecution {
                     // remove the pair in between.
                     if request.reduce_only != Some(true) {
                         let account = r.require_account(&request.account_id)?;
-                        r.assert_offered_on(&account.market(), &request.symbol)?;
+                        let elsewhere = account.market() != ExchangeId::okx();
+                        // A replay of another exchange keeps the pairs it was loaded with, as in
+                        // `assert_tradable_on`.
+                        if !(elsewhere && account.source == DataSource::Replay) {
+                            r.assert_offered_on(&account.market(), &request.symbol)?;
+                        }
                         // A pair another exchange stopped listing keeps quotes for its exits only.
-                        if account.market() != ExchangeId::okx() {
+                        if elsewhere {
                             r.assert_listed_on(&account, &request.symbol)?;
                         }
                     }

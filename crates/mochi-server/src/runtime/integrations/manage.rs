@@ -414,12 +414,14 @@ impl Runtime {
         self.integration_view(&record)
     }
 
+    /// Refused when the plugin is no longer `publisher`'s.
     pub fn set_integration_access(
         &mut self,
         id: &str,
+        publisher: &str,
         access: &IntegrationAccess,
     ) -> Result<IntegrationView, ApiError> {
-        let record = self.required_integration(id)?;
+        let record = self.integration_from(id, publisher)?;
         check_access(access)?;
         mochi_store::set_integration_access(self.connection(), id, access)
             .map_err(|e| self.api_error(e))?;

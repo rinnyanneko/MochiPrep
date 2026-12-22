@@ -10,7 +10,7 @@ use super::engine::PaperExecutionEngine;
 use super::store::PaperStore;
 use super::types::{
     closing_side, dec, given, math_error, resolve_stages, same_trailing, stage_of,
-    trailing_spec_of, EngineError, EngineEvent,
+    trailing_spec_of, zero, EngineError, EngineEvent,
 };
 use crate::staged;
 
@@ -193,7 +193,8 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         let tick = dec(&instrument.price_tick)?;
         let failed = |e| math_error("the trailing stages", e);
         if let Some(refused) =
-            staged::callback_refusal(position.side, &entry, plans, &tick).map_err(failed)?
+            staged::callback_refusal(position.side, &last, plans, &current, &tick)
+                .map_err(failed)?
         {
             return Err(EngineError::Invalid(refused));
         }
@@ -208,6 +209,13 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             let Some(start) = &stage.spec.activation_price else {
                 continue;
             };
+            // A short's break-even is below its entry by the whole spread, which may be the wider.
+            if !dec(start)?.gt(&zero()) {
+                return Err(EngineError::Invalid(format!(
+                    "stage {} can never start: its price would be {start}",
+                    stage.stage
+                )));
+            }
             let ahead = match position.side {
                 PositionSide::Long => dec(start)?.gt(&last),
                 PositionSide::Short => dec(start)?.lt(&last),

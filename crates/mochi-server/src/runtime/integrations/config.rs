@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use mochi_domain::{Topic, VaultStatus};
 use mochi_plugin_protocol::integration::{ConfigField, FieldKind, IntegrationManifest};
-use mochi_store::key_line;
+use mochi_store::{key_line, IntegrationRecord};
 use mochi_vault::{open, seal, DataKey};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -201,6 +201,23 @@ fn context(id: &str) -> String {
 }
 
 impl Runtime {
+    /// The installed plugin, if it is still `publisher`'s: what the owner enters on a page opened
+    /// for one publisher's plugin never goes to another's.
+    pub(super) fn integration_from(
+        &self,
+        id: &str,
+        publisher: &str,
+    ) -> Result<IntegrationRecord, ApiError> {
+        let record = self.required_integration(id)?;
+        // The page only ever gets the key line, without the comment above it.
+        if key_line(&record.publisher_key) != key_line(publisher) {
+            return Err(ApiError::conflict(
+                "Another publisher's plugin is installed now. Check it before you fill in its settings.",
+            ));
+        }
+        Ok(record)
+    }
+
     /// Saves what the owner filled in, sealed if a master password is set. A field left out keeps
     /// its saved value, and an empty one that is optional or has a default is cleared. Refused while locked, since it could not be sealed, and when the plugin
     /// is no longer `publisher`'s.
@@ -214,13 +231,7 @@ impl Runtime {
             .into_iter()
             .map(|(name, value)| (name, Zeroizing::new(value)))
             .collect();
-        let record = self.required_integration(id)?;
-        // The page only ever gets the key line, without the comment above it.
-        if key_line(&record.publisher_key) != key_line(publisher) {
-            return Err(ApiError::conflict(
-                "Another publisher's plugin is installed now. Check it before you fill in its settings.",
-            ));
-        }
+        let record = self.integration_from(id, publisher)?;
         let vault = self.vault_status()?;
         if vault == VaultStatus::Locked {
             return Err(ApiError::bad_request(

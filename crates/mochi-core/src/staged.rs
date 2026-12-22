@@ -118,20 +118,33 @@ pub fn resolve(
 }
 
 /// Why a callback is outside the trailing limits, or None. Asked before any price is worked out: a
-/// ratio of 1 has no trigger price, and the break-even price would divide by zero.
+/// ratio of 1 has no trigger price, and the break-even price would divide by zero. `reference` is
+/// [`validate_trailing`]'s. A callback one of the stages `in_force` has was judged when that was
+/// made, and is not again.
 pub fn callback_refusal(
     side: PositionSide,
-    entry: &Dec,
+    reference: &Dec,
     plans: &[StagePlan],
+    in_force: &[TrailingStage],
     tick: &Dec,
 ) -> Result<Option<String>, CoreError> {
     for (stage, plan) in (1..).zip(plans) {
+        let callback = Dec::parse(&plan.callback)?;
+        let mut judged = false;
+        for was in in_force {
+            judged |= was.size_pct == plan.size_pct
+                && was.spec.kind == plan.kind
+                && Dec::parse(&was.spec.callback)?.eq_value(&callback);
+        }
+        if judged {
+            continue;
+        }
         let spec = TrailingStopSpec {
             kind: plan.kind,
             callback: plan.callback.clone(),
             activation_price: None,
         };
-        if let Some(refused) = validate_trailing(side, entry, &spec, tick)? {
+        if let Some(refused) = validate_trailing(side, reference, &spec, tick)? {
             return Ok(Some(format!("stage {stage}: {refused}")));
         }
     }
@@ -234,7 +247,7 @@ pub fn agent_refusal(
             i + 1
         )));
     }
-    if let Some(refused) = callback_refusal(side, entry, plans, tick)? {
+    if let Some(refused) = callback_refusal(side, entry, plans, &[], tick)? {
         return Ok(Some(refused));
     }
     let stages = resolve(side, entry, plans, cost, tick)?;

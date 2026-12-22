@@ -236,12 +236,14 @@ async fn the_other_channels_plugin_is_replaced_and_keeps_its_settings() {
     assert_eq!(w.approve(&body["pending"]).await.0, 200);
     let key = w.installed().await[0]["publisherKey"].clone();
     let access = json!({ "users": [{ "id": "42", "label": "Me", "ping": true }], "chats": [] });
+    let mut listed = access.clone();
+    listed["publisherKey"] = key.clone();
     for (path, body) in [
         (
             "config",
             json!({ "publisherKey": key, "values": { "token": "not a real token" } }),
         ),
-        ("access", access.clone()),
+        ("access", listed),
     ] {
         let path = format!("/api/integrations/discord/{path}");
         let (status, answer) = w.send("PUT", &path, Some(body)).await;

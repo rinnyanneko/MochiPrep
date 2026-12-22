@@ -28,17 +28,22 @@ const START: i64 = 1_800_000_000_000;
 /// The store as the server's actor runs it: every piece of work alone, to completion.
 struct Local {
     inner: Mutex<(SqlitePaperStore, Vec<InstrumentSpecification>)>,
+    /// A pair that leaves the registry right after the next piece of work.
+    leaving: Mutex<Option<String>>,
 }
 
 impl StoreAccess for Local {
     fn run(&self, work: StoreWork) -> BoxFuture<'static, ()> {
         {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
                 removed: &[],
             });
+            if let Some(symbol) = self.leaving.lock().unwrap().take() {
+                inner.1.retain(|spec| spec.symbol != symbol);
+            }
         }
         Box::pin(async {})
     }
@@ -129,6 +134,7 @@ async fn connect(limits: RiskSettings, extra: Vec<InstrumentSpecification>) -> H
     instruments.extend(extra);
     let store = Arc::new(Local {
         inner: Mutex::new((store, instruments)),
+        leaving: Mutex::new(None),
     });
     let clock = Arc::new(AtomicI64::new(START));
     let armed = Arc::new(AtomicBool::new(false));
@@ -241,6 +247,30 @@ async fn sends_nothing_until_armed() {
     h.arm();
     let result = h.engine.place_order(order()).await.unwrap();
     assert_eq!(result.order.status, OrderStatus::Filled);
+}
+
+/// An added pair the owner removes has no spec left. An entry that read the specs before that is
+/// refused when it is recorded, and never sent.
+#[tokio::test]
+async fn an_entry_on_a_pair_that_left_the_registry_is_not_sent() {
+    let h = connect(default_live_limits(), vec![pepe()]).await;
+    h.arm();
+    *h.prices.lock().unwrap() = Prices {
+        bid: "0.0000099".into(),
+        ask: "0.0000101".into(),
+        last: "0.00001".into(),
+    };
+    let mut request = order();
+    request.symbol = "PEPEUSDT".into();
+    request.quantity = "3500000".into();
+    request.stop_loss = Some("0.00000901234".into());
+    *h.store.leaving.lock().unwrap() = Some("PEPEUSDT".into());
+    let refused = h.engine.place_order(request).await;
+    assert!(h.placed().is_empty(), "sent: {:?}", h.placed());
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "PEPEUSDT was removed. Add it in Settings first."
+    );
 }
 
 #[tokio::test]

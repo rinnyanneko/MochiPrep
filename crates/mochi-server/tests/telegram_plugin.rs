@@ -167,6 +167,7 @@ impl World {
             .ok("POST", "/api/integrations/approve", Some(approval))
             .await;
         let access = json!({
+            "publisherKey": approved["installed"]["publisherKey"],
             "users": [{ "id": OWNER.to_string(), "label": "Me", "ping": true }],
             "chats": [{ "id": GROUP, "label": "Traders" }]
         });

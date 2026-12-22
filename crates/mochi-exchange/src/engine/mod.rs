@@ -161,7 +161,8 @@ pub trait LiveRows {
     /// The instrument registry: built-ins first, then added pairs in the order registered
     /// (Node's `listSymbols()` order), so an instId maps back to the symbol Node would pick.
     fn instruments(&self) -> Vec<InstrumentSpecification>;
-    /// Whether the owner removed `symbol`, so nothing new may open on it.
+    /// Whether the owner removed `symbol`, so nothing new may open on it. An added pair they
+    /// removed is only gone from [`Self::instruments`], so a pair missing there is closed too.
     fn closed_to_entries(&self, symbol: &str) -> bool;
 }
 
@@ -176,6 +177,7 @@ pub struct Rows<'a, S: PaperStore> {
 impl<S: PaperStore> LiveRows for Rows<'_, S> {
     fn closed_to_entries(&self, symbol: &str) -> bool {
         self.removed.iter().any(|removed| removed == symbol)
+            || !self.instruments.iter().any(|spec| spec.symbol == symbol)
     }
     fn transaction(
         &self,

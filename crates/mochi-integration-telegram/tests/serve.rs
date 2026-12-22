@@ -476,6 +476,58 @@ async fn menus_in_a_chat_telegram_did_not_answer_about_go_later() {
     .await;
 }
 
+/// The same with what everyone may use changed in between: the group still shows the earlier
+/// commands, so its menu is set again once Telegram answers about it.
+#[tokio::test]
+async fn an_open_menu_in_a_chat_telegram_did_not_answer_about_is_set_again() {
+    let fake = FakeTelegram::start().await;
+    fake.answer("getChat", Reply::Held);
+    // The first look waits at the person, and the second at them again, after the group.
+    fake.answer(
+        "getChat",
+        Reply::Status(
+            200,
+            json!({ "ok": true, "result": {
+        "id": -100500, "type": "supergroup", "title": "Traders"
+    } }),
+        ),
+    );
+    fake.answer("getChat", Reply::Held);
+    let looked = |count: usize| {
+        move |state: &mochi_integration_telegram::fake::State| {
+            let asked = state.requests.iter().filter(|r| r.method == "getChat");
+            (asked.count() >= count).then_some(())
+        }
+    };
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure_open(&["42"], &[GROUP], &["chart"]).await;
+    fake.until("the first look", looked(1)).await;
+    plugin.configure_open(&["42"], &[GROUP], &["trades"]).await;
+    fake.release();
+    fake.until("the second look", looked(3)).await;
+    fake.state().unreachable.insert(GROUP.into());
+    fake.release();
+    let reason = plugin.until(ConnectionState::Connected).await.unwrap();
+    assert!(
+        reason.contains("did not say who some places are"),
+        "{reason}"
+    );
+    fake.change(|state| state.unreachable.clear());
+    let everyone = json!({ "type": "chat", "chat_id": -100500 });
+    fake.until("the group's menu with the trades", |state| {
+        let mut set = state
+            .requests
+            .iter()
+            .filter(|r| r.method == "setMyCommands");
+        set.any(|r| {
+            let body = r.json();
+            body["scope"] == everyone && body["commands"].to_string().contains("\"trades\"")
+        })
+        .then_some(())
+    })
+    .await;
+}
+
 /// Menus set up only in part are not taken as the earlier ones: going back to those still
 /// removes what the failed change added.
 #[tokio::test]

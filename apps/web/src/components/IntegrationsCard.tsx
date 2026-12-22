@@ -180,8 +180,8 @@ export function IntegrationsCard() {
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };
-  const saveAccess = async (id: string, access: IntegrationAccess) => {
-    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/access'), access));
+  const saveAccess = async ({ id, publisherKey }: InstalledIntegration, access: IntegrationAccess) => {
+    const saved = await change(() => api.put<InstalledIntegration>(at(id, '/access'), { publisherKey, ...access }));
     if (saved) toast('info', t('Settings saved.'));
     return saved;
   };

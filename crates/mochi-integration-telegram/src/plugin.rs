@@ -83,7 +83,7 @@ impl Choices {
         self.users.iter().any(|listed| listed == user)
     }
 
-    /// Whether this is what [`touched`] made, and no settings of the owner's.
+    /// Whether this is what [`touched`] or [`holding`] made, and no settings of the owner's.
     fn set_up_in_part(&self) -> bool {
         self.open.iter().any(String::is_empty)
     }
@@ -858,7 +858,8 @@ fn without(choices: &Choices, skipped: &BTreeSet<String>) -> Choices {
 }
 
 /// `menus`, and the chats of `held` that `earlier` had menus in, for `earlier`'s people too: a
-/// look left those chats alone, so what was set up there is still there.
+/// look left those chats alone, so what was set up there is still there. The open commands there
+/// may be `earlier`'s as well, so this counts as set up in part: a later look sets it all again.
 fn holding(mut menus: Choices, earlier: &Choices, held: &BTreeSet<String>) -> Choices {
     let chats: Vec<String> = (earlier.chats.iter())
         .filter(|chat| held.contains(*chat) && !menus.chats.contains(*chat))
@@ -873,6 +874,7 @@ fn holding(mut menus: Choices, earlier: &Choices, held: &BTreeSet<String>) -> Ch
         }
     }
     menus.chats.extend(chats);
+    menus.open = vec![String::new()];
     menus
 }
 

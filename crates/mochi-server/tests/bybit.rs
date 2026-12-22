@@ -2264,5 +2264,23 @@ async fn a_replay_mixes_okx_and_bybit_bars() {
     w.rt.step_replay(2).await.unwrap();
     let (_, data) = w.send("GET", "/api/replay/data", None).await;
     assert_eq!(data["saved"][0]["pairs"], pairs, "{data}");
+
+    // The replay keeps the pairs it was loaded with, whatever Bybit's list holds now.
+    let order = |key: &str, side: &str, reduce: bool| {
+        json!({
+            "accountId": on_bybit["id"], "clientOrderId": key, "symbol": "BTCUSDT", "side": side,
+            "type": "MARKET", "quantity": "0.01", "leverage": 3, "reduceOnly": reduce,
+        })
+    };
+    let out = Some(order("out", "SELL", true));
+    let (status, body) = w.send("POST", "/api/orders", out).await;
+    assert_eq!(status, 200, "{body}");
+    let path = "/api/instruments/BTCUSDT?exchange=bybit";
+    let (status, body) = w.send("DELETE", path, None).await;
+    assert_eq!(status, 200, "{body}");
+    let again = Some(order("again", "BUY", false));
+    let (status, placed) = w.send("POST", "/api/orders", again).await;
+    assert_eq!(status, 200, "{placed}");
+    assert_eq!(placed["order"]["status"], "FILLED", "{placed}");
     w.rt.shutdown().await;
 }

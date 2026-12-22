@@ -888,6 +888,9 @@ impl Runtime {
             settle(&mut r, "SIGNAL_EXPIRED", Some(detail.into()));
             return self.save_signal(r).map(SignalStep::Done);
         }
+        // Again after the caller's check, in this step: the owner can disarm the account in between.
+        // The engine would refuse the order then, but the suggestion would be used up.
+        self.assert_can_execute_signal(&r)?;
         // Node's `execution(accountId)`: a disconnected exchange account throws here.
         let target = self.execution(&account)?;
         let d: AiDecisionData =

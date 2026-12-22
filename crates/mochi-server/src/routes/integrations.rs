@@ -52,6 +52,15 @@ struct Config {
     values: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Access {
+    /// Whose plugin the owner was shown: a list meant for it must not let people use another's.
+    publisher_key: String,
+    #[serde(flatten)]
+    access: IntegrationAccess,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/integrations", get(list))
@@ -147,13 +156,15 @@ async fn enabled(
 async fn access(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    input: Body<IntegrationAccess>,
+    input: Body<Access>,
 ) -> Result<Json<IntegrationView>, ApiError> {
-    let Json(access) =
-        input.map_err(|_| ApiError::bad_request("List the users and chats to allow"))?;
+    let Json(Access {
+        publisher_key,
+        access,
+    }) = input.map_err(|_| ApiError::bad_request("List the users and chats to allow"))?;
     let view = state
         .runtime
-        .call(move |r| r.set_integration_access(&id, &access))
+        .call(move |r| r.set_integration_access(&id, &publisher_key, &access))
         .await??;
     Ok(Json(view))
 }

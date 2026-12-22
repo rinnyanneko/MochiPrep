@@ -335,10 +335,11 @@ impl World {
         )
     }
 
-    /// Settings are sent for the publisher installed now, named as the API names it to the page,
-    /// unless the body names one.
+    /// Settings and the list are sent for the publisher installed now, named as the API names it to
+    /// the page, unless the body names one.
     async fn send(&self, method: &str, path: &str, mut body: Option<Value>) -> (u16, Value) {
-        if let Some(body) = body.as_mut().filter(|_| path.ends_with("/config")) {
+        let named = path.ends_with("/config") || path.ends_with("/access");
+        if let Some(body) = body.as_mut().filter(|_| named) {
             if body.get("publisherKey").is_none() {
                 let key = self
                     .records()
@@ -1630,8 +1631,16 @@ async fn a_page_from_before_another_publisher_changes_nothing() {
     assert_eq!(w.route(json!({ "acme/room": "on" })).await.0, 200);
     let old_routing = w.notifications().await["routing"].clone();
     let old_key = w.view().await["publisherKey"].clone();
+    let mut old_access = w.view().await["access"].clone();
     let key = TestKey::generate();
     w.install(&key, package(&key, "2.0.0")).await;
+    let access = w.view().await["access"].clone();
+    assert_ne!(access, old_access);
+    old_access["publisherKey"] = old_key.clone();
+    let path = "/api/integrations/acme/access";
+    let (status, body) = w.send("PUT", path, Some(old_access)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(w.view().await["access"], access);
 
     let mut stale = values();
     stale["publisherKey"] = old_key;

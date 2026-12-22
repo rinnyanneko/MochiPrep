@@ -559,6 +559,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 side,
                 &reference,
                 &order.attached_trailing_stages,
+                &[],
                 &dec(&instrument.price_tick)?,
             )
             .map_err(|e| math_error("the trailing stages", e))?;

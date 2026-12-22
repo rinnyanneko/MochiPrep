@@ -82,15 +82,23 @@ export function pingDraft(draft: string, editing: boolean, saved: string[]): str
   return editing ? draft : saved.join(', ');
 }
 
-/** Counts routing saves in flight. Settings loaded meanwhile may predate the save, so they are
+/** Sends routing saves one at a time. Settings loaded meanwhile may predate the save, so they are
  * not shown: the save's own answer is, then a fresh load. */
 export class SaveGate {
   private pending = 0;
-  begin() {
+  private last: Promise<unknown> = Promise.resolve();
+  /** Runs `save` once every earlier one is answered: each sends the whole routing, so the last
+   * change made must be the last one stored. `latest` is false when another was asked for since,
+   * whose change this answer lacks. */
+  async run<T>(save: () => Promise<T>): Promise<{ value: T; latest: boolean }> {
     this.pending += 1;
-  }
-  end() {
-    this.pending = Math.max(0, this.pending - 1);
+    const mine = this.last.then(save);
+    this.last = mine.catch(() => undefined);
+    try {
+      return { value: await mine, latest: this.pending === 1 };
+    } finally {
+      this.pending -= 1;
+    }
   }
   acceptsLoad() {
     return this.pending === 0;
@@ -159,9 +167,10 @@ export function NotificationsCard() {
     setRouting(next);
     void (async () => {
       setBusy(true);
-      saves.current.begin();
-      const saved = await attempt(() => api.put<NotificationSettings>('/settings/notifications/routing', next));
-      saves.current.end();
+      const { value: saved, latest } = await saves.current.run(() => attempt(() => api.put<NotificationSettings>('/settings/notifications/routing', next)));
+      if (saved) confirmed.current = saved.routing;
+      // The save made since shows how it ends.
+      if (!latest) return;
       // The server's answer is what it stored; a failed save puts back what it last confirmed.
       // The reload after it supersedes any load that started before the save.
       if (saved === undefined) setRouting(confirmed.current);

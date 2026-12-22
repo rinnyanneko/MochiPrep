@@ -472,6 +472,62 @@ fn stages_by_hand_start_at_once_when_breakeven_has_passed() {
         .contains("below the minimum size"));
 }
 
+/// A spread is held to the last price, as a plain trailing stop's is, not to where the position was
+/// opened. One in force is not judged again, so a fallen price never blocks changing the others.
+#[test]
+fn a_spread_by_hand_is_held_to_the_last_price() {
+    let mut w = world(false);
+    w.enter("1", json!([]), json!({}));
+    let by_hand = |w: &World, rows: Value| {
+        let plans: Vec<mochi_domain::StagePlan> = serde_json::from_value(rows).unwrap();
+        w.engine.stages_by_hand(&w.account, "SOLUSDT", &plans)
+    };
+    let wide = json!({ "kind": "SPREAD", "callback": "40", "sizePct": 100, "start": null });
+    let refused = by_hand(&w, json!([wide])).unwrap_err().to_string();
+    assert!(refused.contains("exceeds 0.3 of 100"), "{refused}");
+    w.at("150");
+    let mut protection = w.protection();
+    protection.trailing_stages = by_hand(&w, json!([wide])).unwrap();
+    w.set(&protection).unwrap();
+
+    w.at("120");
+    let narrow = json!({ "kind": "SPREAD", "callback": "1", "sizePct": 50, "start": "130" });
+    let mut protection = w.protection();
+    protection.trailing_stages = by_hand(&w, json!([wide, narrow])).unwrap();
+    w.set(&protection).unwrap();
+    let wider = json!({ "kind": "SPREAD", "callback": "37", "sizePct": 50, "start": "130" });
+    let refused = by_hand(&w, json!([wide, wider])).unwrap_err().to_string();
+    let why = "stage 2: trailing spread 37 exceeds 0.3 of 120";
+    assert!(refused.contains(why), "{refused}");
+}
+
+/// A short that was added to far below where its wide spread was made has no price above zero at
+/// which that spread locks in a profit, so a stage could never start there.
+#[test]
+fn a_breakeven_no_price_can_reach_is_refused() {
+    let mut w = world(false);
+    let short =
+        |id: &str| json!({ "side": "SELL", "stopLoss": null, "leverage": 1, "clientOrderId": id });
+    let by_hand = |w: &World, rows: Value| {
+        let plans: Vec<mochi_domain::StagePlan> = serde_json::from_value(rows).unwrap();
+        w.engine.stages_by_hand(&w.account, "SOLUSDT", &plans)
+    };
+    let wide = json!({ "kind": "SPREAD", "callback": "50", "sizePct": 100, "start": null });
+    w.enter("1", json!([]), short("first"));
+    w.at("180");
+    let mut protection = w.protection();
+    protection.trailing_stages = by_hand(&w, json!([wide])).unwrap();
+    w.set(&protection).unwrap();
+    w.at("40");
+    w.enter("50", json!([]), short("more"));
+    assert_eq!(w.held().as_deref(), Some("51"));
+    assert_eq!(w.protection().trailing_stages.len(), 1);
+
+    let later = json!({ "kind": "SPREAD", "callback": "1", "sizePct": 50, "start": "BREAKEVEN" });
+    let refused = by_hand(&w, json!([wide, later])).unwrap_err().to_string();
+    assert!(refused.contains("stage 2 can never start"), "{refused}");
+}
+
 /// The dialog sends every row it keeps. Removing one must leave the others as they were, even one
 /// whose start price is behind the price now.
 #[test]

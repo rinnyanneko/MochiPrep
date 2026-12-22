@@ -68,16 +68,35 @@ describe('notifications card', () => {
     expect(pingDraft('old', false, [])).toBe('');
   });
 
-  it('ignores settings loaded while a save is in flight', () => {
+  it('sends overlapping saves one at a time, and shows only what the last one says', async () => {
     const gate = new SaveGate();
+    const sent: string[] = [];
+    const answers: Record<string, (answer: string) => void> = {};
+    const save = (name: string) => () => {
+      sent.push(name);
+      return new Promise<string>((answer) => (answers[name] = answer));
+    };
     expect(gate.acceptsLoad()).toBe(true);
-    gate.begin();
-    gate.begin();
-    gate.end();
+    const first = gate.run(save('first'));
+    const second = gate.run(save('second'));
+    await Promise.resolve();
+    // The second is a whole routing too: sent now, it could be stored before the first.
+    expect(sent).toEqual(['first']);
+    answers.first!('1');
+    expect(await first).toEqual({ value: '1', latest: false });
     expect(gate.acceptsLoad()).toBe(false);
-    gate.end();
+    expect(sent).toEqual(['first', 'second']);
+    answers.second!('2');
+    expect(await second).toEqual({ value: '2', latest: true });
     expect(gate.acceptsLoad()).toBe(true);
-    gate.end();
+  });
+
+  it('sends the next save after one that failed', async () => {
+    const gate = new SaveGate();
+    const failed = gate.run(() => Promise.reject(new Error('offline')));
+    const next = gate.run(() => Promise.resolve('stored'));
+    await expect(failed).rejects.toThrow('offline');
+    expect(await next).toEqual({ value: 'stored', latest: true });
     expect(gate.acceptsLoad()).toBe(true);
   });
 

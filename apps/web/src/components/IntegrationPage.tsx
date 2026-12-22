@@ -300,7 +300,7 @@ export interface IntegrationActions {
   onRetry(id: string): void;
   onRemove(plugin: InstalledIntegration): void;
   onConfigure(plugin: InstalledIntegration, values: Record<string, string>): Promise<boolean>;
-  onAccess(id: string, access: IntegrationAccess): Promise<boolean>;
+  onAccess(plugin: InstalledIntegration, access: IntegrationAccess): Promise<boolean>;
 }
 
 interface PageProps extends IntegrationActions {
@@ -338,8 +338,8 @@ export function IntegrationPage({ plugin, locked, busy, hidden, onBack, onEnable
         </div>
       )}
       <div className="border-t border-line px-5 py-4">
-        {/* Starts again from what was saved, and from nothing else: a reload keeps what is being typed. */}
-        <AccessEditor key={JSON.stringify(plugin.access)} access={plugin.access} busy={busy} {...accessHelp(plugin)} onSave={(access) => onAccess(plugin.id, access)} />
+        {/* Starts again from what was saved, or for another publisher's plugin, and from nothing else: a reload keeps what is being typed. */}
+        <AccessEditor key={JSON.stringify([plugin.publisherKey, plugin.access])} access={plugin.access} busy={busy} {...accessHelp(plugin)} onSave={(access) => onAccess(plugin, access)} />
       </div>
       <div className="space-y-2 border-t border-line px-5 py-4 text-xs text-ink-2">
         <div>{t('Allowed to: {permissions}', { permissions: plugin.scopes.length ? plugin.scopes.map(scopeText).join(', ') : t('nothing') })}</div>
