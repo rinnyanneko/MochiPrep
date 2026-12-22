@@ -14,7 +14,7 @@ export const TERMINAL = 'Terminal';
 async function api(request: APIRequestContext) {
   const { token } = (await (await request.get('/api/session')).json()) as { token: string };
   const headers = { Authorization: `Bearer ${token}` };
-  const call = async <T>(method: 'GET' | 'POST' | 'PUT', path: string, data?: unknown): Promise<T> => {
+  const call = async <T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, data?: unknown): Promise<T> => {
     const response = await request.fetch(`/api${path}`, { method, headers, data });
     if (!response.ok()) throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);
     return (await response.json()) as T;
@@ -48,6 +48,19 @@ export async function freshAgent(request: APIRequestContext, name: string, model
     intervalSec: 900,
     executionMode: 'AUTO',
   });
+}
+
+/** Deletes the agent named `name`, so its account can be deleted. */
+export async function removeAgent(request: APIRequestContext, name: string) {
+  const call = await api(request);
+  const agents = await call<{ id: string; name: string }[]>('GET', '/agents');
+  await call('DELETE', `/agents/${agents.find((a) => a.name === name)!.id}`);
+}
+
+/** Deletes an account behind the page's back, as another window would. */
+export async function removeAccount(request: APIRequestContext, id: string) {
+  const call = await api(request);
+  await call('DELETE', `/accounts/${id}`);
 }
 
 /** A replay account no other test trades on: what one leaves open on a shared account closes when the tape says so. */

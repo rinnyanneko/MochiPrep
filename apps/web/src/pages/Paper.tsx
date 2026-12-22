@@ -1,4 +1,4 @@
-import { Plus, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { Plus, RotateCcw, Trash2, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { INSTRUMENTS, type DataSource, type InstrumentSpecification, type Order, type OrderRequest, type OrderResult, type PendingInstrument, type PositionView, type SymbolId } from '@mochiprep/shared';
 import { NewsPanel } from '@/components/NewsPanel';
@@ -95,6 +95,32 @@ function ResetAccount({ account }: { account: AccountView }) {
         <div className="flex justify-end gap-2">
           <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
           <Button variant="danger" onClick={reset}>{t('Reset account')}</Button>
+        </div>
+      </Dialog>
+    </>
+  );
+}
+
+function DeleteAccount({ account }: { account: AccountView }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    setBusy(true);
+    // The server refuses while an agent trades this account; the toast says so and the dialog stays open.
+    const done = await attempt(() => api.del(`/accounts/${account.id}`));
+    setBusy(false);
+    if (done === undefined) return;
+    setOpen(false);
+    // The picker falls back to the first account left.
+    if (useApp.getState().accountId === account.id) useApp.getState().setAccountId(null);
+  };
+  return (
+    <>
+      <Button variant="ghost" onClick={() => setOpen(true)}><Trash2 /> {t('Delete')}</Button>
+      <Dialog open={open} onOpenChange={setOpen} title={t('Delete {name}?', { name: account.name })} description={t("Deletes this account with its orders, fills, positions, ledger, equity history and AI decisions. This cannot be undone.")}>
+        <div className="flex justify-end gap-2">
+          <Button onClick={() => setOpen(false)}>{t('Cancel')}</Button>
+          <Button variant="danger" disabled={busy} onClick={remove}>{t('Delete account')}</Button>
         </div>
       </Dialog>
     </>
@@ -744,7 +770,9 @@ export function PaperPage() {
     <div className="flex flex-wrap items-center gap-2">
       <AccountPicker />
       <CreateAccount />
-      {account?.venue === 'PAPER' && <ResetAccount account={account} />}
+      {/* Keyed, so an open confirmation closes when the account in view changes, as when another window deletes it. */}
+      {account?.venue === 'PAPER' && <ResetAccount key={`reset-${account.id}`} account={account} />}
+      {account?.venue === 'PAPER' && <DeleteAccount key={`delete-${account.id}`} account={account} />}
     </div>
   );
   const tick = specs?.[symbol]?.priceTick ?? pending[symbol]?.priceTick ?? (marketExchange ? UNKNOWN_TICK : undefined);
