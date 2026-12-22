@@ -5,7 +5,8 @@
 //! placed, and accepted, before any old one is cancelled. And an algo MochiPrep did not place (one
 //! from the OKX app) is only ever reported, never cancelled.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::venue::{
@@ -18,17 +19,21 @@ use mochi_core::paper::{validate_trailing, ProtectionResult};
 use mochi_core::protection_change::{
     classify_protection_change, same_price, same_trailing, ProtectionChangeClass,
 };
+use mochi_core::staged;
 use mochi_decimal::Dec;
 use mochi_domain::{
-    default_live_limits, ExternalProtection, ExternalProtectionKind, InstrumentSpecification,
-    Order, OrderSide, OrderStatus, OrderType, PositionSide, PositionView, Protection, RiskSettings,
-    TrailingStopSpec, CANCEL_PENDING_PREFIX,
+    default_account_config, default_live_limits, EndedStage, ExternalProtection,
+    ExternalProtectionKind, InstrumentSpecification, Order, OrderSide, OrderStatus, OrderType,
+    PaperAccountConfig, PositionSide, PositionView, Protection, RiskSettings, StagePlan,
+    StageStart, TrailingStage, TrailingStageView, TrailingStopSpec, TrailingStopView,
+    CANCEL_PENDING_PREFIX,
 };
 
 use super::sync::{isolated_net, PositionSnapshot, VenueWrites};
 use super::{
-    align, align_trailing, dec, is_leg, side_text, to_body, to_contracts, EngineError,
-    ExchangeEngine, LiveRows, Registry, FILL_STOP_REPLACE_AFTER_MS, NEVER_ARRIVED_AFTER_MS,
+    align, align_stages, align_trailing, dec, is_leg, side_text, to_body, to_contracts,
+    EngineError, ExchangeEngine, LiveRows, Registry, FILL_STOP_REPLACE_AFTER_MS,
+    NEVER_ARRIVED_AFTER_MS,
 };
 
 /// How far back sync looks for our own algo ids. Older ones read as external, which is the safe
@@ -66,6 +71,13 @@ fn crossed_refused(venue: &str) -> String {
     format!(
         "{venue} refused the stop loss for a fill as already triggered; it waits for a fresh quote"
     )
+}
+
+/// Stored as the reason of a trailing stage's row whose algo triggered, and matched as text to show
+/// the stage as filled ([`ended_stages`]), so it must stay fixed. Any other row whose algo is gone
+/// says only that.
+fn stage_triggered(venue: &str) -> String {
+    format!("Triggered on {venue}")
 }
 
 /// Why a fill whose stop is gone from the exchange is reported, live and when rebuilt.
@@ -150,6 +162,8 @@ const DEFERRED_POSITION_ADJUSTED: &str =
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProtectionRetention {
     pub take_profit: bool,
+    /// The one trailing stop, in force or still waiting to be sent, unless stages are asked for,
+    /// which replace it. What happens to the stages is [`ProtectionOrderOptions::stages`]'s.
     pub trailing_stop: bool,
 }
 
@@ -163,6 +177,11 @@ pub struct CheckedProtection {
 
 pub struct ProtectionOrderOptions {
     pub retain: ProtectionRetention,
+    /// The trailing stages the owner asks for, in place of those there are. `None` leaves them,
+    /// in force or waiting to be sent, unless the change sets a trailing stop, which replaces
+    /// them. `Protection::trailing_stages` is not read: a stage's price and number are worked out
+    /// from the position inside the edit.
+    pub stages: Option<Vec<StagePlan>>,
     pub agent_id: Option<String>,
     pub decision_id: Option<String>,
     pub checked: Option<CheckedProtection>,
@@ -183,10 +202,11 @@ fn attached_parent_id(row_id: &str) -> Option<(&str, &'static str)> {
     if row_id.ends_with(PER_ENTRY_TARGET_SUFFIX) {
         return None;
     }
-    [Leg::Sl, Leg::Tp].into_iter().find_map(|leg| {
+    ["sl", "tp"].into_iter().find_map(|leg| {
         row_id
-            .strip_suffix(&format!(":{}", leg.tag()))
-            .map(|parent| (parent, leg.tag()))
+            .strip_suffix(leg)
+            .and_then(|rest| rest.strip_suffix(':'))
+            .map(|parent| (parent, leg))
     })
 }
 
@@ -313,9 +333,17 @@ pub(super) fn record_deferred_protection(
             opening && entry.attached_trailing_stop.is_some(),
         )
     };
-    if !defer_sl && !defer_target && !defer_trail {
+    // Never sent with the entry: an exchange attaches one trailing stop at most, and a start at
+    // break-even needs the fill's price.
+    let stages = if opening {
+        planned_stages(&entry.attached_trailing_stages)
+    } else {
+        Vec::new()
+    };
+    if !defer_sl && !defer_target && !defer_trail && stages.is_empty() {
         return Ok(());
     }
+    let numbers: Vec<u32> = stages.iter().map(|s| s.stage).collect();
     let source = Source {
         account_id: entry.account_id.clone(),
         symbol: entry.symbol.clone(),
@@ -330,7 +358,7 @@ pub(super) fn record_deferred_protection(
         decision_id: entry.decision_id.clone(),
     };
     let target = Protection {
-        trailing_stages: Vec::new(),
+        trailing_stages: stages,
         stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
@@ -340,7 +368,13 @@ pub(super) fn record_deferred_protection(
         (defer_sl, Leg::Sl, DEFERRED_SL),
         (defer_target, Leg::Tp, DEFERRED_TP),
         (defer_trail, Leg::Trail, DEFERRED_TRAILING),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        numbers
+            .into_iter()
+            .map(|n| (true, Leg::Stage(n), DEFERRED_TRAILING)),
+    ) {
         if defer {
             let mut row = protection_row(
                 if leg == Leg::Tp {
@@ -360,29 +394,101 @@ pub(super) fn record_deferred_protection(
     Ok(())
 }
 
+/// The stages as they wait for their entry's fill. A start at break-even has no price until then,
+/// so its row reads like a start at once: [`stages_at`] works it out when the row is sent.
+fn planned_stages(plans: &[StagePlan]) -> Vec<TrailingStage> {
+    (1..)
+        .zip(plans)
+        .map(|(stage, plan)| TrailingStage {
+            stage,
+            spec: TrailingStopSpec {
+                kind: plan.kind,
+                callback: plan.callback.clone(),
+                activation_price: match &plan.start {
+                    StageStart::Price(price) => Some(price.clone()),
+                    StageStart::AtOnce | StageStart::Breakeven => None,
+                },
+            },
+            size_pct: plan.size_pct,
+        })
+        .collect()
+}
+
+/// `entry`'s stages with every start as a price, for a position entered at `price`.
+pub(super) fn stages_at(
+    entry: &Order,
+    price: &Dec,
+    fees: &PaperAccountConfig,
+    tick: &Dec,
+) -> Result<Vec<TrailingStage>, EngineError> {
+    let side = match entry.side {
+        OrderSide::Buy => PositionSide::Long,
+        OrderSide::Sell => PositionSide::Short,
+    };
+    let cost = staged::round_trip_cost(price, fees).map_err(stage_error)?;
+    staged::resolve(side, price, &entry.attached_trailing_stages, &cost, tick).map_err(stage_error)
+}
+
+pub(super) fn stage_error(error: mochi_core::CoreError) -> EngineError {
+    EngineError::message(error.to_string())
+}
+
+/// The refusal for a stage whose part of the position is too small to order.
+fn stage_too_small(size_pct: u32) -> String {
+    format!("A trailing stop of {size_pct}% is below the minimum size of this position")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Leg {
     Sl,
     Tp,
     Trail,
+    /// A trailing stage by its number. Each is a leg of its own: two stages rest together, and
+    /// only a newer algo of the same stage replaces one.
+    Stage(u32),
 }
 
 const LEGS: [Leg; 3] = [Leg::Sl, Leg::Tp, Leg::Trail];
 
+/// Every leg either protection may have: the fixed three, then the stages by number.
+fn legs_of(a: &Protection, b: &Protection) -> Vec<Leg> {
+    let mut numbers: Vec<u32> = a
+        .trailing_stages
+        .iter()
+        .chain(&b.trailing_stages)
+        .map(|s| s.stage)
+        .collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    LEGS.into_iter()
+        .chain(numbers.into_iter().map(Leg::Stage))
+        .collect()
+}
+
+fn stage_in(protection: &Protection, stage: u32) -> Option<&TrailingStage> {
+    protection.trailing_stages.iter().find(|s| s.stage == stage)
+}
+
 impl Leg {
-    fn tag(self) -> &'static str {
+    fn tag(self) -> Cow<'static, str> {
         match self {
-            Leg::Sl => "sl",
-            Leg::Tp => "tp",
-            Leg::Trail => "trail",
+            Leg::Sl => "sl".into(),
+            Leg::Tp => "tp".into(),
+            Leg::Trail => "trail".into(),
+            Leg::Stage(n) => format!("stage{n}").into(),
         }
+    }
+
+    /// A trailing stop, on its own or one stage of several.
+    fn trails(self) -> bool {
+        matches!(self, Leg::Trail | Leg::Stage(_))
     }
 
     fn order_type(self) -> OrderType {
         match self {
             Leg::Sl => OrderType::StopMarket,
             Leg::Tp => OrderType::TakeProfitMarket,
-            Leg::Trail => OrderType::TrailingStopMarket,
+            Leg::Trail | Leg::Stage(_) => OrderType::TrailingStopMarket,
         }
     }
 
@@ -391,6 +497,7 @@ impl Leg {
             Leg::Sl => protection.stop_loss.is_some(),
             Leg::Tp => protection.take_profit.is_some(),
             Leg::Trail => protection.trailing_stop.is_some(),
+            Leg::Stage(n) => stage_in(protection, n).is_some(),
         }
     }
 }
@@ -398,6 +505,9 @@ impl Leg {
 pub(crate) fn leg_of(order: &Order) -> Option<Leg> {
     if !is_leg(order) {
         return None;
+    }
+    if let Some(stage) = order.trailing_stage {
+        return Some(Leg::Stage(stage));
     }
     LEGS.into_iter()
         .find(|leg| leg.order_type() == order.order_type)
@@ -410,6 +520,8 @@ pub(crate) struct SymbolProtection {
     tp: Option<Order>,
     trail: Option<Order>,
     pub(crate) trail_trigger: Option<String>,
+    /// Each stage's row and its current trigger, by number.
+    stages: BTreeMap<u32, (Order, Option<String>)>,
     pub(crate) external: Vec<ExternalProtection>,
 }
 
@@ -419,15 +531,50 @@ impl SymbolProtection {
             Leg::Sl => self.sl.as_ref(),
             Leg::Tp => self.tp.as_ref(),
             Leg::Trail => self.trail.as_ref(),
+            Leg::Stage(n) => self.stages.get(&n).map(|(row, _)| row),
         }
     }
 
-    fn set(&mut self, leg: Leg, row: Order) {
+    /// Puts `row` in force. `trigger` is where a trailing one would close now.
+    fn set(&mut self, leg: Leg, row: Order, trigger: Option<String>) {
         match leg {
             Leg::Sl => self.sl = Some(row),
             Leg::Tp => self.tp = Some(row),
-            Leg::Trail => self.trail = Some(row),
+            Leg::Trail => {
+                self.trail = Some(row);
+                self.trail_trigger = trigger;
+            }
+            Leg::Stage(n) => {
+                self.stages.insert(n, (row, trigger));
+            }
         }
+    }
+
+    /// The stages in force on a position of `held`. The exchange does not report the tracked
+    /// extreme, only the current trigger.
+    pub(super) fn stage_views(&self, held: &Dec) -> Result<Vec<TrailingStageView>, EngineError> {
+        let mut views = Vec::new();
+        for (row, trigger) in self.stages.values() {
+            let Some(stage) = stage_of(row) else {
+                continue;
+            };
+            views.push(TrailingStageView {
+                stage: stage.stage,
+                view: TrailingStopView {
+                    spec: stage.spec,
+                    extreme: None,
+                    trigger_price: trigger.clone(),
+                },
+                size_pct: stage.size_pct,
+                // It closes no more than is left of the position.
+                quantity: if stage.size_pct < 100 {
+                    dec(&row.quantity)?.min(held).to_fixed()
+                } else {
+                    held.to_fixed()
+                },
+            });
+        }
+        Ok(views)
     }
 }
 
@@ -767,13 +914,69 @@ fn spec_of(row: &Order) -> Option<TrailingStopSpec> {
     })
 }
 
+/// A trailing stage's row as the stage it is.
+fn stage_of(row: &Order) -> Option<TrailingStage> {
+    Some(TrailingStage {
+        stage: row.trailing_stage?,
+        spec: spec_of(row)?,
+        size_pct: row.trailing_size_pct.unwrap_or(100),
+    })
+}
+
+/// The stages of the position `orders` (newest first) that triggered or were refused, by number.
+/// The position's own begin with the last entry that filled. A number in `resting` is in force
+/// again, and of several rows with one number the newest counts.
+pub(super) fn ended_stages(
+    orders: &[Order],
+    symbol: &str,
+    side: PositionSide,
+    resting: &[TrailingStageView],
+    venue: &str,
+) -> Vec<EndedStage> {
+    let filled = |o: &Order| dec(&o.filled_quantity).is_ok_and(|q| q.gt(&super::zero()));
+    let Some(entry) = orders
+        .iter()
+        .find(|o| o.symbol == symbol && !o.reduce_only && !is_leg(o) && filled(o))
+    else {
+        return Vec::new();
+    };
+    let triggered = stage_triggered(venue);
+    let mut ended = BTreeMap::new();
+    for row in orders {
+        let Some(stage) = row.trailing_stage.filter(|n| {
+            row.symbol == symbol
+                && (row.side == OrderSide::Sell) == (side == PositionSide::Long)
+                && row.created_at >= entry.created_at
+                && !resting.iter().any(|s| s.stage == *n)
+        }) else {
+            continue;
+        };
+        let status = match row.status {
+            OrderStatus::Rejected => OrderStatus::Rejected,
+            OrderStatus::Canceled if row.reject_reason.as_deref() == Some(triggered.as_str()) => {
+                OrderStatus::Filled
+            }
+            _ => continue,
+        };
+        ended.entry(stage).or_insert(status);
+    }
+    ended
+        .into_iter()
+        .map(|(stage, status)| EndedStage { stage, status })
+        .collect()
+}
+
 /// Node's `effectiveOf`: our protection OKX listed as pending on the last sync. External algos are
 /// not included.
 pub(crate) fn effective_of(map: &ProtectionMap, symbol: &str) -> Protection {
     let entry = map.get(symbol);
     let leg = |leg: Leg| entry.and_then(|e| e.leg(leg));
     Protection {
-        trailing_stages: Vec::new(),
+        trailing_stages: entry
+            .into_iter()
+            .flat_map(|e| e.stages.values())
+            .filter_map(|(row, _)| stage_of(row))
+            .collect(),
         stop_loss: leg(Leg::Sl).and_then(|row| row.trigger_price.clone()),
         take_profit: leg(Leg::Tp).and_then(|row| row.trigger_price.clone()),
         trailing_stop: leg(Leg::Trail).and_then(spec_of),
@@ -789,6 +992,11 @@ fn same_leg(leg: Leg, a: &Protection, b: &Protection) -> Result<bool, EngineErro
         Leg::Sl => same_price(a.stop_loss.as_deref(), b.stop_loss.as_deref()),
         Leg::Tp => same_price(a.take_profit.as_deref(), b.take_profit.as_deref()),
         Leg::Trail => same_trailing(a.trailing_stop.as_ref(), b.trailing_stop.as_ref()),
+        Leg::Stage(n) => {
+            let (a, b) = (stage_in(a, n), stage_in(b, n));
+            same_trailing(a.map(|s| &s.spec), b.map(|s| &s.spec))
+                .map(|same| same && a.map(|s| s.size_pct) == b.map(|s| s.size_pct))
+        }
     }
     .map_err(decimal_error)
 }
@@ -812,7 +1020,7 @@ fn live_trigger(row: &Order, algo: &VenueAlgo) -> Option<String> {
     let field = match leg_of(row)? {
         Leg::Sl => &algo.sl_trigger_price,
         Leg::Tp => &algo.tp_trigger_price,
-        Leg::Trail => return None,
+        Leg::Trail | Leg::Stage(_) => return None,
     };
     num(field).filter(|price| price != "0")
 }
@@ -828,7 +1036,7 @@ fn live_algo_matches(algo: &VenueAlgo, leg: Leg, order: &Order) -> Result<bool, 
     match leg {
         Leg::Sl => price_matches(&algo.sl_trigger_price, order.trigger_price.as_deref()),
         Leg::Tp => price_matches(&algo.tp_trigger_price, order.trigger_price.as_deref()),
-        Leg::Trail => {
+        Leg::Trail | Leg::Stage(_) => {
             let Some(spec) = spec_of(order) else {
                 return Ok(false);
             };
@@ -904,7 +1112,8 @@ pub(crate) struct Source {
 }
 
 /// A local row for one protective algo. Its id is also its clientOrderId and the algoClOrdId
-/// source.
+/// source. A stage's row still has the whole of `source`'s quantity: the caller, who knows the size
+/// step, gives it its part.
 pub(crate) fn protection_row(
     id: String,
     source: &Source,
@@ -912,14 +1121,18 @@ pub(crate) fn protection_row(
     protection: &Protection,
     now: i64,
 ) -> Order {
+    let stage = match leg {
+        Leg::Stage(n) => stage_in(protection, n),
+        _ => None,
+    };
     let trail = match leg {
         Leg::Trail => protection.trailing_stop.as_ref(),
-        _ => None,
+        _ => stage.map(|s| &s.spec),
     };
     Order {
         attached_trailing_stages: Vec::new(),
-        trailing_size_pct: None,
-        trailing_stage: None,
+        trailing_size_pct: stage.map(|s| s.size_pct),
+        trailing_stage: stage.map(|s| s.stage),
         client_order_id: id.clone(),
         id,
         account_id: source.account_id.clone(),
@@ -934,7 +1147,7 @@ pub(crate) fn protection_row(
         trigger_price: match leg {
             Leg::Sl => protection.stop_loss.clone(),
             Leg::Tp => protection.take_profit.clone(),
-            Leg::Trail => None,
+            Leg::Trail | Leg::Stage(_) => None,
         },
         leverage: source.leverage,
         reduce_only: true,
@@ -1085,8 +1298,18 @@ fn stop_precedes_liquidation(
 
 /// Whether `row`, whose algo OKX listed as `algo`, covers a position of `contracts`. It takes the
 /// smaller of OKX's `sz` and the row's own size: older stops are retired on this, so a size OKX
-/// reports above what was filled or sent is never trusted.
+/// reports above what was filled or sent is never trusted. A stage covers a position when it closes
+/// its part of it.
 fn covers(row: &Order, algo: &VenueAlgo, contracts: &Dec, registry: &Registry) -> bool {
+    let part = row.trailing_size_pct.map(|pct| {
+        let lot = dec(&registry.get(&row.symbol)?.venue_lot_size)?;
+        staged::stage_quantity(contracts, pct, &lot).map_err(stage_error)
+    });
+    let contracts = match &part {
+        None => contracts,
+        Some(Ok(part)) => part,
+        Some(Err(_)) => return false,
+    };
     let size = match sizes(row, algo, registry) {
         (Some(listed), Some(own)) => Some(listed.min(&own)),
         (listed, own) => listed.or(own),
@@ -1210,9 +1433,48 @@ fn tightest_level<'a>(
     Ok(best.map(|(_, text)| text))
 }
 
+/// `size_pct` of `quantity`, rounded down to the contract's step.
+fn stage_size(
+    quantity: &str,
+    size_pct: u32,
+    spec: &InstrumentSpecification,
+) -> Result<Dec, EngineError> {
+    staged::stage_quantity(&dec(quantity)?, size_pct, &dec(&spec.quantity_step)?)
+        .map_err(stage_error)
+}
+
+/// Gives `row`, stage `number` of `parent`, its start for a position entered at `price` and its
+/// part of what filled, which `row` holds. Answers why the stage cannot be placed, if it cannot.
+fn size_stage(
+    row: &mut Order,
+    number: u32,
+    parent: &Order,
+    price: Option<String>,
+    fees: &PaperAccountConfig,
+    registry: &Registry,
+) -> Result<Option<String>, EngineError> {
+    let Some(price) = price else {
+        return Ok(Some("The entry's fill price is not known".into()));
+    };
+    let spec = registry.get(&row.symbol)?;
+    let stages = stages_at(parent, &dec(&price)?, fees, &dec(&spec.price_tick)?)?;
+    let Some(stage) = stages.into_iter().find(|s| s.stage == number) else {
+        return Ok(Some("The entry has no such stage".into()));
+    };
+    let size = stage_size(&row.quantity, stage.size_pct, spec)?;
+    if size.lt(&dec(&spec.min_quantity)?) {
+        return Ok(Some(stage_too_small(stage.size_pct)));
+    }
+    row.quantity = size.to_fixed();
+    row.trailing_activation_price = stage.spec.activation_price.clone();
+    staged::never_starts(&[stage]).map_err(stage_error)
+}
+
 /// What a protection change reads from the store before deciding.
 struct Context {
     limits: RiskSettings,
+    /// The account's fees, for the costs a break-even start covers.
+    fees: PaperAccountConfig,
     registry: Registry,
     open_orders: Vec<Order>,
 }
@@ -1261,6 +1523,7 @@ impl ExchangeEngine {
             protection,
             ProtectionOrderOptions {
                 retain,
+                stages: None,
                 agent_id,
                 decision_id,
                 checked: None,
@@ -1294,9 +1557,12 @@ impl ExchangeEngine {
     async fn context(&self) -> Result<Context, EngineError> {
         let account_id = self.deps.account_id.clone();
         self.rows(move |rows| {
+            let account = rows.get_account(&account_id)?;
             Ok(Context {
-                limits: rows
-                    .get_account(&account_id)?
+                fees: account
+                    .as_ref()
+                    .map_or_else(default_account_config, |account| account.config.clone()),
+                limits: account
                     .and_then(|account| account.live_limits)
                     .unwrap_or_else(default_live_limits),
                 registry: Registry(rows.instruments()),
@@ -1319,6 +1585,7 @@ impl ExchangeEngine {
     ) -> Result<ProtectionResult, EngineError> {
         let ProtectionOrderOptions {
             retain,
+            stages,
             agent_id,
             decision_id,
             checked,
@@ -1363,7 +1630,7 @@ impl ExchangeEngine {
             }
             // An exchange-side edit can invalidate the stop used by the risk check
             // without changing the position's identity or quantity.
-            for leg in LEGS {
+            for leg in legs_of(&before, &before) {
                 if let Some(order) = old.leg(leg) {
                     if !self.checked_algo_matches(leg, order).await? {
                         return Err(position_changed());
@@ -1371,8 +1638,19 @@ impl ExchangeEngine {
                 }
             }
         }
+        let sets_trailing_stop = !retain.trailing_stop && requested.trailing_stop.is_some();
+        let sets_stages = stages.as_ref().is_some_and(|plans| !plans.is_empty());
+        if sets_trailing_stop && sets_stages {
+            return Err(EngineError::message(
+                "INVALID_PROTECTION: a trailing stop and trailing stages cannot be set together",
+            ));
+        }
         let target = Protection {
-            trailing_stages: Vec::new(),
+            trailing_stages: match &stages {
+                Some(plans) => self.stages_by_hand(&position, plans, &before, spec, &context)?,
+                None if sets_trailing_stop => Vec::new(),
+                None => before.trailing_stages.clone(),
+            },
             stop_loss: align(&requested.stop_loss, &tick)?,
             // Retained legs keep their exchange prices and sizes even if the tick changed.
             take_profit: if retain.take_profit {
@@ -1380,7 +1658,9 @@ impl ExchangeEngine {
             } else {
                 align(&requested.take_profit, &tick)?
             },
-            trailing_stop: if retain.trailing_stop {
+            trailing_stop: if sets_stages {
+                None
+            } else if retain.trailing_stop {
                 before.trailing_stop.clone()
             } else {
                 requested
@@ -1423,7 +1703,7 @@ impl ExchangeEngine {
         }
 
         let mut changed = Vec::new();
-        for leg in LEGS {
+        for leg in legs_of(&before, &target) {
             if !same_leg(leg, &before, &target)? {
                 changed.push(leg);
             } else if let Some(tp) = old
@@ -1454,7 +1734,16 @@ impl ExchangeEngine {
             .stop_loss
             .as_deref()
             .filter(|_| changed.contains(&Leg::Sl));
-        let removing_trailing = changed.contains(&Leg::Trail) && target.trailing_stop.is_none();
+        let removing_trailing = changed
+            .iter()
+            .any(|leg| leg.trails() && !leg.is_set(&target));
+        // A trailing stop on the whole position from the start still follows the price at every
+        // point: taking another away then leaves no part to the fixed stop alone.
+        let trails_whole_position = target.trailing_stop.is_some()
+            || target
+                .trailing_stages
+                .iter()
+                .any(|s| s.size_pct == 100 && s.spec.activation_price.is_none());
         let source = Source {
             account_id,
             symbol: symbol.clone(),
@@ -1464,26 +1753,37 @@ impl ExchangeEngine {
             agent_id,
             decision_id,
         };
-        // A partially filled entry already belongs to an explicit removal.
-        let mut removals = Vec::new();
-        if !retain.take_profit && target.take_profit.is_none() {
-            removals.push((Leg::Tp, REMOVED));
-        }
-        if !retain.trailing_stop && target.trailing_stop.is_none() {
-            removals.push((Leg::Trail, REMOVED));
-        }
+        // A partially filled entry already belongs to an explicit removal. Stages asked for, or a
+        // trailing stop in place of stages, replace those that wait: the entry's would otherwise
+        // join them after its last fill.
+        let trailing_reason =
+            if target.trailing_stop.is_some() || !target.trailing_stages.is_empty() {
+                REPLACED
+            } else {
+                REMOVED
+            };
+        let ends_target = !retain.take_profit && target.take_profit.is_none();
+        let ends_trail = sets_stages || (!retain.trailing_stop && target.trailing_stop.is_none());
+        let ends_stages = stages.is_some() || sets_trailing_stop;
+        let removed = move |leg: Leg| match leg {
+            Leg::Tp => ends_target.then_some(REMOVED),
+            Leg::Trail => ends_trail.then_some(trailing_reason),
+            Leg::Stage(_) => ends_stages.then_some(trailing_reason),
+            Leg::Sl => None,
+        };
         let (removed_targets, removed_trailing): (Vec<_>, Vec<_>) = self
-            .deferred_to_retire(&source, removals, true)
+            .deferred_to_retire(&source, removed, true)
             .await?
             .into_iter()
             .partition(|(row, _)| leg_of(row) == Some(Leg::Tp));
         let replaced_targets = if changed.contains(&Leg::Tp) && target.take_profit.is_some() {
-            self.deferred_to_retire(&source, vec![(Leg::Tp, REPLACED)], true)
+            self.deferred_to_retire(&source, |leg| (leg == Leg::Tp).then_some(REPLACED), true)
                 .await?
         } else {
             Vec::new()
         };
-        let removes_trailing = removing_trailing || !removed_trailing.is_empty();
+        let removes_trailing =
+            (removing_trailing || !removed_trailing.is_empty()) && !trails_whole_position;
         let retained_stop = if removes_trailing && target.stop_loss.is_some() && new_stop.is_none()
         {
             Some(old.leg(Leg::Sl).ok_or_else(position_changed)?)
@@ -1538,6 +1838,9 @@ impl ExchangeEngine {
             }
             let mut row =
                 protection_row((self.deps.new_id)("ord"), &source, leg, &target, self.now());
+            if let Some(pct) = row.trailing_size_pct {
+                row.quantity = stage_size(&row.quantity, pct, spec)?.to_fixed();
+            }
             // Written before anything is sent, so an unanswered request can be looked up by
             // algoClOrdId.
             let inserted = row.clone();
@@ -1546,7 +1849,9 @@ impl ExchangeEngine {
             let completes_trailing_removal = match leg {
                 Leg::Sl => fixed_is_only_placement,
                 Leg::Tp => placed_fixed.is_some() || retained_stop.is_some(),
-                Leg::Trail => false,
+                // What waited is replaced by the first trailing leg placed instead of it. With
+                // none to place, no trailing leg reaches this loop.
+                Leg::Trail | Leg::Stage(_) => true,
             };
             let replaces = replaced_targets
                 .iter()
@@ -1676,11 +1981,9 @@ impl ExchangeEngine {
                             .collect())
                     })
                     .await?;
-                if let Some(fixed) = placed_fixed
-                    .as_ref()
-                    .or(retained_stop)
-                    .filter(|_| leg == Leg::Trail && !active.is_empty() && changed.len() > 1)
-                {
+                if let Some(fixed) = placed_fixed.as_ref().or(retained_stop).filter(|_| {
+                    leg.trails() && removes_trailing && !active.is_empty() && changed.len() > 1
+                }) {
                     // Other edits may have made exchange calls since preflight.
                     if let Err(error) = self
                         .check_fixed_stop_coverage(
@@ -1756,7 +2059,11 @@ impl ExchangeEngine {
         retired_deferred |= self.retire_deferred(removed_trailing).await?;
         if !retain.trailing_stop && target.trailing_stop.is_some() {
             let replaced = self
-                .deferred_to_retire(&source, vec![(Leg::Trail, REPLACED)], false)
+                .deferred_to_retire(
+                    &source,
+                    |leg| (leg == Leg::Trail).then_some(REPLACED),
+                    false,
+                )
                 .await?;
             retired_deferred |= self.retire_deferred(replaced).await?;
         }
@@ -1771,6 +2078,51 @@ impl ExchangeEngine {
             pending: !confirmed && !changed.is_empty(),
             retired_deferred,
         })
+    }
+
+    /// The stages the owner asks for on `position`, or why they are refused. What must hold before
+    /// a price can be worked out is checked here; the rest, like any protection, in
+    /// [`Self::protection_refusal`].
+    fn stages_by_hand(
+        &self,
+        position: &PositionView,
+        plans: &[StagePlan],
+        before: &Protection,
+        spec: &InstrumentSpecification,
+        context: &Context,
+    ) -> Result<Vec<TrailingStage>, EngineError> {
+        if plans.is_empty() {
+            return Ok(Vec::new());
+        }
+        let venue = self.deps.venue.as_ref();
+        if let Some(refusal) =
+            super::refusal::unsupported_protection(venue, false, false, None, true)
+        {
+            return Err(EngineError::Message(refusal));
+        }
+        let invalid =
+            |refused: String| EngineError::message(format!("INVALID_PROTECTION: {refused}"));
+        if let Some(refused) = staged::shape_refusal(plans.iter().map(|p| p.size_pct)) {
+            return Err(invalid(refused));
+        }
+        let quote = (self.deps.get_quote)(&position.position.symbol)
+            .ok_or_else(|| EngineError::message("NO_MARKET_DATA: no quote"))?;
+        let tick = dec(&spec.price_tick)?;
+        let plans = align_stages(plans.to_vec(), &tick)?;
+        staged::by_hand(
+            &staged::ByHand {
+                side: position.position.side,
+                entry: &dec(&position.position.entry_price)?,
+                last: &dec(&quote.last)?,
+                quantity: &dec(&position.position.quantity)?,
+                current: &before.trailing_stages,
+                fees: &context.fees,
+                instrument: spec,
+            },
+            &plans,
+        )
+        .map_err(stage_error)?
+        .map_err(invalid)
     }
 
     /// The open fill stops on `symbol` that the exchange refused as already crossed, closing
@@ -2069,12 +2421,9 @@ impl ExchangeEngine {
     async fn deferred_to_retire(
         &self,
         source: &Source,
-        legs: Vec<(Leg, &'static str)>,
+        reason_of: impl Fn(Leg) -> Option<&'static str> + Send + 'static,
         check_exchange: bool,
     ) -> Result<Vec<(Order, &'static str)>, EngineError> {
-        if legs.is_empty() {
-            return Ok(Vec::new());
-        }
         let account = source.account_id.clone();
         let symbol = source.symbol.clone();
         let side = if source.side == PositionSide::Long {
@@ -2090,8 +2439,8 @@ impl ExchangeEngine {
                     .into_iter()
                     .filter(|row| row.symbol == symbol && row.side == side && is_deferred(row))
                 {
-                    let Some(&(leg, reason)) =
-                        legs.iter().find(|(leg, _)| leg_of(&pending) == Some(*leg))
+                    let Some((leg, reason)) =
+                        leg_of(&pending).and_then(|leg| Some((leg, reason_of(leg)?)))
                     else {
                         continue;
                     };
@@ -2179,13 +2528,15 @@ impl ExchangeEngine {
         let leg = leg_of(row)?;
         // A trailing row without a spec is refused by the client before anything is signed, so
         // only its kind matters here.
-        let trailing = (leg == Leg::Trail)
+        let trailing = leg
+            .trails()
             .then(|| spec_of(row).map_or(mochi_domain::TrailingKind::Ratio, |spec| spec.kind));
         super::refusal::unsupported_protection(
             self.deps.venue.as_ref(),
             leg == Leg::Sl,
             leg == Leg::Tp,
             trailing,
+            matches!(leg, Leg::Stage(_)),
         )
     }
 
@@ -2204,7 +2555,12 @@ impl ExchangeEngine {
         // Read only for a venue that lacks a kind, so a venue holding all of them (OKX) meets
         // every later check exactly as before.
         let held = self.deps.venue.capabilities().native_protection;
-        if !(held.stop_loss && held.take_profit && held.trailing && held.trailing_spread) {
+        if !(held.stop_loss
+            && held.take_profit
+            && held.trailing
+            && held.trailing_spread
+            && held.trailing_stages)
+        {
             let placing = |leg: Leg| -> Result<bool, EngineError> {
                 Ok(leg.is_set(target) && !same_leg(leg, before, target)?)
             };
@@ -2218,6 +2574,11 @@ impl ExchangeEngine {
                 placing(Leg::Sl)?,
                 placing(Leg::Tp)?,
                 trailing,
+                // Kept ones are not placed again, and each is compared under its own number.
+                target
+                    .trailing_stages
+                    .iter()
+                    .any(|s| !before.trailing_stages.contains(s)),
             ) {
                 return Ok(Some(refusal));
             }
@@ -2263,6 +2624,20 @@ impl ExchangeEngine {
                 if let Some(refused) = refused {
                     return Ok(Some(format!("INVALID_PROTECTION: {refused}")));
                 }
+            }
+        }
+        for stage in &target.trailing_stages {
+            if same_leg(Leg::Stage(stage.stage), before, target)? {
+                continue;
+            }
+            let tick = dec(&context.registry.get(symbol)?.price_tick)?;
+            let refused =
+                validate_trailing(side, &last, &stage.spec, &tick).map_err(stage_error)?;
+            if let Some(refused) = refused {
+                return Ok(Some(format!(
+                    "INVALID_PROTECTION: stage {}: {refused}",
+                    stage.stage
+                )));
             }
         }
         Ok(None)
@@ -2648,7 +3023,7 @@ impl ExchangeEngine {
         let linked_replacements = self
             .rows(move |rows| Ok(rows.target_replacements(&id)?))
             .await?;
-        if leg == Leg::Trail
+        if leg.trails()
             && self
                 .resolve_deferred_trailing_removal(row, &linked_replacements, registry, snapshot)
                 .await?
@@ -2687,7 +3062,9 @@ impl ExchangeEngine {
             other.symbol == row.symbol
                 && other.side == row.side
                 && !is_per_fill(other)
-                && leg_of(other) == Some(leg)
+                // Trailing legs set by hand replace all that an entry asked for, whatever
+                // their numbers.
+                && leg_of(other).is_some_and(|o| o == leg || (leg.trails() && o.trails()))
                 // Keep the timestamp fallback for orders written before replacement
                 // links existed. A later partial fill changes the parent's timestamp.
                 && (other.created_at >= parent.updated_at
@@ -2794,6 +3171,7 @@ impl ExchangeEngine {
             position_id: super::views::position_id(venue, position, side),
             updated_at: nullish(&position.updated_ms).map(str::to_owned),
         };
+        let position_entry = truthy(&position.entry_price).map(str::to_owned);
         if needs_replacement_stop {
             // An SL-only edit may have superseded the attached stop while leaving
             // the entry's deferred exits in place.
@@ -3032,6 +3410,13 @@ impl ExchangeEngine {
         };
         let unsent = row.clone();
         row.quantity = filled.mul(&contract_value).to_fixed();
+        if let Leg::Stage(number) = leg {
+            let price = parent.avg_fill_price.clone().or(position_entry);
+            let refused = size_stage(row, number, &parent, price, &context.fees, registry)?;
+            if let Some(refused) = refused {
+                return self.refuse_row(row, refused).await;
+            }
+        }
         let Some(quote) = (self.deps.get_quote)(&row.symbol) else {
             return Ok(());
         };
@@ -3073,6 +3458,9 @@ impl ExchangeEngine {
             if let Some(reason) = validate_trailing(side, &last, &spec, &tick)
                 .map_err(|e| EngineError::message(e.to_string()))?
             {
+                if matches!(leg, Leg::Stage(_)) {
+                    return self.refuse_row(row, reason).await;
+                }
                 return self
                     .close_row(row, &format!("Deferred protection canceled: {reason}"))
                     .await;
@@ -4585,7 +4973,14 @@ impl ExchangeEngine {
                 {
                     row.exchange_order_id = Some(id);
                 }
-                let reason = format!("Gone from {}", self.deps.venue.name());
+                // The other stages stay, so the owner is told which one closed its part.
+                let triggered = row.trailing_stage.is_some()
+                    && remote.as_ref().and_then(|algo| strict(&algo.state)) == Some("effective");
+                let reason = if triggered {
+                    stage_triggered(self.deps.venue.name())
+                } else {
+                    format!("Gone from {}", self.deps.venue.name())
+                };
                 self.close_row(row, &reason).await?;
                 // A fill's stop gone while its position is still held: canceled on the exchange,
                 // or triggered for part of it. The coverage check below clears the report when
@@ -4769,10 +5164,8 @@ impl ExchangeEngine {
                 continue;
             };
             let entry = result.entry(effective.symbol.clone()).or_default();
-            entry.set(leg, effective.clone());
-            if leg == Leg::Trail {
-                entry.trail_trigger = shown_price(&last.1.move_trigger_price);
-            }
+            let trigger = shown_price(&last.1.move_trigger_price);
+            entry.set(leg, effective.clone(), trigger);
         }
 
         // A position left without a working stop stays reported until it closes, turns side, or
@@ -4837,7 +5230,7 @@ impl ExchangeEngine {
             };
             // Deferred targets retain their entry-specific prices and sizes. Legacy attached
             // targets still use the whole-position cover policy. Trails always keep their history.
-            if leg == Leg::Trail
+            if leg.trails()
                 || (leg == Leg::Tp
                     && members
                         .iter()
@@ -5002,6 +5395,14 @@ impl ExchangeEngine {
 
     async fn close_row(&self, row: &mut Order, reason: &str) -> Result<(), EngineError> {
         self.close_row_at(row, reason, self.now()).await
+    }
+
+    /// Ends a stage that was never sent as refused, so it shows as one and is not tried again.
+    async fn refuse_row(&self, row: &mut Order, reason: String) -> Result<(), EngineError> {
+        row.status = OrderStatus::Rejected;
+        row.reject_reason = Some(reason);
+        row.updated_at = self.now();
+        self.save(row.clone()).await
     }
 
     async fn close_row_at(

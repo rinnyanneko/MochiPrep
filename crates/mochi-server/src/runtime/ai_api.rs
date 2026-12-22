@@ -37,10 +37,8 @@ impl Runtime {
     pub fn assert_agent_trailing(&self, input: &AgentInput) -> Result<(), ApiError> {
         if input.risk.staged_trailing_exit.is_some() {
             let account = self.require_account(&input.account_id)?;
-            if !Self::account_stages(&account) {
-                return Err(super::execution::stages_unavailable(
-                    &self.exchange_name(&account),
-                ));
+            if let Some(refusal) = self.stages_refusal(&account) {
+                return Err(ApiError::bad_request(refusal));
             }
         }
         if !(input.allow_trailing_stop || input.risk.trail_instead_of_take_profit) {

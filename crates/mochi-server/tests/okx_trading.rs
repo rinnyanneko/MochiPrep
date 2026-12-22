@@ -129,6 +129,15 @@ fn okx_account() -> PaperAccount {
 
 /// A runtime whose OKX goes to the fake, with an OKX_LIVE account connected through the seam.
 async fn world(armed: bool) -> World {
+    world_as(AccountVenue::okx_live(), armed, None).await
+}
+
+/// [`world`] for an account on `venue`, with `provider` answering its agents.
+async fn world_as(
+    venue: AccountVenue,
+    armed: bool,
+    provider: Option<Arc<dyn AiProvider>>,
+) -> World {
     let okx = FakeOkx::new();
     let clock = Arc::new(AtomicI64::new(START));
     let now: Arc<dyn Fn() -> i64 + Send + Sync> = {
@@ -142,10 +151,17 @@ async fn world(armed: bool) -> World {
         prices: Mutex::new(("74999".into(), "75001".into(), "75000".into())),
     });
     options.exchange_clock = now;
+    if let Some(provider) = provider {
+        options.provider_factory = Some(Arc::new(move |_, _| Ok(provider.clone())));
+    }
     okx_plugin::install_trading(&mut options, &okx);
     let runtime = RuntimeHandle::start(options).unwrap();
+    let account = PaperAccount {
+        venue,
+        ..okx_account()
+    };
     runtime
-        .call(|r| r.engine().store().insert_account(&okx_account()).unwrap())
+        .call(move |r| r.engine().store().insert_account(&account).unwrap())
         .await
         .unwrap();
     runtime
@@ -946,7 +962,10 @@ fn meta(id: &str) -> ProtectionMeta {
 
 /// A connected, armed account holding a long with a stop at 74000 attached on entry.
 async fn world_with_position() -> World {
-    let w = world(true).await;
+    with_position(world(true).await).await
+}
+
+async fn with_position(w: World) -> World {
     let (_, filled) = send(&w.state, "POST", "/api/orders", Some(order("entry"))).await;
     assert_eq!(filled["order"]["status"], "FILLED");
     w.okx.state().calls.clear();
@@ -1692,26 +1711,168 @@ async fn an_okx_accounts_closed_positions_come_from_okx_history() {
     assert_eq!(one[0]["symbol"], "ZZZUSDT");
 }
 
-/// Staged trailing stops are paper only so far: an exchange account says so, and sends nothing.
-#[tokio::test]
-async fn an_okx_account_refuses_trailing_stages() {
-    let w = world_with_position().await;
-    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
-    let stages = json!([
+// ---- staged trailing stops ---------------------------------------------------------------------
+
+const REAL_MONEY: &str = "Staged trailing stops are not available on real-money OKX accounts yet. They work on OKX Demo Trading.";
+
+fn stages() -> Value {
+    json!([
         { "kind": "RATIO", "callback": "0.02", "sizePct": 100, "start": null },
         { "kind": "RATIO", "callback": "0.01", "sizePct": 50, "start": "BREAKEVEN" },
-    ]);
-    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages });
+    ])
+}
+
+/// A provider that always answers with this text.
+struct Says(String);
+
+impl AiProvider for Says {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Openai
+    }
+    fn complete<'a>(&'a self, _: &'a AiRequest) -> CompletionFuture<'a> {
+        Box::pin(async {
+            Ok(AiResponse {
+                text: self.0.clone(),
+                input_tokens: Some(1.0),
+                output_tokens: Some(1.0),
+            })
+        })
+    }
+}
+
+async fn add_provider(w: &World) {
+    w.state
+        .runtime
+        .call(|r| {
+            let provider = json!({
+                "id": "remote", "name": "r", "kind": "OPENAI", "baseUrl": null,
+                "defaultModel": "m", "inputPricePerMTok": null, "outputPricePerMTok": null,
+                "createdAt": 1,
+            });
+            let provider = serde_json::from_value(provider).unwrap();
+            rows::insert_provider(r.connection(), &provider).unwrap();
+            r.set_key("remote", "ai-key").unwrap();
+        })
+        .await
+        .unwrap();
+}
+
+/// Nothing here has run against OKX itself, so real money waits for the Demo checks: the account
+/// says so, and sends nothing.
+#[tokio::test]
+async fn a_real_money_okx_account_refuses_trailing_stages() {
+    let w = world_with_position().await;
+    add_provider(&w).await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages() });
     let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
     assert_eq!(status, 400);
-    assert_eq!(
-        refused["error"],
-        "Staged trailing stops are not available on OKX yet."
-    );
+    assert_eq!(refused["error"], REAL_MONEY);
     assert!(posts(&w).is_empty());
+
+    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
+    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    let agent = json!({
+        "name": "Agent", "providerId": "remote", "model": "m", "symbols": ["BTCUSDT"],
+        "timeframe": "15m", "strategy": "", "accountId": ACCOUNT, "risk": risk, "intervalSec": 900,
+    });
+    let (status, refused) = send(&w.state, "POST", "/api/agents", Some(agent)).await;
+    assert_eq!((status, &refused["error"]), (400, &json!(REAL_MONEY)));
 
     // Removing stages that cannot exist is no reason to refuse the rest of the edit.
     let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": null });
     assert_eq!(send(&w.state, "PUT", &path, Some(body)).await.0, 200);
     w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn stages_are_set_kept_and_removed_on_okx_demo() {
+    let w = with_position(world_as(AccountVenue::okx_demo(), true, None).await).await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let numbers = || async {
+        let path = format!("/api/accounts/{ACCOUNT}/positions");
+        let (_, positions) = send(&w.state, "GET", &path, None).await;
+        let stages = positions[0]["trailingStages"].as_array().cloned();
+        let stages = stages.into_iter().flatten();
+        stages
+            .map(|s| s["stage"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let edit = |body: Value| {
+        let (state, path) = (&w.state, &path);
+        async move { send(state, "PUT", path, Some(body)).await }
+    };
+    // The web leaves `trailingStop` out when it sends stages: they still replace the one there.
+    let single = json!({ "kind": "RATIO", "callback": "0.03", "activationPrice": null });
+    let (status, body) =
+        edit(json!({ "stopLoss": "74000", "takeProfit": null, "trailingStop": single })).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, set) =
+        edit(json!({ "stopLoss": "74000", "takeProfit": null, "trailingStages": stages() })).await;
+    assert_eq!(status, 200, "{set}");
+    assert_eq!(set["after"]["trailingStop"], Value::Null, "{set}");
+    assert_eq!(numbers().await, [1, 2]);
+
+    let (status, _) = edit(json!({ "stopLoss": "74200", "takeProfit": null })).await;
+    assert_eq!(status, 200);
+    assert_eq!(numbers().await, [1, 2], "absent keeps them");
+
+    let (status, _) =
+        edit(json!({ "stopLoss": "74200", "takeProfit": null, "trailingStages": null })).await;
+    assert_eq!(status, 200);
+    assert_eq!(numbers().await, [0u64; 0]);
+    w.state.runtime.shutdown().await;
+}
+
+/// The whole way: the model's stages, the fixed stop the risk engine puts behind them, the entry,
+/// and each stage on OKX.
+#[tokio::test]
+async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
+    let decision = json!({
+        "symbol": "BTCUSDT", "action": "LONG", "orderType": "MARKET", "entryPrice": null,
+        "stopLoss": null, "takeProfit": null, "reason": "test", "confidence": 0.5,
+        "expiresAt": null,
+        "trailingStages": { "kind": "RATIO", "stages": [
+            { "callback": 0.02, "sizePct": 100, "start": null },
+            { "callback": 0.012, "sizePct": 50, "start": "BREAKEVEN" },
+            { "callback": 0.005, "sizePct": 100, "start": 90000 },
+        ]},
+    });
+    let provider = Arc::new(Says(decision.to_string()));
+    let w = world_as(AccountVenue::okx_demo(), true, Some(provider)).await;
+    add_provider(&w).await;
+    let mut agent = okx_agent("staged", "AUTO");
+    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
+    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    agent.risk = serde_json::value::to_raw_value(&risk).unwrap();
+    let runtime = &w.state.runtime;
+    runtime
+        .call(move |r| rows::insert_agent(r.connection(), &agent).unwrap())
+        .await
+        .unwrap();
+    let record = runtime
+        .run_cycle("staged", CycleTrigger::RunOnce)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record["outcome"], "EXECUTED", "{record}");
+    runtime
+        .execution(ACCOUNT)
+        .await
+        .unwrap()
+        .positions(ACCOUNT.into())
+        .await
+        .unwrap();
+    let okx = w.okx.state();
+    let stop = &okx.placed[0]["attachAlgoOrds"][0]["slTriggerPx"];
+    assert_eq!(*stop, record["risk"]["sized"]["stopLoss"], "{record}");
+    let trails: Vec<_> = okx
+        .algo_placed
+        .iter()
+        .filter(|a| a["ordType"] == "move_order_stop")
+        .map(|a| a["callbackRatio"].clone())
+        .collect();
+    assert_eq!(trails, ["0.02", "0.012", "0.005"]);
+    drop(okx);
+    runtime.shutdown().await;
 }

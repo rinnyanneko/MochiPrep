@@ -189,6 +189,10 @@ pub struct PluginConnectView {
     /// Left out when true, so OKX's and Bybit's lists stay exactly as they were.
     #[serde(skip_serializing_if = "is_true")]
     pub trailing_spread: bool,
+    /// It holds several trailing stops on one position (`native_protection.trailing_stages`). Left
+    /// out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trailing_stages: bool,
     /// The exchange holds an entry's stop from its first fill (`attached_protection`). False where
     /// the stop is placed after the fill, so the web can say a new position is briefly
     /// unprotected. Left out when true, as above.
@@ -207,6 +211,7 @@ impl PluginConnectView {
             credential_fields: manifest.credential_fields.clone(),
             trailing_stop: manifest.capabilities.native_protection.trailing,
             trailing_spread: manifest.capabilities.native_protection.trailing_spread,
+            trailing_stages: manifest.capabilities.native_protection.trailing_stages,
             attached_protection: manifest.capabilities.attached_protection,
         }
     }
@@ -1869,7 +1874,8 @@ mod tests {
     }
 
     /// Only an exchange whose trailing stop takes no spread, or whose stop follows the fill, says
-    /// so; OKX's and Bybit's connect info keeps exactly its old keys.
+    /// so, and only one that holds trailing stages says that; Bybit's connect info keeps exactly
+    /// its old keys.
     #[test]
     fn connect_view_says_only_what_is_missing() {
         let view =
@@ -1878,17 +1884,16 @@ mod tests {
         assert_eq!(binance["trailingStop"], true);
         assert_eq!(binance["trailingSpread"], false);
         assert_eq!(binance["attachedProtection"], false);
-        for manifest in [
-            mochi_exchange_okx::manifest(),
-            mochi_exchange_bybit::manifest(),
+        assert_eq!(binance.get("trailingStages"), None);
+        let old = ["environments", "credentialFields", "trailingStop"];
+        let with_stages = [&old[..], &["trailingStages"]].concat();
+        for (manifest, expected) in [
+            (mochi_exchange_okx::manifest(), &with_stages[..]),
+            (mochi_exchange_bybit::manifest(), &old[..]),
         ] {
             let json = view(&manifest);
             let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
-            assert_eq!(
-                keys,
-                ["environments", "credentialFields", "trailingStop"],
-                "{json}"
-            );
+            assert_eq!(keys, expected, "{json}");
         }
     }
 

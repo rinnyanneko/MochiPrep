@@ -151,6 +151,23 @@ pub fn callback_refusal(
     Ok(None)
 }
 
+/// Why a stage can never start, or None: a short's break-even is below its entry by the whole
+/// spread, which may be the wider.
+pub fn never_starts(stages: &[TrailingStage]) -> Result<Option<String>, CoreError> {
+    for stage in stages {
+        if let Some(start) = &stage.spec.activation_price {
+            let price = Dec::parse(start)?;
+            if price.is_zero() || price.is_negative() {
+                return Ok(Some(format!(
+                    "stage {} can never start: its price would be {start}",
+                    stage.stage
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// `size_pct` of `quantity`, rounded down to a size that can be ordered.
 pub fn stage_quantity(quantity: &Dec, size_pct: u32, step: &Dec) -> Result<Dec, CoreError> {
     Ok(quantity
@@ -222,18 +239,14 @@ pub fn by_hand(
     }
     let cost = round_trip_cost(on.entry, on.fees)?;
     let mut stages = resolve(on.side, on.entry, plans, &cost, &tick)?;
+    if let Some(refused) = never_starts(&stages)? {
+        return Ok(Err(refused));
+    }
     for (stage, plan) in stages.iter_mut().zip(plans) {
         let Some(start) = &stage.spec.activation_price else {
             continue;
         };
         let price = Dec::parse(start)?;
-        // A short's break-even is below its entry by the whole spread, which may be the wider.
-        if price.is_zero() || price.is_negative() {
-            return Ok(Err(format!(
-                "stage {} can never start: its price would be {start}",
-                stage.stage
-            )));
-        }
         let ahead = match on.side {
             PositionSide::Long => price.gt(on.last),
             PositionSide::Short => price.lt(on.last),

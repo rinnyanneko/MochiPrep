@@ -4,12 +4,16 @@
 use std::collections::HashSet;
 
 use mochi_core::paper::validate_trailing;
+use mochi_core::staged;
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
-use mochi_domain::{Order, OrderSide, OrderStatus, OrderType, PositionSide, TrailingKind};
+use mochi_domain::{
+    Order, OrderSide, OrderStatus, OrderType, PaperAccountConfig, PositionSide, TrailingKind,
+};
 
 use crate::venue::VenueAdapter;
 
+use super::protection::{stage_error, stages_at};
 use super::{day_start_equity, dec, is_leg, side_text, EngineError, ExchangeEngine, Prepared};
 
 impl ExchangeEngine {
@@ -51,6 +55,7 @@ impl ExchangeEngine {
             has(&order.attached_stop_loss),
             has(&order.attached_take_profit),
             order.attached_trailing_stop.as_ref().map(|spec| spec.kind),
+            !order.attached_trailing_stages.is_empty(),
         ) {
             return Ok(Some(refusal));
         }
@@ -196,6 +201,13 @@ impl ExchangeEngine {
             }
         }
 
+        if !order.attached_trailing_stages.is_empty() {
+            let tick = dec(&prepared.registry.get(&order.symbol)?.price_tick)?;
+            if let Some(refused) = stages_refusal(order, &reference, &prepared.fees, &tick)? {
+                return Ok(Some(format!("INVALID_PROTECTION: {refused}")));
+            }
+        }
+
         let notional = dec(&order.quantity)?.mul(&reference);
         if notional.gt(&Dec::from_js_number(limits.max_notional)) {
             return Ok(Some(format!(
@@ -234,14 +246,66 @@ impl ExchangeEngine {
     }
 }
 
+/// Why the trailing stages an entry asks for are refused, or None. `reference` stands in for the
+/// fill's price. Each goes out after the fill on its own, so the entry must bring a fixed stop: that
+/// is what holds the position until then, and if one of them is refused.
+fn stages_refusal(
+    order: &Order,
+    reference: &Dec,
+    fees: &PaperAccountConfig,
+    tick: &Dec,
+) -> Result<Option<String>, EngineError> {
+    let plans = &order.attached_trailing_stages;
+    if order.attached_trailing_stop.is_some() {
+        return Ok(Some(
+            "a trailing stop and trailing stages cannot be set together".into(),
+        ));
+    }
+    if order
+        .attached_stop_loss
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Ok(Some(
+            "trailing stages need a stop loss sent with the entry".into(),
+        ));
+    }
+    if let Some(refused) = staged::shape_refusal(plans.iter().map(|p| p.size_pct)) {
+        return Ok(Some(refused));
+    }
+    let side = match order.side {
+        OrderSide::Buy => PositionSide::Long,
+        OrderSide::Sell => PositionSide::Short,
+    };
+    if let Some(refused) =
+        staged::callback_refusal(side, reference, plans, &[], tick).map_err(stage_error)?
+    {
+        return Ok(Some(refused));
+    }
+    let stages = stages_at(order, reference, fees, tick)?;
+    if let Some(refused) = staged::never_starts(&stages).map_err(stage_error)? {
+        return Ok(Some(refused));
+    }
+    for stage in &stages {
+        let refused = validate_trailing(side, reference, &stage.spec, tick).map_err(stage_error)?;
+        if let Some(refused) = refused {
+            return Ok(Some(format!("stage {}: {refused}", stage.stage)));
+        }
+    }
+    Ok(None)
+}
+
 /// The refusal for protection the venue does not hold itself, for the legs being placed.
 /// `trailing` is the kind of the trailing stop being placed, if any: a venue may hold trailing
 /// stops by ratio only (Binance), so a spread one would otherwise be sent as something else.
+/// `stages` is whether any of them is a trailing stage: a venue with room for one trailing stop per
+/// position (Bybit) would let each replace the last.
 pub(super) fn unsupported_protection(
     venue: &dyn VenueAdapter,
     stop_loss: bool,
     take_profit: bool,
     trailing: Option<TrailingKind>,
+    stages: bool,
 ) -> Option<String> {
     let held = venue.capabilities().native_protection;
     let missing = if stop_loss && !held.stop_loss {
@@ -252,6 +316,8 @@ pub(super) fn unsupported_protection(
         "trailing stops"
     } else if trailing == Some(TrailingKind::Spread) && !held.trailing_spread {
         "trailing stops by price distance"
+    } else if stages && !held.trailing_stages {
+        "trailing stages"
     } else {
         return None;
     };

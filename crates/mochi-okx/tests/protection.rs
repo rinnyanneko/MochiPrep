@@ -27,6 +27,8 @@ use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::{json, Value};
 
 mod common;
+#[path = "protection/staged.rs"]
+mod staged;
 
 use common::engine::{armed_of, ids_of, market_buy, now_of, NEXT_KEY};
 
@@ -4370,6 +4372,7 @@ async fn an_agent_protection_change_refuses_a_replacement_or_resize_after_risk_c
                 stop("73500"),
                 ProtectionOrderOptions {
                     retain: Default::default(),
+                    stages: None,
                     agent_id: Some("agent".into()),
                     decision_id: Some("checked".into()),
                     checked: Some(checked.clone()),
@@ -4414,6 +4417,7 @@ async fn an_agent_protection_change_checks_the_isolated_row_and_its_live_stop() 
             stop("74000"),
             ProtectionOrderOptions {
                 retain: Default::default(),
+                stages: None,
                 agent_id: Some("agent".into()),
                 decision_id: Some("checked".into()),
                 checked: Some(checked.clone()),
@@ -4481,6 +4485,7 @@ async fn a_stop_change_uses_the_liquidation_price_from_the_live_position() {
                 stop("73500"),
                 ProtectionOrderOptions {
                     retain: Default::default(),
+                    stages: None,
                     agent_id: None,
                     decision_id: None,
                     checked,
