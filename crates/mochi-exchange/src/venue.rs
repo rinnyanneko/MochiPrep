@@ -76,6 +76,7 @@ pub trait VenueAdapter: Send + Sync {
                 take_profit: true,
                 trailing: true,
                 trailing_spread: true,
+                trailing_stages: true,
             },
             key_permissions: true,
             demo: true,

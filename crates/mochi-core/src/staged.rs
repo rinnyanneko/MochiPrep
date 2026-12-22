@@ -4,8 +4,8 @@
 
 use mochi_decimal::Dec;
 use mochi_domain::{
-    AiStageStart, AiTrailingStages, PaperAccountConfig, PositionSide, StagePlan, StageStart,
-    StagedExit, TrailingKind, TrailingStage, TrailingStopSpec,
+    AiStageStart, AiTrailingStages, InstrumentSpecification, PaperAccountConfig, PositionSide,
+    StagePlan, StageStart, StagedExit, TrailingKind, TrailingStage, TrailingStopSpec,
 };
 
 use crate::paper::validate_trailing;
@@ -191,6 +191,78 @@ pub fn number_stages(
         .collect();
     stages.sort_by_key(|s| s.stage);
     Ok(stages)
+}
+
+/// The position the owner sets stages on.
+pub struct ByHand<'a> {
+    pub side: PositionSide,
+    pub entry: &'a Dec,
+    pub last: &'a Dec,
+    pub quantity: &'a Dec,
+    /// The stages in force.
+    pub current: &'a [TrailingStage],
+    pub fees: &'a PaperAccountConfig,
+    pub instrument: &'a InstrumentSpecification,
+}
+
+/// The stages the owner asks for on an open position, with every start as a price and the numbers
+/// of the unchanged ones kept, or why they are refused. A break-even that the price has already
+/// passed is a start at once. A stage too small to place is refused here, where the owner can be
+/// told, rather than left out.
+pub fn by_hand(
+    on: &ByHand<'_>,
+    plans: &[StagePlan],
+) -> Result<Result<Vec<TrailingStage>, String>, CoreError> {
+    if plans.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let tick = Dec::parse(&on.instrument.price_tick)?;
+    if let Some(refused) = callback_refusal(on.side, on.last, plans, on.current, &tick)? {
+        return Ok(Err(refused));
+    }
+    let cost = round_trip_cost(on.entry, on.fees)?;
+    let mut stages = resolve(on.side, on.entry, plans, &cost, &tick)?;
+    for (stage, plan) in stages.iter_mut().zip(plans) {
+        let Some(start) = &stage.spec.activation_price else {
+            continue;
+        };
+        let price = Dec::parse(start)?;
+        // A short's break-even is below its entry by the whole spread, which may be the wider.
+        if price.is_zero() || price.is_negative() {
+            return Ok(Err(format!(
+                "stage {} can never start: its price would be {start}",
+                stage.stage
+            )));
+        }
+        let ahead = match on.side {
+            PositionSide::Long => price.gt(on.last),
+            PositionSide::Short => price.lt(on.last),
+        };
+        // A stage in force with this very start is the one asked for again: keeping its price
+        // lets it be matched and left alone, best price and all.
+        let in_force = on
+            .current
+            .iter()
+            .any(|c| c.size_pct == stage.size_pct && c.spec == stage.spec);
+        if plan.start == StageStart::Breakeven && !ahead && !in_force {
+            stage.spec.activation_price = None;
+        }
+    }
+    let stages = number_stages(on.current, stages)?;
+    let step = Dec::parse(&on.instrument.quantity_step)?;
+    let min = Dec::parse(&on.instrument.min_quantity)?;
+    for stage in stages.iter().filter(|s| s.size_pct < 100) {
+        // One left as it was keeps the size it was made with.
+        if !on.current.contains(stage)
+            && stage_quantity(on.quantity, stage.size_pct, &step)?.lt(&min)
+        {
+            return Ok(Err(format!(
+                "A trailing stop of {}% is below the minimum size of this position",
+                stage.size_pct
+            )));
+        }
+    }
+    Ok(Ok(stages))
 }
 
 /// Same kind, callback and activation, compared as numbers so `0.01` equals `0.010`.

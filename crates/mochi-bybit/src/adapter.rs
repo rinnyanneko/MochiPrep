@@ -764,6 +764,7 @@ impl VenueAdapter for BybitAdapter {
                 // Ruling 2: Bybit's trailing stop is a position setting without an id.
                 trailing: false,
                 trailing_spread: true,
+                trailing_stages: false,
             },
             key_permissions: true,
             demo: true,

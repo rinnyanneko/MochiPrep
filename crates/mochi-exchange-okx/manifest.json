@@ -10,7 +10,7 @@
     { "name": "passphrase", "label": "Passphrase", "secret": true }
   ],
   "capabilities": {
-    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true, "trailing_stages": true },
     "key_permissions": true,
     "demo": true,
     "client_order_lookup_window_secs": null,

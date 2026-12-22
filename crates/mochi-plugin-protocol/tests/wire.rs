@@ -404,6 +404,32 @@ fn okx_0_1_1_manifest_has_the_new_defaults() {
     assert!(!manifest.feed.unwrap().instruments_partial);
 }
 
+/// Only a plugin that says so may be sent several trailing stops: one built before the field
+/// existed says nothing.
+#[test]
+fn only_okx_declares_trailing_stages() {
+    let stages = |file: &str| {
+        let manifest: Manifest = serde_json::from_str(file).unwrap();
+        manifest.capabilities.native_protection.trailing_stages
+    };
+    assert!(stages(include_str!(
+        "../../mochi-exchange-okx/manifest.json"
+    )));
+    for (case, file) in [
+        ("OKX 0.1.1", OKX_0_1_1_MANIFEST),
+        (
+            "Bybit",
+            include_str!("../../mochi-exchange-bybit/manifest.json"),
+        ),
+        (
+            "Binance",
+            include_str!("../../mochi-exchange-binance/manifest.json"),
+        ),
+    ] {
+        assert!(!stages(file), "{case}");
+    }
+}
+
 #[test]
 fn bybit_manifest_decodes() {
     let manifest: Manifest = serde_json::from_str(BYBIT_MANIFEST).unwrap();

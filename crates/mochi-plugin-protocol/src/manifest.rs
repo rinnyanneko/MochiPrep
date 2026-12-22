@@ -99,6 +99,11 @@ pub struct NativeProtection {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[schemars(extend("default" = true))]
     pub trailing_spread: bool,
+    /// The exchange holds several trailing stops on one position at once, each an order of its own
+    /// with its own size and activation price, and all of them only ever close it. Absent is
+    /// false, and false is left out when written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trailing_stages: bool,
 }
 
 /// The most rows each paged call returns; a shorter page is the last.
