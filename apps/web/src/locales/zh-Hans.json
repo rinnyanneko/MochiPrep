@@ -1034,5 +1034,9 @@
   "Number of stages": "段数",
   "Exactly": "固定",
   "The agent picks, up to": "由代理决定，最多",
-  "Stages": "段"
+  "Stages": "段",
+  "This page stopped because of an error": "此页面发生错误而停止",
+  "Agents and orders run in the backend and are not affected. Reload to open the page again.": "代理与订单在后端运行，不受影响。重新加载即可再次打开此页。",
+  "Reload the page": "重新加载页面",
+  "The backend's answer could not be read": "无法读取后端的响应"
 }

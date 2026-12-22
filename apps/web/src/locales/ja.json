@@ -1034,5 +1034,9 @@
   "Number of stages": "段階の数",
   "Exactly": "固定",
   "The agent picks, up to": "エージェントが選ぶ（最大）",
-  "Stages": "段階"
+  "Stages": "段階",
+  "This page stopped because of an error": "エラーのためこのページは停止しました",
+  "Agents and orders run in the backend and are not affected. Reload to open the page again.": "エージェントと注文はバックエンドで動作しており、影響はありません。再読み込みするとページを開き直せます。",
+  "Reload the page": "ページを再読み込み",
+  "The backend's answer could not be read": "バックエンドの応答を読み取れませんでした"
 }

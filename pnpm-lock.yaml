@@ -211,6 +211,9 @@ importers:
       '@fontsource-variable/noto-sans-tc':
         specifier: ^5.3.1
         version: 5.3.1
+      '@fontsource/mochiy-pop-p-one':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@mochiprep/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -453,6 +456,9 @@ packages:
 
   '@fontsource-variable/noto-sans-tc@5.3.1':
     resolution: {integrity: sha512-gueh+AySNkihE+HvizXLHltxt5/xVFSvw6ISnKTlpb/lG5QQm6u/KwuempTJ/jDYMST3xwiERYTTyseoJ/Kxew==}
+
+  '@fontsource/mochiy-pop-p-one@5.3.1':
+    resolution: {integrity: sha512-CidG5p55RC/q7KJCUc5MFe1a8cUYNisOp7FO57fPf/sqyDaf2VCHanRRTEzhdCHv7gYcjc5wsc7YPFiEaJdUJg==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -2021,6 +2027,8 @@ snapshots:
   '@fontsource-variable/noto-sans-sc@5.3.1': {}
 
   '@fontsource-variable/noto-sans-tc@5.3.1': {}
+
+  '@fontsource/mochiy-pop-p-one@5.3.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
