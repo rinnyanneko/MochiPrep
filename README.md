@@ -197,6 +197,8 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - Several trailing stops on one position work only on paper and replay accounts.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
 - Bybit has no trailing stops, and its closed positions are not counted in the Arena.
+- The Discord and Telegram plugins have only been run against a simulated Discord and Telegram, never the real ones.
+- Desktop notifications have not been seen on a screen yet: on the developer's computer, Windows refuses them from a build run out of the project folder. **Test desktop notification** in **Settings > General > Desktop** shows whether yours appear.
 - Binance trails by ratio only, places each fill's stop after the fill, and its closed positions are not counted in the Arena.
 - Other exchanges are planned but not available.
 

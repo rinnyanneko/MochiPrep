@@ -4,6 +4,8 @@ The official Telegram plugin runs a bot of your own. It posts your notifications
 
 The bot runs on your computer. It works only while MochiPrep is running and online there. Nobody else runs a server for it, and MochiPrep's authors cannot see it.
 
+The plugin has only been run against a simulated Telegram, never Telegram itself, channels included.
+
 You need a Telegram account.
 
 ## 1. Create the bot
