@@ -212,11 +212,7 @@ impl ReplayMarketData {
         let tape = &pair.tape;
         let candle = tape.candle(self.cursor);
         let tick: f64 = pair.price_tick.parse().unwrap();
-        let decimals = pair
-            .price_tick
-            .split('.')
-            .nth(1)
-            .map_or(0, |fraction| fraction.len());
+        let decimals = pair.price_tick.split('.').nth(1).map_or(0, str::len);
         let half = tick.max(js_round(candle.close * SPREAD_FRACTION / tick) * tick);
         let ts = candle.time + MINUTE_MS;
         Quote {

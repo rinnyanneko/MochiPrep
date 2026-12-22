@@ -61,7 +61,7 @@ function useMood(): MochiMood {
 }
 
 /** `icon` shows only the sign, for the collapsed sidebar and the phone; the name stays for a screen reader. */
-function StopAllButton({ className, icon }: { className?: string; icon?: boolean }) {
+function StopAllButton({ className, icon }: Readonly<{ className?: string; icon?: boolean }>) {
   const agents = useApp((s) => s.agents);
   const armed = useApp((s) => s.exchange.some((e) => isLiveVenue(e.venue) && e.armed));
   const venues = useApp((s) => s.exchange);
@@ -100,7 +100,7 @@ function StopAllButton({ className, icon }: { className?: string; icon?: boolean
 }
 
 /** The mark and mascot. Its mood ticks every second, so it re-renders alone, not the whole sidebar. */
-function Brand({ collapsed }: { collapsed: boolean }) {
+function Brand({ collapsed }: Readonly<{ collapsed: boolean }>) {
   const mood = useMood();
   return (
     <div className={cn('items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex', collapsed && 'justify-center px-0')} title={collapsed ? t(MOOD_LABEL[mood]) : undefined}>

@@ -77,7 +77,7 @@ export interface TradingChartProps {
   marketExchange: string | undefined;
 }
 
-export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId, venue, marketExchange }: TradingChartProps) {
+export function TradingChart({ symbol, symbols, onSymbol, quote, tick, accountId, venue, marketExchange }: Readonly<TradingChartProps>) {
   const dateTime = useDateTime();
   const [box, height] = useRoomAboveTable();
   const [timeframe, setTimeframe] = useRemembered<Timeframe>('trading.timeframe', '5m', oneOf(TIMEFRAMES));

@@ -101,7 +101,7 @@ function ResetAccount({ account }: { account: AccountView }) {
   );
 }
 
-function DeleteAccount({ account }: { account: AccountView }) {
+function DeleteAccount({ account }: Readonly<{ account: AccountView }>) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const remove = async () => {

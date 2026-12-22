@@ -209,7 +209,7 @@ export function Segmented<T extends string>({
 /** A column of a [`Table`]; `figure` heads a column of numbers, which stand right-aligned like their cells. */
 export type Head = string | { figure: string };
 
-export function Table({ head, children, empty }: { head: Head[]; children: ReactNode; empty?: string | false }) {
+export function Table({ head, children, empty }: Readonly<{ head: Head[]; children: ReactNode; empty?: string | false }>) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-[13px]">

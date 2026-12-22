@@ -19,7 +19,7 @@ export function NewsPanel({ symbol, exchange }: Readonly<{ symbol: SymbolId; exc
     <div data-testid="news-panel">
       <p className="px-5 py-3 text-xs text-ink-3">{t('Latest headlines, this coin first. Third-party text, unverified. DYOR.')}</p>
       {(error || data?.error) && <p className="px-5 pb-2 text-xs text-warn">{error ?? data?.error}</p>}
-      {data && data.items.length === 0 && !error && <p className="px-5 pb-4 text-[13px] text-ink-3">{t('No recent headlines.')}</p>}
+      {data?.items.length === 0 && !error && <p className="px-5 pb-4 text-[13px] text-ink-3">{t('No recent headlines.')}</p>}
       <ul className="divide-y divide-line">
         {data?.items.map((item) => (
           <li key={item.id} className="px-5 py-2" data-testid="news-item">

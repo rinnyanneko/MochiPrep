@@ -69,7 +69,7 @@ export function useCurrentAccount() {
 }
 
 /** A time short enough for a table; the full one, with its offset, is on hover. */
-export function When({ ts }: { ts: number | null | undefined }) {
+export function When({ ts }: Readonly<{ ts: number | null | undefined }>) {
   const zone = useApp((s) => s.timeZone);
   return <time title={formatDateTime(ts, zone)} dateTime={ts ? new Date(ts).toISOString() : undefined}>{formatShortTime(ts, zone)}</time>;
 }
@@ -358,7 +358,7 @@ export function OrdersTable({ orders, cancellable, exchange, emptyText }: Readon
   );
 }
 
-export function FillsTable({ fills, emptyText = t('No fills yet.') }: { fills: Fill[]; emptyText?: string }) {
+export function FillsTable({ fills, emptyText = t('No fills yet.') }: Readonly<{ fills: Fill[]; emptyText?: string }>) {
   const tickOf = usePriceTicks();
   return (
     <Table head={[t('Time'), t('Symbol'), t('Side'), { figure: t('Size') }, { figure: t('Price') }, { figure: t('Fee') }, { figure: t('Realized {pnl}') }, t('Liquidity'), t('Fill')]} empty={fills.length === 0 && emptyText}>
