@@ -247,7 +247,23 @@ pub(super) fn risk(input: Input) -> Checked {
     // Optional: risk settings saved before it existed have none, and none means no floor.
     f.optional("minConfidence", |v| number(v, 0.0, 1.0));
     f.optional("trailInsteadOfTakeProfit", check_bool);
-    f.strict()
+    f.optional("stagedTrailingExit", |v| {
+        let mut f = Fields::new(v)?;
+        let most = mochi_core::staged::MAX_STAGES as f64;
+        f.required("count", |v| check_number(v, &NumberRule::int(1.0, most)));
+        f.required("exact", check_bool);
+        f.strict()
+    });
+    let both = f.output.contains_key("stagedTrailingExit")
+        && f.output.get("trailInsteadOfTakeProfit") == Some(&json!(true));
+    let checked = f.strict()?;
+    if both {
+        return Err(vec![Issue {
+            path: vec!["stagedTrailingExit".into()],
+            message: "cannot be combined with trailInsteadOfTakeProfit".into(),
+        }]);
+    }
+    Ok(checked)
 }
 pub(super) fn agent_input(input: Input) -> Checked {
     let mut f = Fields::new(input)?;
@@ -387,6 +403,23 @@ fn ai_trailing(input: Input) -> Checked {
     f.nullable("activationPrice", |v| check_number(v, &POSITIVE));
     f.strict()
 }
+fn ai_stages(input: Input) -> Checked {
+    let mut f = Fields::new(input)?;
+    f.required("kind", |v| check_enum(v, TRAILING_KINDS));
+    f.required("stages", |v| {
+        list(v, |v| {
+            let mut f = Fields::new(v)?;
+            f.required("callback", |v| check_number(v, &POSITIVE));
+            f.required("sizePct", stage_size);
+            f.nullable("start", |v| match v {
+                Some(Value::String(s)) if s == "BREAKEVEN" => Ok(json!(s)),
+                other => check_number(other, &POSITIVE),
+            });
+            f.strict()
+        })
+    });
+    f.strict()
+}
 fn datetime(input: Input) -> Checked {
     let value = check_string(input, &StringRule::PLAIN)?;
     // Zod's ISO grammar includes calendar leap years and mandatory qualified seconds.
@@ -413,6 +446,7 @@ pub(super) fn ai_decision(input: Input) -> Checked {
     f.required("confidence", |v| number(v, 0.0, 1.0));
     f.nullable("expiresAt", datetime);
     f.nullish("trailingStop", ai_trailing);
+    f.nullish("trailingStages", ai_stages);
     let needs_price = f.output.get("orderType") == Some(&json!("LIMIT"))
         && f.output.get("entryPrice") == Some(&Value::Null)
         && matches!(

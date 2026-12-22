@@ -4,7 +4,7 @@ import type { DecisionRecord } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { actionLabel } from '@/lib/effect';
 import { money, price, qty } from '@/lib/format';
-import { trailingText } from '@/lib/protection';
+import { aiStagesText, trailingText } from '@/lib/protection';
 import { isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, useDateTime, usePriceTicks, useSourceSignals } from '@/store';
 import { actionTone, VenueBadge } from './trading';
@@ -15,6 +15,8 @@ function SignalRow({ signal, tick, onExecute }: { signal: DecisionRecord; tick: 
   const dateTime = useDateTime();
   const ai = signal.decision!;
   const sized = signal.risk?.sized;
+  // A staged entry's stop is worked out by the risk engine, not suggested by the model.
+  const stop = ai.stopLoss ?? sized?.stopLoss ?? null;
   const venue = useApp((s) => s.accounts.find((a) => a.id === signal.accountId)?.venue) ?? signal.venue;
   return (
     <div className="border-t border-line px-5 py-3" data-testid="signal-row">
@@ -32,8 +34,9 @@ function SignalRow({ signal, tick, onExecute }: { signal: DecisionRecord; tick: 
       {sized && (
         <div className="num mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-ink-2">
           <span>{t('Entry ~{referencePrice}', { referencePrice: price(sized.referencePrice, signal.symbol, tick) })}</span>
-          <span>SL {ai.stopLoss === null ? '–' : price(ai.stopLoss, signal.symbol, tick)}</span>
+          <span>SL {stop === null ? '–' : price(stop, signal.symbol, tick)}</span>
           <span>TP {ai.takeProfit === null ? '–' : price(ai.takeProfit, signal.symbol, tick)}</span>
+          {ai.trailingStages && <span>{t('Trailing {detail}', { detail: aiStagesText(ai.trailingStages) })}</span>}
           <span>{t('Size {quantity}', { quantity: qty(sized.quantity) })}</span>
           <span>{t('Notional {notional}', { notional: money(sized.notional) })}</span>
           <span>{t('Risk {riskAmount}', { riskAmount: money(sized.riskAmount) })}</span>

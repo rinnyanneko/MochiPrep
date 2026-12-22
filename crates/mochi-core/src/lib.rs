@@ -10,5 +10,6 @@ pub mod performance;
 pub mod perp;
 pub mod protection_change;
 pub mod risk;
+pub mod staged;
 
 pub use error::CoreError;

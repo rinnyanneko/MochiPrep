@@ -330,6 +330,7 @@ pub(super) fn record_deferred_protection(
         decision_id: entry.decision_id.clone(),
     };
     let target = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
@@ -772,6 +773,7 @@ pub(crate) fn effective_of(map: &ProtectionMap, symbol: &str) -> Protection {
     let entry = map.get(symbol);
     let leg = |leg: Leg| entry.and_then(|e| e.leg(leg));
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: leg(Leg::Sl).and_then(|row| row.trigger_price.clone()),
         take_profit: leg(Leg::Tp).and_then(|row| row.trigger_price.clone()),
         trailing_stop: leg(Leg::Trail).and_then(spec_of),
@@ -915,6 +917,9 @@ pub(crate) fn protection_row(
         _ => None,
     };
     Order {
+        attached_trailing_stages: Vec::new(),
+        trailing_size_pct: None,
+        trailing_stage: None,
         client_order_id: id.clone(),
         id,
         account_id: source.account_id.clone(),
@@ -963,6 +968,7 @@ pub(crate) fn record_attached(
     now: i64,
 ) -> Result<(), EngineError> {
     let protection = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
@@ -1366,6 +1372,7 @@ impl ExchangeEngine {
             }
         }
         let target = Protection {
+            trailing_stages: Vec::new(),
             stop_loss: align(&requested.stop_loss, &tick)?,
             // Retained legs keep their exchange prices and sizes even if the tick changed.
             take_profit: if retain.take_profit {
@@ -3210,6 +3217,7 @@ impl ExchangeEngine {
                 decision_id: parent.decision_id.clone(),
             };
             let level = Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: pending.trigger_price.clone(),
                 take_profit: None,
                 trailing_stop: None,
@@ -3465,6 +3473,7 @@ impl ExchangeEngine {
                 decision_id: row.decision_id.clone(),
             };
             let level = Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: row.trigger_price.clone(),
                 take_profit: None,
                 trailing_stop: None,
@@ -4944,6 +4953,7 @@ impl ExchangeEngine {
             return Ok(());
         };
         let protection = Protection {
+            trailing_stages: Vec::new(),
             stop_loss: (leg == Leg::Sl).then(|| level.clone()),
             take_profit: (leg == Leg::Tp).then_some(level),
             trailing_stop: None,

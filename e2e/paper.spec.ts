@@ -37,8 +37,9 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
 
   await page.getByRole('button', { name: /^Edit stop and target for/ }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: 'Percent' }).click();
-  await dialog.getByLabel('Trailing callback').fill('1');
+  // A new row closes everything, starts at once and trails by percent: an ordinary trailing stop.
+  await dialog.getByRole('button', { name: 'Add trailing stop' }).click();
+  await dialog.getByLabel('Callback (%)').fill('1');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toHaveCount(0);
 

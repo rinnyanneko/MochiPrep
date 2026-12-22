@@ -32,6 +32,7 @@ fn classifies_every_case_as_node_does() {
 #[test]
 fn an_unreadable_price_is_an_error_not_a_verdict() {
     let before = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some("95".into()),
         take_profit: None,
         trailing_stop: None,

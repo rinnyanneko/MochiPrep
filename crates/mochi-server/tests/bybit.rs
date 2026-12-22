@@ -1671,6 +1671,17 @@ async fn bybit_agent_never_needs_a_trailing_stop() {
     trails["risk"]["trailInsteadOfTakeProfit"] = json!(true);
     let (status, _) = w.send("POST", "/api/agents", Some(trails)).await;
     assert_eq!(status, 400);
+    let mut staged = input.clone();
+    staged["allowTrailingStop"] = json!(false);
+    staged["risk"]["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    let (status, body) = w.send("POST", "/api/agents", Some(staged)).await;
+    assert_eq!(
+        (status, body),
+        (
+            400,
+            json!({ "error": "Staged trailing stops are not available on Bybit yet." })
+        )
+    );
     let mut plain = input;
     plain["allowTrailingStop"] = json!(false);
     let (status, body) = w.send("POST", "/api/agents", Some(plain)).await;

@@ -76,6 +76,7 @@ pub static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
 /// A market buy of `quantity` BTCUSDT at 3x on `account`, under a fresh key.
 pub fn market_buy(account: &str, quantity: &str, stop_loss: Option<&str>) -> OrderRequest {
     OrderRequest {
+        trailing_stages: Vec::new(),
         account_id: account.into(),
         client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
         symbol: "BTCUSDT".into(),

@@ -2902,6 +2902,7 @@ version = "0.2.1"
 dependencies = [
  "mochi-ai",
  "mochi-core",
+ "mochi-decimal",
  "mochi-domain",
  "mochi-vault",
  "rusqlite",

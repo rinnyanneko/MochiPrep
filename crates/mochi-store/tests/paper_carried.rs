@@ -290,6 +290,14 @@ impl PaperStore for AuditedStore {
     fn list_open_orders(&self, account_id: &str) -> Result<Vec<Order>, StoreFailure> {
         self.inner.list_open_orders(account_id)
     }
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.inner.list_ended_stages(account_id, symbol, since)
+    }
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
@@ -517,6 +525,7 @@ fn every_engine_write_is_inside_a_transaction() {
         .unwrap();
     let trailing = serde_json::from_value(json!({ "kind": "RATIO", "callback": "0.05" })).unwrap();
     let protection = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: Some(trailing),

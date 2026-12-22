@@ -1467,6 +1467,7 @@ impl ExchangeEngine {
                 .map_err(|_| EngineError::message("Invalid quantity step"))?
         };
         let request = OrderRequest {
+            trailing_stages: Vec::new(),
             account_id,
             client_order_id,
             symbol,
@@ -1766,6 +1767,9 @@ impl ExchangeEngine {
     fn build_order(&self, request: &OrderRequest) -> Order {
         let now = self.now();
         Order {
+            attached_trailing_stages: Vec::new(),
+            trailing_size_pct: None,
+            trailing_stage: None,
             id: (self.deps.new_id)("ord"),
             account_id: request.account_id.clone(),
             client_order_id: request.client_order_id.clone(),

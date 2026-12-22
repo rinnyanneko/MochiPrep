@@ -104,6 +104,16 @@ describe('buildPriceLines', () => {
     expect(lines).toContainEqual({ id: 'trail:p1', price: 110.88, label: 'Trailing SL', tone: 'fall' });
   });
 
+  it('draws every stage at its trigger, or where it starts', () => {
+    const stage = { kind: 'RATIO', callback: '0.01', extreme: null, quantity: '1' } as const;
+    const lines = buildPriceLines([position({ trailingStages: [
+      { ...stage, stage: 1, sizePct: 100, activationPrice: null, triggerPrice: '98' },
+      { ...stage, stage: 3, sizePct: 50, activationPrice: '115', triggerPrice: null },
+    ] })], [], 'BTCUSDT', 111);
+    expect(lines).toContainEqual({ id: 'trail:p1:1', price: 98, label: 'Trailing SL 1 (100%)', tone: 'fall' });
+    expect(lines).toContainEqual({ id: 'trail:p1:3', price: 115, label: 'Trailing SL 3 (50%) activates', tone: 'info' });
+  });
+
   it('draws a trailing stop that waits for its activation price there', () => {
     const waiting = { kind: 'RATIO', callback: '0.01', activationPrice: '115', extreme: null, triggerPrice: null } as const;
     const lines = buildPriceLines([position({ trailingStop: waiting })], [], 'BTCUSDT', 111);

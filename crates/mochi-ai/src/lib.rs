@@ -11,7 +11,7 @@ pub use mock::MockProvider;
 pub use prompt::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
     with_no_venue_trailing, with_owner_message, with_past_trades, with_ratio_only_trailing,
-    with_refusal, with_trailing_exit,
+    with_refusal, with_staged_exit, with_trailing_exit,
 };
 pub use redact::redact_secrets;
 pub use remote::{RemoteOptions, RemoteProvider};

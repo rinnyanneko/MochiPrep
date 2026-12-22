@@ -104,6 +104,11 @@ export function buildPriceLines(positions: PositionView[], orders: Order[], symb
     // A line at 0 would flatten the candles: an exchange may send 0 until the stop is active.
     if (trail && Number(trail.triggerPrice) > 0) lines.push({ id: id('trail'), price: Number(trail.triggerPrice), label: t('Trailing SL'), tone: 'fall' });
     else if (trail && Number(trail.activationPrice) > 0) lines.push({ id: id('trail'), price: Number(trail.activationPrice), label: t('Trailing SL activates'), tone: 'info' });
+    for (const s of position.trailingStages ?? []) {
+      const name = { stage: s.stage, size: s.sizePct };
+      if (Number(s.triggerPrice) > 0) lines.push({ id: `${id('trail')}:${s.stage}`, price: Number(s.triggerPrice), label: t('Trailing SL {stage} ({size}%)', name), tone: 'fall' });
+      else if (Number(s.activationPrice) > 0) lines.push({ id: `${id('trail')}:${s.stage}`, price: Number(s.activationPrice), label: t('Trailing SL {stage} ({size}%) activates', name), tone: 'info' });
+    }
     if (Number(position.liquidationPrice) > 0) lines.push({ id: id('liq'), price: Number(position.liquidationPrice), label: t('Liq'), tone: 'warn' });
   }
   for (const order of orders) {
@@ -122,7 +127,9 @@ export function buildSignalLines(signals: DecisionRecord[], symbol: SymbolId): P
     const key = `signal:${signal.id}`;
     const lines: PriceLineSpec[] = [{ id: `${key}:entry`, price: Number(entry), label: t('Suggested {action}', { action: actionLabel(ai.action) }), tone: 'info' }];
     if (ai.takeProfit !== null) lines.push({ id: `${key}:tp`, price: ai.takeProfit, label: t('Suggested TP'), tone: 'rise' });
-    if (ai.stopLoss !== null) lines.push({ id: `${key}:sl`, price: ai.stopLoss, label: t('Suggested SL'), tone: 'fall' });
+    // A staged entry's stop is worked out by the risk engine, not suggested by the model.
+    const stop = ai.stopLoss ?? (signal.risk?.sized?.stopLoss ? Number(signal.risk.sized.stopLoss) : null);
+    if (stop !== null) lines.push({ id: `${key}:sl`, price: stop, label: t('Suggested SL'), tone: 'fall' });
     return lines;
   });
 }

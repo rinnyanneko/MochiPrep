@@ -58,6 +58,17 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Staged trailing stops are Rust only; Node has no such columns.
+                if table == "orders"
+                    && [
+                        "trailing_stage",
+                        "trailing_size_pct",
+                        "attached_trailing_stages",
+                    ]
+                    .contains(&name.as_str())
+                {
+                    continue;
+                }
                 // Grouping columns added after the Node fixtures were frozen.
                 if table == "accounts"
                     && ["master_uid", "group_label", "market_exchange"].contains(&name.as_str())

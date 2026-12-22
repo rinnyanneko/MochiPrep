@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RISK_SETTINGS, type AgentTemplate } from '@mochiprep/shared';
-import { copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
+import { withStagedExit, withTrailInstead, copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
 
 const template: AgentTemplate = {
   id: 'builtin_balanced',
@@ -45,6 +45,25 @@ describe('agent templates', () => {
   it('reads a template saved before the past-trades switch as off', () => {
     const { learnFromTrades: _, ...older } = template;
     expect(settingsFromTemplate(older as AgentTemplate).learnFromTrades).toBe(false);
+  });
+
+  it('keeps the staged exit through an export and import', () => {
+    const staged = { ...template, risk: { ...template.risk, stagedTrailingExit: { count: 4, exact: false } } };
+    expect(settingsFromTemplate(staged).risk.stagedTrailingExit).toEqual({ count: 4, exact: false });
+    const [read] = parseTemplateFile(exportTemplates([staged]));
+    expect(read!.risk.stagedTrailingExit).toEqual({ count: 4, exact: false });
+  });
+
+  it('turns either exit on only by turning the other off', () => {
+    const settings = settingsFromTemplate({ ...template, risk: { ...template.risk, trailInsteadOfTakeProfit: true } });
+    const staged = { ...settings, ...withStagedExit(settings, true) };
+    expect(staged.risk).toMatchObject({ stagedTrailingExit: { count: 3, exact: true }, trailInsteadOfTakeProfit: false });
+    const trails = { ...staged, ...withTrailInstead(staged, true) };
+    expect(trails.risk.trailInsteadOfTakeProfit).toBe(true);
+    expect(trails.risk).not.toHaveProperty('stagedTrailingExit');
+    expect(trails.allowTrailingStop).toBe(true);
+    // Off is absent, as for an agent that never had it.
+    expect(withStagedExit(staged, false).risk).not.toHaveProperty('stagedTrailingExit');
   });
 
   it('names copies uniquely within the length limit', () => {

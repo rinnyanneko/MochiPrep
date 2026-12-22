@@ -1,6 +1,6 @@
-import { CircleCheck, CircleX, Pencil, Trash2 } from 'lucide-react';
+import { CircleCheck, CircleX, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { INSTRUMENTS } from '@mochiprep/shared';
+import { INSTRUMENTS, MAX_TRAILING_STAGES } from '@mochiprep/shared';
 import type {
   AccountVenue,
   DecisionOutcome,
@@ -21,9 +21,9 @@ import { groupAccounts } from '@/lib/accountGroups';
 import { api } from '@/lib/api';
 import { actionLabel, sideLabel } from '@/lib/effect';
 import { UNKNOWN_TICK, money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
-import { externalBadgeLabel, trailingText } from '@/lib/protection';
+import { NEW_ROW, aiStagesText, externalBadgeLabel, isDecimal, lacksStop, rowProblem, rowsOf, sameRow, shiftPoint, stagesText, trailingChange, trailingText, type StageRow } from '@/lib/protection';
 import { directionTerm } from '@/lib/terms';
-import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, venueSuffix } from '@/lib/venue';
 import { formatDateTime, formatShortTime } from '@/lib/display';
 import { cn } from '@/lib/utils';
 import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
@@ -77,36 +77,58 @@ export function When({ ts }: { ts: number | null | undefined }) {
 export const sideBadge = (side: Position['side']) => <Badge tone={side === 'LONG' ? 'rise' : 'fall'}>{directionTerm(side)}</Badge>;
 const orderSide = ({ side, effect }: Order | Fill) => <span className={cn('whitespace-nowrap', side === 'BUY' ? 'text-rise' : 'text-fall')}>{sideLabel(side, effect)}</span>;
 
-/** Moves the decimal point of a plain decimal string, so a percent and a ratio convert without float math. */
-function shiftPoint(value: string, places: number): string {
-  const [int = '', frac = ''] = value.trim().split('.');
-  let digits = int + frac;
-  let point = int.length + places;
-  if (point <= 0) {
-    digits = '0'.repeat(1 - point) + digits;
-    point = 1;
-  } else if (point > digits.length) {
-    digits += '0'.repeat(point - digits.length);
-  }
-  const whole = digits.slice(0, point).replace(/^0+(?=\d)/, '') || '0';
-  const rest = trimTrailingZeros(digits.slice(point));
-  return rest ? `${whole}.${rest}` : whole;
-}
-
-/** A scan, not `/0+$/`: that regex retries from every zero of a long run and goes quadratic. */
-function trimTrailingZeros(s: string): string {
-  let end = s.length;
-  while (end > 0 && s[end - 1] === '0') end--;
-  return s.slice(0, end);
-}
-const isDecimal = (v: string) => /^\d+(\.\d+)?$/.test(v.trim());
-
 type TrailKind = TrailingStopSpec['kind'] | 'NONE';
 
 /** The trailing kinds the dialog offers: Price (a spread) only where the exchange can trail by one. */
 export function trailKindOptions(canSpread: boolean): { value: TrailKind; label: string }[] {
   const options: { value: TrailKind; label: string }[] = [{ value: 'NONE', label: t('None') }, { value: 'RATIO', label: t('Percent') }];
   return canSpread ? [...options, { value: 'SPREAD', label: t('Price') }] : options;
+}
+
+// New rows have no stage number yet; this gives each a key that stays when a row above is removed.
+let newRows = 0;
+
+/** Several trailing stops at once. Each is an order of its own, and the first to fill leaves the rest in place. */
+export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; onChange(rows: StageRow[]): void }>) {
+  const set = (index: number, patch: Partial<StageRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  return (
+    <div className="space-y-3">
+      <span className="block text-xs font-semibold text-ink-2">{t('Trailing stops')}</span>
+      {rows.map((row, i) => {
+        const was = before.find((b) => b.stage !== undefined && b.stage === row.stage);
+        return (
+          <div key={row.key ?? `stage-${row.stage}`} className="rounded-md border border-line p-3" data-testid="trailing-row">
+            <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3">
+              <Field label={t('Trail by')}>
+                <Select value={row.kind} onChange={(e) => set(i, { kind: e.target.value as StageRow['kind'], callback: '' })}>
+                  <option value="RATIO">{t('Percent')}</option>
+                  {canSpread && <option value="SPREAD">{t('Price')}</option>}
+                </Select>
+              </Field>
+              <Field label={row.kind === 'RATIO' ? t('Callback (%)') : t('Callback (USDT)')}>
+                <Input inputMode="decimal" value={row.callback} onChange={(e) => set(i, { callback: e.target.value })} />
+              </Field>
+              <Field label={t('Size (%)')}><Input inputMode="numeric" value={row.sizePct} onChange={(e) => set(i, { sizePct: e.target.value })} /></Field>
+              <Field label={t('Starts')} className={row.start === 'PRICE' ? undefined : 'sm:col-span-2'}>
+                <Select value={row.start} onChange={(e) => set(i, { start: e.target.value as StageRow['start'] })}>
+                  <option value="NOW">{t('At once')}</option>
+                  <option value="BREAKEVEN">{t('At break-even')}</option>
+                  <option value="PRICE">{t('At a price')}</option>
+                </Select>
+              </Field>
+              {row.start === 'PRICE' && <Field label={t('Start price')}><Input inputMode="decimal" value={row.price} onChange={(e) => set(i, { price: e.target.value })} /></Field>}
+              <Button size="sm" variant="ghost" className="mb-1 justify-self-end max-sm:col-start-2" onClick={() => onChange(rows.filter((_, j) => j !== i))}><X /> {t('Remove')}</Button>
+            </div>
+            {was?.active && !sameRow(row, was) && <p className="mt-2 text-[11px] text-ink-3">{t('Changed: this one starts over and loses the best price it had tracked.')}</p>}
+          </div>
+        );
+      })}
+      {rows.length < MAX_TRAILING_STAGES && <Button size="sm" onClick={() => onChange([...rows, { ...NEW_ROW, key: `new-${++newRows}` }])}><Plus /> {t('Add trailing stop')}</Button>}
+      {lacksStop(stopLoss, rows) && (
+        <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="no-stop">{t('Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.')}</p>
+      )}
+    </div>
+  );
 }
 
 function ProtectionDialog({ position, onClose }: { position: PositionView; onClose(): void }) {
@@ -119,6 +141,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   // A ratio is shown as a percent: 0.01 reads 1.
   const [callback, setCallback] = useState(current ? (current.kind === 'RATIO' ? shiftPoint(current.callback, 2) : current.callback) : '');
   const [activation, setActivation] = useState(current?.activationPrice ?? '');
+  const [before] = useState(() => rowsOf(position));
+  const [rows, setRows] = useState(before);
   const [saving, setSaving] = useState(false);
   const toast = useApp((s) => s.toast);
   const tickOf = usePriceTicks();
@@ -128,17 +152,23 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const canTrail = supportsTrailingStop(venue, plugins);
   // Nor a price spread where the exchange trails by a ratio only (Binance).
   const canSpread = supportsTrailingSpread(venue, plugins);
+  const canStage = supportsTrailingStages(venue);
   const save = async () => {
-    if (kind !== 'NONE' && !isDecimal(callback)) return toast('error', t('Enter the callback as a positive number'));
+    const problem = canStage ? rows.map(rowProblem).find((p) => p !== null) : undefined;
+    if (problem) return toast('error', problem);
+    if (!canStage && kind !== 'NONE' && !isDecimal(callback)) return toast('error', t('Enter the callback as a positive number'));
     const trailingStop: TrailingStopSpec | null =
       kind === 'NONE' ? null : { kind, callback: kind === 'RATIO' ? shiftPoint(callback, -2) : callback.trim(), activationPrice: activation.trim() || null };
+    let trailing: ReturnType<typeof trailingChange> = {};
+    if (canStage) trailing = trailingChange(rows, before, true);
+    else if (trailEdited) trailing = { trailingStop };
     setSaving(true);
     const result = await attempt(() =>
       api.put<{ pending: boolean }>(`/positions/${position.accountId}/${position.symbol}/protection`, {
         stopLoss: stop.trim() || null,
         takeProfit: target.trim() || null,
         keepTakeProfit: !targetEdited,
-        ...(trailEdited ? { trailingStop } : {}),
+        ...trailing,
       }),
     );
     setSaving(false);
@@ -157,7 +187,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
         <Field label={t('Take profit')}><Input inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setTargetEdited(true); }} /></Field>
       </div>
       <div className="mt-4 space-y-3">
-        {canTrail && <div className="flex items-center justify-between gap-3">
+        {canStage && <TrailingRows rows={rows} before={before} stopLoss={stop} canSpread={canSpread} onChange={setRows} />}
+        {!canStage && canTrail && <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink-2">{t('Trailing stop')}</span>
           <Segmented<TrailKind>
             label={t('Trailing stop kind')}
@@ -166,7 +197,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
             options={trailKindOptions(canSpread)}
           />
         </div>}
-        {canTrail && kind !== 'NONE' && (
+        {!canStage && canTrail && kind !== 'NONE' && (
           <div className="grid grid-cols-2 gap-3">
             <Field label={kind === 'RATIO' ? t('Callback (%)') : t('Callback (USDT)')}>
               <Input aria-label={t('Trailing callback')} inputMode="decimal" value={callback} onChange={(e) => { setCallback(e.target.value); setTrailEdited(true); }} />
@@ -191,7 +222,8 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
 /** Trailing trigger and the owner's own OKX-app orders, under the fixed stop and target. */
 function ProtectionExtras({ p, tick }: { p: PositionView; tick: string | undefined }) {
   const trail = p.trailingStop;
-  if (!trail && p.externalProtection.length === 0) return null;
+  const stages = p.trailingStages ?? [];
+  if (!trail && stages.length === 0 && p.externalProtection.length === 0) return null;
   return (
     <div className="mt-0.5 flex flex-wrap justify-end gap-1 text-[11px]">
       {trail && (
@@ -199,6 +231,11 @@ function ProtectionExtras({ p, tick }: { p: PositionView; tick: string | undefin
           {t('Trail {detail}', { detail: trail.triggerPrice ? price(trail.triggerPrice, p.symbol, tick) : trailingText(trail) })}
         </Badge>
       )}
+      {stages.map((s) => (
+        <Badge key={s.stage} tone="info" data-testid="trailing-stage">
+          {t('Trail {detail}', { detail: `${s.sizePct}% ${s.triggerPrice ? price(s.triggerPrice, p.symbol, tick) : trailingText(s)}` })}
+        </Badge>
+      ))}
       {p.externalProtection.map((e, i) => (
         <Badge key={i} data-testid="external-protection" title={e.detail}>
           {externalBadgeLabel(e, e.triggerPrice ? price(e.triggerPrice, p.symbol, tick) : null)}
@@ -480,7 +517,7 @@ const Row = ({ label, children }: { label: string; children: React.ReactNode }) 
 );
 
 const protectionText = (p: Protection) =>
-  `SL ${p.stopLoss ?? '–'} · TP ${p.takeProfit ?? '–'} · ${t('trailing {detail}', { detail: trailingText(p.trailingStop) })}`;
+  `SL ${p.stopLoss ?? '–'} · TP ${p.takeProfit ?? '–'} · ${t('trailing {detail}', { detail: p.trailingStages?.length ? stagesText(p.trailingStages) : trailingText(p.trailingStop) })}`;
 
 export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
   const dateTime = useDateTime();
@@ -548,6 +585,7 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
             <Row label={t('Order')}>{t(ORDER_LABEL[ai.orderType])}{ai.entryPrice ? ` @ ${ai.entryPrice}` : ''}</Row>
             <Row label={t('Stop / Target')}>{ai.stopLoss ?? '–'} / {ai.takeProfit ?? '–'}</Row>
             {ai.trailingStop !== undefined && <Row label={t('Trailing stop')}>{ai.trailingStop === null ? t('Remove') : trailingText(ai.trailingStop)}</Row>}
+            {ai.trailingStages && <Row label={t('Trailing stops')}>{aiStagesText(ai.trailingStages)}</Row>}
             <Row label={t('Confidence (uncalibrated)')}>{(ai.confidence * 100).toFixed(0)}%</Row>
           </div>
         </section>
@@ -587,6 +625,7 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
             <div className="mt-2">
               <Row label={t('Sized quantity')}>{d.risk.sized.quantity}</Row>
               <Row label={t('Notional · margin')}>{money(d.risk.sized.notional)} · {money(d.risk.sized.margin)}</Row>
+              {d.risk.sized.stopLoss && <Row label={t('Fixed stop')}>{d.risk.sized.stopLoss}</Row>}
               <Row label={t('Risk budget')}>{t('{riskAmount} USDT at {leverage}x', { riskAmount: money(d.risk.sized.riskAmount), leverage: d.risk.sized.leverage })}</Row>
             </div>
           )}

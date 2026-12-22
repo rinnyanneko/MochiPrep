@@ -62,6 +62,8 @@ struct Preset {
     timeframe: &'static str,
     interval_sec: i64,
     allow_trailing_stop: bool,
+    use_news: bool,
+    learn_from_trades: bool,
     risk: RiskSettings,
 }
 
@@ -75,6 +77,7 @@ fn limits(
     max_notional: f64,
 ) -> RiskSettings {
     RiskSettings {
+        staged_trailing_exit: None,
         max_leverage,
         max_risk_per_trade_pct,
         max_daily_loss_pct,
@@ -87,12 +90,14 @@ fn limits(
     }
 }
 
-/// Every preset suggests rather than trades (SIGNAL), requires a stop loss and keeps leverage
-/// and risk per trade at or below the paper defaults: a preset is a starting point, and the
-/// owner opts into anything riskier by editing a copy. Strategy text names only what the prompt
+/// Every preset suggests rather than trades (SIGNAL), requires a stop loss and keeps risk per
+/// trade and the daily loss at or below the paper defaults: a preset is a starting point, and the
+/// owner opts into anything riskier by editing a copy. Leverage above the default only lowers the
+/// margin used, since the stop distance sizes the position; the presets that use it say so in
+/// their name. Strategy text names only what the prompt
 /// carries: candles of the agent's own timeframe and the indicators computed from them (see
 /// `mochi-ai`'s indicators). The model is never sent another timeframe to compare against.
-fn presets() -> [Preset; 4] {
+fn presets() -> [Preset; 7] {
     [
         Preset {
             id: "builtin_conservative",
@@ -106,6 +111,8 @@ fn presets() -> [Preset; 4] {
             timeframe: "1h",
             interval_sec: 3600,
             allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: false,
             risk: limits(2.0, 0.25, 1.0, 1.0, 30.0, 5_000.0),
         },
         Preset {
@@ -119,6 +126,8 @@ fn presets() -> [Preset; 4] {
             timeframe: "15m",
             interval_sec: 900,
             allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: false,
             risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
@@ -133,6 +142,8 @@ fn presets() -> [Preset; 4] {
             timeframe: "1h",
             interval_sec: 3600,
             allow_trailing_stop: true,
+            use_news: false,
+            learn_from_trades: false,
             risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
@@ -146,7 +157,99 @@ fn presets() -> [Preset; 4] {
             timeframe: "5m",
             interval_sec: 300,
             allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: false,
             risk: limits(2.0, 0.25, 1.5, 1.0, 15.0, 10_000.0),
+        },
+        Preset {
+            id: "builtin_high_leverage",
+            name: "High leverage (10x)",
+            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, few trades. Suggests only.",
+            strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
+                       only when price and ema20 are above a rising ema50, and short only when both are \
+                       below a falling one. Enter when price has pulled back toward ema20 and the latest \
+                       closed candles show the trend resuming. Set the stop loss beyond the pullback's \
+                       extreme and at least 1x atr14 from the entry, never closer just to allow a larger \
+                       position. Set the take profit at least 2x the stop distance away, and skip the trade \
+                       if recent support or resistance stands in the way. Do not trade when ema20 and ema50 \
+                       are flat or crossing repeatedly, or right after a candle much larger than atr14. \
+                       Leverage only lowers the margin used: it is never a reason to trade or to take a \
+                       weaker setup. Once in a position, leave it to its stop loss and take profit, and \
+                       close early only when price closes beyond ema50 against the position. When unclear, \
+                       HOLD.",
+            timeframe: "1h",
+            interval_sec: 3600,
+            allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: true,
+            risk: limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
+        },
+        Preset {
+            id: "builtin_high_leverage_trailing",
+            name: "High leverage trailing (10x)",
+            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, exits by trailing stop. Suggests only.",
+            strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
+                       only when price and ema20 are above a rising ema50, and short only when both are \
+                       below a falling one. Enter when price has pulled back toward ema20 and the latest \
+                       closed candles show the trend resuming. Set the stop loss beyond the pullback's \
+                       extreme and at least 1x atr14 from the entry, never closer just to allow a larger \
+                       position. Exit by trailing stop instead of a take profit: set activationPrice about \
+                       1.5x the stop distance beyond the entry on the profitable side, and use kind SPREAD \
+                       with a callback of about 1x atr14, always smaller than the distance from entry to \
+                       activationPrice by clearly more than roundTripCostPct. Skip the trade if recent \
+                       support or resistance stands before activationPrice. Do not trade when ema20 and \
+                       ema50 are flat or crossing repeatedly, or right after a candle much larger than \
+                       atr14. Leverage only lowers the margin used: it is never a reason to trade or to \
+                       take a weaker setup. Once in a position, leave it to its stop loss and trailing \
+                       stop. Do not tighten either one just because price pauses, and close early only when \
+                       price closes beyond ema50 against the position. When unclear, HOLD.",
+            timeframe: "1h",
+            interval_sec: 3600,
+            allow_trailing_stop: true,
+            use_news: false,
+            learn_from_trades: true,
+            risk: RiskSettings {
+                trail_instead_of_take_profit: true,
+                ..limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)
+            },
+        },
+        Preset {
+            id: "builtin_high_leverage_trailing_news",
+            name: "High leverage trailing + news (10x)",
+            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, trailing exit, headlines as a filter. Suggests only.",
+            strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
+                       only when price and ema20 are above a rising ema50, and short only when both are \
+                       below a falling one. Enter when price has pulled back toward ema20 and the latest \
+                       closed candles show the trend resuming. Set the stop loss beyond the pullback's \
+                       extreme and at least 1x atr14 from the entry, never closer just to allow a larger \
+                       position. Exit by trailing stop instead of a take profit: set activationPrice about \
+                       1.5x the stop distance beyond the entry on the profitable side, and use kind SPREAD \
+                       with a callback of about 1x atr14, always smaller than the distance from entry to \
+                       activationPrice by clearly more than roundTripCostPct. Skip the trade if recent \
+                       support or resistance stands before activationPrice. Do not trade when ema20 and \
+                       ema50 are flat or crossing repeatedly, or right after a candle much larger than \
+                       atr14. Use the headlines as a filter, never as the only reason to trade. Judge only \
+                       headlines that clearly concern this asset or the whole market, such as hacks, \
+                       lawsuits, listings, regulation, interest rates or earnings, and ignore opinion, \
+                       price predictions and recaps of moves that already happened. Compare publishedAt \
+                       with currentTime and give little weight to anything older than a few hours. Skip a \
+                       trade when fresh major news points against it, or when the candles already show the \
+                       spike: do not chase it, wait for a pullback and a resumed trend. If fresh major news \
+                       clearly breaks the reason for an open position and price confirms it, close it. \
+                       Leverage only lowers the margin used: it is never a reason to trade or to take a \
+                       weaker setup. Once in a position, leave it to its stop loss and trailing stop. Do \
+                       not tighten either one just because price pauses, and close early only when price \
+                       closes beyond ema50 against the position or for the news case above. When unclear, \
+                       HOLD.",
+            timeframe: "1h",
+            interval_sec: 3600,
+            allow_trailing_stop: true,
+            use_news: true,
+            learn_from_trades: true,
+            risk: RiskSettings {
+                trail_instead_of_take_profit: true,
+                ..limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)
+            },
         },
     ]
 }
@@ -165,9 +268,9 @@ pub fn builtin_agent_templates() -> Vec<AgentTemplate> {
             interval_sec: p.interval_sec,
             execution_mode: "SIGNAL".into(),
             risk: p.risk,
-            use_news: false,
+            use_news: p.use_news,
             allow_trailing_stop: p.allow_trailing_stop,
-            learn_from_trades: false,
+            learn_from_trades: p.learn_from_trades,
             created_at: None,
             updated_at: None,
         })
