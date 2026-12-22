@@ -553,7 +553,8 @@ async fn a_trailing_stop_is_added_while_disarmed_in_its_own_move_order_stop_algo
         Some(TrailingStopView {
             spec: trailing,
             extreme: None,
-            trigger_price: Some("74250".into()),
+            // The fake reports 74250, which tracking from 76000 can never give.
+            trigger_price: None,
         })
     );
 }

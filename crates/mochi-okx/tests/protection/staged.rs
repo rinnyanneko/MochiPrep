@@ -728,6 +728,40 @@ async fn a_shorts_stages_mirror_a_longs() {
     assert_eq!(h.stages(), [1, 2, 3]);
 }
 
+/// OKX does not document the trigger it reports before the activation price. Taken for a tracking
+/// one, a waiting stage would lose its activation price at its next edit and start too soon.
+#[tokio::test]
+async fn a_stage_shows_a_trigger_only_once_its_start_was_reached() {
+    // Stage 2 trails by 1.2% from break-even: 76775.6 for a long, 73294.1 for a short.
+    let cases = [
+        (mochi_domain::OrderSide::Buy, "75854.1", "75854.2"),
+        (mochi_domain::OrderSide::Sell, "74173.8", "74173.7"),
+    ];
+    for (side, waiting, tracking) in cases {
+        let h = connect(Vec::new()).await;
+        let mut request = staged_order();
+        if side == mochi_domain::OrderSide::Sell {
+            request.side = side;
+            request.stop_loss = Some("76650".into());
+            request.trailing_stages[2].start = StageStart::Price("71000".into());
+        }
+        let entry = h.engine.place_order(request).await.unwrap().order;
+        h.sync().await;
+        let shown = || -> Vec<Option<String>> {
+            let stages = h.view().trailing_stages;
+            stages.into_iter().map(|s| s.view.trigger_price).collect()
+        };
+        // The fake reports 74250 for all three. Stage 1 tracks from the start.
+        assert_eq!(shown(), [Some("74250".into()), None, None], "{side:?}");
+        for (reported, expected) in [(waiting, None), (tracking, Some(tracking.to_string()))] {
+            h.okx.state().algos[&to_algo_cl_ord_id(&stage_id(&entry.id, 2))]
+                .insert("moveTriggerPx".into(), json!(reported));
+            h.sync().await;
+            assert_eq!(shown()[1], expected, "{side:?} {reported}");
+        }
+    }
+}
+
 /// An agent moves the fixed stop, checked against what it saw: the stages stay as they are.
 #[tokio::test]
 async fn an_agents_stop_move_keeps_the_stages() {

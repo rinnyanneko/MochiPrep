@@ -139,7 +139,7 @@ Before real money can use this, these need to be seen on an OKX Demo account. Us
 1. **Five at once.** Set five stages of 100% and a fixed stop on one position. OKX should accept all six, although together they are several times the position's size. If it refuses one, write down OKX's code and how many it accepted.
 2. **Closing in parts.** Set a first stage of 50% with a small callback and a second of 100% with a larger one. After the first closes, the second and the fixed stop should close only the rest, and never open a position the other way.
 3. **When the position shrinks.** After that partial close, look at the orders left in the OKX app. OKX should not have cancelled or resized them. If it did, MochiPrep should show it, and the position should still have a stop.
-4. **Activation price.** Set a stage that starts at a price the market has not reached. It should start following the price there, not from when it was sent.
+4. **Activation price.** Set a stage that starts at a price the market has not reached. It should start following the price there, not from when it was sent. Note also what OKX shows as its trigger price before that. OKX does not document it, so MochiPrep shows a trigger only once it is where tracking from the activation price would put it.
 5. **Two at the same time.** Give two 100% stages nearly the same callback. When both trigger, the total closed should be the position and no more.
 
 If check 1 or 2 fails, close the position and turn the setting off: stages are then not safe on OKX as built.
@@ -156,7 +156,7 @@ Live trailing stops and protection changes have not been verified on OKX Demo Tr
    A position adjustment can advance its update time without a trade. An otherwise attributable deferred exit stays pending when the adjustment is unexplained. If the same position, trade and quantity were already verified in the session, the adjustment alone does not block the exit.
 4. **Cancelling trailing stops.** If OKX refuses to cancel a trailing stop after its position closed, new positions on that pair stay refused until you cancel it in the OKX app.
 5. **Reduce-only stops after a close.** It is not confirmed what OKX does with reduce-only stops once their position closes. MochiPrep cancels its own after the cleanup wait, and never touches External ones.
-6. **Which price is tracked.** It is not confirmed whether OKX trails the last, mark or index price. MochiPrep shows the trigger price that OKX reports.
+6. **Which price is tracked.** It is not confirmed whether OKX trails the last, mark or index price. MochiPrep shows the trigger price that OKX reports, once the activation price, if there is one, must have been reached for it.
 7. **Fixed size.** Protection orders are sent with the position size at the time they were placed. If you add to the position in the OKX app, MochiPrep's stop covers only the original size until the protection is changed again.
 8. **Stop size with stacked entries.** When two entries fill into one position, it is not confirmed how OKX reports each attached stop's size. MochiPrep keeps every entry's stop until a stop sized to the whole position replaces them.
 9. **Extra full-position stop.** It is not confirmed whether OKX accepts one more stop sized to the whole position beside the per-entry stops. If it refuses, the per-entry stops stay in force.

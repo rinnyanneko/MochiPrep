@@ -15,7 +15,7 @@ use crate::venue::{
     VenueMarginMode, VenuePlaceAlgo, VenuePosition,
 };
 use mochi_core::paper::StoreFailure;
-use mochi_core::paper::{validate_trailing, ProtectionResult};
+use mochi_core::paper::{trailing_trigger, validate_trailing, ProtectionResult};
 use mochi_core::protection_change::{
     classify_protection_change, same_price, same_trailing, ProtectionChangeClass,
 };
@@ -1010,6 +1010,31 @@ fn num(field: &Option<VenueField>) -> Option<String> {
 /// spelling) for a price means it is not set, such as a trailing stop that is not active yet.
 fn shown_price(field: &Option<VenueField>) -> Option<String> {
     num(field).filter(|price| Dec::parse(price).is_ok_and(|p| p.gt(&super::zero())))
+}
+
+/// Where a trailing algo would close now, or None while it waits for its activation price. OKX
+/// does not document what it reports for one that waits, so a trigger short of the one tracking
+/// begins with is read as waiting. Reading a waiting one as tracking would drop its activation
+/// price at its next edit, and start it too soon.
+fn trailing_trigger_now(row: &Order, algo: &VenueAlgo, registry: &Registry) -> Option<String> {
+    let shown = shown_price(&algo.move_trigger_price)?;
+    let Some((spec, activation)) =
+        spec_of(row).and_then(|spec| spec.activation_price.clone().map(|price| (spec, price)))
+    else {
+        return Some(shown);
+    };
+    let side = match row.side {
+        OrderSide::Sell => PositionSide::Long,
+        OrderSide::Buy => PositionSide::Short,
+    };
+    let tick = dec(&registry.get(&row.symbol).ok()?.price_tick).ok()?;
+    let first = trailing_trigger(side, &spec, &dec(&activation).ok()?, &tick).ok()?;
+    let now = dec(&shown).ok()?;
+    let tracking = match side {
+        PositionSide::Long => now.gte(&first),
+        PositionSide::Short => now.lte(&first),
+    };
+    tracking.then_some(shown)
 }
 
 fn is_alive(algo: &VenueAlgo) -> bool {
@@ -5164,7 +5189,7 @@ impl ExchangeEngine {
                 continue;
             };
             let entry = result.entry(effective.symbol.clone()).or_default();
-            let trigger = shown_price(&last.1.move_trigger_price);
+            let trigger = trailing_trigger_now(effective, &last.1, &registry);
             entry.set(leg, effective.clone(), trigger);
         }
 
