@@ -152,7 +152,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const canTrail = supportsTrailingStop(venue, plugins);
   // Nor a price spread where the exchange trails by a ratio only (Binance).
   const canSpread = supportsTrailingSpread(venue, plugins);
-  const canStage = supportsTrailingStages(venue);
+  const canStage = supportsTrailingStages(venue, plugins);
   const save = async () => {
     const problem = canStage ? rows.map(rowProblem).find((p) => p !== null) : undefined;
     if (problem) return toast('error', problem);

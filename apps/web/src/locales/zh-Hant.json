@@ -1020,7 +1020,7 @@
   "Staged trailing exit": "分段移動停損出場",
   "Closes in stages with several trailing stops. It changes how wins and losses are spread and does not promise better results.": "用多個移動停損分段平倉。這會改變盈虧的分布，不保證結果更好。",
   "New positions carry no take profit, and the fixed stop is set just behind the first stage.": "新倉不設停利，固定停損設在第一段的後面一點。",
-  "Works only on paper accounts for now.": "目前只支援模擬帳戶。",
+  "Works only on paper accounts and OKX Demo Trading for now.": "目前只支援模擬帳戶與 OKX 模擬交易。",
   "Number of stages": "段數",
   "Exactly": "固定",
   "The agent picks, up to": "由代理決定，最多",

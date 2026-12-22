@@ -887,6 +887,8 @@ export interface ExchangePluginConnect {
   trailingStop: boolean;
   /** False when its trailing stop takes a ratio only, no price spread (Binance). Absent means it can. */
   trailingSpread?: boolean;
+  /** The exchange holds several trailing stops on one position at once (OKX). Absent means it cannot. */
+  trailingStages?: boolean;
   /** False when the exchange places an entry's stop only after the fill (Binance). Absent means the stop comes with the entry. */
   attachedProtection?: boolean;
 }
