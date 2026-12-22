@@ -103,7 +103,7 @@ To correct an agent, type a message in the box on its card and press **Send**, f
 
 **Trail instead of take profit** makes an agent exit winners with a trailing stop rather than a fixed target. Every new position must carry a trailing stop with an activation price on the profitable side of the entry, so the stop only starts following the price once the trade is in profit, and no take profit. A stop loss is still required, even with **Require a stop loss** off, and it still sizes the trade. A decision that breaks this is refused by the risk checks, not changed. Turning it on also allows trailing stops for that agent. Positions that already have a take profit keep it, but the agent cannot set a new one.
 
-**Staged trailing exit** makes an agent leave a position in stages, with up to five trailing stops that all rest at once, instead of a fixed target. The first closes the whole position and starts at once; the later ones can start once the trade is in profit and close a part or all of it with a tighter distance. You choose an exact number of stages, or a maximum and let the agent pick. It works only on paper and replay accounts for now, and cannot be combined with **Trail instead of take profit**. It changes how wins and losses are spread; it does not promise better results. You can also set several trailing stops on a paper position yourself, from its pencil button. See [Paper engine](docs/PAPER_ENGINE.md#several-trailing-stops-at-once).
+**Staged trailing exit** makes an agent leave a position in stages, with up to five trailing stops that all rest at once, instead of a fixed target. The first closes the whole position and starts at once; the later ones can start once the trade is in profit and close a part or all of it with a tighter distance. You choose an exact number of stages, or a maximum and let the agent pick. It works only on paper and replay accounts and OKX Demo Trading for now, and cannot be combined with **Trail instead of take profit**. It changes how wins and losses are spread; it does not promise better results. You can also set several trailing stops on such a position yourself, from its pencil button. See [Paper engine](docs/PAPER_ENGINE.md#several-trailing-stops-at-once).
 
 Each agent has one of two modes:
 
@@ -194,7 +194,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every unverified point. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one maintenance rate per pair, while exchanges use tiers: 0.5% on OKX and Bybit, and on Binance the rate of its first bracket. Simulated liquidation is less accurate on small coins and large positions.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
-- Several trailing stops on one position work only on paper and replay accounts.
+- Several trailing stops on one position work only on paper and replay accounts and on OKX Demo Trading, where they have been tested only against a simulated OKX.
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
 - Bybit has no trailing stops, and its closed positions are not counted in the Arena.
 - The Discord and Telegram plugins have only been run against a simulated Discord and Telegram, never the real ones.

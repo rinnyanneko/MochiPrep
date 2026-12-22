@@ -474,9 +474,32 @@ impl Runtime {
             .and_then(|r| r.staged_trailing_exit)
     }
 
-    /// Whether `account` can hold several trailing stops on one position. Paper only so far.
-    pub(super) fn account_stages(account: &PaperAccount) -> bool {
-        super::execution::exchange_of(&account.venue).is_none()
+    /// Why `account` cannot have several trailing stops on one position, or None. Paper always
+    /// can. An exchange can when its plugin's manifest says so
+    /// (`native_protection.trailing_stages`), on its demo account alone: none of this has run
+    /// against an exchange yet, and real money waits for the Demo checks in docs/EXCHANGES.md.
+    pub(super) fn stages_refusal(&self, account: &PaperAccount) -> Option<String> {
+        let (exchange, environment) = super::execution::exchange_of(&account.venue)?;
+        let name = self.exchange_name(account);
+        let held = self
+            .plugins
+            .manifest(&exchange)
+            .is_some_and(|manifest| manifest.capabilities.native_protection.trailing_stages);
+        if !held {
+            return Some(format!(
+                "Staged trailing stops are not available on {name} yet."
+            ));
+        }
+        (environment == mochi_domain::Environment::Live).then(|| {
+            format!(
+                "Staged trailing stops are not available on real-money {name} accounts yet. They work on {name} Demo Trading."
+            )
+        })
+    }
+
+    /// [`Self::stages_refusal`] for the account with this id, for the exchange execution.
+    pub(super) fn stages_refusal_of(&self, account_id: &str) -> Result<Option<String>, ApiError> {
+        Ok(self.stages_refusal(&self.require_account(account_id)?))
     }
 
     /// Whether the account's exchange can hold a trailing stop for us, by its plugin's manifest
@@ -632,12 +655,7 @@ impl Runtime {
                         self.exchange_name(account)
                     )
                 }),
-                stages_unavailable: (!Self::account_stages(account)).then(|| {
-                    format!(
-                        "{} does not hold trailing stages",
-                        self.exchange_name(account)
-                    )
-                }),
+                stages_unavailable: self.stages_refusal(account),
             },
             // The account's own exchange's contracts, never another's.
             &self.risk_instruments(account),

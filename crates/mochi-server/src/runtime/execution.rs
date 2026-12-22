@@ -206,13 +206,6 @@ pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environme
     }
 }
 
-/// Trailing stages are paper only so far.
-pub(super) fn stages_unavailable(exchange: &str) -> ApiError {
-    ApiError::bad_request(format!(
-        "Staged trailing stops are not available on {exchange} yet."
-    ))
-}
-
 /// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
 /// `live` is that exchange's own feed, so every order is checked against its own quotes, and the
 /// store hands the engine that exchange's own contract specs. Arming is read through `armed`.
@@ -762,6 +755,19 @@ impl ExchangeExecution {
         self.answer(result).await
     }
 
+    /// Refuses trailing stages where the account cannot have them, before anything is sent.
+    async fn allow_stages(&self, account_id: &str) -> Result<(), ApiError> {
+        let id = account_id.to_string();
+        match self
+            .runtime
+            .call(move |r| r.stages_refusal_of(&id))
+            .await??
+        {
+            Some(refusal) => Err(ApiError::bad_request(refusal)),
+            None => Ok(()),
+        }
+    }
+
     /// Invalidates the exchange status when a submit or a protection edit changed the fills
     /// without a working stop (`before` is the list it started from), so the account row's
     /// warning shows or clears now rather than at the next sync.
@@ -781,11 +787,7 @@ impl ExecutionEngine for ExchangeExecution {
         Box::pin(async move {
             // The risk engine refuses these first; an entry must never go out without its exits.
             if !request.trailing_stages.is_empty() {
-                let name = self
-                    .runtime
-                    .call(move |r| r.exchange_name_of(&request.account_id))
-                    .await?;
-                return Err(stages_unavailable(&name));
+                self.allow_stages(&request.account_id).await?;
             }
             self.submit(self.engine.place_order(request)).await
         })
@@ -875,16 +877,12 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
-            if meta.stages.as_ref().is_some_and(|s| !s.is_empty())
-                || !protection.trailing_stages.is_empty()
-            {
-                let id = account_id.clone();
-                let name = self
-                    .runtime
-                    .call(move |r| r.exchange_name_of(&id))
+            // Stages asked for, not those a change leaves in place. Removing them is always
+            // allowed.
+            if meta.stages.as_ref().is_some_and(|s| !s.is_empty()) {
+                self.allow_stages(&account_id)
                     .await
                     .map_err(ProtectionFailure::refused)?;
-                return Err(ProtectionFailure::refused(stages_unavailable(&name)));
             }
             // An edit can place a stop that covers an unprotected fill, or have one refused.
             let before = self.engine.unprotected_fills();
@@ -899,6 +897,7 @@ impl ExecutionEngine for ExchangeExecution {
                             trailing_stop: meta.keep_trailing,
                             take_profit: meta.keep_take_profit,
                         },
+                        stages: meta.stages,
                         agent_id: meta.agent_id,
                         decision_id: meta.decision_id,
                         checked: meta.checked,

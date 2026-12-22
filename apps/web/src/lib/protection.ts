@@ -76,7 +76,8 @@ export const NEW_ROW: StageRow = { kind: 'RATIO', callback: '', sizePct: '100', 
 
 const rowOf = (trail: TrailingStopView, stage: number, sizePct: number): StageRow => ({
   stage,
-  active: trail.extreme !== null,
+  // An exchange reports where it would close now, not the best price it follows.
+  active: trail.extreme !== null || trail.triggerPrice !== null,
   kind: trail.kind,
   callback: trail.kind === 'RATIO' ? shiftPoint(trail.callback, 2) : trail.callback,
   sizePct: String(sizePct),
@@ -115,7 +116,7 @@ export const sameRow = (a: StageRow, b: StageRow): boolean => JSON.stringify(pla
 /**
  * The trailing part of a protection change. An absent key keeps what is in force, so unchanged rows
  * send nothing. One row that closes everything is the ordinary trailing stop, unless it starts at
- * break-even, which only a stage can say. `canStage` is false on an exchange, which has no stages.
+ * break-even, which only a stage can say. `canStage` is false on an account that has no stages.
  */
 export function trailingChange(rows: StageRow[], before: StageRow[], canStage: boolean): { trailingStop?: TrailingStopSpec | null; trailingStages?: StagePlan[] | null } {
   if (rows.length === before.length && rows.every((row, i) => sameRow(row, before[i]!))) return {};

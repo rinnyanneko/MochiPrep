@@ -28,7 +28,7 @@ function trailingNote(trails: boolean, allowed: boolean, staged: boolean): strin
   return t('Off: this agent cannot set, change or remove trailing stops.');
 }
 
-/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for any exchange account: the staged exit is then shown as not available yet. */
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. */
 export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
@@ -152,7 +152,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           {t('Staged trailing exit')}
           <span className="block text-[11px] text-ink-3">
             {t('Closes in stages with several trailing stops. It changes how wins and losses are spread and does not promise better results.')}{' '}
-            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper accounts for now.')}
+            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper accounts and OKX Demo Trading for now.')}
           </span>
         </span>
       </label>

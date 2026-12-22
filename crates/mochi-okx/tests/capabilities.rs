@@ -800,3 +800,58 @@ async fn a_foreign_client_id_naming_our_parent_stays_external() {
     assert_ne!(row.exchange_order_id.as_deref(), Some("999"));
     assert!(h.okx.state().canceled_algo_ids.is_empty());
 }
+
+/// An exchange with room for one trailing stop per position would let each stage replace the last.
+#[tokio::test]
+async fn stages_refused_without_native_support() {
+    const REFUSED: &str = "UNSUPPORTED_PROTECTION: TESTX does not hold trailing stages";
+    let stage = mochi_domain::StagePlan {
+        kind: trailing().kind,
+        callback: trailing().callback,
+        size_pct: 100,
+        start: mochi_domain::StageStart::AtOnce,
+    };
+    let h = connect(capabilities(|c| {
+        c.native_protection.trailing_stages = false
+    }))
+    .await;
+    h.okx.state().calls.clear();
+    let mut entry = order();
+    entry.stop_loss = Some("74000".into());
+    let staged = OrderRequest {
+        trailing_stages: vec![stage.clone()],
+        ..entry.clone()
+    };
+    let refused = h.engine.place_order(staged).await.unwrap();
+    assert_eq!(refused.order.reject_reason.as_deref(), Some(REFUSED));
+    assert!(h.posts().is_empty(), "{:?}", h.posts());
+
+    entry.client_order_id = "without-stages".into();
+    let opened = h.engine.place_order(entry).await.unwrap();
+    assert_eq!(opened.order.status, OrderStatus::Filled);
+    h.engine.sync().await.unwrap();
+    h.okx.state().calls.clear();
+    let set = |stages| {
+        h.engine.set_protection_order(
+            ACCOUNT,
+            "BTCUSDT",
+            Protection {
+                trailing_stages: Vec::new(),
+                stop_loss: Some("74000".into()),
+                take_profit: None,
+                trailing_stop: None,
+            },
+            mochi_exchange::engine::ProtectionOrderOptions {
+                retain: Default::default(),
+                stages: Some(stages),
+                agent_id: None,
+                decision_id: None,
+                checked: None,
+            },
+        )
+    };
+    assert_eq!(set(vec![stage]).await.unwrap_err().to_string(), REFUSED);
+    // Asking for none is not asking for a stage.
+    set(Vec::new()).await.unwrap();
+    assert!(h.posts().is_empty(), "{:?}", h.posts());
+}

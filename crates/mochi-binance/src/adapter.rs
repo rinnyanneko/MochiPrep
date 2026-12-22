@@ -1022,6 +1022,8 @@ impl VenueAdapter for BinanceAdapter {
                 trailing: true,
                 // Ruling 4: Binance trails by a callback rate only.
                 trailing_spread: false,
+                // The engine can hold stages, but nothing here has run against Binance.
+                trailing_stages: false,
             },
             key_permissions: true,
             demo: true,

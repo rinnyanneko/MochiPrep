@@ -24,10 +24,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mochi_core::paper::{CloseAmount, CloseSelection, DailyRisk, PaperStore, StoreFailure};
 use mochi_decimal::Dec;
 use mochi_domain::{
-    default_live_limits, AccountBalance, EntryOrderType, EquityPoint, ExchangeExecutionCursor,
-    ExchangePositionRecord, Fill, InstrumentSpecification, Order, OrderRequest, OrderResult,
-    OrderSide, OrderStatus, OrderType, PaperAccount, PositionSide, PositionView, Protection, Quote,
-    RiskSettings, TrailingKind, TrailingStopSpec,
+    default_account_config, default_live_limits, AccountBalance, EntryOrderType, EquityPoint,
+    ExchangeExecutionCursor, ExchangePositionRecord, Fill, InstrumentSpecification, Order,
+    OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType, PaperAccount, PaperAccountConfig,
+    PositionSide, PositionView, Protection, Quote, RiskSettings, StagePlan, StageStart,
+    TrailingKind, TrailingStopSpec,
 };
 
 use protection::{Held, Miss, ProtectionMap};
@@ -772,6 +773,7 @@ pub(crate) fn side_text(side: PositionSide) -> &'static str {
 struct Prepared {
     prior: Option<(Order, Vec<Fill>)>,
     limits: RiskSettings,
+    fees: PaperAccountConfig,
     registry: Registry,
     open_orders: Vec<Order>,
     equity: Vec<EquityPoint>,
@@ -1163,6 +1165,7 @@ impl ExchangeEngine {
                     || request.stop_loss.is_some()
                     || request.take_profit.is_some()
                     || request.trailing_stop.is_some()
+                    || !request.trailing_stages.is_empty()
                 {
                     return Err(EngineError::message(
                         "A selected position requires a reduce-only order without attached protection",
@@ -1604,13 +1607,17 @@ impl ExchangeEngine {
                 }
                 None => None,
             };
-            let limits = rows
-                .get_account(&own)?
+            let account = rows.get_account(&own)?;
+            let fees = account
+                .as_ref()
+                .map_or_else(default_account_config, |account| account.config.clone());
+            let limits = account
                 .and_then(|account| account.live_limits)
                 .unwrap_or_else(default_live_limits);
             Ok(Prepared {
                 prior,
                 limits,
+                fees,
                 registry: Registry(rows.instruments()),
                 open_orders: rows.list_open_orders(&account_id)?,
                 equity: rows.list_equity(&account_id, 2000)?,
@@ -1769,7 +1776,7 @@ impl ExchangeEngine {
     fn build_order(&self, request: &OrderRequest) -> Order {
         let now = self.now();
         Order {
-            attached_trailing_stages: Vec::new(),
+            attached_trailing_stages: request.trailing_stages.clone(),
             trailing_size_pct: None,
             trailing_stage: None,
             id: (self.deps.new_id)("ord"),
@@ -2004,7 +2011,34 @@ fn align_to_tick(order: &mut Order, registry: &Registry) -> Result<(), EngineErr
     if let Some(spec) = order.attached_trailing_stop.take() {
         order.attached_trailing_stop = Some(align_trailing(spec, &tick)?);
     }
+    order.attached_trailing_stages =
+        align_stages(std::mem::take(&mut order.attached_trailing_stages), &tick)?;
     Ok(())
+}
+
+/// [`align_trailing`] for stages, whose starts are not all prices yet.
+fn align_stages(plans: Vec<StagePlan>, tick: &Dec) -> Result<Vec<StagePlan>, EngineError> {
+    plans
+        .into_iter()
+        .map(|plan| {
+            let price = match &plan.start {
+                StageStart::Price(price) => Some(price.clone()),
+                StageStart::AtOnce | StageStart::Breakeven => None,
+            };
+            let spec = TrailingStopSpec {
+                kind: plan.kind,
+                callback: plan.callback,
+                activation_price: price,
+            };
+            let spec = align_trailing(spec, tick)?;
+            Ok(StagePlan {
+                kind: spec.kind,
+                callback: spec.callback,
+                size_pct: plan.size_pct,
+                start: spec.activation_price.map_or(plan.start, StageStart::Price),
+            })
+        })
+        .collect()
 }
 
 fn align_trailing(spec: TrailingStopSpec, tick: &Dec) -> Result<TrailingStopSpec, EngineError> {

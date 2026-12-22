@@ -101,7 +101,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
-  const canStage = supportsTrailingStages(selectedAccount?.venue ?? 'PAPER');
+  const canStage = supportsTrailingStages(selectedAccount?.venue ?? 'PAPER', plugins);
   const stopGap = stopAfterFillNote(selectedAccount?.venue ?? 'PAPER', plugins);
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
@@ -132,7 +132,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     if (canTrail) return;
     setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
   }, [canTrail]);
-  // Nor a staged exit, which only paper has. A template picked later can bring it back, so it is watched too.
+  // Nor a staged exit where the account cannot hold one. A template picked later can bring it back, so it is watched too.
   const { stagedTrailingExit } = form.risk;
   useEffect(() => {
     if (!canStage && stagedTrailingExit) setForm((f) => ({ ...f, ...withStagedExit(f, false) }));
