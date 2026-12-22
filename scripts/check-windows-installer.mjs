@@ -51,7 +51,11 @@ function main() {
   const oldMsi = args['old-msi'] && path.resolve(args['old-msi']);
   const mine = path.join(process.env.LOCALAPPDATA, name);
   const everyones = path.join(process.env.ProgramW6432 ?? process.env.ProgramFiles, name);
-  const admin = spawnSync('net', ['session'], { stdio: 'ignore' }).status === 0;
+  // The mandatory level in this process's token: high or system. An administrator's ordinary
+  // process has a lower one.
+  const groups = spawnSync('whoami', ['/groups'], { encoding: 'utf8' });
+  assert.equal(groups.status, 0, 'whoami /groups failed');
+  const admin = /S-1-16-(12288|16384)\b/.test(groups.stdout);
 
   const run = (file, ...options) => {
     const done = spawnSync(file, options, { stdio: 'ignore', timeout: 120_000 });

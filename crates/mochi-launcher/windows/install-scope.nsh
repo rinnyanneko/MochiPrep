@@ -36,6 +36,17 @@ Var ScopeMsi              ; the .msi install's product code, else ""
 Var ScopeKeepDir          ; 1 when /D= gave the folder
 Var ScopeOnlyMe
 Var ScopeEveryone
+Var un.ScopeOtherAccount ; 1 when the uninstaller got another account's administrator rights
+
+; The template deletes the app data of the account it runs as, if the user ticked that. With another
+; account's administrator rights that is not the user's data, so it must stay.
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $un.ScopeOtherAccount = 1
+  ${AndIf} $DeleteAppDataCheckboxState = 1
+    StrCpy $DeleteAppDataCheckboxState 0
+    MessageBox MB_ICONINFORMATION "This removes ${PRODUCTNAME}, but your data stays, because another account gave the permission. To delete your data too, delete the folder ${BUNDLEID} in %APPDATA% and in %LOCALAPPDATA% yourself." /SD IDOK
+  ${EndIf}
+!macroend
 
 !macro MULTIUSER_INIT
   Call ScopeInit
@@ -194,10 +205,15 @@ Var ScopeEveryone
     ${EndIf}
 
     ${If} $ScopeMsi != ""
+      StrCpy $0 ""
+      ClearErrors
       ${If} ${Silent}
         ExecWait '"$SYSDIR\msiexec.exe" /x $ScopeMsi /qn /norestart' $0
       ${Else}
         ExecWait '"$SYSDIR\msiexec.exe" /x $ScopeMsi /passive /norestart' $0
+      ${EndIf}
+      ${If} ${Errors} ; msiexec did not start, and $0 says nothing
+        StrCpy $0 1
       ${EndIf}
       ${If} $0 <> 0
       ${AndIf} $0 <> 3010 ; removed, and Windows wants a restart to finish
@@ -284,6 +300,19 @@ Var ScopeEveryone
   FunctionEnd
 
   Function un.ScopeInit
+    ; The copy that has administrator rights is told whose uninstall it is, by their profile folder.
+    ${GetParameters} $1
+    ClearErrors
+    ${GetOptions} $1 "/ELEVATED=" $2
+    ${If} ${Errors}
+      StrCpy $2 ""
+    ${EndIf}
+    StrCpy $un.ScopeOtherAccount 0
+    ${If} $2 != ""
+    ${AndIf} $2 != $PROFILE
+      StrCpy $un.ScopeOtherAccount 1
+    ${EndIf}
+
     StrCpy $MultiUser.InstallMode "CurrentUser"
     SetShellVarContext current
     ReadRegStr $0 HKLM "${MANUPRODUCTKEY}" ""
@@ -299,12 +328,9 @@ Var ScopeEveryone
     ${If} $0 == "Admin"
       Return
     ${EndIf}
-    ${GetParameters} $1
-    ClearErrors
-    ${GetOptions} $1 "/ELEVATED" $0
-    ${If} ${Errors}
+    ${If} $2 == ""
     ${AndIfNot} ${Silent}
-      ExecShell "runas" "$INSTDIR\uninstall.exe" "/ELEVATED $1"
+      ExecShell "runas" "$INSTDIR\uninstall.exe" '/ELEVATED="$PROFILE" $1'
       Quit
     ${EndIf}
     SetErrorLevel ${SCOPE_NEEDS_ADMIN}
