@@ -98,8 +98,21 @@ function main() {
     console.log(`ok    ${title}`);
   };
 
+  const replacesMsi = (title, installed, ...options) => check(title, oldMsi && 'admin', () => {
+    assert.equal(run(system('msiexec.exe'), '/i', oldMsi, '/qn', '/norestart'), 0);
+    assert.deepEqual(state(), installed);
+    assert.equal(run(setup, ...options), 0);
+    assert.deepEqual(state(), EVERYONE);
+    const shortcut = path.join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${name}.lnk`);
+    assert.ok(existsSync(shortcut), `${shortcut} is missing`);
+    uninstall(everyones);
+  });
+
   assert.deepEqual(state(), NONE, `${name} is already installed here, so nothing was tried`);
 
+  // First, while the computer has never had an .exe install.
+  replacesMsi('an update replaces the .msi install, for everyone', EVERYONE_MSI, '/P', '/UPDATE');
+  replacesMsi('a silent install replaces the .msi install, for everyone', EVERYONE_MSI, '/S');
   check('a new install is only for the current user, and so is its update', true, () => {
     assert.equal(run(setup, '/S'), 0);
     assert.deepEqual(state(), ONLY_ME);
@@ -131,17 +144,9 @@ function main() {
     assert.deepEqual(state(), EVERYONE);
     uninstall(everyones);
   });
-  for (const [how, options] of [['an update', ['/P', '/UPDATE']], ['a silent install', ['/S']]]) {
-    check(`${how} replaces the .msi install, for everyone`, oldMsi && 'admin', () => {
-      assert.equal(run(system('msiexec.exe'), '/i', oldMsi, '/qn', '/norestart'), 0);
-      assert.deepEqual(state(), EVERYONE_MSI);
-      assert.equal(run(setup, ...options), 0);
-      assert.deepEqual(state(), EVERYONE);
-      const shortcut = path.join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${name}.lnk`);
-      assert.ok(existsSync(shortcut), `${shortcut} is missing`);
-      uninstall(everyones);
-    });
-  }
+  // The .exe leaves its folder in the registry when it is uninstalled, and the .msi goes there.
+  replacesMsi('an update replaces an .msi install in the folder of an earlier .exe install',
+    { ...NONE, all: ['msi'], inUserFolder: true }, '/P', '/UPDATE');
 }
 
 if (isMain(import.meta.url)) main();
