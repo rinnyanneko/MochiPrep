@@ -991,7 +991,7 @@
   "Install version {version}": "バージョン {version} をインストール",
   "Update {name}?": "{name} を更新しますか？",
   "The {name} plugin {installed} reads this exchange's pairs. Version {version} is available above and may list more.": "この取引所のペアは {name} プラグイン {installed} が読み取っています。上でバージョン {version} をインストールでき、より多くのペアが表示される可能性があります。",
-  "When the Stable version installs, the official plugins you installed on Dev stop working. Until you install them again in Settings > Exchanges and Settings > Integrations, exchange accounts stay disconnected, MochiPrep cannot close their positions, and Discord and Telegram get no notifications.": "安定版をインストールすると、Dev 版でインストールした公式プラグインは動作しなくなります。「設定 > 取引所」と「設定 > 連携」でインストールし直すまで、取引所の口座は切断されたままになり、MochiPrep からポジションを決済できず、Discord と Telegram にも通知が届きません。",
+  "When the Stable version installs, all official plugins from Dev stop working until you install them again in Settings.": "安定版をインストールすると、Dev 版の公式プラグインはすべて、「設定」でインストールし直すまで動作しなくなります。",
   "Market chart": "相場チャート",
   "Charts with an account's trades": "口座の約定を示したチャート",
   "An agent's card": "エージェントの詳細",

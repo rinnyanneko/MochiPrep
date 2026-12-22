@@ -184,7 +184,7 @@ export function DesktopSettings() {
             <Field label={t('Backend port')}><Input value={port} inputMode="numeric" required disabled={disabled} onChange={(event) => setPort(event.target.value)} /></Field>
           </div>
           {settings.installedChannel === 'dev' && settings.updateChannel === 'stable' && (
-            <p className="text-xs text-warn" data-testid="stable-plugins-warning">{t('When the Stable version installs, the official plugins you installed on Dev stop working. Until you install them again in Settings > Exchanges and Settings > Integrations, exchange accounts stay disconnected, MochiPrep cannot close their positions, and Discord and Telegram get no notifications.')}</p>
+            <p className="text-xs text-warn" data-testid="stable-plugins-warning">{t('When the Stable version installs, all official plugins from Dev stop working until you install them again in Settings.')}</p>
           )}
           {!settings.devAvailable && <p className="text-xs text-ink-2">{t('Dev updates are unavailable for this installation.')}</p>}
           <label className="flex items-center gap-2 text-sm">
