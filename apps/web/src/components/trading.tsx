@@ -85,6 +85,9 @@ export function trailKindOptions(canSpread: boolean): { value: TrailKind; label:
   return canSpread ? [...options, { value: 'SPREAD', label: t('Price') }] : options;
 }
 
+// New rows have no stage number yet; this gives each a key that stays when a row above is removed.
+let newRows = 0;
+
 /** Several trailing stops at once. Each is an order of its own, and the first to fill leaves the rest in place. */
 export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; onChange(rows: StageRow[]): void }>) {
   const set = (index: number, patch: Partial<StageRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -94,7 +97,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
       {rows.map((row, i) => {
         const was = before.find((b) => b.stage !== undefined && b.stage === row.stage);
         return (
-          <div key={i} className="rounded-md border border-line p-3" data-testid="trailing-row">
+          <div key={row.key ?? `stage-${row.stage}`} className="rounded-md border border-line p-3" data-testid="trailing-row">
             <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3">
               <Field label={t('Trail by')}>
                 <Select value={row.kind} onChange={(e) => set(i, { kind: e.target.value as StageRow['kind'], callback: '' })}>
@@ -120,7 +123,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
           </div>
         );
       })}
-      {rows.length < MAX_TRAILING_STAGES && <Button size="sm" onClick={() => onChange([...rows, NEW_ROW])}><Plus /> {t('Add trailing stop')}</Button>}
+      {rows.length < MAX_TRAILING_STAGES && <Button size="sm" onClick={() => onChange([...rows, { ...NEW_ROW, key: `new-${++newRows}` }])}><Plus /> {t('Add trailing stop')}</Button>}
       {lacksStop(stopLoss, rows) && (
         <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="no-stop">{t('Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.')}</p>
       )}
@@ -156,13 +159,16 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
     if (!canStage && kind !== 'NONE' && !isDecimal(callback)) return toast('error', t('Enter the callback as a positive number'));
     const trailingStop: TrailingStopSpec | null =
       kind === 'NONE' ? null : { kind, callback: kind === 'RATIO' ? shiftPoint(callback, -2) : callback.trim(), activationPrice: activation.trim() || null };
+    let trailing: ReturnType<typeof trailingChange> = {};
+    if (canStage) trailing = trailingChange(rows, before, true);
+    else if (trailEdited) trailing = { trailingStop };
     setSaving(true);
     const result = await attempt(() =>
       api.put<{ pending: boolean }>(`/positions/${position.accountId}/${position.symbol}/protection`, {
         stopLoss: stop.trim() || null,
         takeProfit: target.trim() || null,
         keepTakeProfit: !targetEdited,
-        ...(canStage ? trailingChange(rows, before, true) : trailEdited ? { trailingStop } : {}),
+        ...trailing,
       }),
     );
     setSaving(false);

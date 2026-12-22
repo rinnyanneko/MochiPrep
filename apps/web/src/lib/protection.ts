@@ -61,6 +61,8 @@ export const isDecimal = (v: string) => /^\d+(\.\d+)?$/.test(v.trim());
 export interface StageRow {
   /** The stage in force the row was read from. Absent on a new row. */
   stage?: number;
+  /** Tells rows apart while the dialog is open: a new row has no stage to go by. */
+  key?: string;
   /** That stage is already following the price. */
   active?: boolean;
   kind: TrailingKind;
@@ -96,11 +98,16 @@ export function rowProblem(row: StageRow): string | null {
   return null;
 }
 
+function startOf(row: StageRow): StagePlan['start'] {
+  if (row.start === 'NOW') return null;
+  return row.start === 'BREAKEVEN' ? BREAKEVEN : row.price.trim();
+}
+
 const planOf = (row: StageRow): StagePlan => ({
   kind: row.kind,
   callback: row.kind === 'RATIO' ? shiftPoint(row.callback, -2) : row.callback.trim(),
   sizePct: Number(row.sizePct),
-  start: row.start === 'NOW' ? null : row.start === 'BREAKEVEN' ? BREAKEVEN : row.price.trim(),
+  start: startOf(row),
 });
 
 export const sameRow = (a: StageRow, b: StageRow): boolean => JSON.stringify(planOf(a)) === JSON.stringify(planOf(b));

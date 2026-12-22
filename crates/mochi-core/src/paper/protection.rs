@@ -14,6 +14,9 @@ use super::types::{
 };
 use crate::staged;
 
+/// A trail that rested: its spec, the percent it closes and its extreme (None: not active).
+type Rested = (TrailingStopSpec, u32, Option<String>);
+
 impl<S: PaperStore> PaperExecutionEngine<S> {
     /// Cancels every protection order on the position and creates the requested ones. `last` is
     /// the last price of the quote in hand: a trailing stop without an activation price starts
@@ -28,35 +31,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         last: &str,
         ts: i64,
     ) -> Result<(), EngineError> {
-        // Every trail that rested, with the percent it closes and its extreme (None: not active).
-        let mut rested: Vec<(TrailingStopSpec, u32, Option<String>)> = Vec::new();
-        let mut kept: Vec<u32> = Vec::new();
-        for mut order in self.store.list_open_orders(&position.account_id)? {
-            if order.symbol != position.symbol || !order.close_position {
-                continue;
-            }
-            if order.order_type == OrderType::TrailingStopMarket {
-                let stage = stage_of(&order)?;
-                if let Some(stage) = &stage {
-                    let wanted = protection
-                        .trailing_stages
-                        .iter()
-                        .find(|w| w.stage == stage.stage && w.size_pct == stage.size_pct);
-                    if let Some(wanted) = wanted {
-                        if same_trailing(&stage.spec, &wanted.spec)? {
-                            kept.push(stage.stage);
-                            continue;
-                        }
-                    }
-                }
-                rested.push((
-                    trailing_spec_of(&order)?,
-                    stage.map_or(100, |s| s.size_pct),
-                    order.trailing_extreme.clone(),
-                ));
-            }
-            self.close_order(&mut order, None, ts)?;
-        }
+        let (rested, kept) = self.take_down_protection(position, protection, ts)?;
         let market = self.require_account(&position.account_id)?.market();
         let instrument = self.instrument(&market, &position.symbol)?;
         let make = |order_type: OrderType,
@@ -141,6 +116,46 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             }
         }
         Ok(())
+    }
+
+    /// Cancels the protection orders of the position, except the stages `protection` keeps as
+    /// they are. Returns every trail that rested, with the percent it closes and its extreme (None:
+    /// not active), and the numbers of the stages kept.
+    fn take_down_protection(
+        &self,
+        position: &Position,
+        protection: &Protection,
+        ts: i64,
+    ) -> Result<(Vec<Rested>, Vec<u32>), EngineError> {
+        let mut rested: Vec<Rested> = Vec::new();
+        let mut kept: Vec<u32> = Vec::new();
+        for mut order in self.store.list_open_orders(&position.account_id)? {
+            if order.symbol != position.symbol || !order.close_position {
+                continue;
+            }
+            if order.order_type == OrderType::TrailingStopMarket {
+                let stage = stage_of(&order)?;
+                if let Some(stage) = &stage {
+                    let wanted = protection
+                        .trailing_stages
+                        .iter()
+                        .find(|w| w.stage == stage.stage && w.size_pct == stage.size_pct);
+                    if let Some(wanted) = wanted {
+                        if same_trailing(&stage.spec, &wanted.spec)? {
+                            kept.push(stage.stage);
+                            continue;
+                        }
+                    }
+                }
+                rested.push((
+                    trailing_spec_of(&order)?,
+                    stage.map_or(100, |s| s.size_pct),
+                    order.trailing_extreme.clone(),
+                ));
+            }
+            self.close_order(&mut order, None, ts)?;
+        }
+        Ok((rested, kept))
     }
 
     /// What a stage of `size_pct` closes of the position as it is now.
