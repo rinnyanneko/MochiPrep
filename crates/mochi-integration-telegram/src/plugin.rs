@@ -127,6 +127,9 @@ struct Shared {
     names: Mutex<BTreeMap<String, String>>,
     /// The allowed chats Telegram said are channels.
     channels: Mutex<BTreeSet<String>>,
+    /// The allowed chats Telegram said are groups. Any other is posted to as a channel is, since
+    /// it may be one.
+    groups: Mutex<BTreeSet<String>>,
 }
 
 impl Shared {
@@ -191,6 +194,7 @@ impl Integration for Telegram {
         lock(&self.shared.places).clear();
         lock(&self.shared.names).clear();
         lock(&self.shared.channels).clear();
+        lock(&self.shared.groups).clear();
         let api = match Api::new(self.options.base.clone(), token.clone()) {
             Ok(api) => api.limits(self.options.limits),
             Err(failure) => {
@@ -248,8 +252,9 @@ impl Integration for Telegram {
             }
             Some(_) => return Err(invalid("This person is not on the list")),
             // A channel has nobody to mention, and no buttons, which any follower could press.
+            // Nor has a chat Telegram has not said is a group: it may be a channel.
             None if choices.allowed(&destination)
-                && lock(&self.shared.channels).contains(&destination) =>
+                && !lock(&self.shared.groups).contains(&destination) =>
             {
                 let (text, entities) = message::text(&card, Ping::None, TEXT_MAX);
                 let mut body = text_body(&destination, text, entities);
@@ -366,6 +371,7 @@ struct Found {
     places: Vec<Destination>,
     names: BTreeMap<String, String>,
     channels: BTreeSet<String>,
+    groups: BTreeSet<String>,
     problems: Vec<String>,
     /// The settings the menus were last set up for.
     menus: Option<Choices>,
@@ -508,6 +514,7 @@ impl Work {
                         *lock(&self.shared.places) = found.places;
                         *lock(&self.shared.names) = found.names;
                         *lock(&self.shared.channels) = found.channels;
+                        *lock(&self.shared.groups) = found.groups;
                         status.looked = Some(found.problems);
                         said = std::mem::take(&mut asked) || moved;
                     }
@@ -691,9 +698,11 @@ impl Work {
                 true,
             ));
         }
-        // A channel Telegram cannot be asked about now is still taken for one.
+        // A channel or a group Telegram cannot be asked about now is still taken for one.
         let known = lock(&self.shared.channels).clone();
-        let mut channels = BTreeSet::new();
+        let known_groups = lock(&self.shared.groups).clone();
+        let (mut channels, mut groups) = (BTreeSet::new(), BTreeSet::new());
+        let mut unanswered = BTreeSet::new();
         for chat in &choices.chats {
             let name = match api.chat(chat).await {
                 Ok(found) if found.channel => {
@@ -709,6 +718,7 @@ impl Work {
                     format!("{} (channel)", found.name)
                 }
                 Ok(found) if !found.private => {
+                    groups.insert(chat.clone());
                     if chat.starts_with('@') {
                         problems.push(format!(
                             "{chat} is a group: allow it by its id, which starts with -."
@@ -734,16 +744,27 @@ impl Work {
                     if known.contains(chat) {
                         channels.insert(chat.clone());
                     }
+                    if known_groups.contains(chat) {
+                        groups.insert(chat.clone());
+                    }
+                    unanswered.insert(chat.clone());
                     problems.push(UNREACHABLE.to_string());
                     chat.clone()
                 }
             };
             places.push(place(chat.clone(), &name, false));
         }
-        // A channel has no menus: nobody there sends the bot commands. One a failed setup
-        // remembered is not cleaned up either, which Telegram would refuse each time.
-        let wanted = without(&choices, &channels);
-        let menus = menus.map(|before| without(&before, &channels));
+        // Only groups get menus. Telegram refuses one in a channel, where nobody sends the bot
+        // commands anyway, and in a chat the bot is not in or that has a new id. A chat it has
+        // not said is a group may be any of those, so it is left alone, and so is a menu a failed
+        // setup remembered there; once it is known to be a group, it is set up again.
+        let skipped: BTreeSet<String> = (choices.chats.iter())
+            .filter(|chat| !groups.contains(*chat))
+            .cloned()
+            .collect();
+        let wanted = without(&choices, &skipped);
+        let earlier = menus;
+        let menus = earlier.as_ref().map(|before| without(before, &skipped));
         let menus = if menus.as_ref() == Some(&wanted) {
             menus
         } else {
@@ -757,12 +778,19 @@ impl Work {
                 }
             }
         };
+        // What an earlier look set up in a chat Telegram did not answer about now may still be
+        // there, so it stays on record for a later look to keep or remove.
+        let menus = menus.map(|menus| match &earlier {
+            Some(earlier) => holding(menus, earlier, &unanswered),
+            None => menus,
+        });
         problems.dedup();
         Found {
             choices,
             places,
             names,
             channels,
+            groups,
             problems,
             menus,
         }
@@ -775,7 +803,10 @@ impl Work {
     }
 
     /// The command menus: none for everyone, all of them in a listed person's private chat and
-    /// for them in an allowed group, and the open ones for everyone there.
+    /// for them in an allowed group, and the open ones for everyone there. One place Telegram
+    /// refuses, such as the private chat of someone who never wrote to the bot, holds up no other:
+    /// the first failure is returned once every place was tried. Clearing the menu for everyone
+    /// fails only when Telegram does, and stops the rest, which the next look does again whole.
     async fn menus(&self, choices: &Choices, before: Option<&Choices>) -> Result<(), Failure> {
         let api = &self.bot.api;
         let languages: Vec<Option<&str>> = commands::definitions()
@@ -791,37 +822,58 @@ impl Work {
         let all = commands::definitions();
         let open = commands::definitions_where(|name| commands::is_open(name, &choices.open));
         let wanted = scopes(choices);
+        let mut done = Ok(());
         for (scope, everything) in &wanted {
             let lists = if *everything { &all } else { &open };
             for (language, list) in lists {
-                if list.as_array().is_some_and(Vec::is_empty) {
-                    api.delete_commands(scope, *language).await?;
+                let result = if list.as_array().is_some_and(Vec::is_empty) {
+                    api.delete_commands(scope, *language).await
                 } else {
-                    api.set_commands(scope, *language, list).await?;
-                }
+                    api.set_commands(scope, *language, list).await
+                };
+                done = done.and(result);
             }
         }
         // Menus of people and groups no longer on the list go.
         for (scope, _) in before.map(scopes).unwrap_or_default() {
             if !wanted.iter().any(|(kept, _)| *kept == scope) {
                 for language in &languages {
-                    api.delete_commands(&scope, *language).await?;
+                    done = done.and(api.delete_commands(&scope, *language).await);
                 }
             }
         }
-        Ok(())
+        done
     }
 }
 
-/// `choices` but for the chats in `channels`.
-fn without(choices: &Choices, channels: &BTreeSet<String>) -> Choices {
+/// `choices` but for the chats in `skipped`.
+fn without(choices: &Choices, skipped: &BTreeSet<String>) -> Choices {
     Choices {
         chats: (choices.chats.iter())
-            .filter(|chat| !channels.contains(*chat))
+            .filter(|chat| !skipped.contains(*chat))
             .cloned()
             .collect(),
         ..choices.clone()
     }
+}
+
+/// `menus`, and the chats of `held` that `earlier` had menus in, for `earlier`'s people too: a
+/// look left those chats alone, so what was set up there is still there.
+fn holding(mut menus: Choices, earlier: &Choices, held: &BTreeSet<String>) -> Choices {
+    let chats: Vec<String> = (earlier.chats.iter())
+        .filter(|chat| held.contains(*chat) && !menus.chats.contains(*chat))
+        .cloned()
+        .collect();
+    if chats.is_empty() {
+        return menus;
+    }
+    for user in &earlier.users {
+        if !menus.users.contains(user) {
+            menus.users.push(user.clone());
+        }
+    }
+    menus.chats.extend(chats);
+    menus
 }
 
 /// What a change from `before` to `after` that failed halfway may have left: the people and

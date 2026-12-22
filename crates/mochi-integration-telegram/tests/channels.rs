@@ -77,6 +77,59 @@ async fn a_channel_gets_posts_without_mentions_buttons_or_menus() {
     assert!(fake.request("sendMessage", 3).await.json()["reply_markup"].is_object());
 }
 
+/// A chat Telegram has never said is a group may be a channel, which any follower reads.
+#[tokio::test]
+async fn a_chat_not_known_to_be_a_group_is_posted_to_as_a_channel() {
+    const UNKNOWN: &str = "-100600";
+    let fake = FakeTelegram::start().await;
+    fake.state().unreachable.insert(UNKNOWN.into());
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&["42"], &[GROUP, UNKNOWN]).await;
+    let reason = plugin.until(ConnectionState::Connected).await.unwrap();
+    assert!(
+        reason.contains("did not say who some places are"),
+        "{reason}"
+    );
+    let mut with_buttons = card();
+    with_buttons.buttons = vec![Button {
+        label: "Close".into(),
+        value: "close:1".into(),
+    }];
+    let deliver = |destination: &str| IntegrationRequest::Deliver {
+        destination: destination.into(),
+        delivery: CardDelivery::Ping,
+        users: vec!["42".into()],
+        card: with_buttons.clone(),
+    };
+    plugin.call(deliver(UNKNOWN)).await.unwrap();
+    let body = fake.requests("sendMessage")[0].json();
+    assert_eq!(body["chat_id"], -100600);
+    assert!(body.get("reply_markup").is_none(), "{body}");
+    assert!(!body.to_string().contains("tg://user"), "{body}");
+    for method in ["setMyCommands", "deleteMyCommands"] {
+        for request in fake.requests(method) {
+            // The body, not the request, whose path holds the token.
+            let body = request.json();
+            assert_ne!(body["scope"]["chat_id"], -100600, "{method} {body}");
+        }
+    }
+    // Once Telegram says it is a group, it is one.
+    fake.change(|state| {
+        state.unreachable.clear();
+        let group = json!({ "id": -100600, "type": "supergroup", "title": "Desk" });
+        state.chats.insert(UNKNOWN.into(), group);
+    });
+    assert_eq!(plugin.until(ConnectionState::Connected).await, None);
+    assert!(fake
+        .requests("setMyCommands")
+        .iter()
+        .any(|r| r.json()["scope"]["chat_id"] == -100600));
+    plugin.call(deliver(UNKNOWN)).await.unwrap();
+    let body = fake.request("sendMessage", 2).await.json();
+    assert!(body["reply_markup"].is_object(), "{body}");
+    assert!(body.to_string().contains("tg://user"), "{body}");
+}
+
 #[tokio::test]
 async fn a_channel_found_after_a_failed_look_gets_no_menu_cleanup() {
     let fake = FakeTelegram::start().await;
@@ -92,7 +145,7 @@ async fn a_channel_found_after_a_failed_look_gets_no_menu_cleanup() {
     let reason = plugin.until(ConnectionState::Connected).await.unwrap();
     assert!(reason.contains("menus could not be set up"), "{reason}");
     assert_eq!(plugin.until(ConnectionState::Connected).await, None);
-    // The failed setup stopped at the first menu, so the channel's never had one to remove.
+    // The channel was not known to be a group, so the failed setup gave it no menu to remove.
     for method in ["setMyCommands", "deleteMyCommands"] {
         for request in fake.requests(method) {
             assert_ne!(request.json()["scope"]["chat_id"], -100700, "{request:?}");

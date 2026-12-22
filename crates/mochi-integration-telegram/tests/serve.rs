@@ -389,6 +389,93 @@ fn the_program_ends_when_its_input_does() {
     assert!(said.contains("\"id\":\"telegram\""), "{said}");
 }
 
+/// Telegram refuses one place's menu, as it does a person's who never wrote to the bot. That
+/// holds up nobody else's.
+#[tokio::test]
+async fn a_menu_telegram_refuses_holds_up_no_other() {
+    let fake = FakeTelegram::start().await;
+    fake.change(|state| {
+        let bo = json!({ "id": 43, "type": "private", "first_name": "Bo" });
+        state.chats.insert("43".into(), bo);
+        state.menus_refused.insert("42".into());
+    });
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&["42", "43"], &[GROUP]).await;
+    let reason = plugin.until(ConnectionState::Connected).await.unwrap();
+    assert!(reason.contains("menus could not be set up"), "{reason}");
+    let scopes = |method| -> Vec<Value> {
+        (fake.requests(method).iter())
+            .map(|r| r.json()["scope"].clone())
+            .collect()
+    };
+    let (set, deleted) = (scopes("setMyCommands"), scopes("deleteMyCommands"));
+    for scope in [
+        json!({ "type": "chat", "chat_id": 43 }),
+        json!({ "type": "chat_member", "chat_id": -100500, "user_id": 42 }),
+        json!({ "type": "chat_member", "chat_id": -100500, "user_id": 43 }),
+    ] {
+        assert!(set.contains(&scope), "{scope} in {set:?}");
+    }
+    // No command is open to everyone, so the group's menu for everyone is cleared.
+    let everyone = json!({ "type": "chat", "chat_id": -100500 });
+    assert!(deleted.contains(&everyone), "{everyone} in {deleted:?}");
+}
+
+/// A look that ended after the list changed set up menus in a group it told nobody about. The
+/// next one cannot ask Telegram about the group, so it leaves the group alone, but keeps those
+/// menus on record: once Telegram answers, the menu of the person taken off the list goes.
+#[tokio::test]
+async fn menus_in_a_chat_telegram_did_not_answer_about_go_later() {
+    let fake = FakeTelegram::start().await;
+    let bo = json!({ "id": 43, "type": "private", "first_name": "Bo" });
+    fake.state().chats.insert("43".into(), bo);
+    let ann = json!({ "id": 42, "type": "private", "first_name": "Ann" });
+    // The first look waits at the group, and the second at the person.
+    fake.answer(
+        "getChat",
+        Reply::Status(200, json!({ "ok": true, "result": ann })),
+    );
+    fake.answer("getChat", Reply::Held);
+    fake.answer("getChat", Reply::Held);
+    let looked = |count: usize| {
+        move |state: &mochi_integration_telegram::fake::State| {
+            let asked = state.requests.iter().filter(|r| r.method == "getChat");
+            (asked.count() >= count).then_some(())
+        }
+    };
+    let mut plugin = Plugin::start(options(&fake));
+    plugin.configure(&["42"], &[GROUP]).await;
+    fake.until("the first look at the group", looked(2)).await;
+    plugin.configure(&["43"], &[GROUP]).await;
+    fake.release();
+    fake.until("the second look", looked(3)).await;
+    fake.state().unreachable.insert(GROUP.into());
+    fake.release();
+    let reason = plugin.until(ConnectionState::Connected).await.unwrap();
+    assert!(
+        reason.contains("did not say who some places are"),
+        "{reason}"
+    );
+    let ann_there = json!({ "type": "chat_member", "chat_id": -100500, "user_id": 42 });
+    let removes_ann = move |r: &mochi_integration_telegram::fake::Request| {
+        r.method == "deleteMyCommands" && r.json()["scope"] == ann_there
+    };
+    // Nothing was sent to the group while Telegram did not answer about it.
+    let before = {
+        let state = fake.state();
+        assert!(!state.requests.iter().any(&removes_ann));
+        state.requests.len()
+    };
+    fake.change(|state| state.unreachable.clear());
+    fake.until("Ann's menu in the group removed", |state| {
+        state.requests[before..]
+            .iter()
+            .any(&removes_ann)
+            .then_some(())
+    })
+    .await;
+}
+
 /// Menus set up only in part are not taken as the earlier ones: going back to those still
 /// removes what the failed change added.
 #[tokio::test]

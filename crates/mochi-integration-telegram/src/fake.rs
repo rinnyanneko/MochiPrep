@@ -2,7 +2,7 @@
 //! `/bot<token>/`. It keeps every request, holds updates until they are read, and can be told to
 //! misbehave.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -117,6 +117,11 @@ pub struct State {
     pub chats: BTreeMap<String, Value>,
     /// `getChatMember` answers for the bot, by chat id.
     pub bot_in: BTreeMap<String, Value>,
+    /// Chats `getChat` fails for every time, as when Telegram cannot be asked about them.
+    pub unreachable: BTreeSet<String>,
+    /// Chats whose command menus Telegram refuses, as it does a person's who never wrote to
+    /// the bot.
+    pub menus_refused: BTreeSet<String>,
     /// Every `getUpdates` is answered 409, as when another program reads the bot.
     pub conflict: bool,
     /// Every request, oldest first.
@@ -181,6 +186,8 @@ impl FakeTelegram {
                 token: TOKEN.into(),
                 chats,
                 bot_in,
+                unreachable: BTreeSet::new(),
+                menus_refused: BTreeSet::new(),
                 conflict: false,
                 requests: Vec::new(),
                 updates: Vec::new(),
@@ -394,6 +401,14 @@ fn ok(result: Value) -> (u16, Value, String) {
     (200, json!({ "ok": true, "result": result }), String::new())
 }
 
+/// A chat id as the plugin sent it, a number or a name, as the fake's maps key it.
+fn id_text(id: &Value) -> String {
+    match id {
+        Value::String(id) => id.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn failed(status: u16, description: &str) -> (u16, Value, String) {
     let body = json!({ "ok": false, "error_code": status, "description": description });
     (status, body, String::new())
@@ -425,11 +440,12 @@ async fn usual(inner: &Inner, request: &Request) -> (u16, Value, String) {
             updates(inner, &body).await
         }
         "getChat" => {
-            let id = match &body["chat_id"] {
-                Value::String(id) => id.clone(),
-                other => other.to_string(),
-            };
-            match inner.state.lock().unwrap().chats.get(&id) {
+            let id = id_text(&body["chat_id"]);
+            let state = inner.state.lock().unwrap();
+            if state.unreachable.contains(&id) {
+                return failed(500, "Internal Server Error");
+            }
+            match state.chats.get(&id) {
                 Some(chat) => ok(chat.clone()),
                 None => failed(400, "Bad Request: chat not found"),
             }
@@ -445,9 +461,14 @@ async fn usual(inner: &Inner, request: &Request) -> (u16, Value, String) {
                 _ => failed(400, "Bad Request: member not found"),
             }
         }
-        "setMyCommands" | "deleteMyCommands" | "sendChatAction" | "answerCallbackQuery" => {
+        "setMyCommands" | "deleteMyCommands" => {
+            let chat = id_text(&body["scope"]["chat_id"]);
+            if inner.state.lock().unwrap().menus_refused.contains(&chat) {
+                return failed(400, "Bad Request: chat not found");
+            }
             ok(json!(true))
         }
+        "sendChatAction" | "answerCallbackQuery" => ok(json!(true)),
         "sendMessage" | "sendPhoto" => {
             let mut state = inner.state.lock().unwrap();
             state.next_message += 1;
