@@ -18,7 +18,7 @@ export function buildNotes(tag) {
   const bundle = (kind, arch) => updaterBundles(version).find((b) => b.kind === kind && b.arch === arch).asset;
   // The .dmg and .deb names are the Tauri bundler's too. The updater's list leaves them out.
   const own = (suffix) => `MochiPrep_${version}_${suffix}`;
-  const windows = (name, arch) => `${link(`**${name} .exe**`, bundle('nsis', arch))} | ${link('.msi', bundle('msi', arch))}`;
+  const windows = (name, arch) => `${link(`**${name} .exe**`, bundle('nsis', arch))} |`;
   const linux = (name, deb, arch) =>
     `${link(`**${name} .deb**`, own(deb))} (Debian, Ubuntu) | ${link('AppImage', bundle('appimage', arch))} (other distributions)`;
   return `## Install

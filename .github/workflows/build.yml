@@ -43,8 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: "nsis,msi", exe: ".exe" }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, bundles: "nsis,msi", exe: ".exe" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: "nsis", exe: ".exe" }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, bundles: "nsis", exe: ".exe" }
           - { os: macos-15-intel, target: x86_64-apple-darwin, bundles: "app,dmg", exe: "" }
           - { os: macos-latest, target: aarch64-apple-darwin, bundles: "app,dmg", exe: "" }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: "deb,appimage", exe: "" }
@@ -237,7 +237,7 @@ jobs:
           DEV_PUBLIC_KEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
         run: |
           : "${DEV_PUBLIC_KEY:?Configure the Dev updater public key}"
-          node -e 'const v=process.env.DEV_VERSION; if (!/^\d+\.\d+\.\d+-dev\.[1-9]\d*$/.test(v)) throw Error("Invalid Dev version"); console.log(JSON.stringify({version:v,bundle:{windows:{wix:{version:v.split("-")[0]}}}}))' > "$RUNNER_TEMP/dev-updater.json"
+          node -e 'const v=process.env.DEV_VERSION; if (!/^\d+\.\d+\.\d+-dev\.[1-9]\d*$/.test(v)) throw Error("Invalid Dev version"); console.log(JSON.stringify({version:v}))' > "$RUNNER_TEMP/dev-updater.json"
       - name: Record the bundled commit
         shell: bash
         run: echo "MOCHIPREP_BUILD_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -264,6 +264,20 @@ jobs:
           releaseId: ${{ inputs.upload-release && inputs.release-id || '' }}
           releaseDraft: true
           includeUpdaterJson: false
+      # The runner is an administrator without UAC prompts, so this covers what a developer's machine
+      # cannot. v0.2.1 is from before the .exe asked who to install for, and still had an .msi. Only in
+      # CI: a release must not wait for a download of an old one.
+      - name: Install, update and remove the Windows installer
+        if: ${{ runner.os == 'Windows' && !inputs.upload-release && inputs.dev-version == '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCH: ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x64' }}
+        run: |
+          gh release download v0.2.1 --repo "$GITHUB_REPOSITORY" --dir old-installers \
+            --pattern "*_$ARCH-setup.exe" --pattern "*_${ARCH}_en-US.msi"
+          node scripts/check-windows-installer.mjs --setup target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe \
+            --old-setup old-installers/*-setup.exe --old-msi old-installers/*.msi
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.upload-release }}
         with:
