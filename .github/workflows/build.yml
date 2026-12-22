@@ -74,25 +74,38 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The interface shows the backend's version. A Dev version is in no Cargo.toml, so the
+      # compiler gets it here; empty means the workspace's version.
       - name: Build backend
+        env:
+          MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
+          # Only a Dev version makes the backend use these: the key and address of its plugins.
+          MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+          MOCHIPREP_UPDATE_FEED_BASE: ${{ vars.MOCHIPREP_UPDATE_FEED_BASE }}
         run: cargo build --locked --release -p mochi-server --target ${{ matrix.target }}
       - name: Stage backend as externalBin
         run: node scripts/stage-backend.mjs ${{ matrix.target }}
-      # The exchange plugins: OKX, which delivers OKX trading and the live feed, and Bybit and
-      # Binance, which deliver their own trading and quotes. Packed unsigned first: no core ever
-      # starts an unsigned package, the memory gate signs the OKX one with a key of its own, and a
+      # The official plugins. OKX delivers OKX trading and the live feed, and Bybit and Binance
+      # deliver their own trading and quotes. Packed unsigned first: no core ever starts an unsigned
+      # package, the memory gate signs the OKX one with a key of its own, and a
       # build without the release key keeps them only as artifacts. The Bybit and Binance plugins
       # only start when an account of theirs connects, so the memory gate measures OKX's.
-      - name: Build exchange plugins
-        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance --target ${{ matrix.target }}
-      - name: Package exchange plugins (unsigned)
+      # Discord and Telegram are integration plugins, which run only once the owner installed them.
+      - name: Build official plugins
+        env:
+          MOCHIPREP_BUILD_VERSION: ${{ inputs.dev-version }}
+        run: cargo build --locked --release -p mochi-exchange-okx -p mochi-exchange-bybit -p mochi-exchange-binance -p mochi-integration-discord -p mochi-integration-telegram --target ${{ matrix.target }}
+      - name: Package official plugins (unsigned)
         shell: bash
+        env:
+          DEV_VERSION: ${{ inputs.dev-version }}
         run: |
           mkdir -p plugin-unsigned
-          for id in okx bybit binance; do
-            node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}" \
-              --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }} \
-              --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
+          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-{discord,telegram}; do
+            id=${crate##*-}
+            node scripts/plugin-package.mjs --exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}" \
+              --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }} \
+              ${DEV_VERSION:+--dev-version "$DEV_VERSION"} --unsigned --out "plugin-unsigned/$id-${{ matrix.target }}.mochiplugin"
           done
       # The numbers are for reference (the gate is checked on Windows x86_64 before a release), so
       # a flaky run must not block a release; in CI it still fails loudly.
@@ -115,29 +128,43 @@ jobs:
             plugin-unsigned/okx-${{ matrix.target }}.mochiplugin
             plugin-unsigned/bybit-${{ matrix.target }}.mochiplugin
             plugin-unsigned/binance-${{ matrix.target }}.mochiplugin
+            plugin-unsigned/discord-${{ matrix.target }}.mochiplugin
+            plugin-unsigned/telegram-${{ matrix.target }}.mochiplugin
           if-no-files-found: error
       # The official package is signed with the updater key, which stays with `tauri signer`: it
       # signs the manifest text, and plugin-package checks that signature against the updater key
-      # before it packs. The text depends only on the executable, the manifest and the target.
-      - name: Sign exchange plugins
-        if: ${{ inputs.upload-release }}
+      # before it packs. The text depends only on the executable, the manifest, the target and the
+      # Dev version. A Dev build is signed with the Dev key, as its bundles are.
+      - name: Sign official plugins
+        if: ${{ inputs.upload-release || inputs.dev-version != '' }}
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          DEV_VERSION: ${{ inputs.dev-version }}
+          MOCHIPREP_DEV_UPDATER_PUBKEY: ${{ vars.MOCHIPREP_DEV_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY) || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.dev-version != '' && secrets.DEV_TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (inputs.dev-version == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) || '' }}
         run: |
           mkdir -p plugin-signed
-          for id in okx bybit binance; do
-            plugin=(--exe "target/${{ matrix.target }}/release/mochi-exchange-$id${{ matrix.exe }}"
-              --manifest "crates/mochi-exchange-$id/manifest.json" --target ${{ matrix.target }})
+          for crate in mochi-exchange-{okx,bybit,binance} mochi-integration-{discord,telegram}; do
+            id=${crate##*-}
+            plugin=(--exe "target/${{ matrix.target }}/release/$crate${{ matrix.exe }}"
+              --manifest "crates/$crate/manifest.json" --target ${{ matrix.target }}
+              ${DEV_VERSION:+--dev-version "$DEV_VERSION"})
             node scripts/plugin-package.mjs "${plugin[@]}" --write-manifest "$RUNNER_TEMP/$id-manifest.json"
             pnpm tauri signer sign "$RUNNER_TEMP/$id-manifest.json"
             node scripts/plugin-package.mjs "${plugin[@]}" --tauri-sig "$RUNNER_TEMP/$id-manifest.json.sig" \
               --out "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
           done
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.dev-version != '' }}
+        with:
+          name: signed-plugin-${{ matrix.target }}
+          overwrite: true
+          path: plugin-signed/*.mochiplugin
+          if-no-files-found: error
       # By release id, as the bundles are. The release workflow lists every leg's package in
-      # plugins.json once all legs are done.
-      - name: Upload exchange plugins to the draft
+      # plugins.json or integrations.json once all legs are done.
+      - name: Upload official plugins to the draft
         if: ${{ inputs.upload-release }}
         shell: bash
         env:
@@ -193,7 +220,7 @@ jobs:
               --data-binary "@$ASSET" \
               "https://uploads.github.com/$release/assets?name=$name"
           }
-          for id in okx bybit binance; do
+          for id in okx bybit binance discord telegram; do
             upload_plugin "plugin-signed/$id-${{ matrix.target }}.mochiplugin"
           done
       # The release config enables updater artifacts, which need a signing key. Unsigned CI runs

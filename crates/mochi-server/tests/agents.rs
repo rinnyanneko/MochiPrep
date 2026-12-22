@@ -78,10 +78,10 @@ async fn setup_with(
     let rt = RuntimeHandle::start(options).unwrap();
     let mode = mode.to_owned();
     let account=rt.call(move |r|{
- let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,initial_balance:None,is_demo:None,config:None}).unwrap();
+ let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,market_exchange:None,initial_balance:None,is_demo:None,config:None}).unwrap();
  rows::insert_provider(r.connection(),&serde_json::from_value(json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1})).unwrap()).unwrap();
  r.set_key("provider","custom-secret-agent-key").unwrap();
- rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
+ rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,learn_from_trades:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
  }).await.unwrap();
     (rt, model, account)
 }
@@ -340,6 +340,34 @@ async fn command_panic_preserves_blocked_replay_batch_and_timer_credit() {
     assert_eq!(rt.replay_state().await.unwrap().now, Some(begin + 120000));
     rt.shutdown().await;
 }
+/// A replay agent with several pairs works on its prompt in the call that starts its cycle.
+#[tokio::test]
+async fn a_panic_while_a_cycle_begins_releases_the_agent() {
+    let mut options = RuntimeOptions::new(open_in_memory().unwrap());
+    options.provider_factory = Some(Arc::new(move |_, _| panic!("factory panicked")));
+    let (rt, _, _) = setup_with("AUTO", options, DataSource::Replay).await;
+    rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.symbols = vec!["BTCUSDT".into(), "ETHUSDT".into()];
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let error = rt.run_cycle("agent", CycleTrigger::RunOnce).await;
+    assert_eq!(error.unwrap_err().status().as_u16(), 500);
+    let (busy, status) = rt
+        .call(|r| {
+            (
+                r.is_agent_busy("agent"),
+                r.require_agent("agent").unwrap().status,
+            )
+        })
+        .await
+        .unwrap();
+    assert!(!busy);
+    assert_eq!(status, "IDLE");
+    rt.shutdown().await;
+}
 #[tokio::test]
 async fn completion_panic_releases_active_cycle_and_replay_barrier() {
     let mut options = RuntimeOptions::new(open_in_memory().unwrap());
@@ -533,6 +561,7 @@ async fn suggestion_expires_after_account_or_source_changes() {
                 .create_account(CreateAccountArgs {
                     name: "replacement".into(),
                     source: DataSource::Replay,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,
@@ -679,6 +708,7 @@ async fn protection_signal_snapshot_change_and_accept() {
                         &a.account_id,
                         "BTCUSDT",
                         &mochi_domain::Protection {
+                            trailing_stages: Vec::new(),
                             stop_loss: Some("62000".into()),
                             take_profit: None,
                             trailing_stop: None,
@@ -1884,7 +1914,7 @@ async fn moving_an_agent_to_another_account_is_no_position_change() {
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
 
     rt.call(|r| {
-        let other = r.engine_mut().create_account(CreateAccountArgs{name:"other".into(),source:DataSource::Replay,initial_balance:None,is_demo:None,config:None}).unwrap();
+        let other = r.engine_mut().create_account(CreateAccountArgs{name:"other".into(),source:DataSource::Replay,market_exchange:None,initial_balance:None,is_demo:None,config:None}).unwrap();
         r.engine_mut().place_order(serde_json::from_value(json!({"accountId":other.id,"clientOrderId":"other-open","symbol":"BTCUSDT","side":"BUY","type":"MARKET","quantity":"0.01","leverage":3})).unwrap()).unwrap();
         let input = serde_json::from_value(json!({"name":"agent","providerId":"provider","model":"test","symbols":["BTCUSDT"],"timeframe":"15m","strategy":"test","accountId":other.id,"risk":default_risk_settings(),"intervalSec":3600,"executionMode":"AUTO","useNews":false,"allowTrailingStop":false})).unwrap();
         r.update_agent("agent", input).unwrap();
@@ -1930,5 +1960,328 @@ async fn a_pair_added_back_starts_from_what_is_there() {
     edit(&["BTCUSDT", "ETHUSDT"]).await;
     rt.step_replay(2).await.unwrap();
     assert_eq!(m.calls.load(Ordering::SeqCst), 1);
+    rt.shutdown().await;
+}
+
+async fn learn(rt: &RuntimeHandle) {
+    rt.call(|r| {
+        let mut a = r.require_agent("agent").unwrap();
+        a.learn_from_trades = true;
+        rows::save_agent(r.connection(), &a).unwrap();
+    })
+    .await
+    .unwrap();
+}
+fn last_request(m: &Model) -> AiRequest {
+    m.requests.lock().unwrap().last().unwrap().clone()
+}
+/// Opens a long and closes it again, through the agent's own cycles.
+async fn round_trip(rt: &RuntimeHandle, m: &Model) {
+    for action in ["LONG", "CLOSE"] {
+        *m.response.lock().unwrap() = Ok(decision(action).to_string());
+        assert_eq!(
+            cycle(rt, CycleTrigger::RunOnce).await["outcome"],
+            "EXECUTED"
+        );
+    }
+    *m.response.lock().unwrap() = Ok(decision("HOLD").to_string());
+}
+#[tokio::test]
+async fn an_agent_sees_its_own_closed_trades_only_when_its_owner_turned_it_on() {
+    let (rt, m, _) = setup("AUTO").await;
+    round_trip(&rt, &m).await;
+    let off = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert!(off.get("pastTrades").is_none());
+    let request = last_request(&m);
+    for text in [&request.system, &request.user] {
+        assert!(!text.contains("trackRecord") && !text.contains("roundTripCostPct"));
+    }
+
+    learn(&rt).await;
+    let on = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(on["pastTrades"]["closedTrades"], 1, "{on}");
+    // Bought and sold at the same quote, the trade lost its fees and the spread.
+    let net = on["pastTrades"]["recent"][0]["netPnl"].as_str().unwrap();
+    assert!(net.starts_with('-'), "{net}");
+    let request = last_request(&m);
+    assert!(request.system.starts_with(&off_system()));
+    assert!(request
+        .system
+        .contains("Never open a position to win back a loss"));
+    assert!(request.user.contains("\"costs\":{"), "{}", request.user);
+    assert!(request
+        .user
+        .contains("\"trackRecord\":{\"closedTrades\":1,\"note\":\"Too few closed trades"));
+    assert!(request.user.contains(&format!("\"netPnl\":\"{net}\"")));
+    rt.shutdown().await;
+}
+fn off_system() -> String {
+    mochi_ai::build_system_prompt(false)
+}
+#[tokio::test]
+async fn a_track_record_holds_only_trades_that_are_the_agents_own_and_past() {
+    // The owner's own trade is not the agent's.
+    let (rt, m, _) = setup("AUTO").await;
+    learn(&rt).await;
+    open_position(&rt, Some("60000"), false).await;
+    *m.response.lock().unwrap() = Ok(decision("CLOSE").to_string());
+    assert_eq!(
+        cycle(&rt, CycleTrigger::RunOnce).await["outcome"],
+        "EXECUTED"
+    );
+    round_trip(&rt, &m).await;
+    let seen = |r: &Value| r["pastTrades"]["closedTrades"].clone();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 1);
+
+    // A position that closed later on the tape than now is the future, not the past.
+    rt.call(|r| {
+        r.connection()
+            .execute("UPDATE positions SET closed_at=closed_at+60000", [])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let later = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(seen(&later), 0);
+    assert!(!last_request(&m).user.contains("trackRecord"));
+    rt.call(|r| {
+        r.connection()
+            .execute("UPDATE positions SET closed_at=closed_at-60000", [])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 1);
+
+    // Another agent on the pair: whose result it was can no longer be told. Costs stay.
+    rt.call(|r| {
+        let mut other = r.require_agent("agent").unwrap();
+        other.id = "other".into();
+        rows::insert_agent(r.connection(), &other).unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen(&cycle(&rt, CycleTrigger::RunOnce).await), 0);
+    assert!(last_request(&m).user.contains("\"roundTripCostPct\":0.12"));
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn replay_signal_is_not_notified() {
+    let (rt, m, _) = setup("SIGNAL").await;
+    rt.call(|r| {
+        r.save_notification_channel(mochi_server::runtime::notify::ChannelConfig::Discord {
+            url: "https://discord.com/api/webhooks/1/abc".into(),
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let sent = rt.call(|r| r.capture_notifications()).await.unwrap();
+    *m.response.lock().unwrap() = Ok(decision("LONG").to_string());
+    let s = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(s["outcome"], "SIGNAL");
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "{:?}",
+        sent.lock().unwrap()
+    );
+    assert!(rt.call(|r| r.desktop_notes(0)).await.unwrap().is_empty());
+    rt.shutdown().await;
+}
+
+/// Turns the agent's staged exit on, with its trailing switch off.
+async fn staged(rt: &RuntimeHandle, count: u32, exact: bool) {
+    let risk = serde_json::to_string(&mochi_domain::RiskSettings {
+        staged_trailing_exit: Some(mochi_domain::StagedExit { count, exact }),
+        ..default_risk_settings()
+    })
+    .unwrap();
+    rt.call(move |r| {
+        r.connection()
+            .execute(
+                "UPDATE agents SET risk=?, allow_trailing_stop=0 WHERE id='agent'",
+                [risk],
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+}
+fn staged_decision(stages: usize) -> Value {
+    let mut d = decision("LONG");
+    d["stopLoss"] = Value::Null;
+    let mut plan = vec![
+        json!({"callback": 0.02, "sizePct": 100, "start": null}),
+        json!({"callback": 0.012, "sizePct": 50, "start": "BREAKEVEN"}),
+        json!({"callback": 0.005, "sizePct": 100.0, "start": 10_000_000}),
+    ];
+    plan.truncate(stages);
+    d["trailingStages"] = json!({"kind": "RATIO", "stages": plan});
+    d
+}
+async fn protection(rt: &RuntimeHandle, account: &str) -> mochi_domain::Protection {
+    let account = account.to_string();
+    rt.call(move |r| r.engine().protection_of(&account, "BTCUSDT").unwrap())
+        .await
+        .unwrap()
+}
+#[tokio::test]
+async fn a_staged_agent_opens_with_every_stage() {
+    for mode in ["AUTO", "SIGNAL"] {
+        let (rt, m, a) = setup(mode).await;
+        staged(&rt, 3, true).await;
+        *m.response.lock().unwrap() = Ok(staged_decision(3).to_string());
+        let mut s = cycle(&rt, CycleTrigger::RunOnce).await;
+        if mode == "SIGNAL" {
+            s = rt.execute_signal(s["id"].as_str().unwrap()).await.unwrap();
+        }
+        assert_eq!(s["outcome"], "EXECUTED", "{s}");
+        assert_eq!(
+            s["decision"]["trailingStages"]["stages"][1]["start"],
+            "BREAKEVEN"
+        );
+        let request = last_request(&m);
+        assert!(request.system.contains("exactly 3 stages"));
+        assert!(!request.system.contains("\"trailingStop\""));
+
+        let p = protection(&rt, &a).await;
+        assert_eq!(
+            p.stop_loss.as_deref(),
+            s["risk"]["sized"]["stopLoss"].as_str()
+        );
+        assert!(p.stop_loss.is_some());
+        assert_eq!(p.trailing_stages.len(), 3);
+        assert_eq!(p.trailing_stages[1].size_pct, 50);
+        assert!(p.trailing_stages[1].spec.activation_price.is_some());
+        rt.shutdown().await;
+    }
+}
+#[tokio::test]
+async fn exact_and_up_to() {
+    for (exact, outcome) in [(true, "RISK_REJECTED"), (false, "EXECUTED")] {
+        let (rt, m, _) = setup("AUTO").await;
+        staged(&rt, 3, exact).await;
+        *m.response.lock().unwrap() = Ok(staged_decision(2).to_string());
+        assert_eq!(cycle(&rt, CycleTrigger::RunOnce).await["outcome"], outcome);
+        rt.shutdown().await;
+    }
+}
+#[tokio::test]
+async fn a_staged_agent_tightens_the_stop_and_keeps_the_rest() {
+    let (rt, m, a) = setup("AUTO").await;
+    staged(&rt, 3, true).await;
+    *m.response.lock().unwrap() = Ok(staged_decision(3).to_string());
+    cycle(&rt, CycleTrigger::RunOnce).await;
+    let before = protection(&rt, &a).await;
+    let stop: f64 = before.stop_loss.as_deref().unwrap().parse().unwrap();
+
+    let mut protect = decision("PROTECT");
+    protect["trailingStages"] = Value::Null;
+    for (stop, outcome) in [
+        (json!(stop - 10.0), "RISK_REJECTED"),
+        (Value::Null, "RISK_REJECTED"),
+        (json!(stop + 10.0), "EXECUTED"),
+    ] {
+        protect["stopLoss"] = stop;
+        *m.response.lock().unwrap() = Ok(protect.to_string());
+        let s = cycle(&rt, CycleTrigger::RunOnce).await;
+        assert_eq!(s["outcome"], outcome, "{s}");
+    }
+    assert!(last_request(&m)
+        .user
+        .contains("\"trailingStages\":[{\"stage\":1"));
+    let after = protection(&rt, &a).await;
+    assert_ne!(after.stop_loss, before.stop_loss);
+    assert_eq!(after.trailing_stages, before.trailing_stages);
+    // The same stop again is nothing to do.
+    assert_eq!(cycle(&rt, CycleTrigger::RunOnce).await["outcome"], "HOLD");
+    rt.shutdown().await;
+}
+/// A position with a take profit and a single trailing stop, set before the agent was staged.
+#[tokio::test]
+async fn a_staged_agent_leaves_older_protection_in_place() {
+    let (rt, m, a) = setup("AUTO").await;
+    open_position(&rt, Some("60000"), true).await;
+    staged(&rt, 3, true).await;
+    let mut protect = decision("PROTECT");
+    protect["stopLoss"] = json!(61000);
+    protect["trailingStop"] = Value::Null;
+    *m.response.lock().unwrap() = Ok(protect.to_string());
+    let s = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(s["outcome"], "EXECUTED", "{s}");
+    let p = protection(&rt, &a).await;
+    assert_eq!(p.stop_loss.as_deref(), Some("61000"));
+    assert!(p.trailing_stop.is_some());
+    rt.shutdown().await;
+}
+#[tokio::test]
+async fn protect_keeps_stages_set_by_hand() {
+    let (rt, m, a) = setup("AUTO").await;
+    open_position(&rt, Some("60000"), true).await;
+    rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.allow_trailing_stop = true;
+        rows::save_agent(r.connection(), &agent).unwrap();
+        let mut p = r
+            .engine()
+            .protection_of(&agent.account_id, "BTCUSDT")
+            .unwrap();
+        let spec = p.trailing_stop.take().unwrap();
+        p.trailing_stages = [(1, 100), (2, 50)]
+            .map(|(stage, size_pct)| mochi_domain::TrailingStage {
+                stage,
+                spec: spec.clone(),
+                size_pct,
+            })
+            .into();
+        r.engine_mut()
+            .set_protection(&agent.account_id, "BTCUSDT", &p)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let before = protection(&rt, &a).await;
+    assert_eq!(before.trailing_stages.len(), 2);
+    let mut protect = decision("PROTECT");
+    // Absent, and null, which removes a single trailing stop: neither is a replacement.
+    for (stop, trailing) in [(61000, None), (61500, Some(Value::Null))] {
+        protect["stopLoss"] = json!(stop);
+        if let Some(trailing) = trailing {
+            protect["trailingStop"] = trailing;
+        }
+        *m.response.lock().unwrap() = Ok(protect.to_string());
+        let s = cycle(&rt, CycleTrigger::RunOnce).await;
+        assert_eq!(s["outcome"], "EXECUTED", "{s}");
+        let after = protection(&rt, &a).await;
+        assert_eq!(after.trailing_stages, before.trailing_stages);
+        assert_eq!(after.stop_loss, Some(stop.to_string()));
+    }
+    // A trailing stop of its own replaces them.
+    protect["trailingStop"] = json!({"kind":"RATIO","callback":0.03,"activationPrice":null});
+    *m.response.lock().unwrap() = Ok(protect.to_string());
+    let s = cycle(&rt, CycleTrigger::RunOnce).await;
+    assert_eq!(s["outcome"], "EXECUTED", "{s}");
+    let after = protection(&rt, &a).await;
+    assert!(after.trailing_stages.is_empty() && after.trailing_stop.is_some());
+    rt.shutdown().await;
+}
+#[tokio::test]
+async fn a_staged_agent_multi_pair() {
+    let (rt, m, a) = setup("AUTO").await;
+    staged(&rt, 3, false).await;
+    rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.symbols = vec!["BTCUSDT".into(), "ETHUSDT".into()];
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let mut eth = decision("HOLD");
+    eth["symbol"] = json!("ETHUSDT");
+    *m.response.lock().unwrap() = Ok(json!({"decisions": [staged_decision(3), eth]}).to_string());
+    rt.run_cycle("agent", CycleTrigger::RunOnce).await.unwrap();
+    assert!(last_request(&m).system.contains("1 to 3 stages"));
+    assert_eq!(protection(&rt, &a).await.trailing_stages.len(), 3);
     rt.shutdown().await;
 }

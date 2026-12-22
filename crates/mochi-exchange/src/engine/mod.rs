@@ -156,18 +156,29 @@ pub trait LiveRows {
         account_id: &str,
         before: Option<i64>,
     ) -> Result<(), StoreFailure>;
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure>;
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure>;
     /// The instrument registry: built-ins first, then added pairs in the order registered
     /// (Node's `listSymbols()` order), so an instId maps back to the symbol Node would pick.
     fn instruments(&self) -> Vec<InstrumentSpecification>;
+    /// Whether the owner removed `symbol`, so nothing new may open on it. An added pair they
+    /// removed is only gone from [`Self::instruments`], so a pair missing there is closed too.
+    fn closed_to_entries(&self, symbol: &str) -> bool;
 }
 
 /// A paper store and the registry it trades, as [`LiveRows`].
 pub struct Rows<'a, S: PaperStore> {
     pub store: &'a S,
     pub instruments: &'a [InstrumentSpecification],
+    /// The pairs the owner removed from this exchange's list.
+    pub removed: &'a [String],
 }
 
 impl<S: PaperStore> LiveRows for Rows<'_, S> {
+    fn closed_to_entries(&self, symbol: &str) -> bool {
+        self.removed.iter().any(|removed| removed == symbol)
+            || !self.instruments.iter().any(|spec| spec.symbol == symbol)
+    }
     fn transaction(
         &self,
         work: &mut dyn FnMut() -> Result<(), EngineError>,
@@ -321,6 +332,12 @@ impl<S: PaperStore> LiveRows for Rows<'_, S> {
         before: Option<i64>,
     ) -> Result<(), StoreFailure> {
         self.store.set_position_history_backfill(account_id, before)
+    }
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        self.store.position_details_read(account_id)
+    }
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.store.set_position_details_read(account_id)
     }
     fn instruments(&self) -> Vec<InstrumentSpecification> {
         self.instruments.to_vec()
@@ -774,6 +791,9 @@ struct CloseIntent {
     fraction: f64,
     client_order_id: String,
     position_id: Option<String>,
+    /// The size the owner agreed to close. Any other is refused, and so is this one while an
+    /// earlier close has no answer.
+    agreed: Option<String>,
     agent_id: Option<String>,
     decision_id: Option<String>,
 }
@@ -1211,10 +1231,11 @@ impl ExchangeEngine {
         fraction: f64,
         client_order_id: &str,
     ) -> Result<OrderResult, EngineError> {
-        self.close_selected_position(account_id, symbol, fraction, client_order_id, None)
+        self.close_selected_position(account_id, symbol, fraction, client_order_id, None, None)
             .await
     }
 
+    /// `agreed` is the size the owner was shown, for a close that must not take any other.
     pub async fn close_selected_position(
         self: &Arc<Self>,
         account_id: &str,
@@ -1222,6 +1243,7 @@ impl ExchangeEngine {
         fraction: f64,
         client_order_id: &str,
         position_id: Option<&str>,
+        agreed: Option<&str>,
     ) -> Result<OrderResult, EngineError> {
         self.dispatch_close(CloseIntent {
             account_id: account_id.to_owned(),
@@ -1229,6 +1251,7 @@ impl ExchangeEngine {
             fraction,
             client_order_id: client_order_id.to_owned(),
             position_id: position_id.map(str::to_owned),
+            agreed: agreed.map(str::to_owned),
             agent_id: None,
             decision_id: None,
         })
@@ -1246,6 +1269,7 @@ impl ExchangeEngine {
             fraction: 1.0,
             client_order_id: request.client_order_id,
             position_id: Some(position_id),
+            agreed: None,
             agent_id: request.agent_id,
             decision_id: request.decision_id,
         })
@@ -1321,6 +1345,7 @@ impl ExchangeEngine {
                     fraction,
                     client_order_id,
                     position_id,
+                    agreed,
                     agent_id,
                     decision_id,
                 } = intent;
@@ -1341,6 +1366,22 @@ impl ExchangeEngine {
                         position_id.as_deref(),
                     )
                     .await?;
+                if let Some(agreed) = agreed {
+                    let unanswered = prepared.open_orders.iter().any(|order| {
+                        order.order_type == OrderType::Market
+                            && order.reduce_only
+                            && order.symbol == request.symbol
+                            && order.side == request.side
+                    });
+                    if unanswered {
+                        return Err(EngineError::RefusedBeforeDispatch(
+                            "An earlier order to close this position has no answer yet. Wait until it is known what became of it.".into(),
+                        ));
+                    }
+                    if !position.held.eq_value(&dec(&agreed)?) {
+                        return Err(close_changed(engine.deps.venue.as_ref()));
+                    }
+                }
                 request.agent_id = agent_id;
                 request.decision_id = decision_id;
                 engine.submit(request, Some(position), prepared).await
@@ -1428,6 +1469,7 @@ impl ExchangeEngine {
                 .map_err(|_| EngineError::message("Invalid quantity step"))?
         };
         let request = OrderRequest {
+            trailing_stages: Vec::new(),
             account_id,
             client_order_id,
             symbol,
@@ -1727,6 +1769,9 @@ impl ExchangeEngine {
     fn build_order(&self, request: &OrderRequest) -> Order {
         let now = self.now();
         Order {
+            attached_trailing_stages: Vec::new(),
+            trailing_size_pct: None,
+            trailing_stage: None,
             id: (self.deps.new_id)("ord"),
             account_id: request.account_id.clone(),
             client_order_id: request.client_order_id.clone(),
@@ -1769,6 +1814,18 @@ impl ExchangeEngine {
     ) -> Result<(), EngineError> {
         let attached = self.deps.venue.capabilities().attached_protection;
         self.rows(move |rows| {
+            // The owner can remove the pair after the caller's check and before this row exists.
+            // From this row on, removing it is refused. Not `RefusedBeforeDispatch`: no row claims
+            // the client order id, so the caller must keep it for a retry.
+            if row.status == OrderStatus::Open
+                && !row.reduce_only
+                && rows.closed_to_entries(&row.symbol)
+            {
+                return Err(EngineError::message(format!(
+                    "{} was removed. Add it in Settings first.",
+                    row.symbol
+                )));
+            }
             rows.transaction(&mut || {
                 rows.insert_order(&row)?;
                 if let Some(selection) = &close_selection {

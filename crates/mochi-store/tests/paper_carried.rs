@@ -15,8 +15,8 @@ use mochi_core::paper::{
 };
 use mochi_domain::registry::Instruments;
 use mochi_domain::{
-    DataSource, EquityPoint, ExchangeExecutionCursor, Fill, LedgerEvent, Order, OrderRequest,
-    OrderSide, OrderStatus, PaperAccount, Position, Protection, Quote,
+    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangeId, Fill, LedgerEvent, Order,
+    OrderRequest, OrderSide, OrderStatus, PaperAccount, Position, Protection, Quote,
 };
 use mochi_store::{open_database, open_in_memory, SqlitePaperStore};
 use serde_json::json;
@@ -49,12 +49,12 @@ impl<S: PaperStore> Harness<S> {
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
             store,
             instruments: Instruments::with_defaults(),
-            get_quote: Box::new(move |source, symbol| {
+            get_quote: Box::new(move |account, symbol| {
                 q.lock()
                     .unwrap()
                     .iter()
                     .rev()
-                    .find(|quote| quote.source == source && quote.symbol == symbol)
+                    .find(|quote| quote.source == account.source && quote.symbol == symbol)
                     .cloned()
             }),
             now: Box::new(move |_| *c.lock().unwrap()),
@@ -80,6 +80,7 @@ impl<S: PaperStore> Harness<S> {
             .create_account(CreateAccountArgs {
                 name: name.into(),
                 source: DataSource::Replay,
+                market_exchange: None,
                 initial_balance: Some("10000".into()),
                 is_demo: None,
                 config: Default::default(),
@@ -289,12 +290,22 @@ impl PaperStore for AuditedStore {
     fn list_open_orders(&self, account_id: &str) -> Result<Vec<Order>, StoreFailure> {
         self.inner.list_open_orders(account_id)
     }
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.inner.list_ended_stages(account_id, symbol, since)
+    }
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Order>, StoreFailure> {
-        self.inner.list_open_orders_for_market(source, symbol)
+        self.inner
+            .list_open_orders_for_market(source, market, symbol)
     }
     fn list_orders(&self, account_id: &str, limit: usize) -> Result<Vec<Order>, StoreFailure> {
         self.inner.list_orders(account_id, limit)
@@ -378,9 +389,11 @@ impl PaperStore for AuditedStore {
     fn list_open_positions_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Position>, StoreFailure> {
-        self.inner.list_open_positions_for_market(source, symbol)
+        self.inner
+            .list_open_positions_for_market(source, market, symbol)
     }
     fn list_closed_positions(
         &self,
@@ -446,6 +459,13 @@ impl PaperStore for AuditedStore {
     ) -> Result<Vec<mochi_domain::ExchangePositionRecord>, StoreFailure> {
         self.inner.list_position_records(account_id, inst_id, since)
     }
+    fn list_closed_position_records(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<mochi_domain::ExchangePositionRecord>, StoreFailure> {
+        self.inner.list_closed_position_records(account_id, limit)
+    }
     fn latest_position_record_at(&self, account_id: &str) -> Result<Option<i64>, StoreFailure> {
         self.inner.latest_position_record_at(account_id)
     }
@@ -459,6 +479,13 @@ impl PaperStore for AuditedStore {
     ) -> Result<(), StoreFailure> {
         self.write("set_position_history_backfill");
         self.inner.set_position_history_backfill(account_id, before)
+    }
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        self.inner.position_details_read(account_id)
+    }
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.write("set_position_details_read");
+        self.inner.set_position_details_read(account_id)
     }
 }
 
@@ -498,6 +525,7 @@ fn every_engine_write_is_inside_a_transaction() {
         .unwrap();
     let trailing = serde_json::from_value(json!({ "kind": "RATIO", "callback": "0.05" })).unwrap();
     let protection = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: Some(trailing),

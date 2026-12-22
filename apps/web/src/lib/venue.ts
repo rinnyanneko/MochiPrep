@@ -1,4 +1,5 @@
 import type { AccountVenue, ExchangePluginList } from '@mochiprep/shared';
+import { joinList, t } from './i18n';
 
 /** The lowercase exchange id an account's venue belongs to: the route segment and the plugin id. Null for paper. */
 export function exchangeIdOf(venue: AccountVenue): string | null {
@@ -12,17 +13,23 @@ export const isLiveVenue = (venue: AccountVenue | undefined): boolean => venue?.
 const EXCHANGE_NAMES: Record<string, string> = { okx: 'OKX', bybit: 'Bybit', binance: 'Binance' };
 export const exchangeName = (id: string): string => EXCHANGE_NAMES[id] ?? id;
 
+/** What says which exchange's market an account uses. */
+export type MarketAccount = { venue: AccountVenue; marketExchange?: string };
+
+/** The lowercase id of the exchange whose prices and contracts an account uses: its own, the one a paper account was made on, or OKX. */
+export const marketOf = (account: MarketAccount): string => exchangeIdOf(account.venue) ?? account.marketExchange ?? 'okx';
+
 /**
- * The names of the exchanges these venues belong to, OKX first, as "OKX and Bybit". Paper has
- * none; with none (or `withOkx`, for text about OKX's public data too) OKX is named, as the texts
+ * The names of the exchanges these accounts use, OKX first, as "OKX and Bybit". Paper made on OKX
+ * has none; with none (or `withOkx`, for text about OKX's public data too) OKX is named, as the texts
  * always did.
  */
-export function exchangeNames(venues: readonly AccountVenue[], withOkx = false): string {
-  const ids = new Set(venues.map(exchangeIdOf).filter((id): id is string => id !== null));
+export function exchangeNames(accounts: readonly (AccountVenue | MarketAccount)[], withOkx = false): string {
+  const own = (a: AccountVenue | MarketAccount) => (typeof a === 'string' ? exchangeIdOf(a) : (exchangeIdOf(a.venue) ?? a.marketExchange));
+  const ids = new Set(accounts.map(own).filter((id): id is string => !!id));
   if (withOkx || ids.size === 0) ids.add('okx');
   const sorted = [...ids].sort((a, b) => Number(b === 'okx') - Number(a === 'okx') || a.localeCompare(b));
-  const names = sorted.map(exchangeName);
-  return names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and ');
+  return joinList(sorted.map(exchangeName));
 }
 
 /** The short badge text of a demo venue: `OKX demo`, `Bybit Demo`. OKX keeps its own spelling. */
@@ -41,6 +48,9 @@ export function supportsTrailingStop(venue: AccountVenue, plugins: ExchangePlugi
   const connect = plugins?.installed.find((p) => p.id === id)?.connect;
   return connect ? connect.trailingStop : id === 'okx';
 }
+
+/** Whether the account can hold several trailing stops on one position. Paper and replay only so far. */
+export const supportsTrailingStages = (venue: AccountVenue): boolean => exchangeIdOf(venue) === null;
 
 /**
  * Whether the venue's exchange can trail by a price spread, not only by a ratio, from its plugin's
@@ -63,8 +73,11 @@ export function stopAfterFillNote(venue: AccountVenue, plugins: ExchangePluginLi
   const id = exchangeIdOf(venue);
   if (id === null || plugins?.installed.find((p) => p.id === id)?.connect?.attachedProtection !== false) return null;
   const name = exchangeName(id);
-  return `${name} cannot hold a stop on an order before it fills, so each position this agent opens is briefly unprotected until MochiPrep places its stop.`;
+  return t('{name} cannot hold a stop on an order before it fills, so each position this agent opens is briefly unprotected until MochiPrep places its stop.', { name });
 }
 
 /** What follows an account's name in a picker. */
-export const venueSuffix = (venue: AccountVenue): string => (venue === 'PAPER' ? '' : isLiveVenue(venue) ? ' (REAL MONEY)' : ` (${demoLabel(venue)})`);
+export const venueSuffix = (venue: AccountVenue, marketExchange?: string): string => {
+  if (venue === 'PAPER') return marketExchange ? ` (${t('{name} paper', { name: exchangeName(marketExchange) })})` : '';
+  return isLiveVenue(venue) ? ` (${t('REAL MONEY')})` : ` (${demoLabel(venue)})`;
+};

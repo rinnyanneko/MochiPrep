@@ -13,6 +13,18 @@ if [[ "${BASE%/}" != "$forgejo_base" ]]; then
   exit 1
 fi
 manifest_path="$CHANNEL/latest.json"
+# The Dev channel's plugins advance with its app: a feed without them would leave Dev
+# builds with the plugins of another version. Stable's are assets of the GitHub release.
+plugins=plugin-publication
+catalogs=(plugins.json plugins.json.minisig integrations.json integrations.json.minisig)
+if [[ "$CHANNEL" == dev ]]; then
+  for name in "${catalogs[@]}"; do
+    if [[ ! -f "$plugins/$name" ]]; then
+      echo "::error::The Dev plugin catalog $name is missing."
+      exit 1
+    fi
+  done
+fi
 
 require_current() {
   local latest
@@ -50,10 +62,10 @@ checkout_feed feed-preflight
 asset_url=$(jq -er '.platforms["windows-x86_64-nsis"].url' publication/latest.json)
 asset_base=${asset_url%/*}
 [[ "$asset_base" == "${PACKAGE_BASE%/}/"* ]]
-for item in publication/*; do
-  name=${item##*/}
-  [[ "$name" != latest.json ]] || continue
-  url="$asset_base/$name"
+
+# Files already there are from an earlier attempt, and must be the same bytes.
+upload() {
+  local item=$1 url=$2 name=${1##*/} status
   status=$(curl --proto '=https' --silent --show-error --output /dev/null --write-out '%{http_code}' \
     --user "$FORGEJO_USERNAME:$FORGEJO_PACKAGE_TOKEN" --upload-file "$item" "$url")
   case "$status" in
@@ -62,7 +74,21 @@ for item in publication/*; do
   esac
   curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --output existing "$url"
   cmp "$item" existing
+}
+
+for item in publication/*; do
+  name=${item##*/}
+  [[ "$name" != latest.json ]] || continue
+  upload "$item" "$asset_base/$name"
 done
+if [[ "$CHANNEL" == dev ]]; then
+  # Where the signed catalogs say they are, which may be an earlier attempt's folder.
+  jq -er '.plugins[].targets[].url' "$plugins/plugins.json" "$plugins/integrations.json" > plugin-urls
+  while IFS= read -r url; do
+    [[ "$url" == "${PACKAGE_BASE%/}/"* ]]
+    upload "$plugins/${url##*/}" "$url"
+  done < plugin-urls
+fi
 
 # A normal Git push serializes channel updates without discarding the other channel's manifest.
 authorization=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
@@ -73,6 +99,11 @@ for retry in 1 2 3; do
   mkdir -p "$checkout/$CHANNEL"
   cp publication/latest.json "$checkout/$manifest_path"
   git -C "$checkout" add -- "$manifest_path"
+  # In the same commit, so the app and the plugins it finds are always of one build.
+  if [[ "$CHANNEL" == dev ]]; then
+    cp "${catalogs[@]/#/$plugins/}" "$checkout/$CHANNEL/"
+    git -C "$checkout" add -- "${catalogs[@]/#/$CHANNEL/}"
+  fi
   git -C "$checkout" -c user.name='MochiPrep update CI' -c user.email='actions@users.noreply.github.com' \
     commit --quiet -m "Advance the MochiPrep $CHANNEL update feed"
   require_current

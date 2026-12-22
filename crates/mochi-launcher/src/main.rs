@@ -3,6 +3,7 @@
 
 mod app;
 mod import_window;
+mod notifications;
 mod panel;
 mod settings_window;
 mod tray;
@@ -45,6 +46,7 @@ fn main() {
             windows::interface_install_update,
             windows::interface_restart,
             windows::interface_disarm,
+            windows::interface_test_notification,
         ])
         .setup(|app| app::setup(app.handle()))
         .build(tauri::generate_context!())

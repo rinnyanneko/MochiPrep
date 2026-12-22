@@ -14,6 +14,8 @@ import { KNOWN_TRIPLES } from './triples.mjs';
 const okxManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-okx/manifest.json', import.meta.url)), 'utf8');
 const bybitManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-bybit/manifest.json', import.meta.url)), 'utf8');
 const binanceManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-exchange-binance/manifest.json', import.meta.url)), 'utf8');
+const discordManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-integration-discord/manifest.json', import.meta.url)), 'utf8');
+const telegramManifest = readFileSync(fileURLToPath(new URL('../crates/mochi-integration-telegram/manifest.json', import.meta.url)), 'utf8');
 const TAG = 'v0.1.1';
 
 /** A package for `target` signed as tauri signer would, by `key`, standing in for the updater key. */
@@ -23,6 +25,14 @@ function officialPackage(key, target, staticManifest = okxManifest) {
   const tauriSig = Buffer.from(sign(Buffer.from(manifest), key, 'timestamp:1764288000\tfile:manifest.json')).toString('base64');
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   return Buffer.from(buildPackage({ exe, staticManifest, target, tauriSig, officialKey }));
+}
+
+function discordPackages(key) {
+  return Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, officialPackage(key, target, discordManifest)]));
+}
+
+function telegramPackages(key) {
+  return Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, officialPackage(key, target, telegramManifest)]));
 }
 
 function allPackages(key) {
@@ -115,10 +125,61 @@ test('a package not signed by the official key, or built for another target, fai
   assert.throws(() => buildCatalog({ tag: TAG, packages: crossedBinance, officialKey }), /binance-x86_64-pc-windows-msvc.*bybit plugin/);
 });
 
+test('a Dev catalog takes only packages of its version, from an HTTPS folder', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const dev = { packages: allPackages(key), officialKey, devVersion: '0.2.2-dev.31', baseUrl: 'https://feed.example/a/' };
+  // These carry the workspace's version.
+  assert.throws(() => buildCatalog(dev), /is not version 0\.2\.2-dev\.31/);
+  assert.throws(() => buildCatalog({ ...dev, baseUrl: 'http://feed.example/a' }), /HTTPS/);
+  assert.throws(() => buildCatalog({ ...dev, devVersion: '0.2.2' }), /expected a Dev version/);
+});
+
 test('a tag that is not vX.Y.Z fails', () => {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   assert.throws(() => buildCatalog({ tag: 'latest', packages: allPackages(key), officialKey }), /vX\.Y\.Z/);
+});
+
+test('the integration catalog lists discord and telegram, and the exchange catalog neither', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const packages = { ...allPackages(key), discord: discordPackages(key), telegram: telegramPackages(key) };
+  const ids = (kind) => JSON.parse(buildCatalog({ kind, tag: TAG, packages, officialKey })).plugins.map((plugin) => plugin.id);
+  assert.deepEqual(ids('integration'), ['discord', 'telegram']);
+  assert.deepEqual(ids('exchange'), ['okx', 'bybit', 'binance']);
+  assert.deepEqual(ids(undefined), ['okx', 'bybit', 'binance']);
+  assert.throws(() => ids('other'), /--kind must be/);
+  const listed = JSON.parse(buildCatalog({ kind: 'integration', tag: TAG, packages, officialKey })).plugins;
+  for (const plugin of listed) {
+    for (const target of KNOWN_TRIPLES) {
+      assert.deepEqual(plugin.targets[target], {
+        url: `https://github.com/rinnyanneko/MochiPrep/releases/download/${TAG}/${plugin.id}-${target}.mochiplugin`,
+        sha256: sha256(packages[plugin.id][target]),
+      });
+    }
+  }
+});
+
+test('a package of the other kind is refused', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const win = 'x86_64-pc-windows-msvc';
+  const packages = { ...allPackages(key), discord: discordPackages(key), telegram: telegramPackages(key) };
+  // The same id does not make it the same kind.
+  packages.discord[win] = officialPackage(key, win, okxManifest.replace('"okx"', '"discord"'));
+  packages.okx[win] = officialPackage(key, win, discordManifest.replace('"discord"', '"okx"'));
+  assert.throws(() => buildCatalog({ kind: 'integration', tag: TAG, packages, officialKey }), /discord-x86_64-pc-windows-msvc.*is an exchange plugin/);
+  assert.throws(() => buildCatalog({ tag: TAG, packages, officialKey }), /okx-x86_64-pc-windows-msvc.*is an integration plugin/);
+});
+
+test('an incomplete set of integration targets is refused', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const discord = discordPackages(key);
+  const telegram = telegramPackages(key);
+  delete telegram['aarch64-apple-darwin'];
+  assert.throws(() => buildCatalog({ kind: 'integration', tag: TAG, packages: { discord, telegram }, officialKey }), /telegram package for aarch64-apple-darwin/);
 });
 
 test('the catalog signature is the decoded Tauri signature, checked against the official key', () => {

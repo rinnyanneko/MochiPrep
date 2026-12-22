@@ -2,10 +2,11 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 import { verify } from './minisign.mjs';
+import { DEV_VERSION } from './plugin-package.mjs';
+import { CATALOG_FILES, buildCatalog, idsOfKind, packageAssetName, readPackages } from './plugins-catalog.mjs';
+import { KNOWN_TRIPLES } from './triples.mjs';
 import { splitLarge } from './update-parts.mjs';
 import { manifest, updaterBundles, versionOfTag } from './updater-manifest.mjs';
-
-const DEV_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
 
 export function devVersion(stableTag, runNumber) {
   const [major, minor, patch] = versionOfTag(stableTag).split('.').map(Number);
@@ -38,6 +39,15 @@ export function nextDevVersion(releases, runNumber, published) {
   if (compareParts(devParts(next), floor) > 0) return next;
   const sequence = BigInt(runNumber) > floor[3] ? BigInt(runNumber) : floor[3] + 1n;
   return `${floor.slice(0, 3).join('.')}-dev.${sequence}`;
+}
+
+/** The folder one build attempt is published in. Its files never change once there. */
+export function buildFolder(version, commit, attempt, baseUrl) {
+  if (!DEV_VERSION.test(version)) throw new Error('Invalid Dev version');
+  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Invalid commit SHA');
+  if (!/^[1-9]\d*$/.test(attempt)) throw new Error('Invalid Dev build attempt');
+  // Normalized as plugins-catalog does, so the two always name the same folder.
+  return `${new URL(baseUrl).href.replace(/\/$/, '')}/${version}-${commit}-r${attempt}`;
 }
 
 export function buildDevManifest({ version, commit, attempt, baseUrl, ...input }) {
@@ -91,6 +101,41 @@ export function prepare(version, commit, attempt, baseUrl, directory, out, publi
   writeFileSync(join(out, 'latest.json'), JSON.stringify(result, null, 2) + '\n');
 }
 
+/** Checks the catalog of `kind` in `directory`, and returns the files to publish with it. */
+function checkedPlugins(kind, { version, commit, baseUrl, directory, key }) {
+  const file = CATALOG_FILES[kind];
+  const catalog = readFileSync(join(directory, file), 'utf8');
+  if (!verify(Buffer.from(catalog), readFileSync(join(directory, `${file}.minisig`), 'utf8'), key)) {
+    throw new Error(`${file} does not verify with the configured Dev updater key`);
+  }
+  // The catalog may be of an earlier attempt of this run than the one publishing it, as when only
+  // the publishing job is run again. Its own folder is then where its packages belong.
+  const first = JSON.parse(catalog).plugins[0].targets[KNOWN_TRIPLES[0]].url;
+  const folder = first.slice(0, first.lastIndexOf('/'));
+  const attempt = /-r(\d+)$/.exec(folder)?.[1] ?? '';
+  if (folder !== buildFolder(version, commit, attempt, baseUrl)) {
+    throw new Error(`${file} is not of this build`);
+  }
+  const packages = readPackages(directory, kind);
+  if (buildCatalog({ kind, baseUrl: folder, devVersion: version, packages, officialKey: key }) !== catalog) {
+    throw new Error(`${file} does not list these packages`);
+  }
+  const names = idsOfKind(kind).flatMap((id) => KNOWN_TRIPLES.map((triple) => packageAssetName(triple, id)));
+  return [file, `${file}.minisig`, ...names];
+}
+
+/**
+ * Copies the plugin packages and their signed catalogs from `directory` to `out`, once each catalog
+ * is the one these packages make: signed by the Dev key, complete, and of this very build.
+ */
+export function preparePlugins(version, commit, baseUrl, directory, out, publicKey) {
+  const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
+  const names = Object.keys(CATALOG_FILES)
+    .flatMap((kind) => checkedPlugins(kind, { version, commit, baseUrl, directory, key }));
+  mkdirSync(out, { recursive: true });
+  for (const name of names) copyFileSync(join(directory, name), join(out, name));
+}
+
 // Positive only when the next manifest is a newer Dev build of a different commit.
 export function shouldPublish(current, next, channel = 'dev') {
   if (!current) return true;
@@ -112,6 +157,8 @@ if (isMain(import.meta.url)) {
       break;
     }
     case 'prepare': prepare(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
+    case 'prepare-plugins': preparePlugins(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
+    case 'folder': console.log(buildFolder(...args)); break;
     case 'should-publish': {
       const [current, next] = args.slice(0, 2).map((file) => JSON.parse(readFileSync(file, 'utf8')));
       if (!shouldPublish(current, next, args[2])) {

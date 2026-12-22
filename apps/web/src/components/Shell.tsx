@@ -8,14 +8,14 @@ import {
   CandlestickChart,
   Moon,
   OctagonX,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Settings,
   SkipForward,
   Sun,
-  Swords,
   TriangleAlert,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -26,20 +26,21 @@ import { ReplayDataDialog } from '@/components/ReplayData';
 import type { ReplayDataView } from '@mochiprep/shared';
 import { cn } from '@/lib/utils';
 import { exchangeNames, isLiveVenue } from '@/lib/venue';
-import { attempt, disconnectBackend, useApp, useDateTime, useSourceSignals, type Page } from '@/store';
+import { isBoolean, useRemembered } from '@/lib/remembered';
+import type { Page } from '@/lib/route';
+import { attempt, disconnectBackend, useApp, useDateTime, useSourceSignals } from '@/store';
 import { Mochi, MOOD_LABEL, type MochiMood } from './Mochi';
 import { Badge, Button, Dialog, Segmented, Select, type Tone } from './ui';
 import { ShutdownButton, UpdateBanner } from './LauncherControls';
 import { UnlockBanner } from './VaultCard';
+import { msg, t, tn } from '@/lib/i18n';
 
 const NAV: { id: Page; label: string; icon: typeof Bot }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'markets', label: 'Markets', icon: CandlestickChart },
-  { id: 'agents', label: 'AI Agents', icon: Bot },
-  { id: 'paper', label: 'Trading', icon: Wallet },
-  { id: 'arena', label: 'Trading Arena', icon: Swords },
-  { id: 'history', label: 'Trade History', icon: History },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'dashboard', label: msg('Dashboard'), icon: LayoutDashboard },
+  { id: 'trading', label: msg('Trading'), icon: CandlestickChart },
+  { id: 'ai', label: 'AI', icon: Bot },
+  { id: 'history', label: msg('History'), icon: History },
+  { id: 'settings', label: msg('Settings'), icon: Settings },
 ];
 
 /** Mascot state always reflects real app state, most urgent first. */
@@ -59,7 +60,8 @@ function useMood(): MochiMood {
   return 'sleeping';
 }
 
-function StopAllButton({ className, compact }: { className?: string; compact?: boolean }) {
+/** `icon` shows only the sign, for the collapsed sidebar and the phone; the name stays for a screen reader. */
+function StopAllButton({ className, icon }: Readonly<{ className?: string; icon?: boolean }>) {
   const agents = useApp((s) => s.agents);
   const armed = useApp((s) => s.exchange.some((e) => isLiveVenue(e.venue) && e.armed));
   const venues = useApp((s) => s.exchange);
@@ -69,19 +71,27 @@ function StopAllButton({ className, compact }: { className?: string; compact?: b
   const stopAll = async () => {
     const result = await attempt(() => api.post<{ stopped: number }>('/agents/stop-all'));
     setConfirming(false);
-    if (result) useApp.getState().toast('info', `Stopped ${result.stopped} agent(s), disarmed real orders, paused the replay.`);
+    if (result) useApp.getState().toast('info', tn('Stopped {n} agent, disarmed real orders, paused the replay.', 'Stopped {n} agents, disarmed real orders, paused the replay.', result.stopped));
   };
 
   return (
     <>
-      <Button variant="danger" size={compact ? 'sm' : 'md'} className={className} onClick={() => setConfirming(true)} disabled={active === 0 && !armed}>
-        <OctagonX /> {compact ? 'Stop all' : 'Stop all agents'}{active > 0 ? ` (${active})` : ''}
+      <Button
+        variant="danger"
+        size={icon ? 'icon' : 'md'}
+        className={className}
+        aria-label={icon ? t('Stop all agents') : undefined}
+        title={icon ? t('Stop all agents') : undefined}
+        onClick={() => setConfirming(true)}
+        disabled={active === 0 && !armed}
+      >
+        <OctagonX /> {!icon && <>{t('Stop all agents')}{active > 0 ? ` (${active})` : ''}</>}
       </Button>
-      <Dialog open={confirming} onOpenChange={setConfirming} title="Stop all agents?" description={`Every running agent stops, real orders are disarmed, and the replay pauses. Open positions, their stops and resting orders stay in place, on ${exchangeNames(venues.map((e) => e.venue))} too.`}>
+      <Dialog open={confirming} onOpenChange={setConfirming} title={t('Stop all agents?')} description={t('Every running agent stops, real orders are disarmed, and the replay pauses. Open positions, their stops and resting orders stay in place, on {venues} too.', { venues: exchangeNames(venues.map((e) => e.venue)) })}>
         <div className="flex justify-end gap-2">
-          <Button onClick={() => setConfirming(false)}>Keep running</Button>
+          <Button onClick={() => setConfirming(false)}>{t('Keep running')}</Button>
           <Button variant="danger" onClick={stopAll}>
-            <OctagonX /> Stop all
+            <OctagonX /> {t('Stop all')}
           </Button>
         </div>
       </Dialog>
@@ -90,16 +100,16 @@ function StopAllButton({ className, compact }: { className?: string; compact?: b
 }
 
 /** The mark and mascot. Its mood ticks every second, so it re-renders alone, not the whole sidebar. */
-function Brand() {
+function Brand({ collapsed }: Readonly<{ collapsed: boolean }>) {
   const mood = useMood();
   return (
-    <div className="items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex">
+    <div className={cn('items-center gap-2.5 px-4 pt-4 pb-3 max-lg:hidden lg:flex', collapsed && 'justify-center px-0')} title={collapsed ? t(MOOD_LABEL[mood]) : undefined}>
       <Mochi mood={mood} size={30} />
-      <div className="min-w-0">
-        <div className="text-[15px] leading-none font-semibold">
+      <div className={cn('min-w-0', collapsed && 'sr-only')}>
+        <div className="font-logo text-[15px] leading-none">
           Mochi<span className="text-brand">Prep</span>
         </div>
-        <div className="mt-1 truncate text-[11px] text-ink-3" data-testid="mochi-mood">{MOOD_LABEL[mood]}</div>
+        <div className="mt-1 truncate text-[11px] text-ink-3" data-testid="mochi-mood">{t(MOOD_LABEL[mood])}</div>
       </div>
     </div>
   );
@@ -109,32 +119,46 @@ function Sidebar() {
   const page = useApp((s) => s.page);
   const setPage = useApp((s) => s.setPage);
   const pendingSignals = useSourceSignals().length;
+  // Below lg the entries are a bar at the bottom, which never collapses.
+  const [collapsed, setCollapsed] = useRemembered('sidebar.collapsed', false, isBoolean);
 
   return (
-    <aside className="flex shrink-0 flex-col border-line bg-surface max-lg:order-last max-lg:border-t lg:w-52 lg:border-r">
-      <Brand />
-      <nav className="flex gap-0.5 overflow-x-auto px-2 max-lg:py-1 lg:flex-1 lg:flex-col lg:py-2" aria-label="Main">
+    <aside className={cn('flex shrink-0 flex-col border-line bg-surface max-lg:order-last max-lg:border-t lg:border-r', collapsed ? 'lg:w-14' : 'lg:w-52')}>
+      <Brand collapsed={collapsed} />
+      <nav className="flex gap-0.5 px-2 max-lg:py-1 lg:flex-1 lg:flex-col lg:py-2" aria-label={t('Main')}>
         {NAV.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setPage(item.id)}
             aria-current={page === item.id ? 'page' : undefined}
+            title={collapsed ? t(item.label) : undefined}
             className={cn(
-              'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 max-lg:flex-col max-lg:gap-0.5 max-lg:px-2.5 max-lg:text-[10px]',
+              'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-100 max-lg:min-w-0 max-lg:flex-1 max-lg:flex-col max-lg:gap-0.5 max-lg:px-0 max-lg:text-[10px]',
+              collapsed && 'relative lg:justify-center lg:px-0',
               page === item.id ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink',
             )}
           >
             <item.icon className="size-4 shrink-0" />
-            {item.label}
-            {item.id === 'paper' && pendingSignals > 0 && (
-              <span className="num ml-auto rounded bg-accent px-1.5 text-[11px] text-accent-ink" data-testid="signal-count">{pendingSignals}</span>
+            <span className={cn('max-lg:max-w-full max-lg:truncate', collapsed && 'lg:sr-only')}>{t(item.label)}</span>
+            {item.id === 'trading' && pendingSignals > 0 && (
+              <span className={cn('num ml-auto rounded bg-accent px-1.5 text-[11px] text-accent-ink', collapsed && 'lg:absolute lg:top-0 lg:right-0')} data-testid="signal-count">{pendingSignals}</span>
             )}
           </button>
         ))}
       </nav>
-      <div className="p-3 max-lg:hidden">
-        <StopAllButton className="w-full" />
+      <div className={cn('flex flex-col gap-2 max-lg:hidden', collapsed ? 'items-center px-2 py-3' : 'p-3')}>
+        <Button
+          size={collapsed ? 'icon' : 'sm'}
+          variant="ghost"
+          className={collapsed ? undefined : 'justify-start'}
+          aria-label={collapsed ? t('Expand the menu') : undefined}
+          title={collapsed ? t('Expand the menu') : undefined}
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          {collapsed ? <PanelLeftOpen /> : <><PanelLeftClose /> {t('Collapse the menu')}</>}
+        </Button>
+        <StopAllButton icon={collapsed} className={collapsed ? undefined : 'w-full'} />
       </div>
     </aside>
   );
@@ -148,18 +172,21 @@ const FEED_TONE: Record<string, Tone> = {
   DISCONNECTED: 'down',
 };
 const FEED_LABEL: Record<string, string> = {
-  CONNECTED: 'OKX live',
-  CONNECTING: 'Connecting',
-  DEGRADED: 'OKX degraded',
-  DISCONNECTED: 'OKX offline',
+  CONNECTED: msg('OKX live'),
+  CONNECTING: msg('Connecting'),
+  DEGRADED: msg('OKX degraded'),
+  DISCONNECTED: msg('OKX offline'),
 };
+
+/** The two names the backend gives the replay's data (`runtime/mod.rs`); any other shows as sent. */
+export const REPLAY_PROVIDERS = [msg('OKX history replay'), msg('Synthetic replay')];
 
 export function FeedBadge() {
   const source = useApp((s) => s.source);
   const feed = useApp((s) => s.feeds[source]);
   if (!feed) return null;
   // The replay names its own data: recorded OKX history, or the synthetic tape offline.
-  const label = feed.state === 'OFFLINE_REPLAY' ? feed.provider : FEED_LABEL[feed.state];
+  const label = t(feed.state === 'OFFLINE_REPLAY' ? feed.provider : (FEED_LABEL[feed.state] ?? feed.state));
   return (
     <Badge tone={FEED_TONE[feed.state]} title={feed.detail} data-testid="feed-status">
       <span className="size-1.5 rounded-full bg-current" />
@@ -204,7 +231,7 @@ function ReplayControls() {
   if (replay.downloading !== undefined) {
     return (
       <div className="min-w-0 text-xs" data-testid="replay-download">
-        <div className="truncate text-[11px] text-ink-2">Downloading OKX history {Math.round(replay.downloading * 100)}%</div>
+        <div className="truncate text-[11px] text-ink-2">{t('Downloading OKX history {percent}%', { percent: Math.round(replay.downloading * 100) })}</div>
         <div className="mt-1 h-1 w-36 overflow-hidden rounded-full bg-surface-3">
           <div className="h-full rounded-full bg-accent" style={{ width: `${replay.downloading * 100}%` }} />
         </div>
@@ -217,28 +244,28 @@ function ReplayControls() {
         {replay.loadError && (
           <>
             <span className="max-w-64 truncate text-down" title={replay.loadError}>{replay.loadError}</span>
-            <Button size="sm" onClick={() => attempt(() => api.post('/replay/load', {})).then(() => useApp.getState().refreshState())}>Retry</Button>
+            <Button size="sm" onClick={() => attempt(() => api.post('/replay/load', {})).then(() => useApp.getState().refreshState())}>{t('Retry')}</Button>
           </>
         )}
-        <Button size="sm" variant="primary" onClick={() => setChoosing(true)} data-testid="choose-replay-data"><Database /> Choose replay dates</Button>
+        <Button size="sm" variant="primary" onClick={() => setChoosing(true)} data-testid="choose-replay-data"><Database /> {t('Choose replay dates')}</Button>
         {dialog}
       </div>
     );
   }
   return (
     <div className="flex min-w-0 items-center gap-2" data-testid="replay-controls">
-      <Button size="icon" variant={replay.playing ? 'secondary' : 'primary'} aria-label={replay.playing ? 'Pause replay' : 'Play replay'} disabled={replay.atEnd} onClick={() => send({ playing: !replay.playing })}>
+      <Button size="icon" variant={replay.playing ? 'secondary' : 'primary'} aria-label={replay.playing ? t('Pause replay') : t('Play replay')} disabled={replay.atEnd} onClick={() => send({ playing: !replay.playing })}>
         {replay.playing ? <Pause /> : <Play />}
       </Button>
-      <Button size="icon" variant="ghost" aria-label="Step 15 minutes" title="Step 15 minutes" disabled={replay.atEnd || replay.playing} onClick={() => send({ steps: 15 })}>
+      <Button size="icon" variant="ghost" aria-label={t('Step 15 minutes')} title={t('Step 15 minutes')} disabled={replay.atEnd || replay.playing} onClick={() => send({ steps: 15 })}>
         <SkipForward />
       </Button>
-      <Select aria-label="Replay speed" className="h-8 w-[104px] text-xs" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
+      <Select aria-label={t('Replay speed')} className="h-8 w-32 text-xs max-sm:w-28" value={replay.speed} onChange={(e) => send({ speed: Number(e.target.value) })}>
         {[1, 5, 20, 60, 240].map((s) => (
-          <option key={s} value={s}>{s} min/s</option>
+          <option key={s} value={s}>{t('{n} min/s', { n: s })}</option>
         ))}
       </Select>
-      <Button size="icon" variant="ghost" aria-label="Replay data" title="Replay dates and saved data" onClick={() => setChoosing(true)}>
+      <Button size="icon" variant="ghost" aria-label={t('Replay data')} title={t('Replay dates and saved data')} onClick={() => setChoosing(true)}>
         <Database />
       </Button>
       <div className="min-w-0 max-sm:hidden">
@@ -261,28 +288,31 @@ function TopBar({ onStopped }: Readonly<{ onStopped: () => void }>) {
   const armedReal = useApp((s) => s.exchange.filter((e) => isLiveVenue(e.venue) && e.armed).length);
   const anyExchange = useApp((s) => s.exchange.some((e) => e.connected));
   return (
-    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2">
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-surface px-4 py-2 max-sm:gap-x-2">
       <Segmented
-        label="Market data source"
+        label={t('Market data source')}
         value={source}
         onChange={setSource}
         options={[
-          { value: 'REPLAY', label: 'Replay' },
-          { value: 'LIVE', label: 'Live OKX' },
+          { value: 'REPLAY', label: t('Replay') },
+          { value: 'LIVE', label: t('Live OKX') },
         ]}
       />
-      <FeedBadge />
-      {source === 'REPLAY' && <ReplayControls />}
-      <div className="ml-auto flex items-center gap-2">
-        <StopAllButton compact className="lg:hidden" />
+      {/* On a phone the buttons share the first row with the source, and the feed goes below. */}
+      <div className="flex min-w-0 items-center gap-x-3 gap-y-2 max-sm:order-last max-sm:w-full max-sm:flex-wrap max-sm:gap-x-1.5">
+        <FeedBadge />
+        {source === 'REPLAY' && <ReplayControls />}
+      </div>
+      <div className="ml-auto flex items-center gap-2 max-sm:gap-1">
+        <StopAllButton icon className="lg:hidden" />
         {armedReal > 0 ? (
-          <Badge tone="down" data-testid="real-money-badge"><TriangleAlert /> Real money armed</Badge>
+          <Badge tone="down" data-testid="real-money-badge"><TriangleAlert /> {t('Real money armed')}</Badge>
         ) : (
-          <span className="text-xs text-ink-3">{anyExchange ? 'Real orders off' : 'Paper only'}</span>
+          <span className="text-xs text-ink-3 max-sm:hidden">{anyExchange ? t('Real orders off') : t('Paper only')}</span>
         )}
-        {!connected && <Badge tone="down">Backend offline</Badge>}
+        {!connected && <Badge tone="down">{t('Backend offline')}</Badge>}
         <ShutdownButton onStopped={onStopped} />
-        <Button size="icon" variant="ghost" aria-label="Toggle theme" onClick={toggleTheme}>
+        <Button size="icon" variant="ghost" aria-label={t('Toggle theme')} onClick={toggleTheme}>
           {theme === 'dark' ? <Sun /> : <Moon />}
         </Button>
       </div>
@@ -296,14 +326,15 @@ function Toasts() {
   const icons = { info: Info, warn: TriangleAlert, error: CircleAlert };
   const tones = { info: 'text-info', warn: 'text-warn', error: 'text-down' };
   return (
-    <div className="fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-32px)] flex-col gap-2" role="status">
+    // Under the top bar: at the bottom they would cover the close button of a position just opened.
+    <div className="fixed top-14 right-4 max-sm:top-24 z-50 flex w-80 max-w-[calc(100vw-32px)] flex-col gap-2" role="status">
       {toasts.map((toast) => {
         const Icon = icons[toast.level];
         return (
           <div key={toast.id} className="flex items-start gap-2 rounded-md border border-line bg-surface-2 p-3 text-[13px]">
             <Icon className={cn('mt-0.5 size-4 shrink-0', tones[toast.level])} />
             <span className="min-w-0 flex-1 break-words">{toast.message}</span>
-            <button type="button" aria-label="Dismiss" onClick={() => dismiss(toast.id)} className="text-ink-3 hover:text-ink">
+            <button type="button" aria-label={t('Dismiss')} onClick={() => dismiss(toast.id)} className="text-ink-3 hover:text-ink">
               <X className="size-4" />
             </button>
           </div>
@@ -313,12 +344,23 @@ function Toasts() {
   );
 }
 
+/** The version sits in the bar, not floating over the page, so it can never cover a control. */
+export function Footer() {
+  const version = useApp((s) => s.version);
+  return (
+    <footer className="flex items-end gap-3 border-t border-line bg-surface px-4 py-1.5 text-[11px] text-ink-3">
+      <p className="min-w-0 flex-1 text-center" data-testid="dyor-notice">{t(DYOR_NOTICE)}</p>
+      {version && <span className="num shrink-0" title={t('MochiPrep version')} data-testid="app-version">v{version}</span>}
+    </footer>
+  );
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const [closed, setClosed] = useState(false);
   if (closed) return (
     <main className="grid h-full place-content-center gap-2 px-5 text-center" role="status">
-      <h1 className="text-xl font-semibold">MochiPrep is closed</h1>
-      <p className="text-sm text-ink-2">Start the backend again, then reload this page to reconnect.</p>
+      <h1 className="text-xl font-semibold">{t('MochiPrep is closed')}</h1>
+      <p className="text-sm text-ink-2">{t('Start the backend again, then reload this page to reconnect.')}</p>
     </main>
   );
   return (
@@ -331,9 +373,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <main className="min-h-0 flex-1 overflow-y-auto p-4">
           <div className="mx-auto max-w-[1400px]">{children}</div>
         </main>
-        <p className="border-t border-line bg-surface px-4 py-1.5 text-center text-[11px] text-ink-3" data-testid="dyor-notice">
-          {DYOR_NOTICE}
-        </p>
+        <Footer />
       </div>
       <Toasts />
     </div>

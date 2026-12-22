@@ -16,6 +16,7 @@ fn fields(name: &str) -> AgentTemplateFields {
         risk: default_risk_settings(),
         use_news: true,
         allow_trailing_stop: false,
+        learn_from_trades: false,
     }
 }
 
@@ -28,11 +29,35 @@ fn builtins_are_conservative() {
         assert_eq!(t.execution_mode, "SIGNAL", "{}", t.id);
         assert!(t.risk.require_stop_loss, "{}", t.id);
         let defaults = default_risk_settings();
-        assert!(t.risk.max_leverage <= defaults.max_leverage, "{}", t.id);
+        // Leverage only lowers the margin used; a preset above the default says so in its name,
+        // and its risk per trade stays at the default.
+        if t.risk.max_leverage > defaults.max_leverage {
+            assert!(t.name.starts_with("High leverage"), "{}", t.id);
+            assert!(t.risk.max_leverage <= 10.0, "{}", t.id);
+        }
         assert!(t.risk.max_risk_per_trade_pct <= defaults.max_risk_per_trade_pct);
         assert!(t.risk.max_daily_loss_pct <= defaults.max_daily_loss_pct);
         assert!(t.risk.max_notional <= defaults.max_notional);
     }
+}
+
+#[test]
+fn the_high_leverage_presets_are_built_in() {
+    let all = builtin_agent_templates();
+    let find = |id: &str| {
+        all.iter()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let plain = find("builtin_high_leverage");
+    assert_eq!(plain.risk.max_leverage, 10.0);
+    assert!(!plain.allow_trailing_stop && !plain.use_news);
+    let trailing = find("builtin_high_leverage_trailing");
+    assert!(trailing.allow_trailing_stop && trailing.risk.trail_instead_of_take_profit);
+    assert!(!trailing.use_news);
+    let news = find("builtin_high_leverage_trailing_news");
+    assert!(news.use_news && news.allow_trailing_stop && news.learn_from_trades);
+    assert!(news.strategy.contains("headlines"));
 }
 
 /// An agent sees candles of its own timeframe only, so a preset that asks the model to compare

@@ -22,6 +22,7 @@ impl StoreAccess for Local {
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
+                removed: &[],
             });
         }
         Box::pin(async {})
@@ -35,6 +36,7 @@ pub fn testx_account(id: &str, live_limits: RiskSettings, created_at: i64) -> Pa
         name: "TESTX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -74,6 +76,7 @@ pub static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
 /// A market buy of `quantity` BTCUSDT at 3x on `account`, under a fresh key.
 pub fn market_buy(account: &str, quantity: &str, stop_loss: Option<&str>) -> OrderRequest {
     OrderRequest {
+        trailing_stages: Vec::new(),
         account_id: account.into(),
         client_order_id: format!("key-{}", NEXT_KEY.fetch_add(1, Ordering::SeqCst)),
         symbol: "BTCUSDT".into(),

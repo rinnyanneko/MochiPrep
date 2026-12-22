@@ -1,13 +1,15 @@
 import { expect, test } from '@playwright/test';
+import { seed } from './seed';
 
 /**
  * Every stat cell, with a very large figure in it, at phone, tablet and desktop widths: the figure
  * must fit its cell and the cell its strip. A cut digit reads as a different number.
  */
 for (const width of [375, 800, 1280, 1440]) {
-  test(`stat figures are never cut at ${width}px`, async ({ page }) => {
+  test(`stat figures are never cut at ${width}px`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto('/#markets');
+    await seed(request);
+    await page.goto('/#trading');
     await expect(page.getByTestId('ticker-last')).toBeVisible();
     await expect(page.getByTestId('stat-strip')).toHaveCount(1);
 

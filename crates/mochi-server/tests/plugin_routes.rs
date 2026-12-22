@@ -463,6 +463,7 @@ fn okx_account() -> PaperAccount {
         name: "OKX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,

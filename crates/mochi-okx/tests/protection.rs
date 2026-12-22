@@ -50,6 +50,7 @@ impl StoreAccess for Local {
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
+                removed: &[],
             });
             if let Some(action) = self.after_next_store_work.lock().unwrap().take() {
                 action(&inner.0);
@@ -122,6 +123,7 @@ fn account(limits: RiskSettings) -> PaperAccount {
         name: "OKX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -230,6 +232,7 @@ fn order() -> OrderRequest {
 
 fn stop(price: &str) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some(price.into()),
         take_profit: None,
         trailing_stop: None,
@@ -238,6 +241,7 @@ fn stop(price: &str) -> Protection {
 
 fn none() -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -552,6 +556,43 @@ async fn a_trailing_stop_is_added_while_disarmed_in_its_own_move_order_stop_algo
     );
 }
 
+#[tokio::test]
+async fn a_zero_trailing_trigger_is_shown_as_not_active_yet() {
+    let h = Harness::with_position().await;
+    h.set(Protection {
+        trailing_stop: Some(ratio("0.01")),
+        ..stop("74000")
+    })
+    .await
+    .unwrap();
+    let id = h
+        .protection_rows()
+        .into_iter()
+        .find(|o| o.order_type == OrderType::TrailingStopMarket)
+        .unwrap()
+        .id;
+    for (sent, shown) in [
+        ("0", None),
+        ("0.0", None),
+        ("0.00", None),
+        ("-1", None),
+        ("0.01", Some("0.01")),
+    ] {
+        h.okx
+            .state()
+            .algos
+            .get_mut(&to_algo_cl_ord_id(&id))
+            .unwrap()
+            .insert("moveTriggerPx".into(), json!(sent));
+        h.sync().await;
+        let trailing = h.view().trailing_stop.unwrap();
+        assert_eq!(trailing.trigger_price.as_deref(), shown, "sent {sent}");
+        assert_eq!(trailing.spec, ratio("0.01"));
+    }
+    assert_eq!(h.algo_placed().len(), 1);
+    assert!(h.canceled().is_empty());
+}
+
 /// An SL-only edit that keeps the trailing stop, started while a trailing edit is held on OKX,
 /// reads the trailing stop in its own queued step: it keeps the new one, never the one in force
 /// when it was called.
@@ -824,6 +865,40 @@ async fn an_algo_placed_in_the_okx_app_shows_as_external_and_is_never_cancelled(
     let app_id = app["algoId"].as_str().unwrap().to_string();
     assert!(!h.canceled().contains(&app_id));
     assert_eq!(h.okx.state().algos["fromtheapp1"]["state"], "live");
+}
+
+#[tokio::test]
+async fn zero_prices_on_an_external_algo_are_shown_as_unset() {
+    for zero in ["0", "0.0", "0.00", "-0"] {
+        let h = Harness::with_position().await;
+        h.okx.add_algo(row(json!({
+            "algoClOrdId": "fromtheapp1", "ordType": "move_order_stop", "callbackRatio": "0.01",
+            "activePx": zero, "moveTriggerPx": zero,
+        })));
+        h.okx.add_algo(row(json!({
+            "algoClOrdId": "fromtheapp2", "ordType": "oco",
+            "slTriggerPx": "73000", "tpTriggerPx": zero,
+        })));
+        h.sync().await;
+        let mut shown = h.view().external_protection;
+        shown.sort_by(|a, b| a.detail.cmp(&b.detail));
+        assert_eq!(
+            shown,
+            [
+                ExternalProtection {
+                    kind: ExternalProtectionKind::StopLoss,
+                    trigger_price: Some("73000".into()),
+                    detail: "SL trigger 73000".into(),
+                },
+                ExternalProtection {
+                    kind: ExternalProtectionKind::Trailing,
+                    trigger_price: None,
+                    detail: "trailing 1%".into(),
+                },
+            ],
+            "sent {zero}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1445,6 +1520,7 @@ async fn a_tighter_older_stop_is_kept_as_the_full_size_stops_level() {
 #[tokio::test]
 async fn a_nearer_older_target_is_kept_as_the_full_size_targets_level() {
     let target = |price: &str| Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: Some(price.into()),
         trailing_stop: None,
@@ -1462,6 +1538,7 @@ async fn a_nearer_older_target_is_kept_as_the_full_size_targets_level() {
 #[tokio::test]
 async fn stacked_trailing_stops_are_never_covered_by_a_new_one() {
     let trail = || Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: Some(ratio("0.01")),
@@ -1718,6 +1795,7 @@ async fn combined_entry_keeps_fixed_stop_while_a_deferred_response_is_lost() {
     assert_eq!(
         h.engine.protection_of("BTCUSDT"),
         Protection {
+            trailing_stages: Vec::new(),
             stop_loss: Some("74000".into()),
             take_profit: Some("78000".into()),
             trailing_stop: Some(ratio("0.015")),
@@ -2142,6 +2220,7 @@ async fn protection_edits_do_not_cancel_trailing_for_a_resting_entry() {
             ACCOUNT,
             "BTCUSDT",
             Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: None,
                 take_profit: None,
                 trailing_stop: None,
@@ -2157,6 +2236,7 @@ async fn protection_edits_do_not_cancel_trailing_for_a_resting_entry() {
         .unwrap();
     assert_eq!(h.order_row(&id).status, OrderStatus::Open);
     h.set(Protection {
+        trailing_stages: Vec::new(),
         stop_loss: None,
         take_profit: None,
         trailing_stop: None,
@@ -3640,6 +3720,7 @@ async fn retirement_preserves_an_unsent_manual_close_and_its_predecessors_restor
             &Rows {
                 store: &local.0,
                 instruments: &local.1,
+                removed: &[],
             },
             ACCOUNT,
             START,
@@ -4890,6 +4971,7 @@ async fn a_held_rejection_survives_a_candidate_expiring_the_unsent_order() {
             &Rows {
                 store: &local.0,
                 instruments: &local.1,
+                removed: &[],
             },
             ACCOUNT,
             START,
@@ -4951,6 +5033,7 @@ async fn a_retired_submission_is_rejected_even_after_a_candidate_expired_it() {
                     &Rows {
                         store: &local.0,
                         instruments: &local.1,
+                        removed: &[],
                     },
                     ACCOUNT,
                     START,

@@ -9,7 +9,7 @@ The backend is Rust, in the `crates/` workspace. `mochi-server` is a single bina
 - `packages/shared` defines the TypeScript domain types, Zod schemas, instruments and indicators the web UI uses. It is the UI's API contract.
 - `mochi-decimal` and `mochi-domain` hold decimal arithmetic and the domain types and instrument registry.
 - `mochi-core` owns perpetual math, fill and risk models, the paper engine, and ledger audit.
-- `mochi-market` exposes the deterministic replay tape and feed, and news. Recorded OKX history for the replay comes through the OKX plugin.
+- `mochi-market` exposes the deterministic replay tape and feed, and news. Recorded history for the replay comes through each exchange's plugin, and the replay keeps each pair's exchange.
 - `mochi-ai` adapts model APIs, builds prompts and indicators, and redacts secrets.
 - `mochi-exchange` holds the exchange-neutral `VenueAdapter` trait and `ExchangeEngine`, the live trading engine that calls it.
 - `mochi-okx` holds the signed OKX client, `OkxAdapter`, the OKX public feed and an in-process fake OKX behind the `fake` feature. See [Exchanges](../EXCHANGES.md).
@@ -23,9 +23,9 @@ Rust doc comments that name `packages/...` or `apps/server/...` refer to the Nod
 
 ## Instruments
 
-The instrument registry (`mochi-domain`) holds the three built-in pairs plus any the user adds, stored in the `instruments` table and registered at startup. An added pair's specs come from OKX at the moment of adding, and connecting an exchange account rechecks every registered pair. Replay has only the built-in pairs, so `assert_tradable` keeps added pairs on live data.
+The instrument registry (`mochi-domain`) holds the three built-in pairs plus any the user adds, stored in the `instruments` table and registered at startup. An added pair's specs come from OKX at the moment of adding, and connecting an exchange account rechecks every registered pair. That is OKX's list. Every other exchange's is a list of symbols in the `instruments.exchangePairs` setting (`runtime/exchange_pairs.rs`), and its specs always come from its plugin. An account's `market()` names the exchange it uses: the venue's own, or the one a paper account was made on (`accounts.market_exchange`, empty for OKX). The paper engine keeps one registry per market, and a quote only reaches the accounts on its market.
 
-`parse_okx_instrument` decides what is tradable. Its crypto filter uses `instCategory: 1`, a meaning inferred from OKX's data rather than documentation: 3 holds stocks and 4 holds commodities.
+`parse_okx_instrument` decides what is tradable. It reads the kind from `instCategory`, a meaning inferred from OKX's data rather than documentation: 1 is crypto, 3 stocks and ETFs, 4 commodities; any other is left out, and so is `ruleType` `pre_market`. Bybit's parser reads `symbolType` and Binance's `contractType` and `underlyingType` (see `docs/superpowers/plans/2026-12-17-exchange-markets-part-3.md`). A spec carries the kind as `assetKind`, left out for crypto, so a crypto spec and a crypto prompt read as before.
 
 ## Agent cycle
 

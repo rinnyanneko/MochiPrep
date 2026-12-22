@@ -10,8 +10,8 @@ use mochi_domain::{
 use super::engine::PaperExecutionEngine;
 use super::store::PaperStore;
 use super::types::{
-    attached_protection, dec, given, liquidity_text, math_error, money, reject, side_of, zero,
-    Attempt, EngineError, EngineEvent, Posting,
+    attached_protection, dec, given, liquidity_text, math_error, money, reject, resolve_stages,
+    side_of, zero, Attempt, EngineError, EngineEvent, Posting,
 };
 use crate::perp;
 
@@ -31,7 +31,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         last: &str,
         ts: i64,
     ) -> Result<Fill, Attempt> {
-        let instrument = self.instrument(&order.symbol)?;
+        let instrument = self.instrument(&account.market(), &order.symbol)?;
         let fee_rate = match liquidity {
             Liquidity::Maker => account.config.maker_fee_rate.clone(),
             Liquidity::Taker => account.config.taker_fee_rate.clone(),
@@ -227,9 +227,26 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             }
             let protected = given(&order.attached_stop_loss).is_some()
                 || given(&order.attached_take_profit).is_some()
-                || order.attached_trailing_stop.is_some();
+                || order.attached_trailing_stop.is_some()
+                || !order.attached_trailing_stages.is_empty();
             if let (Some(position), true) = (&position, protected) {
-                self.replace_protection(position, &attached_protection(order), last, ts)?;
+                let mut protection = attached_protection(order);
+                // Only now is the entry price known that BREAKEVEN starts are worked out from.
+                protection.trailing_stages = resolve_stages(
+                    position.side,
+                    &dec(&position.entry_price)?,
+                    &order.attached_trailing_stages,
+                    &account.config,
+                    &instrument.price_tick,
+                )?;
+                // An order that adds to the position and brings no trailing part of its own leaves
+                // the stages alone: the ticket cannot restate them, so they would just be gone.
+                if protection.trailing_stop.is_none() && protection.trailing_stages.is_empty() {
+                    protection.trailing_stages = self
+                        .protection_of(&position.account_id, &position.symbol)?
+                        .trailing_stages;
+                }
+                self.replace_protection(position, &protection, last, ts)?;
             }
         }
         self.queue(EngineEvent::Fill {

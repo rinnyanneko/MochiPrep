@@ -16,9 +16,9 @@ pub fn get_agent(conn: &Connection, id: &str) -> Result<Option<Agent>, StoreErro
 pub fn insert_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO agents (id,name,provider_id,model,symbol,symbols,timeframe,strategy,account_id,
-            risk,interval_sec,execution_mode,use_news,allow_trailing_stop,status,running,
+            risk,interval_sec,execution_mode,use_news,allow_trailing_stop,learn_from_trades,status,running,
             next_run_at,last_run_at,status_detail,consecutive_errors,is_demo,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             a.id,
             a.name,
@@ -34,6 +34,7 @@ pub fn insert_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
             a.execution_mode,
             a.use_news,
             a.allow_trailing_stop,
+            a.learn_from_trades,
             a.status,
             a.running,
             a.next_run_at,
@@ -51,7 +52,7 @@ pub fn save_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
     conn.execute(
         "UPDATE agents SET name=?,provider_id=?,model=?,symbol=?,symbols=?,timeframe=?,strategy=?,
             account_id=?,risk=?,interval_sec=?,execution_mode=?,use_news=?,allow_trailing_stop=?,
-            status=?,running=?,next_run_at=?,last_run_at=?,status_detail=?,consecutive_errors=?
+            learn_from_trades=?,status=?,running=?,next_run_at=?,last_run_at=?,status_detail=?,consecutive_errors=?
          WHERE id=?",
         params![
             a.name,
@@ -67,6 +68,7 @@ pub fn save_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
             a.execution_mode,
             a.use_news,
             a.allow_trailing_stop,
+            a.learn_from_trades,
             a.status,
             a.running,
             a.next_run_at,

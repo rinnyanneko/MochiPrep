@@ -51,8 +51,7 @@ impl Default for BybitPluginOptions {
 
 /// What this plugin declares in its `hello` answer.
 pub fn manifest() -> Manifest {
-    serde_json::from_str(include_str!("../manifest.json"))
-        .expect("manifest.json is a valid manifest")
+    mochi_plugin_sdk::built_manifest(include_str!("../manifest.json"))
 }
 
 /// Serves `input` until it ends, then closes every session (dropping calls not yet sent) and
@@ -90,8 +89,6 @@ impl Exchange for Bybit {
     const PROGRAM: &'static str = "mochi-exchange-bybit";
     const SESSION_STOPPED: &'static str = "The Bybit session stopped";
     const SESSION_FAILED: &'static str = "a Bybit session failed and was closed";
-    /// Replay stays on OKX's recorded bars.
-    const NO_HISTORY: Option<&'static str> = Some("Bybit does not serve replay history");
 
     fn manifest() -> Manifest {
         manifest()

@@ -8,7 +8,7 @@ use crate::venue::{
     self, nullish, strict, truthy, VenueAdapter, VenueBill, VenueClosedPosition, VenueField,
     VenueOrder, VenuePosition,
 };
-use mochi_domain::{ExchangePositionRecord, OrderSide};
+use mochi_domain::{ExchangePositionRecord, OrderSide, PositionSide};
 
 use super::{dec, is_leg, EngineError, ExchangeEngine, Registry};
 
@@ -61,12 +61,13 @@ impl ExchangeEngine {
         }
         let _running = Running(self);
         let account_id = self.deps.account_id.clone();
-        let (newest, mut backfill) = {
+        let (newest, mut backfill, details_read) = {
             let account_id = account_id.clone();
             self.rows(move |rows| {
                 Ok((
                     rows.latest_position_record_at(&account_id)?,
                     rows.position_history_backfill(&account_id)?,
+                    rows.position_details_read(&account_id)?,
                 ))
             })
             .await?
@@ -85,6 +86,12 @@ impl ExchangeEngine {
             Read::Stopped(oldest) => {
                 backfill = Some(backfill.map_or(oldest, |before| before.max(oldest)));
             }
+        }
+        // The plugin may start reporting what the closed-positions list shows long after the
+        // history was recorded without it. The first pass that sees it reads the rest again.
+        let details = !details_read && records.iter().any(has_details);
+        if let (true, Some(newest)) = (details, newest) {
+            backfill = Some(backfill.map_or(newest + 1, |before| before.max(newest + 1)));
         }
         // Then older history still unread.
         if let Some(before) = backfill {
@@ -106,6 +113,9 @@ impl ExchangeEngine {
                     rows.upsert_position_record(record)?;
                 }
                 rows.set_position_history_backfill(&account_for_records, backfill)?;
+                if details {
+                    rows.set_position_details_read(&account_for_records)?;
+                }
                 Ok(())
             })
         })
@@ -336,6 +346,27 @@ fn isolated_net(row: &VenueClosedPosition) -> bool {
     strict(&row.margin_mode) == Some("isolated") && strict(&row.position_side) == Some("net")
 }
 
+/// An amount that is only shown. One that does not read is left out, so it never costs the record,
+/// whose result the arena counts.
+fn shown(field: &Option<VenueField>) -> Option<String> {
+    Some(dec(nullish(field)?).ok()?.to_fixed())
+}
+
+/// Whether the plugin reported any amount beyond the result. The symbol and side do not count: an
+/// older plugin gives those too.
+fn has_details(record: &ExchangePositionRecord) -> bool {
+    [
+        &record.size,
+        &record.entry_price,
+        &record.exit_price,
+        &record.gross_pnl,
+        &record.fees_paid,
+        &record.funding_paid,
+    ]
+    .into_iter()
+    .any(Option::is_some)
+}
+
 /// One history row, kept whether or not its pair is in the registry.
 fn record_of(
     venue: &dyn VenueAdapter,
@@ -368,6 +399,18 @@ fn record_of(
             (true, Some("short")) => Some("SELL".into()),
             _ => None,
         },
+        symbol: truthy(&row.symbol).map(str::to_owned),
+        side: match strict(&row.side).or(strict(&row.direction)) {
+            Some("long") => Some(PositionSide::Long),
+            Some("short") => Some(PositionSide::Short),
+            _ => None,
+        },
+        size: shown(&row.size),
+        entry_price: shown(&row.entry_price),
+        exit_price: shown(&row.exit_price),
+        gross_pnl: shown(&row.gross_pnl),
+        fees_paid: shown(&row.fees_paid),
+        funding_paid: shown(&row.funding_paid),
     })
 }
 

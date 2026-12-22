@@ -3,13 +3,14 @@
 use mochi_decimal::Dec;
 use mochi_domain::registry::Instruments;
 use mochi_domain::{
-    DataSource, Fill, LedgerEventType, Liquidity, Order, OrderSide, OrderStatus, Position,
-    PositionSide, Protection, Quote, TrailingStopSpec,
+    DataSource, ExchangeId, Fill, LedgerEventType, Liquidity, Order, OrderSide, OrderStatus,
+    PaperAccount, PaperAccountConfig, Position, PositionSide, Protection, Quote, StagePlan,
+    TrailingStage, TrailingStopSpec,
 };
 use serde::{Deserialize, Serialize};
 
 use super::store::{PaperStore, StoreFailure};
-use crate::CoreError;
+use crate::{staged, CoreError};
 
 /// No fill may be priced off a quote older than this, whatever the caller's own limits are.
 pub(super) const MAX_FILL_QUOTE_AGE_MS: i64 = 60_000;
@@ -65,8 +66,8 @@ pub enum EngineError {
 
 // The callbacks are `Send` so the engine can move between async tasks with its owner.
 
-/// The latest observed quote for a source and symbol, if any.
-pub type QuoteLookup = Box<dyn Fn(DataSource, &str) -> Option<Quote> + Send>;
+/// The latest quote observed on an account's own source and market for a symbol, if any.
+pub type QuoteLookup = Box<dyn Fn(&PaperAccount, &str) -> Option<Quote> + Send>;
 pub type Clock = Box<dyn Fn(DataSource) -> i64 + Send>;
 /// Returns a fresh id for a prefix such as `ord` or `fill`.
 pub type IdSource = Box<dyn FnMut(&str) -> String + Send>;
@@ -96,6 +97,9 @@ pub struct AccountConfigOverrides {
 pub struct CreateAccountArgs {
     pub name: String,
     pub source: DataSource,
+    /// The exchange whose market the account trades; `None` is OKX.
+    #[serde(default)]
+    pub market_exchange: Option<ExchangeId>,
     pub initial_balance: Option<String>,
     pub is_demo: Option<bool>,
     pub config: Option<AccountConfigOverrides>,
@@ -217,8 +221,48 @@ pub(super) fn same_trailing(
     })
 }
 
+/// The stage a staged trailing order is, or None for an ordinary trailing stop.
+pub(super) fn stage_of(order: &Order) -> Result<Option<TrailingStage>, EngineError> {
+    let Some(stage) = order.trailing_stage else {
+        return Ok(None);
+    };
+    Ok(Some(TrailingStage {
+        stage,
+        spec: trailing_spec_of(order)?,
+        size_pct: order.trailing_size_pct.unwrap_or(100),
+    }))
+}
+
+/// Every trailing stop in `protection` with the percent it closes. An ordinary one closes all.
+pub(super) fn trails(protection: &Protection) -> impl Iterator<Item = (&TrailingStopSpec, u32)> {
+    protection
+        .trailing_stop
+        .iter()
+        .map(|spec| (spec, 100))
+        .chain(
+            protection
+                .trailing_stages
+                .iter()
+                .map(|s| (&s.spec, s.size_pct)),
+        )
+}
+
+pub(super) fn resolve_stages(
+    side: PositionSide,
+    entry: &Dec,
+    plans: &[StagePlan],
+    fees: &PaperAccountConfig,
+    tick: &str,
+) -> Result<Vec<TrailingStage>, EngineError> {
+    staged::round_trip_cost(entry, fees)
+        .and_then(|cost| staged::resolve(side, entry, plans, &cost, &Dec::parse(tick)?))
+        .map_err(|e| math_error("the trailing stages", e))
+}
+
+/// What an entry order asks for besides its stages, whose starts need the entry price.
 pub(super) fn attached_protection(order: &Order) -> Protection {
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: order.attached_stop_loss.clone(),
         take_profit: order.attached_take_profit.clone(),
         trailing_stop: order.attached_trailing_stop.clone(),

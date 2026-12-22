@@ -58,8 +58,21 @@ fn raw_rows(store: &SqlitePaperStore, table: &str) -> Vec<Value> {
                 if table == "orders" && name == "exchange_recovery_checked_at" {
                     continue;
                 }
+                // Staged trailing stops are Rust only; Node has no such columns.
+                if table == "orders"
+                    && [
+                        "trailing_stage",
+                        "trailing_size_pct",
+                        "attached_trailing_stages",
+                    ]
+                    .contains(&name.as_str())
+                {
+                    continue;
+                }
                 // Grouping columns added after the Node fixtures were frozen.
-                if table == "accounts" && (name == "master_uid" || name == "group_label") {
+                if table == "accounts"
+                    && ["master_uid", "group_label", "market_exchange"].contains(&name.as_str())
+                {
                     continue;
                 }
                 let v = match r.get::<_, SqlValue>(i)? {
@@ -130,8 +143,11 @@ impl Harness {
             store: SqlitePaperStore::new(open_in_memory().unwrap()),
             // The three pairs Node shipped: the scenarios use DOGEUSDT as an unknown pair.
             instruments: Instruments::with_builtin(&["BTCUSDT", "ETHUSDT", "SOLUSDT"]),
-            get_quote: Box::new(move |source, symbol| {
-                q.lock().unwrap().get(&source_key(source, symbol)).cloned()
+            get_quote: Box::new(move |account, symbol| {
+                q.lock()
+                    .unwrap()
+                    .get(&source_key(account.source, symbol))
+                    .cloned()
             }),
             now: Box::new(move |source| {
                 c.lock()

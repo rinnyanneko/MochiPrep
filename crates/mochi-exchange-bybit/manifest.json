@@ -1,7 +1,7 @@
 {
   "id": "bybit",
   "name": "Bybit",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "protocol_version": 1,
   "environments": ["demo", "live"],
   "credential_fields": [
@@ -27,5 +27,6 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "Bybit public", "history_page": 0 }
+  "feed": { "provider": "Bybit public", "history_page": 1000 },
+  "ip_refusal_codes": ["10010"]
 }

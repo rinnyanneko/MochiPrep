@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Packs an exchange plugin executable into a signed `.mochiplugin` file: one JSON object,
+// Packs an exchange or integration plugin executable into a signed `.mochiplugin` file: one JSON object,
 // `{ format: 1, manifest, signature, publisher_key, executable }`. `manifest` is the manifest text
 // the signature covers byte for byte, with `executable_sha256` and `target` added; the core
 // checks both before every start (crates/mochi-plugin-host/src/package.rs).
@@ -15,6 +15,9 @@
 // the executable, the manifest and the target, and the signature is checked against the updater
 // key from crates/mochi-launcher/tauri.conf.json before the package is written.
 //
+// --dev-version <X.Y.Z-dev.N> packs a Dev build: the package carries that version, and the
+// signature is checked against the Dev key in $MOCHIPREP_DEV_UPDATER_PUBKEY instead.
+//
 // --unsigned leaves the signature and publisher key empty: a build with no release key (CI on a
 // pull request) still has a package to keep, and no core ever starts it. The memory gate signs
 // such a package with a key of its own before it installs it (scripts/measure-memory.mjs).
@@ -27,6 +30,7 @@ import { isMain } from './is-main.mjs';
 import { parseSecretKey, publicKeyText, sign, verify } from './minisign.mjs';
 
 export const PACKAGE_FORMAT = 1;
+export const DEV_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
 const TAURI_CONF = new URL('../crates/mochi-launcher/tauri.conf.json', import.meta.url);
 const CARGO_TOML = new URL('../Cargo.toml', import.meta.url);
 
@@ -44,11 +48,18 @@ export function versionProblem(staticManifest, version) {
   return null;
 }
 
-/** The manifest text the package signs: the static manifest plus the executable's hash and target. */
-export function signedManifestText(staticManifest, exe, target) {
+/**
+ * The manifest text the package signs: the static manifest plus the executable's hash and target,
+ * at `devVersion` for a Dev build.
+ */
+export function signedManifestText(staticManifest, exe, target, devVersion) {
   const manifest = JSON.parse(staticManifest);
   if ('executable_sha256' in manifest || 'target' in manifest) {
     throw new Error('the manifest already names executable_sha256 or target; pass the static manifest');
+  }
+  if (devVersion) {
+    if (!DEV_VERSION.test(devVersion)) throw new Error('expected a Dev version like 0.2.2-dev.31');
+    manifest.version = devVersion;
   }
   manifest.executable_sha256 = createHash('sha256').update(exe).digest('hex');
   manifest.target = target;
@@ -61,6 +72,16 @@ export function officialKeyText() {
   return Buffer.from(conf.plugins.updater.pubkey, 'base64').toString('utf8');
 }
 
+/** The Dev channel's key, from the repository variable CI also compiles into Dev builds. */
+export function devKeyText(env = process.env) {
+  const key = Buffer.from(env.MOCHIPREP_DEV_UPDATER_PUBKEY ?? '', 'base64').toString('utf8');
+  if (!key) throw new Error('MOCHIPREP_DEV_UPDATER_PUBKEY is not set');
+  return key;
+}
+
+/** The key official packages of a build are signed with: the Dev one when it has a Dev version. */
+export const channelKeyText = (devVersion) => (devVersion ? devKeyText() : officialKeyText());
+
 /** The minisign signature of the manifest text `manifest` by `secret`. */
 function signWith(manifest, secret) {
   return sign(Buffer.from(manifest), secret, `timestamp:${Math.floor(Date.now() / 1000)}\tfile:manifest.json`);
@@ -70,9 +91,9 @@ function signWith(manifest, secret) {
  * The package's JSON text. Signed by `secret` (a parsed minisign secret key), or by the Tauri
  * `.sig` content `tauriSig` (base64 of the signature text), which must verify under `officialKey`.
  */
-export function buildPackage({ exe, staticManifest, target, secret, tauriSig, officialKey, unsigned }) {
+export function buildPackage({ exe, staticManifest, target, devVersion, secret, tauriSig, officialKey, unsigned }) {
   if (!target) throw new Error('a target triple is required');
-  const manifest = signedManifestText(staticManifest, exe, target);
+  const manifest = signedManifestText(staticManifest, exe, target, devVersion);
   let signature;
   let publisherKey;
   if (secret) {
@@ -148,6 +169,7 @@ if (isMain(import.meta.url)) {
       'sign-key': { type: 'string' },
       'tauri-sig': { type: 'string' },
       'write-manifest': { type: 'string' },
+      'dev-version': { type: 'string' },
       unsigned: { type: 'boolean' },
     },
   });
@@ -165,7 +187,7 @@ if (isMain(import.meta.url)) {
       if (values.out || values['sign-key'] || values['tauri-sig'] || values.unsigned) {
         throw new Error('--write-manifest only writes the manifest to sign; run it without --out, --sign-key, --tauri-sig and --unsigned');
       }
-      writeCliFile('write-manifest', values['write-manifest'], signedManifestText(staticManifest, exe, values.target));
+      writeCliFile('write-manifest', values['write-manifest'], signedManifestText(staticManifest, exe, values.target, values['dev-version']));
     } else {
       if (!values.out) throw new Error('--out is required');
       if ([values['sign-key'], values['tauri-sig'], values.unsigned].filter(Boolean).length !== 1) {
@@ -175,9 +197,10 @@ if (isMain(import.meta.url)) {
         exe,
         staticManifest,
         target: values.target,
+        devVersion: values['dev-version'],
         secret: values['sign-key'] ? readSecretKey(values['sign-key']) : undefined,
         tauriSig: values['tauri-sig'] ? readCliFile('tauri-sig', values['tauri-sig'], 'utf8') : undefined,
-        officialKey: values['tauri-sig'] ? officialKeyText() : undefined,
+        officialKey: values['tauri-sig'] ? channelKeyText(values['dev-version']) : undefined,
         unsigned: values.unsigned,
       });
       writeCliFile('out', values.out, text);

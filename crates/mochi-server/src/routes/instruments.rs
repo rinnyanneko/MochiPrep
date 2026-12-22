@@ -9,24 +9,27 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use mochi_domain::InstrumentSpecification;
+use mochi_domain::{ExchangeId, InstrumentSpecification};
 use serde_json::{json, Value};
 
 use crate::error::ApiError;
+use crate::runtime::PairList;
 use crate::validate::{self, AddInstrumentInput, Schema};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/instruments", get(list).post(add))
+        .route("/api/instruments/lists", get(lists))
         .route("/api/instruments/available", get(available))
         .route("/api/instruments/pending", get(pending))
         .route("/api/instruments/{symbol}", delete(remove))
 }
 
-/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`. With `?exchange=bybit`,
+/// Built-ins first, then added pairs, as `Object.values(INSTRUMENTS)`, without the built-ins the
+/// owner removed. With `?exchange=bybit`,
 /// that exchange's own registry instead, by symbol: the pairs its accounts and agents can trade
-/// there, with its own contract specs. Empty until an account of it has connected. A pair its
+/// there, with its own contract specs. Empty until its plugin has listed its contracts. A pair its
 /// partial listing left waiting for a bracket read is not in it, never shown with a guessed
 /// leverage or margin rate.
 async fn list(
@@ -37,11 +40,18 @@ async fn list(
     let specs = state
         .runtime
         .call(move |runtime| match exchange {
-            Some(exchange) => runtime.contract_specs(&exchange),
-            None => runtime.instruments().to_vec(),
+            Some(exchange) => runtime.offered_on(&exchange, runtime.contract_specs(&exchange)),
+            None => runtime.offered(runtime.instruments().to_vec()),
         })
         .await?;
     Ok(Json(specs))
+}
+
+/// Each exchange's own pair list: OKX's, and those of the other installed exchanges.
+async fn lists(State(state): State<AppState>) -> Result<Json<Vec<PairList>>, ApiError> {
+    Ok(Json(
+        state.runtime.call(|runtime| runtime.pair_lists()).await?,
+    ))
 }
 
 /// A pair listed but waiting for its brackets (ruling 2): its public spec, enough to size a
@@ -86,10 +96,23 @@ async fn feed_error(state: &AppState, message: String) -> ApiError {
     }
 }
 
-/// `availableInstruments`: OKX's list (5 min cache) minus the pairs already registered.
+/// `availableInstruments`: OKX's list (5 min cache) minus the pairs already offered. With
+/// `?exchange=bybit`, that exchange's, read without a key through its plugin, which starts for it.
 async fn available(
     State(state): State<AppState>,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<InstrumentSpecification>>, ApiError> {
+    if let Some(exchange) = super::market::other_exchange(query.as_deref())? {
+        let mut specs = state.runtime.list_exchange(&exchange, false).await?;
+        let specs = state
+            .runtime
+            .call(move |runtime| {
+                specs.retain(|spec| !runtime.offers_on(&exchange, &spec.symbol));
+                specs
+            })
+            .await?;
+        return Ok(Json(specs));
+    }
     let live = state.runtime.call(|runtime| runtime.live()).await?;
     let specs = match live.list_instruments(false).await {
         Ok(specs) => specs,
@@ -100,42 +123,48 @@ async fn available(
         .call(move |runtime| {
             specs
                 .into_iter()
-                .filter(|spec| !runtime.has_instrument(&spec.symbol))
+                .filter(|spec| !runtime.offers(&spec.symbol))
                 .collect::<Vec<_>>()
         })
         .await?;
     Ok(Json(specs))
 }
 
-/// `addInstrument`: refused if already added, then looked up in a fresh OKX list.
+/// `addInstrument`: refused if already added, then looked up in a fresh OKX list. A built-in pair
+/// the owner removed comes back with the spec it kept, without asking OKX.
 async fn add(
     State(state): State<AppState>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<InstrumentSpecification>, ApiError> {
     let body = validate::read_body(&headers, &body)?;
     let input: AddInstrumentInput = validate::parse_input(Schema::AddInstrument, body.as_ref())?;
     let symbol = input.symbol;
-    let live = {
+    if let Some(exchange) = super::market::other_exchange(query.as_deref())? {
+        return add_on(&state, exchange, symbol).await.map(Json);
+    }
+    let (restored, live) = {
         let symbol = symbol.clone();
         state
             .runtime
             .call(move |runtime| {
-                if runtime.has_instrument(&symbol) {
+                if runtime.offers(&symbol) {
                     return Err(ApiError::bad_request(format!("{symbol} is already added")));
                 }
-                Ok(runtime.live())
+                Ok((runtime.restore_builtin(&symbol)?, runtime.live()))
             })
             .await??
     };
+    if let Some(spec) = restored {
+        return Ok(Json(spec));
+    }
     let specs = match live.list_instruments(true).await {
         Ok(specs) => specs,
         Err(message) => return Err(feed_error(&state, message).await),
     };
     let Some(spec) = specs.into_iter().find(|spec| spec.symbol == symbol) else {
-        return Err(ApiError::bad_request(format!(
-            "{symbol} is not a live USDT crypto perpetual on OKX"
-        )));
+        return Err(state.runtime.unlisted(ExchangeId::okx(), symbol).await);
     };
     let saved = spec.clone();
     state
@@ -145,17 +174,37 @@ async fn add(
     Ok(Json(spec))
 }
 
+/// [`add`] for another exchange's list. The spec comes fresh from that exchange, and stays its
+/// plugin's: only the symbol is saved.
+async fn add_on(
+    state: &AppState,
+    exchange: ExchangeId,
+    symbol: String,
+) -> Result<InstrumentSpecification, ApiError> {
+    let specs = state.runtime.list_exchange(&exchange, true).await?;
+    let Some(spec) = specs.into_iter().find(|spec| spec.symbol == symbol) else {
+        return Err(state.runtime.unlisted(exchange, symbol).await);
+    };
+    state
+        .runtime
+        .call(move |runtime| runtime.add_exchange_pair(&exchange, &symbol))
+        .await??;
+    Ok(spec)
+}
+
 async fn remove(
     State(state): State<AppState>,
     Path(symbol): Path<String>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     validate::read_body(&headers, &body)?;
     let symbol = validate::parse_symbol(&symbol)?;
+    let exchange = super::market::other_exchange(query.as_deref())?.unwrap_or_else(ExchangeId::okx);
     state
         .runtime
-        .call(move |runtime| runtime.remove_instrument(&symbol))
+        .call(move |runtime| runtime.remove_exchange_pair(&exchange, &symbol))
         .await??;
     Ok(Json(json!({ "ok": true })))
 }

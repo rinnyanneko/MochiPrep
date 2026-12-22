@@ -261,6 +261,7 @@ fn typed_inputs_carry_zod_defaults() {
     assert_eq!(
         account,
         CreateAccountInput {
+            exchange: None,
             name: "Main".to_string(),
             source: mochi_domain::DataSource::Live,
             initial_balance: "10000".to_string(),

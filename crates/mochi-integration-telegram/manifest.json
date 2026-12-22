@@ -1,0 +1,40 @@
+{
+  "kind": "integration",
+  "id": "telegram",
+  "name": "Telegram",
+  "version": "0.3.0",
+  "protocol_version": 1,
+  "config_fields": [
+    {
+      "name": "token",
+      "label": "Bot token",
+      "secret": true,
+      "help": "From @BotFather: /newbot, or /token for a bot you have"
+    }
+  ],
+  "translations": {
+    "zh-Hant": {
+      "Bot token": "機器人權杖",
+      "From @BotFather: /newbot, or /token for a bot you have": "在 @BotFather 用 /newbot 建立機器人，已有的機器人用 /token 取得"
+    },
+    "zh-Hans": {
+      "Bot token": "机器人令牌",
+      "From @BotFather: /newbot, or /token for a bot you have": "在 @BotFather 用 /newbot 创建机器人，已有的机器人用 /token 获取"
+    },
+    "ja": {
+      "Bot token": "ボットトークン",
+      "From @BotFather: /newbot, or /token for a bot you have": "@BotFather で /newbot を送るか、既存のボットなら /token で取得します"
+    }
+  },
+  "domains": [
+    "api.telegram.org"
+  ],
+  "scopes": [
+    "notify",
+    "read",
+    "act",
+    "act_confirmed",
+    "instruct",
+    "settings"
+  ]
+}

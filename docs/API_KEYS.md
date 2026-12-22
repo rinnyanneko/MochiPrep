@@ -16,7 +16,7 @@ Provider dashboards change their menus from time to time. If what you see differ
 
 - Treat keys like passwords. Do not paste them into chats or screenshots, and never commit them to git.
 - Without a master password, AI keys are stored as plain text in MochiPrep's data folder (`.mochiprep/` for a source build; see [the launcher guide](LAUNCHER.md#where-things-live) for installed apps). Do not keep that folder in iCloud, Dropbox or another sync folder.
-- Set the master password in **Settings > Master password**. Neither it nor the data key is ever written to disk, so **a forgotten master password cannot be recovered**. You can only delete the saved keys and enter them again; your accounts and trade history are not affected. Backups made before you set a master password still contain the keys in plain text.
+- Set the master password in **Settings > Security**. Neither it nor the data key is ever written to disk, so **a forgotten master password cannot be recovered**. You can only delete the saved keys and enter them again; your accounts and trade history are not affected. Backups made before you set a master password still contain the keys in plain text.
 - The master password protects database files that are copied, synced or backed up. While MochiPrep is unlocked, malware on the same computer could still read the keys from memory.
 - If a key leaks, delete it in the provider's dashboard right away and create a new one.
 
@@ -24,7 +24,7 @@ Provider dashboards change their menus from time to time. If what you see differ
 
 Most keys are **shown only once, when you create them**, so copy them right away. AI APIs are usually billed by usage, separately from the provider's chat subscription. An agent calls the model once per cycle, so a shorter interval costs more. Set a spending limit in each provider's dashboard.
 
-The general steps: once you have a key, go to **Settings > AI providers > Add provider** in MochiPrep, paste the key, press **Save key**, then press **Test** to check the connection.
+The general steps: once you have a key, go to **Settings > AI > Add provider** in MochiPrep, paste the key, press **Save key**, then press **Test** to check the connection.
 
 Enter the model name as the full identifier listed in the provider's documentation. To see cost estimates, you can enter the provider's current price per million tokens. It works without them too.
 
@@ -102,7 +102,7 @@ Demo Trading uses virtual funds, so no real money is involved, and demo keys do 
 3. Open **Personal Center > Demo Trading API**.
 4. Press **Create Demo Trading API Key**, tick the **Trade** permission, and set a Passphrase.
 5. Copy the three values.
-6. In MochiPrep, go to **Settings > OKX trading > Connect OKX** and choose the **Demo Trading** environment.
+6. In MochiPrep, go to **Settings > Exchanges > Connect OKX** and choose the **Demo Trading** environment.
 
 Demo keys and real keys are not interchangeable.
 
@@ -112,7 +112,7 @@ Demo keys and real keys are not interchangeable.
 2. Open OKX's [API management page](https://www.okx.com/account/my-api) and create a new API key.
 3. Tick **only Read and Trade. Never tick Withdraw.** MochiPrep refuses any key that can withdraw.
 4. Set a Passphrase. Binding the key to your IP address is recommended.
-5. Go to **Settings > OKX trading > Connect OKX**, choose the **Live** environment, and start with small limits.
+5. Go to **Settings > Exchanges > Connect OKX**, choose the **Live** environment, and start with small limits.
 6. After connecting, press **Arm** and type `TRADE REAL MONEY`. Only then are real orders turned on.
 
 Keep two things in mind:

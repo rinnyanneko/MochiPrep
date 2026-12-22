@@ -19,6 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::exchange::{saved_name, ExchangeConnect};
 use super::execution::{exchange_of, ExchangeSession, SyncFailing, WeakRuntimeHandle};
+use super::notify_message::Message;
 use super::plugins::display_name;
 use super::{Command, Runtime, RuntimeHandle};
 use crate::error::ApiError;
@@ -45,12 +46,14 @@ pub fn sync_grace_seconds(db: &rusqlite::Connection) -> u32 {
     }
 }
 
-/// A failed sync: the text the owner is shown, and a fixed name for its cause. Only the name
-/// goes to the operation log, which never holds upstream error messages.
+/// A failed sync: the text the owner is shown, a fixed name for its cause, and the exchange's
+/// refusal code. Only the name and the code go to the operation log, which never holds upstream
+/// error messages: the code alone is what tells a key bound to another IP from a deleted one.
 #[derive(Clone, Debug)]
 pub(super) struct SyncFailure {
     pub text: String,
     pub kind: &'static str,
+    pub code: Option<String>,
 }
 
 impl SyncFailure {
@@ -58,8 +61,43 @@ impl SyncFailure {
         SyncFailure {
             text: error.to_string(),
             kind: failure_kind(error),
+            code: refusal_code(error),
         }
     }
+
+    /// What the operation log says about this failure: the cause's name, and the code if any.
+    pub fn cause(&self) -> String {
+        match &self.code {
+            Some(code) => format!("{}, code {code}", self.kind),
+            None => self.kind.to_string(),
+        }
+    }
+
+    /// The operation-log line for this failure on `exchange`.
+    fn note(&self, exchange: &str) -> String {
+        format!("exchange sync failed ({exchange}): {}", self.cause())
+    }
+}
+
+/// The longest refusal code written to the operation log. Exchange codes are a few digits; a
+/// longer one is not a code.
+const MAX_CODE_LEN: usize = 16;
+
+/// A refusal's code, when it looks like one: letters, digits, `-` and `_`, at most
+/// [`MAX_CODE_LEN`] of them. The code comes from the plugin, so anything else is dropped rather
+/// than written to the log.
+fn refusal_code(error: &EngineError) -> Option<String> {
+    let (EngineError::Venue(VenueError::Rejection { code, .. })
+    | EngineError::LeverageSetup(VenueError::Rejection { code, .. })) = error
+    else {
+        return None;
+    };
+    let looks_like_a_code = !code.is_empty()
+        && code.len() <= MAX_CODE_LEN
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    looks_like_a_code.then(|| code.clone())
 }
 
 fn failure_kind(error: &EngineError) -> &'static str {
@@ -254,11 +292,14 @@ impl RuntimeHandle {
             if let Err(error) = result {
                 let name = account.name.clone();
                 let text = error.message().to_string();
+                let code = error.refusal_code().map(str::to_string);
+                let cause = error
+                    .log_cause()
+                    .map_or_else(String::new, |cause| format!(": {cause}"));
                 let id = account_id.clone();
-                let exchange = exchange_of(&account.venue).map_or_else(
-                    || display_name(&ExchangeId::okx()),
-                    |(e, _)| display_name(&e),
-                );
+                let exchange_id =
+                    exchange_of(&account.venue).map_or_else(ExchangeId::okx, |(e, _)| e);
+                let exchange = display_name(&exchange_id);
                 // Disconnected, connected by hand or forgotten by the owner meanwhile: that is not
                 // a failure to report.
                 let reported = self
@@ -267,11 +308,19 @@ impl RuntimeHandle {
                         {
                             return false;
                         }
-                        let message = format!(
-                            "{name}: could not reconnect to {exchange}. {}",
-                            r.redact(&text)
-                        );
-                        r.notify(super::notify::NotifyKind::ReconnectFailed, &message);
+                        // The operation log gets the fact and its cause, never the upstream text;
+                        // the toast and the owner's channels get the text.
+                        r.log_notes(&[format!(
+                            "exchange reconnect failed ({}){cause}",
+                            exchange_id.as_str()
+                        )]);
+                        let reason = r.redact(&text);
+                        let message =
+                            format!("{name}: could not reconnect to {exchange}. {reason}");
+                        r.notify(super::notify::NotifyKind::ReconnectFailed, |words, at| {
+                            Message::reconnect_failed(words, &name, &exchange, &reason, at)
+                        });
+                        r.notify_ip_refusal(&name, &exchange_id, code.as_deref(), &reason);
                         r.emit(ServerEvent::Toast {
                             level: ToastLevel::Error,
                             message,
@@ -328,7 +377,7 @@ fn record_sync(
     now: tokio::time::Instant,
     grace: Duration,
     notes: &mut Vec<String>,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let exchange = session.exchange.as_str().to_string();
     let failure = match result {
         Ok(()) => {
@@ -340,20 +389,17 @@ fn record_sync(
                 ));
             }
             session.was_healthy = true;
-            return lost;
+            return (lost, false);
         }
         Err(failure) => failure,
     };
-    // A new run, or a new cause within one, is logged; the same cause again is not.
-    if session
+    // A new run, or a new cause or code within one, is logged; the same again is not.
+    let new_cause = session
         .failing
         .as_ref()
-        .is_none_or(|failing| failing.kind != failure.kind)
-    {
-        notes.push(format!(
-            "exchange sync failed ({exchange}): {}",
-            failure.kind
-        ));
+        .is_none_or(|failing| failing.kind != failure.kind || failing.code != failure.code);
+    if new_cause {
+        notes.push(failure.note(&exchange));
     }
     let since = session
         .failing
@@ -362,9 +408,10 @@ fn record_sync(
     session.failing = Some(SyncFailing {
         since,
         kind: failure.kind,
+        code: failure.code,
         text: failure.text,
     });
-    overdue(session, now, grace, notes)
+    (overdue(session, now, grace, notes), new_cause)
 }
 
 impl Runtime {
@@ -390,14 +437,30 @@ impl Runtime {
         let mut retry_pause = false;
         let mut synced = false;
         let mut notes = Vec::new();
+        let mut refused = None;
         if let Some(session) = self.exchanges.get_mut(account_id) {
             if Arc::ptr_eq(&session.engine, engine) {
                 synced = result.is_ok();
-                lost = record_sync(session, result, now, grace, &mut notes);
+                let failure = result
+                    .as_ref()
+                    .err()
+                    .map(|failure| (failure.code.clone(), failure.text.clone()));
+                let exchange = session.exchange.clone();
+                let new_cause;
+                (lost, new_cause) = record_sync(session, result, now, grace, &mut notes);
                 retry_pause = self.pause_owed.contains(account_id);
+                // Told at once, not after the grace period: the owner has to fix the allowlist
+                // either way. Once per failing run, or when its cause changes.
+                if new_cause {
+                    refused = failure.map(|(code, text)| (exchange, code, text));
+                }
             }
         }
         self.log_notes(&notes);
+        if let Some((exchange, code, text)) = refused {
+            let account = self.account_name(account_id);
+            self.notify_ip_refusal(&account, &exchange, code.as_deref(), &text);
+        }
         if synced {
             self.settle_synced(account_id, pass);
             self.notify_position_changes(account_id, engine);
@@ -418,20 +481,26 @@ impl Runtime {
         let Some(before) = session.positions_seen.replace(current.clone()) else {
             return;
         };
-        if before == current {
+        let changes = super::notify::position_changes(&before, &current);
+        if changes.is_empty() {
             return;
         }
         let exchange = self.exchange_name_of(account_id);
-        let account = self
-            .engine()
+        let account = self.account_name(account_id);
+        for (symbol, change) in &changes {
+            self.notify(super::notify::NotifyKind::PositionChanged, |words, at| {
+                Message::position(words, &account, &exchange, symbol, change, at)
+            });
+        }
+    }
+
+    fn account_name(&self, account_id: &str) -> String {
+        self.engine()
             .store()
             .get_account(account_id)
             .ok()
             .flatten()
-            .map_or_else(|| "Account".to_string(), |a| a.name);
-        for line in super::notify::position_changes(&before, &current, &account, &exchange) {
-            self.notify(super::notify::NotifyKind::PositionChanged, &line);
-        }
+            .map_or_else(|| "Account".to_string(), |a| a.name)
     }
 
     fn grace_period(&self) -> Duration {
@@ -501,11 +570,11 @@ impl Runtime {
                 .flatten()
                 .map(|a| a.name)
                 .unwrap_or_else(|| "undefined".to_string());
-            let message = format!(
-                "{name}: lost sync with {exchange}. Agents paused. {}",
-                self.redact(&text)
-            );
-            self.notify(super::notify::NotifyKind::SyncLost, &message);
+            let reason = self.redact(&text);
+            let message = format!("{name}: lost sync with {exchange}. Agents paused. {reason}");
+            self.notify(super::notify::NotifyKind::SyncLost, |words, at| {
+                Message::sync_lost(words, &name, &exchange, &reason, at)
+            });
             self.emit(ServerEvent::Toast {
                 level: ToastLevel::Error,
                 message,
@@ -549,6 +618,8 @@ impl Runtime {
         self.stop_idle_plugins();
         // Every tick too: a sync pass still out must not hold back a pause that is due.
         self.pause_overdue_syncs();
+        self.restore_held_pairs();
+        self.start_paper_feeds();
         if self.live_ticking {
             return;
         }
@@ -582,7 +653,58 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::Saved;
+    use mochi_exchange::engine::EngineError;
+    use mochi_exchange::venue::VenueError;
+
+    use super::{Saved, SyncFailure};
+
+    fn refused(code: &str) -> EngineError {
+        EngineError::Venue(VenueError::Rejection {
+            code: code.into(),
+            message: "IP whitelist does not include 203.0.113.7".into(),
+            display: format!("OKX {code}: IP whitelist does not include 203.0.113.7"),
+            kind: None,
+        })
+    }
+
+    /// A refused sync's log line names the exchange's code, and never its message.
+    #[test]
+    fn a_refused_sync_logs_its_code_and_not_its_message() {
+        let failure = SyncFailure::new(&refused("50110"));
+        assert_eq!(failure.kind, "refused by the exchange");
+        assert_eq!(failure.code.as_deref(), Some("50110"));
+        let note = failure.note("okx");
+        assert_eq!(
+            note,
+            "exchange sync failed (okx): refused by the exchange, code 50110"
+        );
+        assert!(!note.contains("203.0.113.7"));
+    }
+
+    /// A code that does not look like one stays out of the log; failures that are not refusals
+    /// carry none.
+    #[test]
+    fn only_code_shaped_codes_are_logged() {
+        for code in [
+            "",
+            "50110 IP 203.0.113.7",
+            "x".repeat(17).as_str(),
+            "50110\nfake",
+        ] {
+            let failure = SyncFailure::new(&refused(code));
+            assert_eq!(failure.code, None, "{code:?}");
+            assert_eq!(
+                failure.note("okx"),
+                "exchange sync failed (okx): refused by the exchange"
+            );
+        }
+        assert_eq!(
+            SyncFailure::new(&refused("-1021")).code.as_deref(),
+            Some("-1021")
+        );
+        let timeout = SyncFailure::new(&EngineError::Venue(VenueError::Unknown("x".into())));
+        assert_eq!(timeout.code, None);
+    }
 
     /// A saved key that lacks a field the plugin asks for is refused, naming the field only.
     #[test]

@@ -11,19 +11,20 @@ import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from 
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
-import { settingsFromTemplate, type AgentSettings } from '@/lib/templates';
+import { settingsFromTemplate, withStagedExit, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
-import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStop } from '@/lib/venue';
-import { attempt, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStages, supportsTrailingStop } from '@/lib/venue';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
-  IDLE: { tone: 'neutral', mood: 'sleeping', label: 'Idle' },
-  ANALYZING: { tone: 'info', mood: 'thinking', label: 'Analyzing' },
-  WAITING: { tone: 'up', mood: 'thinking', label: 'Waiting' },
-  EXECUTING: { tone: 'accent', mood: 'happy', label: 'Executing' },
-  PAUSED: { tone: 'warn', mood: 'sleeping', label: 'Paused' },
-  ERROR: { tone: 'down', mood: 'confused', label: 'Error' },
+  IDLE: { tone: 'neutral', mood: 'sleeping', label: msg('Idle') },
+  ANALYZING: { tone: 'info', mood: 'thinking', label: msg('Analyzing') },
+  WAITING: { tone: 'up', mood: 'thinking', label: msg('Waiting') },
+  EXECUTING: { tone: 'accent', mood: 'happy', label: msg('Executing') },
+  PAUSED: { tone: 'warn', mood: 'sleeping', label: msg('Paused') },
+  ERROR: { tone: 'down', mood: 'confused', label: msg('Error') },
 };
 
 type Form = AgentSettings & {
@@ -36,7 +37,7 @@ type Form = AgentSettings & {
 
 function AgentDialog({ agent, onClose }: { agent: Agent | null; onClose(): void }) {
   return (
-    <Dialog open onOpenChange={onClose} title={agent ? `Edit ${agent.name}` : 'New AI agent'} description="Changes apply from the next cycle." wide>
+    <Dialog open onOpenChange={onClose} title={agent ? t('Edit {name}', { name: agent.name }) : t('New AI agent')} description={t('Changes apply from the next cycle.')} wide>
       <AgentForm agent={agent} onClose={onClose} />
     </Dialog>
   );
@@ -49,11 +50,11 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const accounts = useSourceAccounts();
   const sharedSymbols = useSymbols();
   const [form, setForm] = useState<Form>(
-    agent ?? {
+    agent ? { ...agent, learnFromTrades: agent.learnFromTrades === true } : {
       name: '',
       providerId: providers.find((p) => p.kind !== 'MOCK')?.id ?? '',
       model: providers.find((p) => p.kind !== 'MOCK')?.defaultModel ?? '',
-      symbols: ['BTCUSDT'],
+      symbols: [firstPair(sharedSymbols)],
       timeframe: '15m',
       strategy: '',
       accountId: 'NEW',
@@ -62,6 +63,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       executionMode: 'SIGNAL',
       useNews: source === 'LIVE',
       allowTrailingStop: false,
+      learnFromTrades: false,
     },
   );
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }));
@@ -79,13 +81,27 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const provider = providers.find((p) => p.id === form.providerId);
   const selectedAccount = accounts.find((a) => a.id === form.accountId);
   // A Bybit account trades only what Bybit lists, from its own instruments route.
-  const accountExchange = marketExchangeOf(selectedAccount?.venue);
-  const exchangeSymbols = useExchangeSymbols(accountExchange);
+  // `NEW:bybit` makes the new paper account on Bybit; plain `NEW` on OKX.
+  const newOn = form.accountId.startsWith('NEW:') ? form.accountId.slice(4) : undefined;
+  const pairLists = usePairLists();
+  // On the replay, new accounts go to the exchanges whose pairs it plays now.
+  const replayedExchanges = useReplayedExchanges();
+  const accountExchange = newOn ?? marketExchangeOf(selectedAccount);
+  const paper = !selectedAccount || selectedAccount.venue === 'PAPER';
+  // Reading its contracts starts the exchange's market data, so its pairs can be picked before the account exists.
+  const { error: newOnError } = useQuery(() => (newOn ? api.get(`/instruments/available?exchange=${newOn}`) : Promise.resolve(null)), [newOn]);
+  const listedSymbols = useExchangeSymbols(accountExchange);
+  // On the replay, an account on another exchange has the pairs the replay plays there.
+  const replayedSymbols = useReplayedSymbols(accountExchange);
+  const exchangeSymbols = replayedSymbols ?? listedSymbols;
+  const kindOf = useAssetKinds(accountExchange);
+  const { pending } = usePendingInstruments(accountExchange);
   // Until the exchange's list is known the picked pairs stay as they are, so they can still be seen and removed.
   const symbols = accountExchange ? (exchangeSymbols ?? form.symbols) : sharedSymbols;
   // The core refuses trailing stops on an exchange whose plugin cannot hold one.
   const { data: plugins } = useQuery(() => api.get<ExchangePluginList>('/exchange-plugins'), [], ['exchange']);
   const canTrail = supportsTrailingStop(selectedAccount?.venue ?? 'PAPER', plugins);
+  const canStage = supportsTrailingStages(selectedAccount?.venue ?? 'PAPER');
   const stopGap = stopAfterFillNote(selectedAccount?.venue ?? 'PAPER', plugins);
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
@@ -100,21 +116,41 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchangeSymbols]);
+  // A pair removed while the form is open would be refused on save, after the new account was
+  // made. The agent's own saved pairs stay: they cannot be removed, only be out of view here.
+  useEffect(() => {
+    if (accountExchange) return;
+    const usable = (s: SymbolId) => sharedSymbols.includes(s) || agent?.symbols.includes(s);
+    setForm((f) => {
+      if (f.symbols.every(usable)) return f;
+      const kept = f.symbols.filter(usable);
+      return { ...f, symbols: kept.length > 0 ? kept : [firstPair(sharedSymbols)] };
+    });
+  }, [accountExchange, sharedSymbols, agent]);
   // Switching to such an account also turns trailing stops off, so the agent never asks for one.
   useEffect(() => {
     if (canTrail) return;
     setForm((f) => (f.allowTrailingStop || f.risk.trailInsteadOfTakeProfit ? { ...f, allowTrailingStop: false, risk: { ...f.risk, trailInsteadOfTakeProfit: false } } : f));
   }, [canTrail]);
+  // Nor a staged exit, which only paper has. A template picked later can bring it back, so it is watched too.
+  const { stagedTrailingExit } = form.risk;
+  useEffect(() => {
+    if (!canStage && stagedTrailingExit) setForm((f) => ({ ...f, ...withStagedExit(f, false) }));
+  }, [canStage, stagedTrailingExit]);
+
+  // A new account on another exchange is made before the agent: only once its pairs are known and
+  // picked, so a refused agent never leaves an account behind.
+  const newAccountReady = !newOn || (!!exchangeSymbols && form.symbols.every((s) => exchangeSymbols.includes(s)));
 
   const save = async () => {
     const done = await attempt(async () => {
       let accountId = form.accountId;
-      if (accountId === 'NEW') {
-        const created = await api.post<AccountView>('/accounts', { name: `${form.name} account`, source, initialBalance: '10000' });
+      if (accountId.startsWith('NEW')) {
+        const created = await api.post<AccountView>('/accounts', { name: `${form.name} account`, source, initialBalance: '10000', ...(newOn ? { exchange: newOn } : {}) });
         accountId = created.id;
       }
       const body = { ...form, accountId };
-      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop };
+      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop, learnFromTrades: body.learnFromTrades };
       return agent ? api.put(`/agents/${agent.id}`, fields) : api.post('/agents', fields);
     });
     if (done) {
@@ -128,71 +164,81 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       <div className="grid gap-3 sm:grid-cols-2">
         {!agent && (
           <div className="sm:col-span-2">
-            <Field label="Start from template" hint="Fills in the settings below; you can still change any of them.">
+            <Field label={t('Start from template')} hint={t('Fills in the settings below; you can still change any of them.')}>
               <Select value={templateId} onChange={(e) => applyTemplate(e.target.value)}>
-                <option value="">No template</option>
-                {templates.map((t) => <option key={t.id} value={t.id}>{t.name}{t.builtIn ? ' (built-in)' : ''}</option>)}
+                <option value="">{t('No template')}</option>
+                {templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.builtIn ? ` (${t('built-in')})` : ''}</option>)}
               </Select>
             </Field>
             {templatesError && (
               <p className="mt-1 flex items-center gap-2 text-[11px] text-down" role="alert">
-                Templates could not be loaded: {templatesError}
-                <Button size="sm" onClick={reloadTemplates}>Retry</Button>
+                {t('Templates could not be loaded: {error}', { error: templatesError })}
+                <Button size="sm" onClick={reloadTemplates}>{t('Retry')}</Button>
               </p>
             )}
           </div>
         )}
-        <Field label="Name"><Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Careful Kinako" /></Field>
-        <Field label="AI provider">
+        <Field label={t('Name')}><Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder={t('Careful Kinako')} /></Field>
+        <Field label={t('AI provider')}>
           <Select value={form.providerId} onChange={(e) => {
             const next = providers.find((p) => p.id === e.target.value);
             set({ providerId: e.target.value, model: next?.defaultModel ?? '' });
           }}>
-            {providers.map((p) => <option key={p.id} value={p.id} disabled={p.kind === 'MOCK'}>{p.name}{p.requiresKey && !p.hasKey ? ' (key needed)' : ''}</option>)}
+            {providers.map((p) => <option key={p.id} value={p.id} disabled={p.kind === 'MOCK'}>{p.name}{p.requiresKey && !p.hasKey ? ` (${t('key needed')})` : ''}</option>)}
           </Select>
         </Field>
-        <Field label="Model">
+        <Field label={t('Model')}>
           <Input value={form.model} onChange={(e) => set({ model: e.target.value })} />
         </Field>
-        <Field label="Paper account">
+        <Field label={t('Paper account')}>
           <Select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })}>
-            {!agent && <option value="NEW">Create a new 10,000 USDT account</option>}
+            {!agent && <option value="NEW">{t('Create a new 10,000 USDT account')}</option>}
+            {!agent && pairLists?.filter((l) => l.exchange !== 'okx' && (source === 'LIVE' || replayedExchanges.includes(l.exchange))).map((l) => (
+              <option key={l.exchange} value={`NEW:${l.exchange}`}>{t('Create a new 10,000 USDT account on {name}', { name: l.name })}</option>
+            ))}
             <GroupedAccountOptions accounts={accounts} />
           </Select>
         </Field>
         <div className="sm:col-span-2">
-          <span className="mb-1 block text-xs font-semibold text-ink-2">Pairs ({form.symbols.length} of up to {MAX_AGENT_PAIRS})</span>
-          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} />
+          <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: form.symbols.length, max: MAX_AGENT_PAIRS })}</span>
+          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} kindOf={kindOf} />
           <span className="mt-1 block text-[11px] text-ink-3">
-            One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.{' '}
-            {accountExchange
-              ? `Only pairs ${exchangeName(accountExchange)} lists can be picked.`
-              : source === 'REPLAY' ? 'Added pairs need Live OKX: the replay has only these.' : 'Add more pairs in Settings.'}
+            {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
+            {source === 'LIVE' && t('This agent trades on {name}: its pairs, prices and contract rules.', { name: exchangeName(accountExchange ?? 'okx') })}{' '}
+            {source === 'REPLAY' && accountExchange && t('These are the replay\'s {name} pairs. Choose others in its replay data.', { name: exchangeName(accountExchange) })}
+            {source === 'LIVE' && accountExchange && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
+            {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
-          {accountExchange && !exchangeSymbols && (
+          {accountExchange && paper && !exchangeSymbols && Object.keys(pending).length > 0 && (
+            <output className="mt-1 block text-[11px] text-warn" data-testid="pairs-need-brackets">
+              {t('{name} tells its leverage limits only to a connected account. Connect a {name} account once in Settings to trade its pairs on paper.', { name: exchangeName(accountExchange) })}
+            </output>
+          )}
+          {newOnError && <span className="mt-1 block text-[11px] text-down" role="alert">{newOnError}</span>}
+          {accountExchange && !paper && !exchangeSymbols && (
             <span className="mt-1 block text-[11px] text-ink-3" role="status" data-testid="pairs-unknown">
-              {exchangeName(accountExchange)}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.
+              {t("{accountExchange}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.", { accountExchange: exchangeName(accountExchange) })}
             </span>
           )}
           {dropped.length > 0 && (
             <span className="mt-1 block text-[11px] text-warn" role="status" data-testid="dropped-pairs">
-              Removed {dropped.join(', ')}: {accountExchange ? exchangeName(accountExchange) : 'the exchange'} does not list {dropped.length === 1 ? 'it' : 'them'}.
+              {t('Removed pairs {exchange} does not list: {pairs}.', { exchange: accountExchange ? exchangeName(accountExchange) : t('the exchange'), pairs: dropped.join(', ') })}
             </span>
           )}
         </div>
       </div>
       <div className="mt-3">
-        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} />
+        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} />
       </div>
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">
-          This agent will place real orders on its own while running. The account's limits in Settings cap everything above.
+          {t("This agent will place real orders on its own while running. The account's limits in Settings cap everything above.")}
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0} onClick={save}>{agent ? 'Save' : 'Create agent'}</Button>
+        <Button onClick={onClose}>{t('Cancel')}</Button>
+        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0 || !newAccountReady} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
       </div>
     </>
   );
@@ -227,13 +273,13 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
             <span className="truncate text-[13px] font-semibold">{agent.name}</span>
-            <Badge tone={status.tone} data-testid="agent-status">{status.label}</Badge>
+            <Badge tone={status.tone} data-testid="agent-status">{t(status.label)}</Badge>
             {account && account.venue !== 'PAPER' && <VenueBadge venue={account.venue} />}
-            <Badge tone={agent.executionMode === 'AUTO' ? 'accent' : 'info'} data-testid="agent-mode">{agent.executionMode === 'AUTO' ? 'Auto' : 'Suggest'}</Badge>
-            {agent.useNews && <Badge data-testid="agent-news">News</Badge>}
+            <Badge tone={agent.executionMode === 'AUTO' ? 'accent' : 'info'} data-testid="agent-mode">{agent.executionMode === 'AUTO' ? t('Auto') : t('Suggest')}</Badge>
+            {agent.useNews && <Badge data-testid="agent-news">{t('News')}</Badge>}
           </span>
           <span className="mt-0.5 block truncate text-xs text-ink-3">{provider?.name} · {agent.model}</span>
-          <span className="block truncate text-xs text-ink-3" title={agent.symbols.join(', ')}>{agent.symbols.join(', ')} · {agent.timeframe} · every {agent.intervalSec >= 60 ? `${agent.intervalSec / 60}m` : `${agent.intervalSec}s`}</span>
+          <span className="block truncate text-xs text-ink-3" title={agent.symbols.join(', ')}>{agent.symbols.join(', ')} · {agent.timeframe} · {t('every {interval}', { interval: agent.intervalSec >= 60 ? `${agent.intervalSec / 60}m` : `${agent.intervalSec}s` })}</span>
         </span>
         <span className="text-right">
           <span className="num block text-sm font-semibold">{money(equity)}</span>
@@ -243,33 +289,33 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
       {agent.statusDetail && <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs text-warn">{agent.statusDetail}</p>}
       {needsArm && !agent.statusDetail && (
         <p className="mt-2 rounded-md bg-down-soft px-2.5 py-1.5 text-xs font-semibold text-down" data-testid="agent-needs-arm">
-          {account?.name} is not armed. Starting this agent asks you to arm it.
+          {t('{name} is not armed. Starting this agent asks you to arm it.', { name: account?.name })}
         </p>
       )}
       {pendingArm && exchange && <ArmDialog status={exchange} reason={pendingArm.reason} onArmed={pendingArm.run} onClose={() => setPendingArm(null)} />}
-      <p className="mt-2 text-[11px] text-ink-3">Last run {dateTime(agent.lastRunAt)}{agent.nextRunAt ? ` · next ${dateTime(agent.nextRunAt)}` : ''}</p>
+      <p className="mt-2 text-[11px] text-ink-3">{t('Last run {time}', { time: dateTime(agent.lastRunAt) })}{agent.nextRunAt ? ` · ${t('next {time}', { time: dateTime(agent.nextRunAt) })}` : ''}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         {agent.running ? (
           <>
-            <Button size="sm" onClick={() => act('pause')}><Pause /> Pause</Button>
-            <Button size="sm" onClick={() => act('stop')}><Square /> Stop</Button>
+            <Button size="sm" onClick={() => act('pause')}><Pause /> {t('Pause')}</Button>
+            <Button size="sm" onClick={() => act('stop')}><Square /> {t('Stop')}</Button>
           </>
         ) : agent.status === 'PAUSED' ? (
           <>
-            <Button size="sm" variant="primary" onClick={() => armFirst(`${agent.name} resumes once the account is armed.`, () => void act('resume'))}><Play /> Resume</Button>
-            <Button size="sm" onClick={() => act('stop')}><Square /> Stop</Button>
+            <Button size="sm" variant="primary" onClick={() => armFirst(t('{name} resumes once the account is armed.', { name: agent.name }), () => void act('resume'))}><Play /> {t('Resume')}</Button>
+            <Button size="sm" onClick={() => act('stop')}><Square /> {t('Stop')}</Button>
           </>
         ) : (
-          <Button size="sm" variant="primary" onClick={() => armFirst(`${agent.name} starts once the account is armed.`, () => void act('start'))}><Play /> Start</Button>
+          <Button size="sm" variant="primary" onClick={() => armFirst(t('{name} starts once the account is armed.', { name: agent.name }), () => void act('start'))}><Play /> {t('Start')}</Button>
         )}
-        <Button size="sm" disabled={busy} onClick={() => cycle('analyze')} title="Ask the model and show the result without trading"><ScanSearch /> Analyze now</Button>
-        <Button size="sm" disabled={busy} onClick={() => armFirst(`${agent.name} runs one cycle once the account is armed.`, () => void cycle('run'))} title={agent.executionMode === 'AUTO' ? 'One full cycle, placing an order if approved' : 'One full cycle, suggesting a trade if approved'}><StepForward /> Run one cycle</Button>
+        <Button size="sm" disabled={busy} onClick={() => cycle('analyze')} title={t('Ask the model and show the result without trading')}><ScanSearch /> {t('Analyze now')}</Button>
+        <Button size="sm" disabled={busy} onClick={() => armFirst(t('{name} runs one cycle once the account is armed.', { name: agent.name }), () => void cycle('run'))} title={agent.executionMode === 'AUTO' ? t('One full cycle, placing an order if approved') : t('One full cycle, suggesting a trade if approved')}><StepForward /> {t('Run one cycle')}</Button>
         <span className="ml-auto flex gap-1">
-          <Button size="icon" variant="ghost" aria-label={`Edit ${agent.name}`} onClick={onEdit}><Pencil /></Button>
-          <Button size="icon" variant="ghost" aria-label={`Delete ${agent.name}`} disabled={agent.running} onClick={() => attempt(() => api.del(`/agents/${agent.id}`))}><Trash2 /></Button>
+          <Button size="icon" variant="ghost" aria-label={t('Edit {name}', { name: agent.name })} onClick={onEdit}><Pencil /></Button>
+          <Button size="icon" variant="ghost" aria-label={t('Delete {name}', { name: agent.name })} disabled={agent.running} onClick={() => attempt(() => api.del(`/agents/${agent.id}`))}><Trash2 /></Button>
         </span>
       </div>
-      <AgentMessage agentId={agent.id} agentName={agent.name} send={(run) => armFirst(`${agent.name} reads your message once the account is armed.`, run)} onSent={onSelect} />
+      <AgentMessage agentId={agent.id} agentName={agent.name} send={(run) => armFirst(t('{name} reads your message once the account is armed.', { name: agent.name }), run)} onSent={onSelect} />
     </Card>
   );
 }
@@ -296,20 +342,22 @@ export function AgentsPage() {
   return (
     <>
       <PageTitle
-        title="AI Agents"
-        description={`Agents on ${source === 'REPLAY' ? 'the replay tape' : `live ${exchangeNames(accounts.map((x) => x.venue), true)} data`}. They run in the backend and stop when it stops.`}
+        title={t('AI Agents')}
+        description={source === 'REPLAY'
+          ? t('Agents on the replay tape. They run in the backend and stop when it stops.')
+          : t('Agents on live {venues} data. They run in the backend and stop when it stops.', { venues: exchangeNames(accounts, true) })}
         action={
           <span className="flex gap-2">
-            <Button onClick={() => setManagingTemplates(true)}><LayoutTemplate /> Templates</Button>
-            <Button variant="primary" onClick={() => setEditing('new')}><Plus /> New agent</Button>
+            <Button onClick={() => setManagingTemplates(true)}><LayoutTemplate /> {t('Templates')}</Button>
+            <Button variant="primary" onClick={() => setEditing('new')}><Plus /> {t('New agent')}</Button>
           </span>
         }
       />
       {agents.length === 0 ? (
         <EmptyState
-          title={`No agents on ${source === 'REPLAY' ? 'the replay' : 'live data'} yet`}
-          detail="An agent asks your AI model for a decision on a schedule and trades through the risk limits you set."
-          action={<Button variant="primary" onClick={() => setEditing('new')}><Plus /> New agent</Button>}
+          title={source === 'REPLAY' ? t('No agents on the replay yet') : t('No agents on live data yet')}
+          detail={t('An agent asks your AI model for a decision on a schedule and trades through the risk limits you set.')}
+          action={<Button variant="primary" onClick={() => setEditing('new')}><Plus /> {t('New agent')}</Button>}
         />
       ) : (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,4fr)]">
@@ -319,14 +367,14 @@ export function AgentsPage() {
             ))}
           </div>
           <Card className="flex max-h-[720px] flex-col self-start">
-            <CardHeader title="Decisions" description={selected?.name} />
+            <CardHeader title={t('Decisions')} description={selected?.name} />
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <DecisionList decisions={decisions ?? []} selected={decision?.id} onSelect={(d) => setDecisionId(d.id)} emptyText="No decisions yet. Try Analyze now." />
+              <DecisionList decisions={decisions ?? []} selected={decision?.id} onSelect={(d) => setDecisionId(d.id)} emptyText={t('No decisions yet. Try Analyze now.')} />
             </div>
           </Card>
           <Card className="max-h-[720px] self-start overflow-y-auto">
-            <CardHeader title="Decision detail" />
-            {decision ? <DecisionDetail decision={decision} /> : <p className="px-5 pb-6 text-[13px] text-ink-3">Select a decision to inspect it.</p>}
+            <CardHeader title={t('Decision detail')} />
+            {decision ? <DecisionDetail decision={decision} /> : <p className="px-5 pb-6 text-[13px] text-ink-3">{t('Select a decision to inspect it.')}</p>}
           </Card>
         </div>
       )}

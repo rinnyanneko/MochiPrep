@@ -10,6 +10,8 @@ pub struct ApiError {
     status: StatusCode,
     message: String,
     code: Option<&'static str>,
+    log_cause: Option<String>,
+    refusal_code: Option<String>,
 }
 
 impl ApiError {
@@ -18,7 +20,35 @@ impl ApiError {
             status,
             message: message.into(),
             code: None,
+            log_cause: None,
+            refusal_code: None,
         }
+    }
+
+    /// Adds what the operation log may say about this failure. The message cannot go there: it
+    /// can quote the exchange. Never sent to the client.
+    pub fn with_log_cause(self, cause: impl Into<String>) -> Self {
+        Self {
+            log_cause: Some(cause.into()),
+            ..self
+        }
+    }
+
+    pub fn log_cause(&self) -> Option<&str> {
+        self.log_cause.as_deref()
+    }
+
+    /// The exchange's code for a refusal, so the core can tell which refusals mean the key's IP
+    /// is not allowed. Never sent to the client.
+    pub fn with_refusal_code(self, code: Option<String>) -> Self {
+        Self {
+            refusal_code: code,
+            ..self
+        }
+    }
+
+    pub fn refusal_code(&self) -> Option<&str> {
+        self.refusal_code.as_deref()
     }
 
     /// An order that never reached OKX, so the client may correct and resubmit it

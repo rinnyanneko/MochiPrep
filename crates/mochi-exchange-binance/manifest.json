@@ -1,7 +1,7 @@
 {
   "id": "binance",
   "name": "Binance",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "protocol_version": 1,
   "environments": ["demo", "live"],
   "credential_fields": [
@@ -36,5 +36,6 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "Binance public", "history_page": 0, "instruments_partial": true }
+  "feed": { "provider": "Binance public", "history_page": 1500, "instruments_partial": true },
+  "ip_refusal_codes": ["-2015"]
 }

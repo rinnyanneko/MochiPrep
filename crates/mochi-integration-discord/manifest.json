@@ -1,0 +1,81 @@
+{
+  "kind": "integration",
+  "id": "discord",
+  "name": "Discord",
+  "version": "0.3.0",
+  "protocol_version": 1,
+  "config_fields": [
+    {
+      "name": "token",
+      "label": "Bot token",
+      "secret": true,
+      "help": "In the Discord Developer Portal, open your application, then Bot > Reset Token. Anyone with this token controls your bot."
+    },
+    {
+      "name": "private_answers",
+      "label": "Answer only to me in channels",
+      "secret": false,
+      "type": "toggle",
+      "default": "false",
+      "help": "When this is on, only the person who gave a command in a channel sees the answer. Notifications are not affected."
+    },
+    {
+      "name": "timeframe",
+      "label": "Chart timeframe",
+      "secret": false,
+      "type": "select",
+      "default": "1h",
+      "help": "Used by /chart when you do not choose one.",
+      "options": [
+        { "value": "1m", "label": "1 minute" },
+        { "value": "5m", "label": "5 minutes" },
+        { "value": "15m", "label": "15 minutes" },
+        { "value": "1h", "label": "1 hour" },
+        { "value": "4h", "label": "4 hours" }
+      ]
+    }
+  ],
+  "translations": {
+    "zh-Hant": {
+      "Bot token": "機器人權杖",
+      "In the Discord Developer Portal, open your application, then Bot > Reset Token. Anyone with this token controls your bot.": "在 Discord Developer Portal 開啟你的應用程式，再到 Bot > Reset Token。拿到這個權杖的人就能控制你的機器人。",
+      "Answer only to me in channels": "在頻道裡只讓我看到回覆",
+      "When this is on, only the person who gave a command in a channel sees the answer. Notifications are not affected.": "開啟後，只有在頻道裡下指令的人看得到回覆。通知不受影響。",
+      "Chart timeframe": "圖表週期",
+      "Used by /chart when you do not choose one.": "/chart 沒有指定週期時使用。",
+      "1 minute": "1 分鐘",
+      "5 minutes": "5 分鐘",
+      "15 minutes": "15 分鐘",
+      "1 hour": "1 小時",
+      "4 hours": "4 小時"
+    },
+    "zh-Hans": {
+      "Bot token": "机器人令牌",
+      "In the Discord Developer Portal, open your application, then Bot > Reset Token. Anyone with this token controls your bot.": "在 Discord Developer Portal 打开你的应用，再到 Bot > Reset Token。拿到这个令牌的人就能控制你的机器人。",
+      "Answer only to me in channels": "在频道里只让我看到回复",
+      "When this is on, only the person who gave a command in a channel sees the answer. Notifications are not affected.": "开启后，只有在频道里下指令的人看得到回复。通知不受影响。",
+      "Chart timeframe": "图表周期",
+      "Used by /chart when you do not choose one.": "/chart 没有指定周期时使用。",
+      "1 minute": "1 分钟",
+      "5 minutes": "5 分钟",
+      "15 minutes": "15 分钟",
+      "1 hour": "1 小时",
+      "4 hours": "4 小时"
+    },
+    "ja": {
+      "Bot token": "ボットトークン",
+      "In the Discord Developer Portal, open your application, then Bot > Reset Token. Anyone with this token controls your bot.": "Discord Developer Portal でアプリケーションを開き、Bot > Reset Token を選びます。このトークンを持つ人はボットを操作できます。",
+      "Answer only to me in channels": "チャンネルでは自分だけに返信",
+      "When this is on, only the person who gave a command in a channel sees the answer. Notifications are not affected.": "オンにすると、チャンネルでコマンドを送った人だけに返信が見えます。通知には影響しません。",
+      "Chart timeframe": "チャートの時間足",
+      "Used by /chart when you do not choose one.": "/chart で時間足を選ばないときに使います。",
+      "1 minute": "1 分",
+      "5 minutes": "5 分",
+      "15 minutes": "15 分",
+      "1 hour": "1 時間",
+      "4 hours": "4 時間"
+    }
+  },
+  "domains": ["discord.com", "gateway.discord.gg"],
+  "scopes": ["notify", "read", "act", "act_confirmed", "instruct", "settings"]
+}

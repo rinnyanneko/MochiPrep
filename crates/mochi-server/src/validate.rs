@@ -12,12 +12,13 @@
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING};
 use axum::http::{HeaderMap, StatusCode};
 use mochi_domain::jsnum::{is_js_space, js_number_string, js_string_to_number, js_trim};
-use mochi_domain::{DataSource, Timeframe, TrailingStopSpec};
+use mochi_domain::{DataSource, StagePlan, Timeframe, TrailingStopSpec};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 
 use crate::error::ApiError;
+use crate::runtime::MAX_REPLAY_PAIRS;
 
 mod ai;
 mod exchange;
@@ -94,6 +95,8 @@ pub enum Schema {
     ReplayControl,
     /// `{from, to}` in ms: replay dates to estimate or load, or a span of saved bars to delete.
     ReplayRange,
+    /// [`Schema::ReplayRange`] and the pairs to replay over it.
+    ReplayChoice,
     /// `{text}`: what the user tells an agent for its next decision.
     AgentMessage,
     CandleQuery,
@@ -130,6 +133,8 @@ pub struct PlaceOrderInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAccountInput {
+    /// The exchange whose market a paper account trades; absent is OKX.
+    pub exchange: Option<String>,
     pub name: String,
     pub source: DataSource,
     pub initial_balance: String,
@@ -158,6 +163,9 @@ pub struct ProtectionInput {
     /// Some(None): explicit null, which removes it.
     #[serde(default, deserialize_with = "present")]
     pub trailing_stop: Option<Option<TrailingStopSpec>>,
+    /// Absent, null and present as for `trailing_stop`. An empty list removes the stages too.
+    #[serde(default, deserialize_with = "present")]
+    pub trailing_stages: Option<Option<Vec<StagePlan>>>,
     #[serde(default)]
     pub keep_take_profit: bool,
 }
@@ -275,6 +283,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::NewsSourceToggle => news_source_toggle(input),
         Schema::ReplayControl => replay_control(input),
         Schema::ReplayRange => replay_range(input),
+        Schema::ReplayChoice => replay_choice(input),
         Schema::AgentMessage => agent_message(input),
         Schema::CandleQuery => candle_query(input),
         Schema::SourceQuery => source_query(input),
@@ -344,6 +353,7 @@ fn create_account(input: Input) -> Checked {
     fields.required("name", |v| check_string(v, &StringRule::trimmed(60)));
     fields.required("source", |v| check_enum(v, SOURCES));
     fields.defaulted("initialBalance", json!("10000"), decimal);
+    fields.optional("exchange", |v| check_string(v, &StringRule::PLAIN));
     fields.strict()
 }
 
@@ -391,7 +401,51 @@ fn protection(input: Input) -> Checked {
     fields.optional("keepTakeProfit", check_bool);
     // `.nullable().optional()` behaves as `.nullish()`.
     fields.nullish("trailingStop", trailing_stop);
+    fields.nullish("trailingStages", |v| list(v, stage_plan));
     fields.strict()
+}
+
+/// One stage of a staged trailing stop. How many there may be is the engine's to refuse.
+fn stage_plan(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("kind", |v| check_enum(v, TRAILING_KINDS));
+    fields.required("callback", decimal);
+    fields.required("sizePct", stage_size);
+    fields.nullable("start", |v| match v {
+        Some(Value::String(s)) if s == "BREAKEVEN" => Ok(json!(s)),
+        other => decimal(other),
+    });
+    fields.strict()
+}
+
+fn stage_size(input: Input) -> Checked {
+    let min = f64::from(mochi_core::staged::MIN_STAGE_PCT);
+    check_number(input, &NumberRule::int(min, 100.0))
+}
+
+/// An array whose items all pass `item`, with each issue's path under its index.
+fn list(input: Input, item: impl Fn(Input) -> Checked) -> Checked {
+    let Some(Value::Array(items)) = input else {
+        return Err(vec![Issue::new(msg::invalid_type(
+            "array",
+            received(input),
+        ))]);
+    };
+    let (mut output, mut issues) = (Vec::new(), Vec::new());
+    for (i, value) in items.iter().enumerate() {
+        match item(Some(value)) {
+            Ok(value) => output.push(value),
+            Err(found) => issues.extend(found.into_iter().map(|mut issue| {
+                issue.path.insert(0, i.to_string());
+                issue
+            })),
+        }
+    }
+    if issues.is_empty() {
+        Ok(Value::Array(output))
+    } else {
+        Err(issues)
+    }
 }
 
 /// Require a close fraction in (0, 1] and the client's idempotency identifier.
@@ -442,13 +496,50 @@ fn replay_control(input: Input) -> Checked {
     fields.strict()
 }
 
+/// `{from, to}`, with `pairs` when the owner chose them.
+fn replay_choice(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    replay_dates(&mut fields);
+    fields.optional("pairs", replay_pairs);
+    fields.strict()
+}
+
+/// One to [`MAX_REPLAY_PAIRS`] pairs over every exchange, each `{exchange, symbol}` once. A bare
+/// symbol is OKX's, as the pairs were before a replay could mix exchanges.
+fn replay_pairs(input: Input) -> Checked {
+    let too_many = format!("the replay holds at most {MAX_REPLAY_PAIRS} pairs");
+    ai::pair_list_of(input, MAX_REPLAY_PAIRS, &too_many, |item| match item {
+        Value::String(_) => check_string(Some(item), &SYMBOL)
+            .map(|symbol| json!({ "exchange": "okx", "symbol": symbol })),
+        _ => replay_pair(Some(item)),
+    })
+}
+
+fn replay_pair(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("exchange", |v| {
+        let id = check_string(v, &StringRule::PLAIN)?;
+        let text = id.as_str().unwrap_or_default();
+        match mochi_domain::ExchangeId::new(text) {
+            Some(exchange) if exchange.as_str() == text => Ok(id),
+            _ => Err(vec![Issue::new(format!("No exchange is called {text:?}"))]),
+        }
+    });
+    fields.required("symbol", |v| check_string(v, &SYMBOL));
+    fields.strict()
+}
+
 fn replay_range(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
+    replay_dates(&mut fields);
+    fields.strict()
+}
+
+fn replay_dates(fields: &mut Fields) {
     // Milliseconds since 1970, well inside the integers an f64 holds exactly.
     let time = |v: Input| check_number(v, &NumberRule::int(0.0, 8.64e15));
     fields.required("from", time);
     fields.required("to", time);
-    fields.strict()
 }
 
 fn agent_message(input: Input) -> Checked {

@@ -7,7 +7,7 @@
 //   pnpm build && cargo build --release --locked -p mochi-server
 //   node scripts/measure-web-memory.mjs [--offline] [--source LIVE|REPLAY] [--soak 10] [--cycles 20]
 //        [--port 8989] [--settle 3] [--sample-every 60] [--dwell 1] [--demo] [--snapshot file]
-//        [--cycle-pages markets,agents] [--chrome path]
+//        [--cycle-pages trading,ai/agents] [--chrome path]
 //        [--binary path] [--out report.json]
 //
 // Chrome is driven over a bare DevTools protocol connection, not through Playwright. Playwright
@@ -18,7 +18,7 @@
 // --chrome names the Chrome executable; by default the usual install locations are tried.
 //
 // Scenario: sample after load on the Dashboard; visit every page, sampling each once settled; stay
-// on Markets for --soak minutes, sampling every --sample-every seconds; cycle through every page
+// on Trading for --soak minutes, sampling every --sample-every seconds; cycle through every page
 // --cycles times (or only the --cycle-pages listed), sampling every five cycles and at the end.
 // A page listed twice in a row (--cycle-pages agents,agents) stays put for the same wall time as
 // a two-page switch, since setting the hash it already has fires no hashchange: that is the
@@ -44,7 +44,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMain } from './is-main.mjs';
 
-export const PAGES = ['dashboard', 'markets', 'agents', 'paper', 'arena', 'history', 'settings'];
+export const PAGES = ['dashboard', 'trading', 'ai/agents', 'ai/decisions', 'ai/arena', 'history', 'settings'];
 export const DEFAULT_PORT = 8989;
 // 8787 is the launcher's backend and 8877 the e2e backend: measuring must never collide with
 // (or worse, read the numbers of) a server someone else is running.
@@ -79,7 +79,7 @@ export function parseArgs(argv) {
   if (RESERVED_PORTS.includes(options.port)) throw new Error(`--port ${options.port} belongs to the launcher or the e2e backend`);
   if (!Number.isInteger(options.cycles)) throw new Error('--cycles must be a whole number');
   if (options.sampleEvery <= 0) throw new Error('--sample-every must be above zero');
-  // Cycling a subset (say markets,agents against agents,settings) tells which page's mount and
+  // Cycling a subset (say trading,ai/agents against ai/agents,settings) tells which page's mount and
   // unmount is behind a growth the full cycle shows.
   options.cyclePages = options.cyclePages === undefined ? [...PAGES] : String(options.cyclePages).split(',').map((p) => p.trim()).filter(Boolean);
   const unknown = options.cyclePages.filter((p) => !PAGES.includes(p));
@@ -509,7 +509,7 @@ async function main() {
       await sample(`page:${name}`, { phase: 'pages' });
     }
 
-    await go('markets');
+    await go('trading');
     await sleep(options.settle * 1000);
     const soakStart = Date.now();
     const soakEnd = soakStart + options.soak * 60_000;
@@ -521,7 +521,7 @@ async function main() {
       const minutes = Math.round(((Date.now() - soakStart) / 60_000) * 100) / 100;
       await sample(`soak:${minutes}`, { phase: 'soak', soakMinutes: minutes });
     }
-    // Taken at the end of the soak, on Markets with the feed running: the steady state the
+    // Taken at the end of the soak, on Trading with the feed running: the steady state the
     // interface spends most of its time in.
     if (options.snapshot) {
       await takeSnapshot(session, options.snapshot);
@@ -529,7 +529,7 @@ async function main() {
     }
 
     // Every cycle ends on the last page, so the baseline is taken there too: pages differ by
-    // thousands of nodes (Settings lists every time zone), and a baseline on Markets would read
+    // thousands of nodes (Settings lists every time zone), and a baseline on Trading would read
     // that difference as growth.
     await go(options.cyclePages[options.cyclePages.length - 1]);
     await sleep(options.settle * 1000);

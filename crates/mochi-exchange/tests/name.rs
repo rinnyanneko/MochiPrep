@@ -110,6 +110,7 @@ impl StoreAccess for Local {
             work(&Rows {
                 store: &inner.0,
                 instruments: &inner.1,
+                removed: &[],
             });
         }
         Box::pin(async {})
@@ -122,6 +123,7 @@ fn account() -> PaperAccount {
         name: "stub account".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("1".into()),
         master_uid: None,
         group_label: None,
@@ -160,6 +162,7 @@ async fn engine_texts_use_venue_name() {
 
     let result = engine
         .place_order(OrderRequest {
+            trailing_stages: Vec::new(),
             account_id: ACCOUNT.into(),
             client_order_id: "key-1".into(),
             symbol: "BTCUSDT".into(),

@@ -339,20 +339,39 @@ fn bill_of(execution: &Execution) -> VenueBill {
 }
 
 /// One closed-PnL row. Bybit's row is one closing order, with no position id, no time the
-/// position opened and no partial/full mark, so `direction` and `close_type` are left out: the
-/// arena then gives such a row no lifetime instead of a wrong one. The closing order's id stands
-/// for the position id, which keys the stored row.
+/// position opened and no partial/full mark, so `direction` is left out: the arena then gives such
+/// a row no lifetime instead of a wrong one. `side` is only shown. The closing order's id stands
+/// for the position id, which keys the stored row. Funding is not reported.
 fn closed_of(row: &ClosedPnl) -> VenueClosedPosition {
+    let fees = match (dec_of(&row.open_fee), dec_of(&row.close_fee)) {
+        (Some(open), Some(close)) => Some(open.add(&close)),
+        _ => None,
+    };
     VenueClosedPosition {
         symbol: text(&row.symbol),
         position_id: text(&row.order_id),
         realized_pnl: text(&row.closed_pnl),
-        close_type: None,
+        // "3" is the core's word for a liquidation.
+        close_type: (row.exec_type == "BustTrade").then(|| VenueField::Text("3".into())),
         margin_mode: text("isolated"),
         position_side: text("net"),
         direction: None,
         created_ms: text(&row.created_time),
         updated_ms: text(&row.updated_time),
+        // The row's side is the closing order's.
+        side: match row.side.as_str() {
+            "Sell" => text("long"),
+            "Buy" => text("short"),
+            _ => None,
+        },
+        size: text(&row.closed_size),
+        entry_price: text(&row.avg_entry_price),
+        exit_price: text(&row.avg_exit_price),
+        // Bybit's help page shows funding taken off `closedPnl` too. The row does not say how much,
+        // so the gross cannot be worked out by adding the fees back.
+        gross_pnl: None,
+        fees_paid: fees.and_then(|fees| text(fees.to_fixed())),
+        funding_paid: None,
     }
 }
 

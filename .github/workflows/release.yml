@@ -171,9 +171,10 @@ jobs:
             --data-binary @latest.json \
             "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json"
 
-  # The official plugin catalog. The core reads releases/latest/download/plugins.json and its
-  # `.minisig`, a minisign signature by the updater key, so both names must be exactly these. Its
-  # URLs name this tag, so a catalog never points at another release's packages.
+  # The official plugin catalogs. The core reads releases/latest/download/plugins.json (exchanges)
+  # and integrations.json, each with its `.minisig`, a minisign signature by the updater key, so
+  # the names must be exactly these. Their URLs name this tag, so a catalog never points at another
+  # release's packages.
   plugins:
     needs: [draft, build]
     runs-on: ubuntu-latest
@@ -203,7 +204,7 @@ jobs:
           mkdir plugin-packages
           while IFS=$'\t' read -r asset_id name; do
             case "$name" in
-              okx-*.mochiplugin | bybit-*.mochiplugin | binance-*.mochiplugin)
+              okx-*.mochiplugin | bybit-*.mochiplugin | binance-*.mochiplugin | discord-*.mochiplugin | telegram-*.mochiplugin)
                 curl -sSfL --proto '=https' --proto-redir '=https' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
                   -o "plugin-packages/$name" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
                 ;;
@@ -214,19 +215,22 @@ jobs:
           done < assets.tsv
       # Fails unless every target's package is there, signed by the official key.
       - run: node scripts/plugins-catalog.mjs --tag "$GITHUB_REF_NAME" --packages plugin-packages --out plugins.json
-      - name: Sign the catalog
+      - run: node scripts/plugins-catalog.mjs --kind integration --tag "$GITHUB_REF_NAME" --packages plugin-packages --out integrations.json
+      - name: Sign the catalogs
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm tauri signer sign plugins.json
-          node scripts/plugins-catalog.mjs --catalog plugins.json --tauri-sig plugins.json.sig --out plugins.json.minisig
-      - name: Upload the catalog to the draft
+          for catalog in plugins.json integrations.json; do
+            pnpm tauri signer sign "$catalog"
+            node scripts/plugins-catalog.mjs --catalog "$catalog" --tauri-sig "$catalog.sig" --out "$catalog.minisig"
+          done
+      - name: Upload the catalogs to the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # A re-run replaces the catalog and signature it uploaded before.
-          for name in plugins.json plugins.json.minisig; do
+          # A re-run replaces the catalogs and signatures it uploaded before.
+          for name in plugins.json plugins.json.minisig integrations.json integrations.json.minisig; do
             old=$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' assets.tsv)
             if [ -n "$old" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"; fi
             curl -sSf -o /dev/null -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \

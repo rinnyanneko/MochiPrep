@@ -23,6 +23,20 @@ A position can have one trailing stop as well as its fixed stop loss.
 - **Changing protection.** Changing the stop loss or take profit does not reset the trailing stop's best price. A different trailing stop starts fresh.
 - **Restarts.** The best price is saved, so a restart does not reset the trailing stop.
 
+### Several trailing stops at once
+
+A paper or replay position can have up to five trailing stops (stages) instead of one. Exchange accounts cannot have them yet.
+
+- **Each is an order of its own.** They all rest at once, and each follows its own best price by the rules above. A stage closes a share of the position, from 10% to 100%, measured when the stage is set.
+- **Closing in parts.** When a stage fills, the others stay with their best prices. No stage closes more than is left of the position, and once nothing is left the remaining ones are cancelled.
+- **Start.** A stage starts at once, at a price you give, or at break-even. Break-even is the price at which the first stage's trigger has moved past the entry by the round-trip fees and slippage plus a tenth of its callback, worked out from the real entry price.
+- **Changing them.** Stages you leave as they were keep their best price. A stage you change starts over: from the current price if it was already tracking, otherwise once the price reaches its start.
+- **Too small to place.** An agent's stage that would be below the pair's minimum size is left out, and the decision's risk checks say so. Setting such a stage yourself is refused.
+- **Adding to the position.** The stages stay as they are. A partial stage keeps the quantity it was made with, so it closes a smaller share of the bigger position, and a break-even start is not worked out again. An order that brings its own trailing stop replaces them.
+- **One kind at a time.** A position has either one ordinary trailing stop or stages. Setting one replaces the other.
+
+An agent with **Staged trailing exit** on opens every position this way. Its first stage must close 100% and start at once, and the risk engine places the fixed stop at 1.1 times the first stage's callback from the entry, so the fixed stop only matters if the trailing one does not fill first. The trade is sized by that fixed stop.
+
 ## Positions, margin, PnL and fees
 
 - Notional value is quantity times price. Initial margin is notional divided by leverage.
@@ -34,7 +48,7 @@ A position can have one trailing stop as well as its fixed stop loss.
 
 ## Liquidation
 
-Liquidation uses a simplified estimate with a single 0.5% maintenance rate for every pair. It is checked against the mark price. When it triggers, the position closes at the liquidation price, the remaining isolated margin is lost, and no fee is charged.
+Liquidation uses a simplified estimate with one maintenance rate per pair: 0.5% on OKX and Bybit, and on a Binance paper account the rate of Binance's first bracket for that pair. It is checked against the mark price. When it triggers, the position closes at the liquidation price, the remaining isolated margin is lost, and no fee is charged.
 
 **The simulated liquidation price may not match OKX's**, because OKX uses maintenance tiers that this model does not reproduce.
 

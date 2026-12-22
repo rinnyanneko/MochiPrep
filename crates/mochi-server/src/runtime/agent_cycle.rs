@@ -25,8 +25,8 @@ use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
     indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message,
-    with_ratio_only_trailing, with_refusal, with_trailing_exit, AiProvider, AiRequest, AiResponse,
-    MarketContext, ProviderError, UnprotectedFillNote,
+    with_past_trades, with_ratio_only_trailing, with_refusal, with_staged_exit, with_trailing_exit,
+    AiProvider, AiRequest, AiResponse, MarketContext, ProviderError, UnprotectedFillNote,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -350,6 +350,20 @@ impl Runtime {
             }
             return Ok(());
         }
+        // A cycle on a replay gets as far as its prompt in here. One that panics is over.
+        let begun = std::panic::AssertUnwindSafe(|| self.start_cycle(id, trigger, reply));
+        std::panic::catch_unwind(begun).unwrap_or_else(|panic| {
+            self.abandon_cycle(id);
+            std::panic::resume_unwind(panic)
+        })
+    }
+
+    fn start_cycle(
+        &mut self,
+        id: &str,
+        trigger: CycleTrigger,
+        reply: Option<CycleReply>,
+    ) -> Result<(), ApiError> {
         let mut agent = self.require_agent(id)?;
         let account = self.require_account(&agent.account_id)?;
         let timeframe: Timeframe =
@@ -530,7 +544,10 @@ impl Runtime {
                 if c.agent.use_news && c.source == DataSource::Live {
                     let news = self.news.clone();
                     let sources = self.news_sources();
-                    let base = self.news_base_currency(&c.agent.symbol);
+                    let base = self.news_base_currency(
+                        &self.account_market(&c.agent.account_id),
+                        &c.agent.symbol,
+                    );
                     self.agents.pending.push(Box::pin(async move {
                         match sources {
                             Ok(sources) => match std::panic::AssertUnwindSafe(news.for_symbol(
@@ -591,15 +608,23 @@ impl Runtime {
         }
         let trail = self.trails_instead(&c.agent);
         let venue_trails = self.venue_trails(&c.agent.account_id);
-        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails;
+        let staged = Self::staged_exit_of(&c.agent);
+        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
         let base = AiRequest {
             model: c.agent.model.clone(),
-            system: with_ratio_only_trailing(
-                with_no_venue_trailing(
-                    with_trailing_exit(build_system_prompt(trailing), trail),
-                    venue_trails,
+            system: with_past_trades(
+                with_ratio_only_trailing(
+                    with_no_venue_trailing(
+                        with_staged_exit(
+                            with_trailing_exit(build_system_prompt(trailing), trail),
+                            staged.as_ref(),
+                        ),
+                        venue_trails,
+                    ),
+                    !trailing || self.venue_trails_spread(&c.agent.account_id),
                 ),
-                !trailing || self.venue_trails_spread(&c.agent.account_id),
+                c.agent.learn_from_trades,
+                trailing,
             ),
             user: build_user_prompt(&context, trailing),
             context: Some(context),
@@ -728,6 +753,23 @@ impl Runtime {
                 }),
             ExecutionTarget::Paper => None,
         };
+        // Extra evidence, never a condition: a record that cannot be read leaves the cycle as it
+        // would be with the switch off.
+        let past_trades = c
+            .agent
+            .learn_from_trades
+            .then(|| self.past_trades(&c.agent, now).ok())
+            .flatten();
+        if let Some(past) = &past_trades {
+            c.record["pastTrades"] = json!(past);
+        }
+        // From the specs the account trades by: a pair its exchange does not name is crypto.
+        let asset_kind = self
+            .account_specs(&c.agent.account_id)
+            .iter()
+            .find(|spec| spec.symbol == c.agent.symbol)
+            .map(|spec| spec.asset_kind)
+            .unwrap_or_default();
         let context = MarketContext {
             symbol: c.agent.symbol.clone(),
             timeframe: c.timeframe,
@@ -742,6 +784,8 @@ impl Runtime {
             strategy: c.agent.strategy.clone(),
             news: None,
             unprotected_fill,
+            past_trades,
+            asset_kind,
         };
         Ok(Some(context))
     }
@@ -846,7 +890,10 @@ impl Runtime {
             })?;
             // Identical active OKX protection can still hide an unsent leg to remove.
             if matches!(target, ExecutionTarget::Paper)
-                && same_protection(&target_protection(&d, &p), &p)
+                && same_protection(
+                    &target_protection(&d, &p, Self::staged_exit_of(&c.agent).is_some()),
+                    &p,
+                )
             {
                 settle(
                     &mut c.record,
@@ -886,6 +933,20 @@ impl Runtime {
             );
             return Ok(None);
         }
+        // The account was not armed when the message was taken, but may have been since, or be
+        // until the order is sent.
+        let told = self.agents.told.get(&c.agent.id);
+        if told.is_some_and(|told| !told.confirmed) && a.venue != mochi_domain::AccountVenue::Paper
+        {
+            settle(
+                &mut c.record,
+                "ANALYSIS_ONLY",
+                Some(
+                    "Asked for in a message without a confirmation, so no order was placed".into(),
+                ),
+            );
+            return Ok(None);
+        }
         let mut a = latest;
         a.status = "EXECUTING".into();
         self.save_agent(&a)?;
@@ -920,6 +981,9 @@ impl Runtime {
             let c = &legs[0];
             (c.agent.id.clone(), c.generation, c.source)
         };
+        let told = self.agents.told.remove(&id);
+        let asked = reply.is_some() || told.is_some();
+        let mut records = Vec::new();
         let result = (|| -> Result<Option<Value>, ApiError> {
             let mut owned = Vec::new();
             for c in &mut legs {
@@ -930,7 +994,7 @@ impl Runtime {
                 }
             }
             if owned.is_empty() {
-                if reply.is_some() {
+                if asked {
                     return Err(ApiError::conflict(
                         "The agent or its account changed while the cycle was running",
                     ));
@@ -1002,6 +1066,7 @@ impl Runtime {
                 return Err(e);
             }
             let first = owned[0].clone();
+            records.clone_from(&owned);
             // A cycle can finish after a lifecycle action. Keep its decision in History,
             // but leave the newer schedule and failure state alone.
             if stale {
@@ -1040,7 +1105,9 @@ impl Runtime {
                 a.next_run_at = None;
                 a.status_detail = Some(format!("Auto-paused: {detail}"));
                 let message = format!("{} auto-paused: {detail}", a.name);
-                self.notify(super::notify::NotifyKind::AgentPaused, &message);
+                self.notify(super::notify::NotifyKind::AgentPaused, |words, at| {
+                    super::notify_message::Message::agent_paused(words, &a.name, &detail, at)
+                });
                 self.emit(ServerEvent::Toast {
                     level: ToastLevel::Error,
                     message,
@@ -1058,6 +1125,18 @@ impl Runtime {
                 if source == DataSource::Replay {
                     self.signal_raised = true;
                     self.set_playing(false);
+                } else {
+                    // A replay suggestion is practice on recorded history: only a live one is
+                    // worth reaching the owner's phone.
+                    let id = record["id"].as_str().unwrap_or_default();
+                    let symbol = record["symbol"].as_str().unwrap_or_default();
+                    let action = record["decision"]["action"].as_str().unwrap_or_default();
+                    let expires_at = record["signalExpiresAt"].as_i64();
+                    self.notify(super::notify::NotifyKind::SignalNew, |words, at| {
+                        super::notify_message::Message::signal_new(
+                            words, id, &a.name, symbol, action, expires_at, at,
+                        )
+                    });
                 }
                 self.emit(ServerEvent::Toast {
                     level: ToastLevel::Info,
@@ -1072,7 +1151,12 @@ impl Runtime {
             Ok(Some(first))
         })();
         self.agents.active.remove(&id);
-        if let Some(reply) = reply {
+        if let Some(told) = told {
+            let read = told.text.is_none();
+            let _ = told
+                .done
+                .send(result.map(|_| super::agents::ToldEnd { read, records }));
+        } else if let Some(reply) = reply {
             let _ = reply.send(result);
         } else if let Err(e) = result {
             self.stop_replay_with(e.message());
@@ -1305,7 +1389,9 @@ impl Runtime {
         let sources = self.news_sources();
         let mut bases: Vec<String> = Vec::new();
         for i in b.open_legs() {
-            let base = self.news_base_currency(&b.legs[i].agent.symbol);
+            let agent = &b.legs[i].agent;
+            let base =
+                self.news_base_currency(&self.account_market(&agent.account_id), &agent.symbol);
             if !bases.contains(&base) {
                 bases.push(base);
             }
@@ -1382,14 +1468,22 @@ impl Runtime {
         }
         let trail = self.trails_instead(&agent);
         let venue_trails = self.venue_trails(&agent.account_id);
-        let trailing = (agent.allow_trailing_stop || trail) && venue_trails;
+        let staged = Self::staged_exit_of(&agent);
+        let trailing = (agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
         let prompt = BatchPrompt {
-            system: with_ratio_only_trailing(
-                with_no_venue_trailing(
-                    with_trailing_exit(build_multi_system_prompt(trailing), trail),
-                    venue_trails,
+            system: with_past_trades(
+                with_ratio_only_trailing(
+                    with_no_venue_trailing(
+                        with_staged_exit(
+                            with_trailing_exit(build_multi_system_prompt(trailing), trail),
+                            staged.as_ref(),
+                        ),
+                        venue_trails,
+                    ),
+                    !trailing || self.venue_trails_spread(&agent.account_id),
                 ),
-                !trailing || self.venue_trails_spread(&agent.account_id),
+                agent.learn_from_trades,
+                trailing,
             ),
             contexts,
             news,

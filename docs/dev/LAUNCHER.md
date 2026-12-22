@@ -37,7 +37,7 @@ Consent and launcher settings never go into the backend's SQLite. A missing or c
 
 - The backend does not start until the current terms version is accepted. Declining, or closing the terms window, quits.
 - Before the first start, if the data folder has no `mochiprep.db`, the launcher offers once to import a `.mochiprep` folder (for example the former Node backend's). The database is copied as a consistent snapshot; the original is not changed. Import into existing data is refused. A copy that cannot finish within 60 s (a source another program keeps writing to) gives up with an error, and the offer stays open.
-- The port defaults to 8787 and is set in Settings (1024 to 65535). The launcher never picks another port: a busy port shows `Error: port <p> is in use`.
+- The port defaults to 8787 and is set in Settings (1024 to 65535). The launcher never picks another port: a busy port shows `Error: port <p> is in use` (backend exit code 3), and a port the system refuses, such as one inside a range Hyper-V, WSL or Docker reserved on Windows, shows `Error: port <p> is reserved or blocked by the system; choose another in Settings` (exit code 4).
 - Closing the interface window stops only the window; the backend and its agents keep running.
 - Disarm all is enabled while the backend runs and a real account is armed, or while its state cannot be read: disarming is always safe.
 - Quit, Restart and a port change that restarts ask `Stop MochiPrep's backend?` first if an agent is running, a real (`OKX_LIVE`) account is armed, or the backend's state cannot be read.
@@ -89,7 +89,7 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 20 | Import from an empty folder, then Skip | The error shows inline and the offer stays open; Skip starts the backend on empty data. |
 | 21 | Linux: GNOME without AppIndicator | The panel replaces the tray icon, shows live status, and closing it asks to quit (when an agent runs). |
 | 22 | Kill the launcher process (Task Manager, `kill -9`) | `mochi-server` exits within 10 s and the port is free. |
-| 23 | Open Settings → Desktop in the desktop interface and in a browser tab | The desktop window can use its scoped settings commands. The browser has no desktop controls. The raw native `get_settings` command is denied from the interface window. |
+| 23 | Open Settings → General → Desktop in the desktop interface and in a browser tab | The desktop window can use its scoped settings commands. The browser has no desktop controls. The raw native `get_settings` command is denied from the interface window. |
 | 24 | A launcher window fails to build | An error dialog names the window; at first launch a failed terms window quits without starting the backend. |
 | 26 | macOS: after launch, with a paper agent running | No Dock icon; Cmd+Q in the interface does not quit; copy and paste work in the interface; the tray's Quit asks first. |
 | 27 | Quit right after launch, while the tray shows `Backend: Starting` | `Stop MochiPrep's backend?` shows at once; Continue quits once the start finishes. |
@@ -102,6 +102,8 @@ Run each row on Windows, macOS and Linux before a release. Rows marked OKX need 
 | 34 | Choose Install and restart while a paper agent is running | `Stop MochiPrep's backend?` asks; Cancel leaves the ready update available and the agent running. During download, Quit and Restart still work. |
 | 35 | Untick `Check for updates automatically`, Save, restart the launcher | No updater request goes to the configured feed (Forgejo for current builds, GitHub for legacy Stable builds) and no update item appears. |
 | 35a | With the import window still open, click the update item and confirm the stop; then click Skip in the import window | The old backend does not start during the install; if the install fails, the backend starts again. |
+| 36 | Installed build: Settings → General → Desktop, **Test desktop notification**, on each system | A notification from MochiPrep appears, in the interface's language. |
+| 37 | Close the interface, then open a position on a connected exchange account | One notification appears a few seconds after the sync. With **Show desktop notifications** off, none appears, and turning it on later shows no old ones. |
 
 ## Owner's pre-release checks
 
@@ -120,7 +122,8 @@ The `Dev update` workflow runs on pushes to `dev` when the repository variable
 The publishing jobs have GitHub contents write access to update the feed. Build and verification
 jobs use read access. Use separate test hosting and keys when testing the rollout.
 Dev versions use the highest published Stable SemVer and stay above the existing Dev manifest
-when the release list or the workflow run number moves backwards.
+when the release list or the workflow run number moves backwards. The build compiles the version into
+`mochi-server` as `MOCHIPREP_BUILD_VERSION`, which `/api/health` reports and the interface shows.
 
 - Set the repository variable `MOCHIPREP_UPDATE_FEED_BASE` to
   `https://code.mirukuneko.cc/api/v1/repos/mirukuneko/MochiPrep/raw/update-feed`. Launchers append
@@ -158,9 +161,17 @@ when the release list or the workflow run number moves backwards.
   built between 2026-12-09 (when `MOCHIPREP_UPDATE_FEED_BASE` was set) and 0.2.1 do: a Linux
   install of one fails to update and must install 0.2.1 or later by hand. The GitHub release
   keeps each bundle whole.
-- The Dev feed distributes launcher and backend installers. Exchange plugins still come from the
-  official Stable catalog, so verify that the Dev backend can use the plugin versions currently
-  available there.
+- The Dev feed also carries the plugins of the same build. Each build leg signs its plugins with the
+  Dev key, at the Dev version. The `plugins` job lists the exchange plugins in `plugins.json` and
+  the Discord and Telegram plugins in `integrations.json`, and signs both lists in
+  `dev-updater-build`. The publisher checks all of it again, uploads the plugins to
+  `mochiprep-dev`, and puts the two lists and their `.minisig` files under `dev/` on
+  `update-feed` in the same commit as `dev/latest.json`.
+  A target without a plugin stops the whole update.
+- A Dev backend reads those lists and takes the Dev key as official beside the release key. Both are
+  compiled in, only when `MOCHIPREP_BUILD_VERSION` is a Dev version. A Stable backend reads the
+  GitHub release's lists and refuses plugins signed with the Dev key. An installed plugin never
+  updates by itself: see "Updating a plugin" in `docs/EXCHANGES.md`.
 
 ### Production transition
 
@@ -193,11 +204,12 @@ GitHub or Forgejo Dev manifest. Packages younger than seven days are also kept. 
 usage before enabling Dev and during rollout.
 
 For a cleanup, pause Dev publication, let in-flight runs finish, then synchronize the mirror.
-Read both Dev manifests and record the package version from each platform URL. If a live manifest
-cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
+Read both Dev manifests and both copies of `dev/plugins.json` and `dev/integrations.json`, and record the package version from
+each platform and plugin URL: a re-run of the publisher alone can leave the plugins in the folder
+of an earlier attempt. If a live file cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
 Generic type and full `package/version` matching. Set **Keep the most recent** to 5,
 **Remove versions older than** to 7 days, and **Remove versions matching** to `mochiprep-dev/.+`.
-Set **Keep versions matching** to the full package/version strings read from both manifests,
+Set **Keep versions matching** to the full package/version strings read from all six files,
 escaping dots and joining distinct entries with `|`. Preview the candidates before deleting
 them. Only allow the rule to run while publishing is paused and the keep list is current.
 Disable it before resuming Dev. This also makes incomplete uploads eligible after the grace period.

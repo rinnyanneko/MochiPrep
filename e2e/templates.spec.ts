@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 test('a duplicated template pre-fills a new agent, which keeps its own limits', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('replay-time')).toBeVisible();
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
 
   await page.getByRole('button', { name: 'Templates' }).click();
   const manager = page.getByRole('dialog');
@@ -75,7 +75,7 @@ test('a failed template load says so and retries, instead of showing an empty li
   });
   await page.goto('/');
   await expect(page.getByTestId('replay-time')).toBeVisible();
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
   await page.getByRole('button', { name: 'Templates' }).click();
 
   const manager = page.getByRole('dialog');
@@ -110,7 +110,7 @@ test('cancelling an import starts no further template saves', async ({ page }) =
   });
   await page.goto('/');
   await expect(page.getByTestId('replay-time')).toBeVisible();
-  await page.getByRole('button', { name: 'AI Agents' }).click();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
   await page.getByRole('button', { name: 'Templates' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByTestId('template-row').first()).toBeVisible();

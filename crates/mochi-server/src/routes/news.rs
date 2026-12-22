@@ -8,6 +8,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use mochi_domain::ExchangeId;
 use mochi_domain::NewsSource;
 use mochi_market::news::NewsResult;
 use serde_json::{json, Value};
@@ -32,6 +33,7 @@ async fn news(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<Json<NewsResult>, ApiError> {
+    let exchange = super::market::other_exchange(query.as_deref())?.unwrap_or_else(ExchangeId::okx);
     let query: NewsQuery =
         validate::parse_query(Schema::NewsQuery, query.as_deref().unwrap_or(""))?;
     let (sources, base_currency, service) = state
@@ -39,7 +41,7 @@ async fn news(
         .call(move |runtime| {
             Ok::<_, ApiError>((
                 runtime.news_sources()?,
-                runtime.news_base_currency(&query.symbol),
+                runtime.news_base_currency(&exchange, &query.symbol),
                 runtime.news(),
             ))
         })

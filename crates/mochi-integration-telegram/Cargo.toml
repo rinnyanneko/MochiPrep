@@ -1,0 +1,34 @@
+[package]
+name = "mochi-integration-telegram"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "mochi_integration_telegram"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mochi-integration-telegram"
+path = "src/main.rs"
+
+[features]
+# The fake Telegram for tests; the binary then also reads MOCHI_TELEGRAM_FAKE, so a test can point
+# the real program at one. Only to this computer.
+fake = []
+
+[dependencies]
+base64 = "0.22"
+mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+# `multipart` for a chart.
+reqwest = { workspace = true, features = ["multipart"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+mochi-integration-telegram = { path = ".", features = ["fake"] }
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

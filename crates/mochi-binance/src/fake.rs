@@ -317,6 +317,9 @@ pub struct FakeState {
     pub uid: i64,
     /// Every request fails as an unreachable host does.
     pub down: bool,
+    /// Every signed request is refused with this (code, msg), as Binance refuses a key used from
+    /// an IP outside its allowlist (`-2015`, naming the request's IP).
+    pub refuse_signed: Option<(i64, String)>,
     pub next_write_fault: Option<Fault>,
     pub next_read_fault: Option<Fault>,
     /// The next algo is refused with `-2021` whatever the price.
@@ -452,6 +455,7 @@ impl FakeState {
             sapi_missing: false,
             uid: UID,
             down: false,
+            refuse_signed: None,
             next_write_fault: None,
             next_read_fault: None,
             next_algo_would_fire: false,
@@ -1045,6 +1049,9 @@ impl FakeState {
             }
             ("GET", "/fapi/v1/fundingInfo") => return Ok(Value::Array(self.funding.clone())),
             _ => {}
+        }
+        if let Some((code, msg)) = &self.refuse_signed {
+            return fail(*code, msg);
         }
         if request.header("X-MBX-APIKEY") != Some(API_KEY) {
             return fail(-2015, "Invalid API-key, IP, or permissions for action.");

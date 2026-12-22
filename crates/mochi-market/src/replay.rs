@@ -4,7 +4,9 @@
 
 use crate::tape::{generate_tape, Tape, TAPE_MINUTES, WARMUP_MINUTES};
 use mochi_domain::jsnum::{js_round, js_to_fixed};
-use mochi_domain::{default_instrument, Candle, DataSource, Quote, Timeframe, DEFAULT_SYMBOLS};
+use mochi_domain::{
+    default_instrument, Candle, DataSource, ExchangeId, Quote, Timeframe, DEFAULT_SYMBOLS,
+};
 
 const FUNDING_MS: i64 = 8 * 3_600_000;
 const SPREAD_FRACTION: f64 = 0.00005;
@@ -19,12 +21,18 @@ pub struct TapeTooShort(pub usize);
 /// calls finish, and two runs of the same tape see identical quotes. One quote per 1m bar,
 /// taken at the close: wicks are never treated as tradable prices.
 pub struct ReplayMarketData {
-    /// The built-in pairs, `DEFAULT_SYMBOLS` order unless the caller chose others. Custom pairs
-    /// only exist on live data.
-    symbols: Vec<&'static str>,
-    /// One tape per pair in `symbols`, or none while the replay's data is not loaded yet.
-    tapes: Vec<(&'static str, Tape)>,
+    /// One per pair, or none while the replay's data is not loaded yet.
+    tapes: Vec<PairTape>,
     cursor: usize,
+}
+
+/// One pair's bars, with the price step its quotes are rounded to. A pair is a market: the same
+/// symbol on two exchanges is two tapes, which never stand in for each other.
+pub struct PairTape {
+    pub market: ExchangeId,
+    pub symbol: String,
+    pub price_tick: String,
+    pub tape: Tape,
 }
 
 impl ReplayMarketData {
@@ -49,21 +57,25 @@ impl ReplayMarketData {
             .iter()
             .map(|&symbol| {
                 let tape = generate_tape(symbol, minutes).expect("every default symbol has a tape");
-                (symbol, tape)
+                let spec = default_instrument(symbol).expect("every default symbol has a spec");
+                PairTape {
+                    market: ExchangeId::okx(),
+                    symbol: symbol.to_string(),
+                    price_tick: spec.price_tick,
+                    tape,
+                }
             })
             .collect();
         Ok(Self {
-            symbols: symbols.to_vec(),
             tapes,
             cursor: WARMUP_MINUTES,
         })
     }
 
-    /// A replay of `symbols` whose data comes later (see [`Self::from_tapes`]). Until then it has
-    /// no bars: no quotes, no candles, and it is always at its end.
-    pub fn unloaded(symbols: &[&'static str]) -> Self {
+    /// A replay whose data comes later (see [`Self::from_tapes`]). Until then it has no bars: no
+    /// quotes, no candles, and it is always at its end.
+    pub fn unloaded() -> Self {
         Self {
-            symbols: symbols.to_vec(),
             tapes: Vec::new(),
             cursor: 0,
         }
@@ -71,24 +83,23 @@ impl ReplayMarketData {
 
     /// A replay over recorded bars, one tape per pair. Every tape must start at the same time
     /// and have the same length, since the pairs share one clock.
-    pub fn from_tapes(tapes: Vec<(&'static str, Tape)>) -> Result<Self, String> {
-        let Some((_, first)) = tapes.first() else {
+    pub fn from_tapes(tapes: Vec<PairTape>) -> Result<Self, String> {
+        let Some(PairTape { tape: first, .. }) = tapes.first() else {
             return Err("A replay needs at least one pair".into());
         };
         if first.len() <= WARMUP_MINUTES {
             return Err(TapeTooShort(first.len()).to_string());
         }
         let (start, len) = (first.start(), first.len());
-        if let Some((symbol, _)) = tapes
+        if let Some(PairTape { symbol, .. }) = tapes
             .iter()
-            .find(|(_, t)| t.start() != start || t.len() != len)
+            .find(|pair| pair.tape.start() != start || pair.tape.len() != len)
         {
             return Err(format!(
                 "The {symbol} replay bars do not line up with the others"
             ));
         }
         Ok(Self {
-            symbols: tapes.iter().map(|(symbol, _)| *symbol).collect(),
             tapes,
             cursor: WARMUP_MINUTES,
         })
@@ -98,21 +109,36 @@ impl ReplayMarketData {
         !self.tapes.is_empty()
     }
 
-    /// The pairs on this tape, which are the built-in ones.
-    pub fn symbols(&self) -> Vec<&'static str> {
-        self.symbols.clone()
+    /// The symbols that have bars, on every market: none until loaded.
+    pub fn symbols(&self) -> Vec<String> {
+        self.tapes.iter().map(|pair| pair.symbol.clone()).collect()
+    }
+
+    /// The markets and symbols that have bars, in tape order.
+    pub fn markets(&self) -> Vec<(ExchangeId, String)> {
+        let pairs = self.tapes.iter();
+        pairs
+            .map(|p| (p.market.clone(), p.symbol.clone()))
+            .collect()
+    }
+
+    /// Whether OKX's `symbol` has bars.
+    pub fn has(&self, symbol: &str) -> bool {
+        self.has_on(&ExchangeId::okx(), symbol)
+    }
+
+    pub fn has_on(&self, market: &ExchangeId, symbol: &str) -> bool {
+        self.pair(market, symbol).is_some()
     }
 
     /// All tapes share one clock, so the first one answers time questions. `None` until loaded.
     fn clock(&self) -> Option<&Tape> {
-        self.tapes.first().map(|(_, tape)| tape)
+        self.tapes.first().map(|pair| &pair.tape)
     }
 
-    fn tape(&self, symbol: &str) -> Option<&Tape> {
-        self.tapes
-            .iter()
-            .find(|(name, _)| *name == symbol)
-            .map(|(_, tape)| tape)
+    fn pair(&self, market: &ExchangeId, symbol: &str) -> Option<&PairTape> {
+        let mut tapes = self.tapes.iter();
+        tapes.find(|pair| pair.market == *market && pair.symbol == symbol)
     }
 
     pub fn len(&self) -> usize {
@@ -156,34 +182,42 @@ impl ReplayMarketData {
         self.cursor = index.max(WARMUP_MINUTES as i64).min(last) as usize;
     }
 
-    /// Advances one minute and returns one quote per symbol. Empty at tape end.
+    /// Advances one minute and returns one quote per pair. Empty at tape end.
     pub fn step(&mut self) -> Vec<Quote> {
+        self.step_markets().into_iter().map(|(_, q)| q).collect()
+    }
+
+    /// [`Self::step`], each quote with its market.
+    pub fn step_markets(&mut self) -> Vec<(ExchangeId, Quote)> {
         if self.at_end() {
             return Vec::new();
         }
         self.cursor += 1;
-        self.tapes
-            .iter()
-            .map(|(symbol, _)| self.get_quote(symbol).unwrap())
+        let quotes = self.tapes.iter();
+        quotes
+            .map(|p| (p.market.clone(), self.quote_of(p)))
             .collect()
     }
 
-    /// None for any pair outside the tape.
+    /// OKX's quote of `symbol`. None for any pair outside the tape.
     pub fn get_quote(&self, symbol: &str) -> Option<Quote> {
-        let tape = self.tape(symbol)?;
+        self.get_quote_on(&ExchangeId::okx(), symbol)
+    }
+
+    pub fn get_quote_on(&self, market: &ExchangeId, symbol: &str) -> Option<Quote> {
+        self.pair(market, symbol).map(|pair| self.quote_of(pair))
+    }
+
+    fn quote_of(&self, pair: &PairTape) -> Quote {
+        let tape = &pair.tape;
         let candle = tape.candle(self.cursor);
-        let instrument = default_instrument(symbol)?;
-        let tick: f64 = instrument.price_tick.parse().unwrap();
-        let decimals = instrument
-            .price_tick
-            .split('.')
-            .nth(1)
-            .map_or(0, |fraction| fraction.len());
+        let tick: f64 = pair.price_tick.parse().unwrap();
+        let decimals = pair.price_tick.split('.').nth(1).map_or(0, str::len);
         let half = tick.max(js_round(candle.close * SPREAD_FRACTION / tick) * tick);
         let ts = candle.time + MINUTE_MS;
-        Some(Quote {
+        Quote {
             source: DataSource::Replay,
-            symbol: symbol.to_string(),
+            symbol: pair.symbol.clone(),
             bid: js_to_fixed(candle.close - half, decimals),
             ask: js_to_fixed(candle.close + half, decimals),
             last: js_to_fixed(candle.close, decimals),
@@ -192,7 +226,7 @@ impl ReplayMarketData {
             funding_rate: Some(self.funding_rate(tape)),
             next_funding_time: Some((ts / FUNDING_MS + 1) * FUNDING_MS),
             ts,
-        })
+        }
     }
 
     /// Follows the tape's own 8h return, like a perp premium would, clamped to +-0.05%.
@@ -207,7 +241,18 @@ impl ReplayMarketData {
     /// Aggregates 1m bars into `timeframe` buckets, newest first, then returns them oldest first.
     /// The newest bucket is partial (up to the cursor) and `closed` is false until its end has passed.
     pub fn get_candles(&self, symbol: &str, timeframe: Timeframe, limit: usize) -> Vec<Candle> {
-        let Some(tape) = self.tape(symbol) else {
+        self.get_candles_on(&ExchangeId::okx(), symbol, timeframe, limit)
+    }
+
+    /// [`Self::get_candles`] of `market`'s `symbol`.
+    pub fn get_candles_on(
+        &self,
+        market: &ExchangeId,
+        symbol: &str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> Vec<Candle> {
+        let Some(PairTape { tape, .. }) = self.pair(market, symbol) else {
             return Vec::new();
         };
         let size = timeframe.ms();

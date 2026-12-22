@@ -24,7 +24,12 @@ export interface InstrumentSpecification {
   venueContractValue: string;
   /** Smallest contract increment on OKX. */
   venueLotSize: string;
+  /** What the price follows, from the exchange's own field. Absent means crypto. */
+  assetKind?: AssetKind;
 }
+
+/** Stocks and ETFs are one kind: OKX and Binance do not tell them apart. */
+export type AssetKind = 'CRYPTO' | 'EQUITY' | 'COMMODITY';
 
 /**
  * Always available, and the only pairs on the replay tape: the ten largest coins by market cap
@@ -160,11 +165,32 @@ export interface TrailingStopSpec {
   activationPrice: string | null;
 }
 
+/** One stage of a staged trailing stop as it is asked for. `start`: null is at once. */
+export interface StagePlan {
+  kind: TrailingKind;
+  callback: string;
+  sizePct: number;
+  start: string | null;
+}
+
+/** `StagePlan.start` for the price at which stage 1 has locked in a small profit after costs. */
+export const BREAKEVEN = 'BREAKEVEN';
+export const MAX_TRAILING_STAGES = 5;
+export const MIN_STAGE_PCT = 10;
+
+/** One stage in force. A stage that has filled leaves a gap in the numbers. */
+export interface TrailingStage extends TrailingStopSpec {
+  stage: number;
+  sizePct: number;
+}
+
 /** What a position is protected by. Null means that leg is not set. */
 export interface Protection {
   stopLoss: string | null;
   takeProfit: string | null;
   trailingStop: TrailingStopSpec | null;
+  /** Several trailing stops at once, instead of `trailingStop`. Absent when there are none. */
+  trailingStages?: TrailingStage[];
 }
 
 export interface TrailingStopView extends TrailingStopSpec {
@@ -172,6 +198,13 @@ export interface TrailingStopView extends TrailingStopSpec {
   extreme: string | null;
   /** Current trigger price; null until active. */
   triggerPrice: string | null;
+}
+
+export interface TrailingStageView extends TrailingStopView {
+  stage: number;
+  sizePct: number;
+  /** What this stage closes, in the base currency. */
+  quantity: string;
 }
 
 /**
@@ -191,6 +224,11 @@ export const CANCEL_PENDING_PREFIX = 'ours, cancel pending:';
 export const TRAILING_LIMITS = { minRatio: '0.001', maxRatio: '0.3', maxSpreadFraction: '0.3' } as const;
 export type OrderStatus = 'OPEN' | 'FILLED' | 'CANCELED' | 'REJECTED';
 export type PositionSide = 'LONG' | 'SHORT';
+/**
+ * What an order or fill does to the position, which `side` alone cannot say: a SELL closes a long or
+ * opens a short. CLOSE_AND_OPEN is one fill that closes a position and opens the other way.
+ */
+export type OrderEffect = 'OPEN' | 'CLOSE' | 'CLOSE_AND_OPEN';
 
 export interface OrderRequest {
   accountId: string;
@@ -250,6 +288,8 @@ export interface Order {
   decisionId: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Derived by the order and fill reads. Absent when the records do not settle it: then only `side` is known. */
+  effect?: OrderEffect;
   /**
    * Set only by the orders read, on a take profit or trailing stop an exchange that places
    * protection after the fill (Binance) does not hold yet: it is sent once its entry is done and
@@ -277,6 +317,8 @@ export interface Fill {
   realizedPnl: string;
   liquidity: 'MAKER' | 'TAKER' | 'LIQUIDATION';
   ts: number;
+  /** Derived by the order and fill reads. Absent when the records do not settle it: then only `side` is known. */
+  effect?: OrderEffect;
 }
 
 export interface Position {
@@ -302,6 +344,29 @@ export interface Position {
   closedAt: number | null;
 }
 
+/**
+ * A closed position as the exchange itself reports it, on an exchange account. Null is what the exchange does not
+ * report. Bybit gives one per closing order, not per position.
+ */
+export interface ExchangeClosedPosition {
+  id: string;
+  accountId: string;
+  symbol: SymbolId;
+  side: PositionSide | null;
+  maxQuantity: string | null;
+  entryPrice: string | null;
+  exitPrice: string | null;
+  /** Before fees and funding. */
+  realizedPnl: string | null;
+  feesPaid: string | null;
+  /** Positive = paid, negative = received. */
+  fundingPaid: string | null;
+  /** The exchange's own result, a liquidation penalty included. */
+  netPnl: string;
+  status: 'CLOSED' | 'PARTLY_CLOSED' | 'LIQUIDATED' | 'PARTLY_LIQUIDATED' | 'AUTO_DELEVERAGED';
+  closedAt: number;
+}
+
 export interface PositionView extends Position {
   marginMode?: string;
   closeSupported?: boolean;
@@ -310,6 +375,8 @@ export interface PositionView extends Position {
   stopLoss: string | null;
   takeProfit: string | null;
   trailingStop: TrailingStopView | null;
+  /** Absent when there are none. */
+  trailingStages?: TrailingStageView[];
   externalProtection: ExternalProtection[];
 }
 
@@ -337,6 +404,8 @@ export interface PaperAccount {
   name: string;
   source: DataSource;
   venue: AccountVenue;
+  /** The exchange whose prices and contracts a paper account trades, by its lowercase id. Absent: OKX, or the venue's own. */
+  marketExchange?: string;
   exchangeUid: string | null;
   /** The main account's uid, only for a sub-account whose exchange reports it (OKX, Bybit; Binance cannot). Never the account's own uid. */
   masterUid?: string;
@@ -424,6 +493,15 @@ export interface RiskSettings {
    * PROTECT cannot set a new take profit. Turns trailing stops on for the agent. Absent is off.
    */
   trailInsteadOfTakeProfit?: boolean;
+  /** New positions exit by several trailing stops at once. Never together with the one above. Absent is off. */
+  stagedTrailingExit?: StagedExit;
+}
+
+export interface StagedExit {
+  /** 1 to MAX_TRAILING_STAGES. */
+  count: number;
+  /** True: exactly `count` stages. False: 1 to `count`, the agent's choice. */
+  exact: boolean;
 }
 
 export const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -451,6 +529,8 @@ export interface SizedTrade {
   riskAmount: string;
   referencePrice: string;
   estimatedLiquidationPrice: string;
+  /** The fixed stop worked out for a staged entry, whose proposal gives none. */
+  stopLoss?: string;
 }
 
 export interface RiskResult {
@@ -483,6 +563,28 @@ export interface NewsItem {
   publishedAt: number;
 }
 
+/** Results in USDT, after fees and funding. */
+export interface TradeSummary {
+  trades: number;
+  winRatePct: number;
+  netPnl: string;
+  averageWin: string | null;
+  averageLoss: string | null;
+  medianMinutesHeld: number;
+}
+
+export interface PastTrades {
+  /** Estimates, in percent of the price. */
+  costs: { takerFeePct: number; roundTripFeePct: number; roundTripCostPct: number };
+  /** How many closed positions the rest is about, at most the newest 30. */
+  closedTrades: number;
+  /** Null while there are too few trades to judge by. */
+  summary: TradeSummary | null;
+  long: TradeSummary | null;
+  short: TradeSummary | null;
+  recent: { side: 'LONG' | 'SHORT'; minutesHeld: number; netPnl: string }[];
+}
+
 export interface Agent {
   id: string;
   name: string;
@@ -502,6 +604,8 @@ export interface Agent {
   useNews: boolean;
   /** Owner's switch: may this agent set or change a trailing stop. Off for existing agents. */
   allowTrailingStop: boolean;
+  /** Owner's switch: is the model shown this agent's own closed trades and the trading costs. Absent when off. */
+  learnFromTrades?: boolean;
   status: AgentStatus;
   /** True while the schedule is armed. Always false after a backend restart. */
   running: boolean;
@@ -524,6 +628,7 @@ export interface AgentTemplateFields {
   risk: RiskSettings;
   useNews: boolean;
   allowTrailingStop: boolean;
+  learnFromTrades: boolean;
 }
 
 /**
@@ -585,6 +690,12 @@ export interface AiTrailingStop {
   activationPrice: number | null;
 }
 
+/** A staged agent's trailing stops as the model writes them. A null start is at once. */
+export interface AiTrailingStages {
+  kind: TrailingKind;
+  stages: { callback: number; sizePct: number; start: number | 'BREAKEVEN' | null }[];
+}
+
 export interface AiDecisionData {
   symbol: string;
   /** PROTECT sets the full protection of the open position: a value sets a leg, null removes it. */
@@ -598,6 +709,8 @@ export interface AiDecisionData {
   expiresAt: string | null;
   /** Absent keeps the current trailing stop (or none); null removes it. */
   trailingStop?: AiTrailingStop | null;
+  /** Only from an agent with a staged exit. */
+  trailingStages?: AiTrailingStages | null;
 }
 
 /** One refused try of a cycle, as it stood before the model was asked again. */
@@ -641,6 +754,8 @@ export interface DecisionRecord {
   fillIds: string[];
   /** What the user told the agent for this decision, when it was sent with a message. */
   ownerMessage?: string;
+  /** What the model was shown of the agent's own past in this pair, when the owner turned it on. */
+  pastTrades?: PastTrades;
   /**
    * Earlier tries of this cycle, oldest first. A reply the risk checks refused, or one that did
    * not parse, is shown to the model with the reasons and asked once more; the record's own
@@ -671,6 +786,8 @@ export interface ArenaRow {
   accountId: string;
   source: DataSource;
   venue: AccountVenue;
+  /** The exchange whose prices and contracts produced the result, `okx` included. */
+  marketExchange: string;
   isMock: boolean;
   providerName: string;
   model: string;
@@ -756,6 +873,8 @@ export interface InstalledExchangePlugin {
   publisherKey: string;
   state: ExchangePluginRunState;
   problem?: string;
+  /** The official version the catalog offers in its place. `reinstall`: the installed one cannot run in this build, so it may be an older version. */
+  update?: { version: string; reinstall?: boolean };
   /** What the connect dialog and the controls an exchange lacks are built from. Absent when the manifest cannot be read. */
   connect?: ExchangePluginConnect;
 }
@@ -783,7 +902,13 @@ export interface NeededExchangePlugin {
 export interface ExchangePluginList {
   installed: InstalledExchangePlugin[];
   needed: NeededExchangePlugin[];
-  catalog: { available: { id: string; name: string; version: string }[]; error?: string };
+  catalog: PluginCatalog;
+}
+
+/** What an official catalog offers this computer, or why it could not be read. */
+export interface PluginCatalog {
+  available: { id: string; name: string; version: string }[];
+  error?: string;
 }
 
 /** A third-party upload waiting for the owner to type `TRUST <KEYID>`. */
@@ -815,6 +940,77 @@ export interface ExchangePluginApproveRequest {
 /** The phrase that approves a third-party plugin. */
 export const pluginTrustPhrase = (keyId: string): string => `TRUST ${keyId}`;
 
+/** Whom an integration may serve. `label` is the owner's own name; `ping` is whether a ping mentions them. */
+export interface IntegrationAccess {
+  users: { id: string; label: string; ping: boolean }[];
+  chats: { id: string; label: string }[];
+  /** Read commands anyone in an allowed chat may use, by MochiPrep's names (`chart` is the market alone). */
+  open: string[];
+}
+
+/** One setting a plugin declares. Every value is a string: a whole number, `true` or `false`, or the `value` of an option. */
+export interface IntegrationConfigField {
+  name: string;
+  label: string;
+  secret: boolean;
+  /** `text` when left out. */
+  type?: 'text' | 'number' | 'toggle' | 'select';
+  optional?: boolean;
+  default?: string;
+  help?: string;
+  /** A heading above this field. */
+  section?: string;
+  options?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+}
+
+/** One installed integration plugin. A saved secret is never sent: `configured` names the fields with a saved value, and `values` holds those that are not secret. */
+export interface InstalledIntegration {
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  enabled: boolean;
+  scopes: string[];
+  domains: string[];
+  configFields: IntegrationConfigField[];
+  /** Language to the plugin's English text to its translation. */
+  translations: Record<string, Record<string, string>>;
+  configured: string[];
+  values: Record<string, string>;
+  access: IntegrationAccess;
+  destinations: { id: string; name: string; private: boolean; deliveries: ('on' | 'ping')[] }[];
+  state: 'disabled' | 'locked' | 'needs_config' | 'stopped' | 'starting' | 'running' | 'crashed' | 'invalid';
+  problem?: string;
+  connection?: { state: 'connected' | 'reconnecting' | 'refused'; reason?: string };
+}
+
+/** `GET /api/integrations`. */
+export interface IntegrationList {
+  installed: InstalledIntegration[];
+  locked: boolean;
+}
+
+/** An upload waiting for the owner's approval. `newScopes` are those the installed version was not granted. */
+export interface PendingIntegration {
+  token: string;
+  id: string;
+  name: string;
+  version: string;
+  official: boolean;
+  keyId: string;
+  publisherKey: string;
+  domains: string[];
+  scopes: string[];
+  newScopes: string[];
+}
+
+/** The answer to an upload, or to `POST /api/integrations/install`: an update asking for nothing new installs at once, anything else waits for approval. */
+export type IntegrationUpload = { installed: InstalledIntegration } | { pending: PendingIntegration };
+
 /** Typed by the user to arm real-money orders. */
 export const ARM_PHRASE = 'TRADE REAL MONEY';
 
@@ -839,10 +1035,18 @@ export interface ReplayState {
   endTime: number | null;
   atEnd: boolean;
   progress: number;
-  /** 0..1 through downloading the replay's bars from OKX; absent unless downloading. */
+  /** 0..1 through downloading the replay's bars; absent unless downloading. */
   downloading?: number;
   /** Why the last load failed; absent unless it did. */
   loadError?: string;
+  /** The pairs the loaded history covers, each on its exchange; absent on the synthetic tape and until loaded. */
+  pairs?: ReplayPair[];
+}
+
+/** One pair of a replay: a symbol on an exchange (`okx`, `bybit`). The same symbol on two exchanges is two pairs. */
+export interface ReplayPair {
+  exchange: string;
+  symbol: SymbolId;
 }
 
 /** Whole UTC days: `from` included, `to` excluded. */
@@ -856,11 +1060,14 @@ export interface ReplayPlan {
   range: DateRange;
   /** The dates plus the warm-up days before them: what is downloaded and held. */
   span: DateRange;
+  /** How many of the pairs have anything to download. */
   pairs: number;
+  /** The exchanges those pairs download from, OKX first. */
+  exchanges: string[];
   /** Minutes still to download, summed over the pairs. */
   missingMinutes: number;
   requests: number;
-  /** A guess from the measured pace at OKX's rate limit. */
+  /** A guess from each exchange's measured pace at its rate limit. */
   seconds: number;
   downloadBytes: number;
   /** Saved bars in the span that are reused. */
@@ -870,7 +1077,9 @@ export interface ReplayPlan {
 export interface SavedReplayRange {
   start: number;
   end: number;
-  /** Every built-in pair is saved over the whole stretch. */
+  /** The pairs with any bars in the stretch. */
+  pairs: ReplayPair[];
+  /** Each of `pairs` is saved over the whole stretch. */
   complete: boolean;
   bytes: number;
   /** The loaded replay plays part of it, so it cannot be deleted now. */
@@ -882,6 +1091,11 @@ export interface ReplayDataView {
   history: boolean;
   loaded: DateRange | null;
   chosen: DateRange | null;
+  /** The pairs chosen last, or the built-in ones until then. */
+  pairs: ReplayPair[];
+  /** Those of `pairs` that replay accounts use, which cannot be left out. */
+  requiredPairs: ReplayPair[];
+  maxPairs: number;
   /** Every minute of `chosen` is saved, so it loads with no download. */
   chosenReady: boolean;
   saved: SavedReplayRange[];
@@ -894,16 +1108,22 @@ export interface ReplayDataView {
 
 export type ServerEvent =
   | { type: 'heartbeat' }
-  /** `exchange` is set only for another exchange than OKX (`bybit`); OKX and replay quotes leave it out. */
+  /** `exchange` is set only for another exchange than OKX (`bybit`), live or replayed; OKX's quotes leave it out. */
   | { type: 'quote'; quote: Quote; exchange?: string }
   | { type: 'feed'; status: FeedStatus }
   | { type: 'replay'; state: ReplayState }
   | { type: 'invalidate'; topics: Topic[] }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; message: string };
 
-export type Topic = 'accounts' | 'orders' | 'positions' | 'agents' | 'decisions' | 'providers' | 'arena' | 'exchange' | 'instruments' | 'news' | 'vault' | 'templates';
+export type Topic = 'accounts' | 'orders' | 'positions' | 'agents' | 'decisions' | 'providers' | 'arena' | 'exchange' | 'instruments' | 'news' | 'vault' | 'templates' | 'integrations';
 
 /** OFF: no master password, AI keys are stored unencrypted. LOCKED: secrets are sealed and not yet loaded. */
+/** `GET /api/health`. `version` is the running backend's own, so a Dev build names its Dev version. */
+export interface HealthStatus {
+  ok: boolean;
+  version: string;
+}
+
 export type VaultStatus = 'OFF' | 'LOCKED' | 'UNLOCKED';
 
 /** Typed to delete a vault whose password is lost. */

@@ -27,20 +27,20 @@ describe('barTimeOf', () => {
 });
 
 describe('buildMarkers', () => {
-  it('puts buys under the bar and sells over it, labelled by side', () => {
-    const [buy, sell] = buildMarkers([fill({ id: '1' }), fill({ id: '2', side: 'SELL', ts: MIN15 + 120_000 })], 'BTCUSDT', '15m');
-    expect(buy).toMatchObject({ text: 'B', tone: 'rise', shape: 'arrowUp', position: 'belowBar', barTime: MIN15 });
-    expect(sell).toMatchObject({ text: 'S', tone: 'fall', shape: 'arrowDown', position: 'aboveBar' });
+  it('puts buys under the bar and sells over it, labelled by what they did to the position', () => {
+    const [buy, sell] = buildMarkers([fill({ id: '1', effect: 'OPEN' }), fill({ id: '2', side: 'SELL', effect: 'CLOSE', ts: MIN15 + 120_000 })], 'BTCUSDT', '15m');
+    expect(buy).toMatchObject({ text: 'OPEN LONG', tone: 'rise', shape: 'arrowUp', position: 'belowBar', barTime: MIN15 });
+    expect(sell).toMatchObject({ text: 'CLOSE LONG', tone: 'fall', shape: 'arrowDown', position: 'aboveBar' });
   });
 
   it('shows realized PnL on a closing fill, profit or loss', () => {
     const [win, loss] = buildMarkers(
-      [fill({ id: '1', side: 'SELL', realizedPnl: '12.345' }), fill({ id: '2', ts: MIN15 + 120_000, realizedPnl: '-3.1' })],
+      [fill({ id: '1', side: 'SELL', effect: 'CLOSE', realizedPnl: '12.345' }), fill({ id: '2', ts: MIN15 + 120_000, realizedPnl: '-3.1' })],
       'BTCUSDT',
       '15m',
     );
-    expect(win!.text).toBe('S +12.35');
-    expect(loss!.text).toBe('B −3.10');
+    expect(win!.text).toBe('CLOSE LONG +12.35');
+    expect(loss!.text).toBe('BUY −3.10');
   });
 
   it('marks a liquidation distinctly', () => {
@@ -104,10 +104,30 @@ describe('buildPriceLines', () => {
     expect(lines).toContainEqual({ id: 'trail:p1', price: 110.88, label: 'Trailing SL', tone: 'fall' });
   });
 
+  it('draws every stage at its trigger, or where it starts', () => {
+    const stage = { kind: 'RATIO', callback: '0.01', extreme: null, quantity: '1' } as const;
+    const lines = buildPriceLines([position({ trailingStages: [
+      { ...stage, stage: 1, sizePct: 100, activationPrice: null, triggerPrice: '98' },
+      { ...stage, stage: 3, sizePct: 50, activationPrice: '115', triggerPrice: null },
+    ] })], [], 'BTCUSDT', 111);
+    expect(lines).toContainEqual({ id: 'trail:p1:1', price: 98, label: 'Trailing SL 1 (100%)', tone: 'fall' });
+    expect(lines).toContainEqual({ id: 'trail:p1:3', price: 115, label: 'Trailing SL 3 (50%) activates', tone: 'info' });
+  });
+
   it('draws a trailing stop that waits for its activation price there', () => {
     const waiting = { kind: 'RATIO', callback: '0.01', activationPrice: '115', extreme: null, triggerPrice: null } as const;
     const lines = buildPriceLines([position({ trailingStop: waiting })], [], 'BTCUSDT', 111);
     expect(lines).toContainEqual({ id: 'trail:p1', price: 115, label: 'Trailing SL activates', tone: 'info' });
+  });
+
+  it.each(['0', '0.00', '-1'])('never draws a trailing trigger of %s, only the activation price if there is one', (triggerPrice) => {
+    const trailing = { kind: 'RATIO', callback: '0.01', activationPrice: '115', extreme: null, triggerPrice } as const;
+    const waiting = buildPriceLines([position({ trailingStop: trailing })], [], 'BTCUSDT', 111).filter((l) => l.id === 'trail:p1');
+    expect(waiting).toEqual([{ id: 'trail:p1', price: 115, label: 'Trailing SL activates', tone: 'info' }]);
+    for (const activationPrice of [null, '0']) {
+      const lines = buildPriceLines([position({ trailingStop: { ...trailing, activationPrice } })], [], 'BTCUSDT', 111);
+      expect(lines.map((l) => l.id)).not.toContain('trail:p1');
+    }
   });
 
   it('keeps the same line id as PnL moves, so the line updates in place', () => {
@@ -127,7 +147,7 @@ describe('buildPriceLines', () => {
 
   it('draws resting limits, but not filled orders or other pairs', () => {
     const lines = buildPriceLines([], [limit(), limit({ id: 'o2', status: 'FILLED' }), limit({ id: 'o3', symbol: 'ETHUSDT' }), limit({ id: 'o4', type: 'STOP_MARKET' })], 'BTCUSDT', 100);
-    expect(lines).toEqual([{ id: 'limit:o1', price: 95, label: 'Limit buy 1', tone: 'info' }]);
+    expect(lines).toEqual([{ id: 'limit:o1', price: 95, label: 'Limit BUY 1', tone: 'info' }]);
   });
 
   it('gives each position on the same pair its own line ids, so neither replaces the other', () => {

@@ -1,5 +1,5 @@
-//! The launcher's HTTP client for the backend's existing API: what is running and armed, and
-//! disarming real accounts. One connection per request: the backend is on loopback, and a
+//! The launcher's HTTP client for the backend's API: what is running and armed, disarming real
+//! accounts, and the alerts to show. One connection per request: the backend is on loopback, and a
 //! pooled connection would outlive a backend restart.
 
 use std::fmt;
@@ -85,6 +85,14 @@ struct ExchangeRow {
     armed: bool,
 }
 
+/// An alert to show as a system notification. `seq` counts from 1 since the backend started.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DesktopNote {
+    pub seq: u64,
+    pub title: String,
+    pub body: String,
+}
+
 impl BackendClient {
     pub fn new(port: u16) -> Self {
         BackendClient {
@@ -113,6 +121,22 @@ impl BackendClient {
             .authed(Method::GET, "/api/exchange/status", false)
             .await?;
         armed_live(&exchange)
+    }
+
+    /// The alerts raised after number `after`, oldest first.
+    pub async fn desktop_notes(&self, after: u64) -> Result<Vec<DesktopNote>, ClientError> {
+        let path = format!("/api/notifications/desktop?after={after}");
+        let body = self.authed(Method::GET, &path, false).await?;
+        serde_json::from_slice(&body)
+            .map_err(|error| ClientError::Unreadable(format!("notifications: {error}")))
+    }
+
+    pub async fn test_note(&self) -> Result<DesktopNote, ClientError> {
+        let body = self
+            .authed(Method::GET, "/api/notifications/desktop/test", false)
+            .await?;
+        serde_json::from_slice(&body)
+            .map_err(|error| ClientError::Unreadable(format!("notification: {error}")))
     }
 
     /// Disarms every armed `OKX_LIVE` account and returns how many. One failure does not stop

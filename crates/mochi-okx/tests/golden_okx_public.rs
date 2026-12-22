@@ -87,10 +87,23 @@ fn timeframe(name: &str) -> Timeframe {
     serde_json::from_value(Value::String(name.to_string())).unwrap()
 }
 
+/// The Node backend refused stock and commodity contracts, so the fixture expects its TSLA row
+/// refused. The owner added them on 2026-12-17: such a row now parses as the same contract with
+/// its kind, and every other row still matches. The fixture is frozen, so this is said here.
+fn tradfi(row: &Value) -> bool {
+    matches!(row["instCategory"].as_str(), Some("3" | "4"))
+}
+
 #[test]
 fn instruments_match() {
     for case in golden()["instruments"].as_array().unwrap() {
         let spec = parse_okx_instrument(&case["row"]).unwrap();
+        if tradfi(&case["row"]) && case["row"]["ruleType"] == "normal" {
+            let spec = spec.expect("a stock or commodity row parses");
+            assert_eq!(spec.asset_kind, mochi_domain::AssetKind::Equity);
+            assert_eq!(spec.symbol, "TSLAUSDT");
+            continue;
+        }
         assert_eq!(json(&spec), case["spec"], "{}", case["row"]);
     }
 }
@@ -106,9 +119,14 @@ async fn instrument_list_matches() {
         .unwrap()
         .insert(url.clone(), (200, list["reply"].clone()));
     let (feed, _) = feed(&replies);
+    // The fixture's list has no TradFi contract but its TSLA row, refused then (see `tradfi`).
+    let listed: Vec<_> = feed.list_instruments(false).await.unwrap();
+    let (stocks, crypto): (Vec<_>, Vec<_>) =
+        listed.into_iter().partition(|s| !s.asset_kind.is_crypto());
+    assert_eq!(json(&crypto), list["specs"]);
     assert_eq!(
-        json(&feed.list_instruments(false).await.unwrap()),
-        list["specs"]
+        stocks.iter().map(|s| s.symbol.as_str()).collect::<Vec<_>>(),
+        ["TSLAUSDT"]
     );
 
     replies

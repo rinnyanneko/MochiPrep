@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { Dialog as RadixDialog, Tabs as RadixTabs } from 'radix-ui';
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
 
 const buttonVariants = cva(
   'inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors duration-100 disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4 [&_svg]:shrink-0',
@@ -127,7 +128,7 @@ export function Dialog({
               {description && <RadixDialog.Description className="mt-0.5 text-xs text-ink-3">{description}</RadixDialog.Description>}
             </div>
             <RadixDialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="Close">
+              <Button variant="ghost" size="icon" aria-label={t('Close')}>
                 <X />
               </Button>
             </RadixDialog.Close>
@@ -144,15 +145,18 @@ export function Tabs({
   value,
   onChange,
   children,
+  page,
 }: {
   tabs: { id: string; label: ReactNode }[];
   value: string;
   onChange(id: string): void;
   children: ReactNode;
+  /** The tabs of a whole page rather than of a card. */
+  page?: boolean;
 }) {
   return (
     <RadixTabs.Root value={value} onValueChange={onChange}>
-      <RadixTabs.List className="flex gap-4 overflow-x-auto border-b border-line px-4">
+      <RadixTabs.List className={cn('flex gap-4 overflow-x-auto border-b border-line', page ? 'mb-3' : 'px-4')}>
         {tabs.map((tab) => (
           <RadixTabs.Trigger
             key={tab.id}
@@ -202,15 +206,18 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Table({ head, children, empty }: { head: ReactNode[]; children: ReactNode; empty?: string | false }) {
+/** A column of a [`Table`]; `figure` heads a column of numbers, which stand right-aligned like their cells. */
+export type Head = string | { figure: string };
+
+export function Table({ head, children, empty }: Readonly<{ head: Head[]; children: ReactNode; empty?: string | false }>) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-[13px]">
         <thead>
           <tr className="text-left text-xs text-ink-3">
             {head.map((h, i) => (
-              <th key={i} className="px-3 py-2 font-normal whitespace-nowrap first:pl-4 last:pr-4">
-                {h}
+              <th key={i} className={cn('px-3 py-2 font-normal whitespace-nowrap first:pl-4 last:pr-4', typeof h !== 'string' && 'text-right')}>
+                {typeof h === 'string' ? h : h.figure}
               </th>
             ))}
           </tr>

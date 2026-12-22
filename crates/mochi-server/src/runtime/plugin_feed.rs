@@ -41,6 +41,9 @@ enum Op {
 struct State {
     /// The pairs the owner added. The built-in pairs are the plugin feed's own business.
     tracked: Vec<String>,
+    /// The pairs the owner removed. Kept, because a restarted plugin follows its built-in pairs
+    /// again and must be told again.
+    untracked: Vec<String>,
     latest: HashMap<String, Quote>,
     status: FeedStatus,
     /// Set while started.
@@ -86,6 +89,10 @@ impl Inner {
         {
             let mut state = self.state();
             state.status.last_message_at = Some(unix_ms());
+            // On its way when the pair was removed: kept, it would never be refreshed.
+            if state.untracked.contains(&quote.symbol) {
+                return;
+            }
             state.latest.insert(quote.symbol.clone(), quote.clone());
         }
         let _ = self.quotes.send(quote).await;
@@ -145,6 +152,7 @@ impl PluginFeed {
         let FeedSenders { quotes, statuses } = senders.clone();
         let state = State {
             tracked: Vec::new(),
+            untracked: Vec::new(),
             latest: HashMap::new(),
             // What the feed said before it started: disconnected, nothing heard yet.
             status: FeedStatus {
@@ -277,10 +285,16 @@ async fn drive(inner: Arc<Inner>, mut ops: mpsc::UnboundedReceiver<Op>) {
         )));
         // The full list below covers whatever was queued before this start.
         while ops.try_recv().is_ok() {}
-        let tracked = inner.state().tracked.clone();
+        let (tracked, untracked) = {
+            let state = inner.state();
+            (state.tracked.clone(), state.untracked.clone())
+        };
         let _ = requests.send(Request::FeedStart);
         for symbol in tracked {
             let _ = requests.send(Request::Track { symbol });
+        }
+        for symbol in untracked {
+            let _ = requests.send(Request::Untrack { symbol });
         }
         loop {
             tokio::select! {
@@ -347,6 +361,7 @@ impl LiveFeed for PluginFeed {
 
     fn track(&self, symbol: &str) {
         let mut state = self.inner.state();
+        state.untracked.retain(|s| s != symbol);
         if state.tracked.iter().any(|s| s == symbol) {
             return;
         }
@@ -359,6 +374,9 @@ impl LiveFeed for PluginFeed {
     fn untrack(&self, symbol: &str) {
         let mut state = self.inner.state();
         state.tracked.retain(|s| s != symbol);
+        if !state.untracked.iter().any(|s| s == symbol) {
+            state.untracked.push(symbol.to_string());
+        }
         state.latest.remove(symbol);
         if let Some(ops) = &state.ops {
             let _ = ops.send(Op::Untrack(symbol.to_string()));
@@ -433,10 +451,15 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_without_history_has_no_history_page() {
+    fn the_history_page_comes_from_the_manifest() {
         let starts = Arc::new(AtomicUsize::new(0));
-        let bybit = feed(&mochi_exchange_bybit::manifest(), starts.clone());
-        assert_eq!(bybit.history_page(), None);
+        let mut manifest = mochi_exchange_bybit::manifest();
+        let bybit = feed(&manifest, starts.clone());
+        assert_eq!(bybit.history_page(), Some(1000));
+        // A plugin from before Bybit had history declares a page of none.
+        manifest.feed.as_mut().unwrap().history_page = 0;
+        let older = feed(&manifest, starts.clone());
+        assert_eq!(older.history_page(), None);
         let okx = feed(&mochi_exchange_okx::manifest(), starts);
         assert_eq!(okx.history_page(), Some(100));
     }
@@ -456,6 +479,31 @@ mod tests {
         let refused = bybit.list_instruments(true).await;
         assert!(refused.is_err());
         assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// A quote on its way when its pair was removed is dropped: kept, it would look current
+    /// when the pair comes back.
+    #[tokio::test]
+    async fn a_late_quote_of_a_removed_pair_is_dropped() {
+        let okx = feed(&mochi_exchange_okx::manifest(), Arc::default());
+        let quote = Quote {
+            source: DataSource::Live,
+            symbol: "BTCUSDT".into(),
+            bid: "1".into(),
+            ask: "2".into(),
+            last: "1.5".into(),
+            mark: "1.5".into(),
+            mark_estimated: false,
+            funding_rate: None,
+            next_funding_time: None,
+            ts: 7,
+        };
+        okx.untrack("BTCUSDT");
+        okx.inner.on_quote(quote.clone()).await;
+        assert_eq!(okx.get_quote("BTCUSDT"), None);
+        okx.track("BTCUSDT");
+        okx.inner.on_quote(quote.clone()).await;
+        assert_eq!(okx.get_quote("BTCUSDT"), Some(quote));
     }
 
     #[test]

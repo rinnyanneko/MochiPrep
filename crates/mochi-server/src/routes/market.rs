@@ -10,7 +10,6 @@ use axum::{Json, Router};
 use mochi_domain::{Candle, DataSource, ExchangeId, Quote};
 
 use crate::error::ApiError;
-use crate::runtime::plugins::display_name;
 use crate::validate::{self, CandleQuery, Schema, SourceQuery};
 use crate::AppState;
 
@@ -29,16 +28,18 @@ pub(crate) fn other_exchange(query: Option<&str>) -> Result<Option<ExchangeId>, 
     else {
         return Ok(None);
     };
-    let exchange = ExchangeId::new(&value)
-        .filter(|exchange| exchange.as_str() == value)
-        .ok_or_else(|| ApiError::bad_request(format!("No exchange is called {value:?}")))?;
+    let exchange = exchange_named(&value)?;
     Ok((exchange != ExchangeId::okx()).then_some(exchange))
 }
 
-/// Oldest first. The pair must be tradable on that source, as for an order. Live candles come
-/// from OKX REST (at most 300, cached 3 s), awaited outside the runtime task; another exchange's
-/// from its own feed, for a pair in its registry: one a partial listing left waiting for its
-/// brackets is refused, as for an order.
+/// The exchange a request names by its lowercase id.
+pub(crate) fn exchange_named(value: &str) -> Result<ExchangeId, ApiError> {
+    ExchangeId::new(value)
+        .filter(|exchange| exchange.as_str() == value)
+        .ok_or_else(|| ApiError::bad_request(format!("No exchange is called {value:?}")))
+}
+
+/// Oldest first: `RuntimeHandle::market_candles`.
 async fn candles(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -46,61 +47,12 @@ async fn candles(
     let exchange = other_exchange(query.as_deref())?;
     let query: CandleQuery =
         validate::parse_query(Schema::CandleQuery, query.as_deref().unwrap_or(""))?;
-    let symbol = query.symbol.clone();
-    let source = query.source;
-    let live = match exchange {
-        Some(exchange) => {
-            state
-                .runtime
-                .call(move |runtime| {
-                    let name = display_name(&exchange);
-                    if source == DataSource::Replay {
-                        return Err(ApiError::bad_request(format!("{name} has no replay data")));
-                    }
-                    // A pair waiting for its brackets is not listed yet (ruling 2).
-                    if let Some(text) = runtime.not_tradable_on(&exchange, &symbol) {
-                        return Err(ApiError::bad_request(text));
-                    }
-                    runtime.live_feed_of(&exchange).ok_or_else(|| {
-                        ApiError::bad_request(format!(
-                            "Live {name} market data runs only while a {name} account is connected"
-                        ))
-                    })
-                })
-                .await??
-        }
-        None => {
-            let replay = state
-                .runtime
-                .call(move |runtime| {
-                    runtime.assert_tradable(&symbol, source)?;
-                    Ok(match source {
-                        DataSource::Replay => {
-                            Some(runtime.replay_candles(&symbol, query.timeframe, query.limit))
-                        }
-                        DataSource::Live => None,
-                    })
-                })
-                .await??;
-            if let Some(candles) = replay {
-                return Ok(Json(candles));
-            }
-            state.runtime.call(|runtime| runtime.live()).await?
-        }
-    };
-    match live
-        .candles(&query.symbol, query.timeframe, query.limit)
-        .await
-    {
-        Ok(candles) => Ok(Json(candles)),
-        Err(message) => {
-            let error = state
-                .runtime
-                .call(move |runtime| runtime.api_error(message))
-                .await?;
-            Err(error)
-        }
-    }
+    let (source, timeframe, limit) = (query.source, query.timeframe, query.limit);
+    let candles = state
+        .runtime
+        .market_candles(exchange, source, &query.symbol, timeframe, limit)
+        .await?;
+    Ok(Json(candles))
 }
 
 /// The latest quote of every registered pair that has one on that source; with another
@@ -116,8 +68,7 @@ async fn quotes(
         .runtime
         .call(move |runtime| match exchange {
             Some(exchange) if query.source == DataSource::Live => runtime.live_quotes_on(&exchange),
-            // The replay is OKX's history only.
-            Some(_) => Vec::new(),
+            Some(exchange) => runtime.replay_quotes_on(&exchange),
             None => runtime.quotes(query.source),
         })
         .await?;

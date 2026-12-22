@@ -20,8 +20,9 @@ use mochi_core::paper::PaperStore;
 use mochi_domain::Topic;
 use serde_json::{json, Value};
 
+use super::effect;
 use crate::error::ApiError;
-use crate::runtime::ProtectionMeta;
+use crate::runtime::{ClosePosition, ProtectionMeta};
 use crate::validate::{self, ClosePositionInput, PlaceOrderInput, ProtectionInput, Schema};
 use crate::AppState;
 
@@ -39,16 +40,21 @@ pub fn router() -> Router<AppState> {
 async fn read_order(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<mochi_domain::Order>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let order = state
         .runtime
         .call(move |runtime| {
-            runtime
+            let order = runtime
                 .engine()
                 .store()
                 .get_order(&id)
                 .map_err(|error| runtime.api_error(error))?
-                .ok_or_else(|| ApiError::not_found("Unknown order"))
+                .ok_or_else(|| ApiError::not_found("Unknown order"))?;
+            let account = runtime.require_account(&order.account_id)?;
+            let effects = effect::order_effects(runtime, &account, std::slice::from_ref(&order))?;
+            let mut value = to_json(order)?;
+            effect::mark_one(&mut value, effects.into_iter().next().flatten());
+            Ok::<_, ApiError>(value)
         })
         .await??;
     Ok(Json(order))
@@ -145,7 +151,9 @@ async fn close(
             symbol,
             input.fraction,
             input.client_order_id,
-            input.position_id,
+            input
+                .position_id
+                .map(|id| ClosePosition { id, agreed: None }),
         )
         .await?;
     state.runtime.invalidate(TRADED).await?;
@@ -166,7 +174,18 @@ async fn protection(
     // drop it; an explicit null removes it. The engine reads the current one in the same
     // serialized step as the change, so a trailing edit landing in between is not undone.
     let keep_trailing = input.trailing_stop.is_none();
+    // Trailing stages follow the same rule. Setting either kind of trailing stop replaces the
+    // other, so only both at once is a contradiction.
+    let stages = input.trailing_stages.map(Option::unwrap_or_default);
+    if matches!(input.trailing_stop, Some(Some(_)))
+        && stages.as_ref().is_some_and(|s| !s.is_empty())
+    {
+        return Err(ApiError::bad_request(
+            "A trailing stop and trailing stages cannot be set together",
+        ));
+    }
     let protection = mochi_domain::Protection {
+        trailing_stages: Vec::new(),
         stop_loss: input.stop_loss,
         take_profit: input.take_profit,
         trailing_stop: input.trailing_stop.flatten(),
@@ -176,6 +195,7 @@ async fn protection(
         agent_id: None,
         decision_id: None,
         keep_trailing,
+        stages,
         keep_take_profit: input.keep_take_profit,
         checked: None,
     };

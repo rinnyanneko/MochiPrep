@@ -50,6 +50,8 @@ pub struct AgentInput {
     pub execution_mode: String,
     pub use_news: bool,
     pub allow_trailing_stop: bool,
+    #[serde(default)]
+    pub learn_from_trades: bool,
 }
 const POSITIVE: NumberRule = NumberRule {
     int: false,
@@ -245,7 +247,23 @@ pub(super) fn risk(input: Input) -> Checked {
     // Optional: risk settings saved before it existed have none, and none means no floor.
     f.optional("minConfidence", |v| number(v, 0.0, 1.0));
     f.optional("trailInsteadOfTakeProfit", check_bool);
-    f.strict()
+    f.optional("stagedTrailingExit", |v| {
+        let mut f = Fields::new(v)?;
+        let most = mochi_core::staged::MAX_STAGES as f64;
+        f.required("count", |v| check_number(v, &NumberRule::int(1.0, most)));
+        f.required("exact", check_bool);
+        f.strict()
+    });
+    let both = f.output.contains_key("stagedTrailingExit")
+        && f.output.get("trailInsteadOfTakeProfit") == Some(&json!(true));
+    let checked = f.strict()?;
+    if both {
+        return Err(vec![Issue {
+            path: vec!["stagedTrailingExit".into()],
+            message: "cannot be combined with trailInsteadOfTakeProfit".into(),
+        }]);
+    }
+    Ok(checked)
 }
 pub(super) fn agent_input(input: Input) -> Checked {
     let mut f = Fields::new(input)?;
@@ -278,6 +296,23 @@ impl AgentInput {
 /// limit keeps that prompt within what models read reliably.
 pub const MAX_AGENT_SYMBOLS: usize = 10;
 fn agent_symbols(input: Input) -> Checked {
+    let too_many = format!("an agent trades at most {MAX_AGENT_SYMBOLS} pairs");
+    pair_list(input, MAX_AGENT_SYMBOLS, &too_many)
+}
+/// One to `max` pairs, each once.
+pub(super) fn pair_list(input: Input, max: usize, too_many: &str) -> Checked {
+    pair_list_of(input, max, too_many, |item| {
+        check_string(Some(item), &SYMBOL)
+    })
+}
+
+/// One to `max` items, each checked by `pair` and none twice once checked.
+pub(super) fn pair_list_of(
+    input: Input,
+    max: usize,
+    too_many: &str,
+    pair: impl Fn(&Value) -> Checked,
+) -> Checked {
     let Some(Value::Array(items)) = input else {
         return Err(vec![Issue::new(msg::invalid_type(
             "array",
@@ -287,15 +322,13 @@ fn agent_symbols(input: Input) -> Checked {
     if items.is_empty() {
         return Err(vec![Issue::new("choose at least one pair")]);
     }
-    if items.len() > MAX_AGENT_SYMBOLS {
-        return Err(vec![Issue::new(format!(
-            "an agent trades at most {MAX_AGENT_SYMBOLS} pairs"
-        ))]);
+    if items.len() > max {
+        return Err(vec![Issue::new(too_many)]);
     }
     let mut issues = Vec::new();
     let mut output = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        match check_string(Some(item), &SYMBOL) {
+        match pair(item) {
             Ok(value) if output.contains(&value) => {
                 let mut issue = Issue::new("each pair can be chosen once");
                 issue.path.push(i.to_string());
@@ -341,6 +374,7 @@ fn agent_settings(f: &mut Fields<'_>) {
     });
     f.defaulted("useNews", json!(false), check_bool);
     f.defaulted("allowTrailingStop", json!(false), check_bool);
+    f.optional("learnFromTrades", check_bool);
 }
 /// The agent form fields a template saves: no provider, model, symbol or account, which belong
 /// to the agent being created. The same bounds as [`agent_input`], since a template only
@@ -369,6 +403,23 @@ fn ai_trailing(input: Input) -> Checked {
     f.nullable("activationPrice", |v| check_number(v, &POSITIVE));
     f.strict()
 }
+fn ai_stages(input: Input) -> Checked {
+    let mut f = Fields::new(input)?;
+    f.required("kind", |v| check_enum(v, TRAILING_KINDS));
+    f.required("stages", |v| {
+        list(v, |v| {
+            let mut f = Fields::new(v)?;
+            f.required("callback", |v| check_number(v, &POSITIVE));
+            f.required("sizePct", stage_size);
+            f.nullable("start", |v| match v {
+                Some(Value::String(s)) if s == "BREAKEVEN" => Ok(json!(s)),
+                other => check_number(other, &POSITIVE),
+            });
+            f.strict()
+        })
+    });
+    f.strict()
+}
 fn datetime(input: Input) -> Checked {
     let value = check_string(input, &StringRule::PLAIN)?;
     // Zod's ISO grammar includes calendar leap years and mandatory qualified seconds.
@@ -395,6 +446,7 @@ pub(super) fn ai_decision(input: Input) -> Checked {
     f.required("confidence", |v| number(v, 0.0, 1.0));
     f.nullable("expiresAt", datetime);
     f.nullish("trailingStop", ai_trailing);
+    f.nullish("trailingStages", ai_stages);
     let needs_price = f.output.get("orderType") == Some(&json!("LIMIT"))
         && f.output.get("entryPrice") == Some(&Value::Null)
         && matches!(

@@ -1,0 +1,920 @@
+{
+  "envelope": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Envelope",
+    "description": "One request from the core. `id` pairs it with the plugin's [`Reply`].",
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "hello"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "protocol_version": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "features": {
+                "description": "What this core can do beyond protocol 1 as it first was, such as\n[`FEATURE_SUGGEST`]. An older core sends none.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              }
+            },
+            "required": [
+              "protocol_version"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "The owner's config values, and the user ids and chats they allow. Sent after every start\nand again whenever the owner changes any of it; it replaces what was sent before.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "configure"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "config": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "users": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "chats": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "open": {
+                "description": "Commands anyone in a chat of `chats` may use, as MochiPrep names them (`chart` for the\nmarket alone, `chart_account` for a chart that names an account). Relay those from\npeople not in `users` too: MochiPrep checks them again. A core from before this field\nsends none.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              }
+            },
+            "required": [
+              "config",
+              "users",
+              "chats"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "Where the plugin can post: a list of [`Destination`].",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "destinations"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "deliver"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "destination": {
+                "type": "string"
+              },
+              "delivery": {
+                "$ref": "#/$defs/CardDelivery"
+              },
+              "users": {
+                "description": "Who a ping mentions. Empty for [`CardDelivery::On`].",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "card": {
+                "$ref": "#/$defs/Card"
+              }
+            },
+            "required": [
+              "destination",
+              "delivery",
+              "users",
+              "card"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "Answer a `command` or `press`, where it was given.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "respond"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "interaction": {
+                "description": "The [`Origin::interaction`] it answers.",
+                "type": "string"
+              },
+              "answer": {
+                "$ref": "#/$defs/Answer"
+              }
+            },
+            "required": [
+              "interaction",
+              "answer"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "params"
+        ]
+      },
+      {
+        "description": "Stop cleanly: the plugin answers, then exits.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "shutdown"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      }
+    ],
+    "$defs": {
+      "CardDelivery": {
+        "description": "How loudly a card is delivered.",
+        "oneOf": [
+          {
+            "description": "Mentions no one; silent in a private chat.",
+            "type": "string",
+            "const": "on"
+          },
+          {
+            "description": "Mentions the given users in a group or channel; sounds in a private chat.",
+            "type": "string",
+            "const": "ping"
+          }
+        ]
+      },
+      "Card": {
+        "description": "One notification, for the plugin to lay out its platform's way. Every text is plain: the\nplugin escapes it, and must not let a name in it mention anyone.",
+        "type": "object",
+        "properties": {
+          "color": {
+            "description": "`0xRRGGBB`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "mark": {
+            "description": "A mark saying how urgent it is, for a platform without colours.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CardField"
+            }
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at_ms": {
+            "description": "Unix milliseconds.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "buttons": {
+            "description": "What the reader can press, in order. A plugin that cannot show them\ncannot offer the commands that ask first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Button"
+            }
+          }
+        },
+        "required": [
+          "color",
+          "mark",
+          "title",
+          "fields",
+          "at_ms"
+        ]
+      },
+      "CardField": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ]
+      },
+      "Button": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "description": "Sent back as it is in a `press`: at most 64 bytes, and opaque to the plugin.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ]
+      },
+      "Answer": {
+        "description": "What the core says to a `command` or `press`.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "card"
+              },
+              "card": {
+                "$ref": "#/$defs/Card"
+              },
+              "image": {
+                "description": "A PNG, base64.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "card"
+            ]
+          },
+          {
+            "description": "Not someone the owner allows, or not there. Say nothing about why, or nothing at all.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "denied"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "description": "What a `suggest` may be filled in with, best first. At most [`CHOICES_MAX`].",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "choices"
+              },
+              "choices": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Choice"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "choices"
+            ]
+          }
+        ]
+      },
+      "Choice": {
+        "description": "One thing a command's option can be: `name` is shown, `value` is filled in.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ]
+      }
+    }
+  },
+  "line": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Line",
+    "description": "Everything a plugin writes. An object with an `event` key is an [`Event`], any other a\n[`Reply`] (a `history_progress` event has an `id` too, so `event` decides).",
+    "anyOf": [
+      {
+        "$ref": "#/$defs/Reply"
+      },
+      {
+        "$ref": "#/$defs/IntegrationEvent"
+      }
+    ],
+    "$defs": {
+      "Reply": {
+        "description": "The plugin's answer to the [`Envelope`] with the same `id`. It has no `event` key: a line with\none is read as an event.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "outcome": {
+            "$ref": "#/$defs/Outcome"
+          }
+        },
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "not": {
+          "required": [
+            "event"
+          ]
+        }
+      },
+      "Outcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ok": true
+            },
+            "required": [
+              "ok"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "err": {
+                "$ref": "#/$defs/IntegrationError"
+              }
+            },
+            "required": [
+              "err"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "IntegrationError": {
+        "description": "Why a request failed. The text is shown to the owner, so it never holds a config value.",
+        "oneOf": [
+          {
+            "description": "The platform said no.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "refused"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "description": "It may or may not have been done.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "unknown"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          },
+          {
+            "description": "The plugin could not use the request; nothing was done.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "invalid"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ]
+          }
+        ]
+      },
+      "IntegrationEvent": {
+        "description": "A line the plugin sends without being asked.",
+        "oneOf": [
+          {
+            "description": "The plugin's connection to its platform changed.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "status"
+              },
+              "state": {
+                "$ref": "#/$defs/ConnectionState"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "event",
+              "state"
+            ]
+          },
+          {
+            "description": "Someone gave a command. Answered by one `respond`.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "command"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "name": {
+                "description": "The command's name, such as `status`.",
+                "type": "string"
+              },
+              "args": {
+                "description": "Everything after the name, as typed.",
+                "type": "string",
+                "default": ""
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "name"
+            ]
+          },
+          {
+            "description": "Someone pressed a button of a card. Answered by one `respond`.",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "press"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "value"
+            ]
+          },
+          {
+            "description": "Someone is filling in `option` of the command `name` and has typed `typed`. Answered by\none `respond` with [`Answer::Choices`]. Send it only to a core whose `hello` named\n[`FEATURE_SUGGEST`].",
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "const": "suggest"
+              },
+              "interaction": {
+                "description": "The plugin's id for it, never used twice: 1 to 128 printable ASCII characters without\nspaces. `respond` names it.",
+                "type": "string"
+              },
+              "user": {
+                "description": "The platform's id of the person, as the platform itself reports it.",
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              },
+              "private": {
+                "description": "A chat with that one person.",
+                "type": "boolean"
+              },
+              "sent_at_ms": {
+                "description": "When the platform says it happened, in Unix milliseconds; not when the plugin read it.",
+                "type": "integer",
+                "format": "int64"
+              },
+              "name": {
+                "type": "string"
+              },
+              "option": {
+                "type": "string"
+              },
+              "typed": {
+                "type": "string",
+                "default": ""
+              }
+            },
+            "required": [
+              "event",
+              "interaction",
+              "user",
+              "chat",
+              "private",
+              "sent_at_ms",
+              "name",
+              "option"
+            ]
+          }
+        ]
+      },
+      "ConnectionState": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "connected",
+              "reconnecting"
+            ]
+          },
+          {
+            "description": "The platform refused the config, such as a bad token. The plugin waits for a new one.",
+            "type": "string",
+            "const": "refused"
+          }
+        ]
+      }
+    }
+  },
+  "manifest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "IntegrationManifest",
+    "description": "What an integration plugin declares in its `hello` answer, and what its package signs.",
+    "type": "object",
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/IntegrationKind"
+      },
+      "id": {
+        "description": "Lowercase, and never an exchange's id.",
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string"
+      },
+      "protocol_version": {
+        "description": "[`INTEGRATION_PROTOCOL_VERSION`].",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "config_fields": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ConfigField"
+        }
+      },
+      "translations": {
+        "description": "The labels, help, headings and option labels of `config_fields` in other languages. One\nwithout a translation is shown as it is.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "domains": {
+        "description": "The hosts the plugin talks to, shown to the owner before they trust it.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "scopes": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/Scope"
+        }
+      },
+      "executable_sha256": {
+        "description": "Filled in by the package; the plugin's own `hello` answer leaves it out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "target": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "kind",
+      "id",
+      "name",
+      "version",
+      "protocol_version",
+      "config_fields",
+      "domains",
+      "scopes"
+    ],
+    "$defs": {
+      "IntegrationKind": {
+        "description": "Marks a manifest as an integration's. It is required, and an exchange manifest has none, so\nneither can be read as the other.",
+        "type": "string",
+        "enum": [
+          "integration"
+        ]
+      },
+      "ConfigField": {
+        "description": "One value the owner fills in, such as a bot token. MochiPrep draws it and checks what is\ntyped; everything in it is shown as plain text.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "secret": {
+            "description": "Never shown again once saved, and masked in every text from the plugin. Only for text.",
+            "type": "boolean"
+          },
+          "type": {
+            "$ref": "#/$defs/FieldKind"
+          },
+          "optional": {
+            "description": "It may stay empty, and is then left out of `configure` unless it has a default. Only for\ntext and numbers.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "Sent until the owner chooses. Required for a toggle and a select, not for a secret.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "help": {
+            "description": "Shown under the field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "description": "A heading above this field, for it and those after it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "description": "The choices of a select.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/FieldOption"
+            }
+          },
+          "min": {
+            "description": "The least a number may be.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max": {
+            "description": "The most a number may be.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "label",
+          "secret"
+        ]
+      },
+      "FieldKind": {
+        "description": "What a [`ConfigField`] holds. Every value is a string on the wire.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "text"
+            ]
+          },
+          {
+            "description": "A whole decimal number, such as `-5`.",
+            "type": "string",
+            "const": "number"
+          },
+          {
+            "description": "`true` or `false`.",
+            "type": "string",
+            "const": "toggle"
+          },
+          {
+            "description": "The `value` of one of the field's options.",
+            "type": "string",
+            "const": "select"
+          }
+        ]
+      },
+      "FieldOption": {
+        "description": "One choice of a [`FieldKind::Select`].",
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "label"
+        ]
+      },
+      "Scope": {
+        "description": "What the owner lets a plugin do.",
+        "oneOf": [
+          {
+            "description": "Receive notification cards for its destinations.",
+            "type": "string",
+            "const": "notify"
+          },
+          {
+            "description": "Read accounts, positions, agents and charts.",
+            "type": "string",
+            "const": "read"
+          },
+          {
+            "description": "Commands that only lower risk: pause, stop, disarm, dismiss.",
+            "type": "string",
+            "const": "act"
+          },
+          {
+            "description": "Commands that move a position or add risk, each confirmed first.",
+            "type": "string",
+            "const": "act_confirmed"
+          },
+          {
+            "description": "Message an agent.",
+            "type": "string",
+            "const": "instruct"
+          },
+          {
+            "description": "Switch an agent between AUTO and SIGNAL.",
+            "type": "string",
+            "const": "settings"
+          }
+        ]
+      }
+    }
+  }
+}

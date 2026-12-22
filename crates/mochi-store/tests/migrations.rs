@@ -1,3 +1,4 @@
+use mochi_core::paper::PaperStore;
 use mochi_store::{migrate_with, open_database, open_in_memory, scrub, StoreError, MIGRATIONS};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -437,4 +438,99 @@ fn account_groups_migration_adds_null_columns() {
         })
         .unwrap();
     assert_eq!((master, label), (None, None));
+}
+
+#[test]
+fn replay_bars_saved_before_belong_to_okx() {
+    let conn = open_in_memory_bare();
+    let replay = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "024_replay_exchange.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..replay]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO replay_bars (symbol,ts,open,high,low,close,volume)
+           VALUES ('BTCUSDT',60000,1,2,0.5,1.5,3), ('BTCUSDT',120000,1.5,2,1,1.75,0);
+         INSERT INTO replay_coverage (symbol,start,end) VALUES ('BTCUSDT',60000,180000);",
+    )
+    .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..=replay]).unwrap();
+
+    let okx = mochi_store::load_replay_bars(&conn, "okx", "BTCUSDT", (0, 600_000)).unwrap();
+    assert_eq!(okx.len(), 2);
+    assert_eq!((okx[1].time, okx[1].close), (120_000, 1.75));
+    assert_eq!(
+        mochi_store::replay_coverage_of(&conn, "okx", "BTCUSDT").unwrap(),
+        [(60_000, 180_000)]
+    );
+    // The same symbol on another exchange is another pair.
+    assert!(mochi_store::replay_coverage_of(&conn, "bybit", "BTCUSDT")
+        .unwrap()
+        .is_empty());
+    let bar = okx[0].clone();
+    mochi_store::save_replay_bars(&conn, "bybit", "BTCUSDT", (60_000, 120_000), &[bar]).unwrap();
+    assert_eq!(
+        mochi_store::load_replay_bars(&conn, "okx", "BTCUSDT", (0, 600_000))
+            .unwrap()
+            .len(),
+        2
+    );
+    let covered = mochi_store::replay_coverage(&conn).unwrap();
+    assert_eq!(covered.len(), 2, "{covered:?}");
+    mochi_store::delete_replay_span(&conn, (0, 600_000)).unwrap();
+    assert!(mochi_store::replay_coverage(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn closed_position_details_keep_older_records_and_wait_for_the_plugin() {
+    let conn = open_in_memory_bare();
+    let details = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "026_closed_position_details.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..details]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (id,name,source,initial_balance,wallet_balance,used_margin,
+           realized_pnl,fees_paid,funding_paid,config,created_at)
+         VALUES ('a','A','LIVE','0','0','0','0','0','0','{}',1);
+         INSERT INTO exchange_position_history
+           (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side)
+         VALUES ('a','p',1,'BTC-USDT-SWAP',10,'1.5','2','BUY');
+         INSERT INTO exchange_history_cursor(account_id,backfill_before) VALUES ('a',NULL);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let store = mochi_store::SqlitePaperStore::new(conn);
+    let kept = store.list_closed_position_records("a", 10).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].realized_pnl, "1.5");
+    assert_eq!(kept[0].opening_side.as_deref(), Some("BUY"));
+    assert_eq!((&kept[0].symbol, &kept[0].side), (&None, &None));
+    assert!(!store.position_details_read("a").unwrap());
+    assert_eq!(store.position_history_backfill("a").unwrap(), None);
+}
+
+#[test]
+fn the_built_in_telegram_channel_is_deleted_and_discord_kept() {
+    let conn = open_in_memory_bare();
+    let removal = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "028_remove_builtin_telegram.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..removal]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO notification_channels (channel,config,updated_at)
+           VALUES ('telegram','{}',1), ('discord','{}',1);
+         INSERT INTO sealed_notification_channels (channel,sealed,updated_at)
+           VALUES ('telegram','x',1), ('discord','y',1);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    assert_eq!(
+        mochi_store::saved_notification_channel_names(&conn).unwrap(),
+        vec!["discord".to_string()]
+    );
+    let sealed = mochi_store::sealed_notification_channels(&conn).unwrap();
+    assert_eq!(sealed.len(), 1);
+    assert_eq!(sealed[0].0, "discord");
 }

@@ -21,6 +21,11 @@ pub struct Manifest {
     pub pages: Pages,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed: Option<FeedInfo>,
+    /// The exchange's refusal codes that mean the caller's IP is not on the key's allowlist, so
+    /// the core can tell the owner to update it. Absent is none, and none is left out when
+    /// written, so manifests and cores from before it read each other unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_refusal_codes: Vec<String>,
     /// Filled in by the package; the plugin's own `hello` answer leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_sha256: Option<String>,

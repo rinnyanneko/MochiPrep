@@ -9,6 +9,11 @@
 
 mod agent_cycle;
 mod agent_execution;
+pub(crate) mod arena;
+pub(crate) mod attribution;
+mod candles;
+mod chart_image;
+mod closed_positions;
 mod exchange;
 mod exchange_sync;
 mod execution;
@@ -16,21 +21,31 @@ mod position_watch;
 pub use exchange::{
     Connected, ExchangeConnect, ExchangeStatus, UnprotectedFillView, ARM_PHRASE, TRANSFER_WARNING,
 };
-pub use execution::{ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta};
+pub use exchange_pairs::PairList;
+pub use execution::{
+    ClosePosition, ExecutionEngine, ExecutionTarget, ProtectionFailure, ProtectionMeta,
+};
 mod ai_api;
 pub use agent_execution::effective_risk;
 pub mod agents;
 pub mod catalog;
 pub mod events;
+mod exchange_pairs;
+pub mod integrations;
+mod ip_refusal;
 pub mod live_feed;
 pub mod news;
 pub mod notify;
+pub mod notify_message;
+pub mod notify_routing;
 pub mod plugin_feed;
 pub mod plugins;
 pub mod redact;
+mod removed_pairs;
 pub mod replay_clock;
 mod replay_data;
 mod scheduling;
+mod track_record;
 mod vault;
 pub use vault::{UnlockOutcome, VAULT_RESET_PHRASE};
 
@@ -47,13 +62,12 @@ use mochi_core::paper::{
 use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
     default_instrument, AccountBalance, AccountVenue, Candle, DataSource, Environment, ExchangeId,
-    FeedState, FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayState,
-    ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
+    FeedState, FeedStatus, InstrumentSpecification, PaperAccount, PositionSide, Quote, ReplayPair,
+    ReplayState, ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus, DEFAULT_SYMBOLS,
 };
 use mochi_exchange::engine::Now;
 use mochi_market::replay::{ReplayMarketData, TapeTooShort};
-use mochi_plugin_host::Installer;
-#[cfg(feature = "test-seams")]
+use mochi_plugin_host::{Installer, IntegrationInstaller};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_store::{
     delete_instrument, get_setting, has_vault, list_instruments, rows, save_instrument,
@@ -75,12 +89,15 @@ pub use plugins::{
     ExchangePlugins, InstalledPluginView, PendingPluginView, PluginListView, PluginStatus,
     PluginUpload,
 };
-use plugins::{LiveSwitch, PendingPlugins};
+use plugins::{LiveSwitch, Pending};
 use redact::redact_secrets;
 pub use replay_clock::ReplayClock;
 use replay_clock::DEFAULT_SPEED;
-pub use replay_data::{ReplayDataView, ReplayPlan, ReplayRange, NOT_LOADED};
-
+pub use replay_data::{
+    ReplayChoice, ReplayDataView, ReplayPlan, ReplayRange, MAX_REPLAY_PAIRS, NOT_LOADED,
+};
+/// How long a shutdown waits for the integration plugins: their own 5 s, and their kill.
+const PLUGINS_STOP: Duration = Duration::from_secs(6);
 /// Equity history points on the replay, in tape time (Node's REPLAY_EQUITY_EVERY_MS).
 const REPLAY_EQUITY_EVERY_MS: i64 = 15 * 60_000;
 /// Equity history points on live data, in wall-clock time (LIVE_EQUITY_EVERY_MS).
@@ -134,6 +151,9 @@ pub struct RuntimeOptions {
     /// The official plugin catalog ([`catalog::Catalog::official`]). `None` offline: nothing is
     /// downloaded, and the OKX plugin is not installed on upgrade.
     pub plugin_catalog: Option<catalog::Catalog>,
+    /// The official catalog of integration plugins ([`catalog::Catalog::integrations`]). `None`
+    /// offline.
+    pub integration_catalog: Option<catalog::Catalog>,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -150,6 +170,16 @@ pub struct RuntimeOptions {
     /// check.
     #[cfg(feature = "test-seams")]
     pub installed_sources: std::collections::HashMap<String, mochi_plugin_host::PluginSource>,
+    /// Tests' integrations, by id, run in this process in place of the installed executable, and
+    /// how often one may be restarted.
+    #[cfg(feature = "test-seams")]
+    pub integration_sources:
+        std::collections::HashMap<String, mochi_plugin_host::IntegrationSource>,
+    #[cfg(feature = "test-seams")]
+    pub integration_restarts: Option<mochi_plugin_host::RestartPolicy>,
+    /// How long an integration may take to answer, in place of 30 seconds.
+    #[cfg(feature = "test-seams")]
+    pub integration_timeout: Option<std::time::Duration>,
     /// Holds the startup install of the OKX plugin before the step that begins it: the sender
     /// is told it is held, and it goes on once the receiver hears or its sender is dropped.
     #[cfg(feature = "test-seams")]
@@ -181,6 +211,7 @@ impl RuntimeOptions {
             kdf: DEFAULT_KDF,
             plugins_dir: None,
             plugin_catalog: None,
+            integration_catalog: None,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -189,6 +220,12 @@ impl RuntimeOptions {
             official_key: None,
             #[cfg(feature = "test-seams")]
             installed_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_sources: Default::default(),
+            #[cfg(feature = "test-seams")]
+            integration_restarts: None,
+            #[cfg(feature = "test-seams")]
+            integration_timeout: None,
             #[cfg(feature = "test-seams")]
             startup_install_gate: None,
             #[cfg(feature = "test-seams")]
@@ -262,15 +299,42 @@ impl RuntimeHandle {
         let startup_gate = options
             .startup_install_gate
             .map(|(reached, release)| plugins::Gate { reached, release });
-        let installer = options.plugins_dir.map(|dir| {
+        let installers = options.plugins_dir.map(|dir| {
             #[cfg(feature = "test-seams")]
             if let Some(key) = official_key {
-                return Arc::new(Installer::with_official_key(dir, key));
+                return (
+                    Arc::new(Installer::with_official_key(&dir, &key)),
+                    Arc::new(IntegrationInstaller::with_official_key(&dir, &key)),
+                );
             }
-            Arc::new(Installer::new(dir))
+            let mut exchanges = Installer::new(&dir);
+            let mut integrations = IntegrationInstaller::new(&dir);
+            if let Some(key) = crate::dev_plugin_key() {
+                exchanges = exchanges.also_official(&key);
+                integrations = integrations.also_official(key);
+            }
+            (Arc::new(exchanges), Arc::new(integrations))
         });
+        let (installer, integration_installer) = installers.unzip();
+        #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+        let mut integrations = integrations::Integrations::new(
+            integration_installer,
+            options.integration_catalog,
+            &mochi_store::integrations(&options.db)?,
+            &integrations::unrecorded_changes(&options.db)?,
+        );
+        #[cfg(feature = "test-seams")]
+        integrations.set_test_sources(
+            options.integration_sources,
+            options.integration_restarts,
+            options.integration_timeout,
+        );
         #[allow(unused_mut)]
-        let mut plugins = ExchangePlugins::new(installer, &mochi_store::plugins(&options.db)?);
+        let mut plugins = ExchangePlugins::new(
+            installer,
+            &mochi_store::plugins(&options.db)?,
+            &plugins::unrecorded_changes(&options.db)?,
+        );
         #[cfg(feature = "test-seams")]
         if !options.installed_sources.is_empty() {
             for (id, source) in options.installed_sources {
@@ -323,19 +387,20 @@ impl RuntimeHandle {
             exchange_quotes: exchange_quotes_rx,
         };
         let replay = if options.replay_history {
-            ReplayMarketData::unloaded(&options.builtin_symbols)
+            ReplayMarketData::unloaded()
         } else {
             ReplayMarketData::with_symbols(options.replay_minutes, &options.builtin_symbols)?
         };
         let mut runtime = Runtime::open(
             options.db,
-            replay,
+            (replay, options.builtin_symbols),
             live_feed,
             options.news,
             options.provider_factory,
             options.kdf,
             Exchanges {
                 plugins,
+                integrations,
                 clock: options.exchange_clock,
                 live_switch,
                 catalog: options.plugin_catalog,
@@ -353,6 +418,7 @@ impl RuntimeHandle {
         let (commands, inbox) = mpsc::channel(COMMAND_QUEUE);
         let handle = RuntimeHandle { commands, events };
         runtime.handle = Some(handle.downgrade());
+        runtime.refresh_integrations();
         // After the added pairs are tracked, so the first subscribe covers them (Node's
         // `runtime.start()` after the constructor).
         runtime.feeds.okx.start();
@@ -437,13 +503,23 @@ impl RuntimeHandle {
         self.call(|runtime| runtime.state()).await?
     }
 
-    /// Pauses the replay and stops the task, which closes the database. Returns when done;
-    /// later calls on any clone answer 503.
+    /// Pauses the replay and stops the task, which closes the database, then waits for the
+    /// integration plugins to end. Returns when done; later calls on any clone answer 503.
     pub async fn shutdown(&self) {
         let (done, finished) = oneshot::channel();
-        let command: Command = Box::new(move |runtime| runtime.stopping = Some(done));
+        let (ending, plugins) = oneshot::channel();
+        let command: Command = Box::new(move |runtime| {
+            let _ = ending.send(runtime.integrations.stop_all());
+            runtime.stopping = Some(done);
+        });
         if self.commands.send(command).await.is_ok() {
             let _ = finished.await;
+            // After the database closed: a plugin slow to end never holds that up.
+            let plugins = plugins.await.unwrap_or_default();
+            let ended = futures_util::future::join_all(plugins.iter().map(|turn| turn.lock()));
+            if tokio::time::timeout(PLUGINS_STOP, ended).await.is_err() {
+                tracing::warn!("an integration plugin did not stop in time");
+            }
         }
     }
 }
@@ -482,8 +558,12 @@ pub struct Runtime {
     /// Each exchange's own contract specs. OKX's is kept in step with `instruments`; an account
     /// reads the registry of the exchange it trades on.
     exchange_instruments: ExchangeInstruments,
-    /// The pairs on the replay tape, which can never be removed.
+    /// The pairs the app ships with, which the synthetic tape has. Their specs always stay
+    /// registered.
     builtin: Vec<&'static str>,
+    /// The built-in pairs the owner removed (see [`removed_pairs`]).
+    removed_pairs: Vec<&'static str>,
+    exchange_pairs: exchange_pairs::ExchangePairs,
     /// The replay plays recorded OKX history rather than the synthetic tape.
     replay_history: bool,
     replay_download: Option<replay_data::Download>,
@@ -523,7 +603,9 @@ pub struct Runtime {
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
     live_switch: Option<LiveSwitch>,
     /// Third-party plugin uploads waiting for the owner's approval.
-    pending_plugins: PendingPlugins,
+    pending_plugins: Pending<Manifest>,
+    /// The chat plugins.
+    integrations: integrations::Integrations,
     /// Exchanges whose plugin is being installed or removed right now.
     plugins_changing: std::collections::HashSet<ExchangeId>,
     /// The official plugin catalog; `None` offline.
@@ -627,9 +709,10 @@ fn ordered_specs(
     specs
 }
 
-/// How exchange accounts are reached, for [`Runtime::open`].
+/// How exchange accounts are reached, and the integrations, for [`Runtime::open`].
 struct Exchanges {
     plugins: ExchangePlugins,
+    integrations: integrations::Integrations,
     clock: Now,
     live_switch: Option<LiveSwitch>,
     catalog: Option<catalog::Catalog>,
@@ -644,7 +727,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn unix_ms() -> i64 {
+pub(crate) fn unix_ms() -> i64 {
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before 1970");
@@ -656,24 +739,30 @@ impl Runtime {
     /// registered and tracked, then the tape cursor and speed restored. The replay is paused.
     fn open(
         db: Connection,
-        replay: ReplayMarketData,
+        (replay, builtin): (ReplayMarketData, Vec<&'static str>),
         live: Arc<dyn LiveFeed>,
         news: NewsService,
         provider_factory: Option<agents::ProviderFactory>,
         kdf: KdfParams,
         exchanges: Exchanges,
     ) -> Result<Self, StartError> {
-        let builtin = replay.symbols();
         let replay = Arc::new(Mutex::new(replay));
         let engine_events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
+        let by_market = live_feed::MarketFeeds::default();
         let engine = PaperExecutionEngine::new(PaperEngineDeps {
             store: SqlitePaperStore::new(db),
             instruments: Instruments::with_builtin(&builtin),
             get_quote: {
-                let (replay, live) = (replay.clone(), live.clone());
-                Box::new(move |source, symbol| match source {
-                    DataSource::Replay => lock(&replay).get_quote(symbol),
-                    DataSource::Live => live.get_quote(symbol),
+                let (replay, live, others) = (replay.clone(), live.clone(), by_market.clone());
+                Box::new(move |account, symbol| match account.source {
+                    DataSource::Replay => lock(&replay).get_quote_on(&account.market(), symbol),
+                    DataSource::Live => {
+                        let market = account.market();
+                        if market == ExchangeId::okx() {
+                            return live.get_quote(symbol);
+                        }
+                        live_feed::market_feed(&others, &market)?.get_quote(symbol)
+                    }
                 })
             },
             now: {
@@ -704,7 +793,7 @@ impl Runtime {
             replay_idle: Vec::new(),
             signal_raised: false,
             replay,
-            feeds: LiveFeeds::new(live),
+            feeds: LiveFeeds::new(live, by_market),
             news,
             instruments: builtin
                 .iter()
@@ -714,6 +803,8 @@ impl Runtime {
                 &builtin,
             )),
             builtin,
+            removed_pairs: Vec::new(),
+            exchange_pairs: Default::default(),
             replay_history: false,
             replay_download: None,
             replay_error: None,
@@ -733,6 +824,7 @@ impl Runtime {
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,
             pending_plugins: Default::default(),
+            integrations: exchanges.integrations,
             plugins_changing: Default::default(),
             catalog: exchanges.catalog,
             catalog_installs: Default::default(),
@@ -771,10 +863,13 @@ impl Runtime {
             runtime.feeds.okx.track(&spec.symbol);
             runtime.register_instrument(spec);
         }
+        runtime.load_removed_pairs()?;
+        runtime.load_exchange_pairs()?;
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;
             runtime.load_plain_notification_channels()?;
+            runtime.load_plain_integration_configs()?;
         }
         // All durable state is in SQLite; only the tape cursor needs seeking.
         if let Some(cursor) = get_setting::<i64>(runtime.connection(), "replay.cursor")? {
@@ -828,6 +923,7 @@ impl Runtime {
             secrets.extend(session.secrets.iter().map(|s| s.to_string()));
         }
         secrets.extend(self.notification_secrets());
+        secrets.extend(self.integration_secrets());
         secrets
     }
 
@@ -910,7 +1006,7 @@ impl Runtime {
     }
 
     /// [`Self::exchange_specs`] for the exchange `account_id` trades on. An account that cannot
-    /// be read, or a paper one, gets OKX's, as every account did before.
+    /// be read gets OKX's, as every account did before.
     pub(super) fn account_specs(&self, account_id: &str) -> Cow<'_, [InstrumentSpecification]> {
         let (exchange, environment) = self
             .engine
@@ -918,9 +1014,15 @@ impl Runtime {
             .get_account(account_id)
             .ok()
             .flatten()
-            .and_then(|account| execution::exchange_of(&account.venue))
-            .unwrap_or_else(|| (ExchangeId::okx(), Environment::Demo));
-        Cow::Owned(self.environment_specs(&exchange, environment))
+            .map(|account| match execution::exchange_of(&account.venue) {
+                Some((exchange, environment)) => (exchange, Some(environment)),
+                None => (account.market(), None),
+            })
+            .unwrap_or_else(|| (ExchangeId::okx(), None));
+        match environment {
+            Some(environment) => Cow::Owned(self.environment_specs(&exchange, environment)),
+            None => self.exchange_specs(&exchange),
+        }
     }
 
     /// [`Self::exchange_specs`] as an account in `environment` sees them. Where a listing is
@@ -1024,7 +1126,12 @@ impl Runtime {
                 plugins::article(&name).to_ascii_lowercase()
             )
         } else {
-            format!("{name} does not list {symbol}")
+            match self.exchange_listings.get(exchange) {
+                Some(listed) if listed.iter().any(|spec| spec.symbol == symbol) => {
+                    exchange_pairs::not_in_list(exchange, symbol)
+                }
+                _ => format!("{name} does not list {symbol}"),
+            }
         })
     }
 
@@ -1048,10 +1155,16 @@ impl Runtime {
     /// open a position. A held position on one still closes reduce-only, so the web offers its
     /// exit with this text instead of an entry.
     pub fn pending_pairs(&self, exchange: &ExchangeId) -> Vec<(InstrumentSpecification, String)> {
-        let Some(pending) = self.exchange_pending.get(exchange) else {
-            return Vec::new();
-        };
-        let mut specs: Vec<_> = pending.specs().cloned().collect();
+        let pending = self.exchange_pending.get(exchange);
+        let pending = pending
+            .into_iter()
+            .flat_map(|pending| pending.specs().cloned());
+        let mut specs = self.offered_on(exchange, pending.collect());
+        // A paper position or order on a pair the exchange no longer lists: only its exit, so
+        // the web can still offer it.
+        if self.exchange_listings.contains_key(exchange) {
+            specs.extend(self.retained_paper(exchange));
+        }
         specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         specs
             .into_iter()
@@ -1077,7 +1190,7 @@ impl Runtime {
     }
 
     /// Ruling 7: `exchange`'s registry is the contracts its plugin listed that MochiPrep uses,
-    /// the built-in pairs, the pairs the owner added, and any pair an agent or a position or open
+    /// the exchange's own pair list, and any pair an agent or a position or open
     /// order on one of its accounts uses. A pair the exchange does not list is left out, so
     /// nothing is sized for it and its agents skip it. Its running feed follows: pairs that joined
     /// are tracked, pairs that left are not. Nothing happens before the plugin has listed.
@@ -1086,16 +1199,33 @@ impl Runtime {
     /// kept aside as pending instead, so refusals, sizing, agents and the web treat it as not
     /// listed yet; the next connect reads its brackets.
     pub(super) fn refresh_exchange_registry(&mut self, exchange: &ExchangeId) {
+        if !self.exchange_listings.contains_key(exchange) {
+            return;
+        }
+        let shown = self.listing_view(exchange);
+        self.rebuild_exchange_registry(exchange);
+        // The web reads the registry and the pending pairs: a reinstall, a bracket read or a
+        // refused connect changes them without any other event.
+        if self.listing_view(exchange) != shown {
+            self.invalidate(&[Topic::Instruments]);
+        }
+    }
+
+    /// What the web is shown of `exchange`'s contracts, to see whether a refresh changed it.
+    fn listing_view(&self, exchange: &ExchangeId) -> (Vec<InstrumentSpecification>, Vec<String>) {
+        let retained = self.retained_paper(exchange);
+        let retained = retained.into_iter().map(|spec| spec.symbol).collect();
+        (self.known_specs(exchange), retained)
+    }
+
+    fn rebuild_exchange_registry(&mut self, exchange: &ExchangeId) {
         let Some(listed) = self.exchange_listings.get(exchange) else {
             return;
         };
-        let mut wanted: std::collections::HashSet<String> = DEFAULT_SYMBOLS
-            .iter()
-            .map(|symbol| symbol.to_string())
-            .chain(self.instruments.iter().map(|spec| spec.symbol.clone()))
-            .collect();
+        let mut wanted: std::collections::HashSet<String> =
+            self.pair_list(exchange).into_iter().collect();
         let (in_use, complete) = self.symbols_in_use(exchange);
-        wanted.extend(in_use);
+        wanted.extend(in_use.iter().cloned());
         // A store read that failed may have hidden a pair an open position needs to size its
         // close. Exits stay possible: every pair already registered stays until a full read.
         if !complete {
@@ -1127,27 +1257,43 @@ impl Runtime {
             }
         }
         // Pending pairs are tracked too: a held position on one needs quotes for its agent's
-        // exit or protection. The web's quotes still leave them out (`live_quotes_on`).
+        // exit or protection. The web's quotes still leave them out (`live_quotes_on`). So is a
+        // pair the exchange no longer lists that a paper position or order still uses, for its
+        // exit: the paper engine keeps its last spec (see `refresh_paper_market`).
+        let held: std::collections::HashSet<String> = self
+            .engine
+            .market_instruments(exchange)
+            .into_iter()
+            .flat_map(|registry| registry.specs())
+            .map(|spec| spec.symbol.clone())
+            .filter(|symbol| !complete || in_use.contains(symbol))
+            .collect();
         let before: Vec<String> = self
             .known_specs(exchange)
             .into_iter()
             .map(|spec| spec.symbol)
             .collect();
         if let Some(feed) = self.feeds.other(exchange).map(|feed| feed.feed.clone()) {
-            for symbol in &before {
-                let kept = registry.get(symbol).is_some() || pending.get(symbol).is_some();
-                if !kept && !self.builtin.contains(&symbol.as_str()) {
+            // A plugin's feed follows the built-in pairs unless told otherwise.
+            let default = DEFAULT_SYMBOLS.iter().copied();
+            for symbol in before.iter().map(String::as_str).chain(default) {
+                let kept = registry.get(symbol).is_some()
+                    || pending.get(symbol).is_some()
+                    || held.contains(symbol);
+                if !kept {
                     feed.untrack(symbol);
                 }
             }
             for spec in registry.specs().chain(pending.specs()) {
-                if !self.builtin.contains(&spec.symbol.as_str()) {
-                    feed.track(&spec.symbol);
-                }
+                feed.track(&spec.symbol);
+            }
+            for symbol in &held {
+                feed.track(symbol);
             }
         }
         *self.exchange_instruments.for_exchange_mut(exchange) = registry;
         self.exchange_pending.insert(exchange.clone(), pending);
+        self.refresh_paper_market(exchange, &in_use, complete);
     }
 
     /// Ruling 7: what a connect read of `exchange`'s per-account brackets, kept as the stricter
@@ -1169,12 +1315,13 @@ impl Runtime {
             };
             known.insert(symbol, merged);
         }
+        self.save_brackets(exchange);
         self.refresh_exchange_registry(exchange);
     }
 
-    /// The stricter of both environments' brackets, which the shared registry (and so the web's
-    /// pair list) is built from.
-    fn merged_brackets(
+    /// The stricter of both environments' brackets, over the ones an earlier session saved, which
+    /// the shared registry (and so the web's pair list and paper accounts) is built from.
+    pub(super) fn merged_brackets(
         &self,
         exchange: &ExchangeId,
     ) -> std::collections::HashMap<String, exchange::Bracket> {
@@ -1191,15 +1338,9 @@ impl Runtime {
                 merged.insert(symbol.clone(), next);
             }
         }
-        merged
-    }
-
-    /// Every other exchange's registry again, after the owner's pairs changed.
-    fn refresh_exchange_registries(&mut self) {
-        let exchanges: Vec<ExchangeId> = self.exchange_listings.keys().cloned().collect();
-        for exchange in exchanges {
-            self.refresh_exchange_registry(&exchange);
-        }
+        let mut all = self.saved_brackets(exchange);
+        all.extend(merged);
+        all
     }
 
     /// The pairs the agents, positions and open orders of `exchange`'s accounts use, and whether
@@ -1224,9 +1365,7 @@ impl Runtime {
             }
         }
         .into_iter()
-        .filter(|account| {
-            execution::exchange_of(&account.venue).is_some_and(|(x, _)| x == *exchange)
-        })
+        .filter(|account| account.market() == *exchange)
         .collect();
         match rows::list_agents(self.connection()) {
             Ok(agents) => {
@@ -1255,6 +1394,10 @@ impl Runtime {
                 Err(error) => read("open orders", &error),
             }
         }
+        // The loaded replay's pairs on this exchange: its accounts are filled by these specs.
+        let replayed = lock(&self.replay).markets().into_iter();
+        let replayed = replayed.filter(|(market, _)| market == exchange);
+        symbols.extend(replayed.map(|(_, symbol)| symbol));
         (symbols, complete)
     }
 
@@ -1283,7 +1426,7 @@ impl Runtime {
             }
         }
         self.stop_exchange_feed(exchange);
-        // Its quotes go to the web app with their exchange, never to the paper engine.
+        // Its quotes go to the web app and the paper engine with their exchange.
         let (senders, (mut quotes, _statuses)) = FeedSenders::new();
         let Some(feed) = plugin_feed::PluginFeed::new(supervisor.clone(), &manifest, &senders)
         else {
@@ -1303,9 +1446,15 @@ impl Runtime {
         });
         let feed: Arc<dyn LiveFeed> = Arc::new(feed);
         // With the pairs waiting for their brackets, as `refresh_exchange_registry` tracks them.
-        for spec in self.known_specs(exchange) {
-            if !self.builtin.contains(&spec.symbol.as_str()) {
-                feed.track(&spec.symbol);
+        let mut known = self.known_specs(exchange);
+        known.extend(self.retained_paper(exchange));
+        for spec in &known {
+            feed.track(&spec.symbol);
+        }
+        for symbol in DEFAULT_SYMBOLS {
+            let follows = known.iter().any(|spec| spec.symbol == symbol);
+            if !follows && !self.offers_on(exchange, symbol) {
+                feed.untrack(symbol);
             }
         }
         feed.start();
@@ -1376,38 +1525,58 @@ impl Runtime {
     }
 
     /// The second half of Node's `addInstrument`, once the spec has come fresh from OKX: saved,
-    /// registered, tracked live. Another exchange that listed the pair registers and tracks it
-    /// now too, with its own spec, so its accounts need no new connect for it.
+    /// registered, tracked live. For OKX only: every other exchange has its own list.
     pub fn add_instrument(&mut self, spec: InstrumentSpecification) -> Result<(), ApiError> {
         save_instrument(self.connection(), &spec).map_err(|e| self.api_error(e))?;
         let symbol = spec.symbol.clone();
         self.register_instrument(spec);
         self.feeds.okx.track(&symbol);
-        self.refresh_exchange_registries();
         self.invalidate(&[Topic::Instruments]);
         Ok(())
     }
 
-    /// Node's `removeInstrument`, refusals in its order. Positions are Node's `positionsOf`: a
+    /// Node's `removeInstrument`, refusals in its order, and the built-in pairs too. Positions are Node's `positionsOf`: a
     /// connected exchange account's from its last sync, none for a disconnected one.
     pub fn remove_instrument(&mut self, symbol: &str) -> Result<(), ApiError> {
-        if self.builtin.contains(&symbol) {
-            return Err(ApiError::bad_request(format!("{symbol} is built in")));
-        }
-        if !self.has_instrument(symbol) {
+        if !self.offers(symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair"
             )));
         }
+        if self.instruments.len() - self.removed_pairs.len() <= 1 {
+            return Err(ApiError::bad_request("Keep at least one pair"));
+        }
+        self.assert_unused_on(&ExchangeId::okx(), symbol)?;
+        if self.builtin.contains(&symbol) {
+            return self.remove_builtin(symbol);
+        }
+        delete_instrument(self.connection(), symbol).map_err(|e| self.api_error(e))?;
+        self.feeds.okx.untrack(symbol);
+        self.unregister_instrument(symbol);
+        self.invalidate(&[Topic::Instruments]);
+        Ok(())
+    }
+
+    /// Refuses when an agent, a position or an open order on one of `exchange`'s accounts uses
+    /// `symbol`. The same symbol on another exchange is another pair.
+    fn assert_unused_on(&self, exchange: &ExchangeId, symbol: &str) -> Result<(), ApiError> {
         let agents = rows::list_agents(self.connection()).map_err(|e| self.api_error(e))?;
+        let store = self.engine.store();
+        let accounts = store.list_accounts().map_err(|e| self.api_error(e))?;
+        let elsewhere = |id: &str| {
+            let account = accounts.iter().find(|account| account.id == id);
+            account.is_some_and(|account| account.market() != *exchange)
+        };
         if agents
             .iter()
-            .any(|agent| agent.symbols.iter().any(|s| s == symbol))
+            .any(|agent| !elsewhere(&agent.account_id) && agent.symbols.iter().any(|s| s == symbol))
         {
             return Err(ApiError::bad_request("Agents still use this pair"));
         }
-        let store = self.engine.store();
-        for account in store.list_accounts().map_err(|e| self.api_error(e))? {
+        for account in &accounts {
+            if account.market() != *exchange {
+                continue;
+            }
             let held = if account.venue == AccountVenue::Paper {
                 store
                     .list_open_positions(&account.id)
@@ -1439,11 +1608,6 @@ impl Runtime {
                 )));
             }
         }
-        delete_instrument(self.connection(), symbol).map_err(|e| self.api_error(e))?;
-        self.feeds.okx.untrack(symbol);
-        self.unregister_instrument(symbol);
-        self.refresh_exchange_registries();
-        self.invalidate(&[Topic::Instruments]);
         Ok(())
     }
 
@@ -1524,35 +1688,79 @@ impl Runtime {
 
     // ---- market ---------------------------------------------------------------------------
 
-    /// Custom pairs exist only on live data: the replay tape has just the built-in pairs.
+    /// A replay account trades only the pairs on its replay: the ones the owner chose for the
+    /// recorded history, or the built-in ones on the synthetic tape.
     pub fn assert_tradable(&self, symbol: &str, source: DataSource) -> Result<(), ApiError> {
         if !self.instruments.iter().any(|spec| spec.symbol == symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair. Add it in Settings first."
             )));
         }
-        if source == DataSource::Replay && !self.builtin.contains(&symbol) {
+        if source == DataSource::Replay && !self.replay_history && !self.builtin.contains(&symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} has no replay data. Use a Live OKX account."
             )));
         }
         if source == DataSource::Replay {
             self.assert_replay_loaded()?;
+            if self.replay_history && !lock(&self.replay).has(symbol) {
+                return Err(ApiError::bad_request(format!(
+                    "The loaded replay has no {symbol}. Open the replay data and choose it."
+                )));
+            }
         }
         Ok(())
+    }
+
+    /// [`Self::assert_listed_on`], and the owner keeps the pair on that exchange.
+    pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+        let exchange = account.market();
+        if exchange == ExchangeId::okx() {
+            self.assert_not_removed(symbol)?;
+        }
+        self.assert_listed_on(account, symbol)?;
+        // The replay's pairs were picked from the list when it was loaded.
+        if account.source == DataSource::Replay && exchange != ExchangeId::okx() {
+            return Ok(());
+        }
+        self.assert_offered_on(&exchange, symbol)
+    }
+
+    /// A replay account on another exchange trades the loaded replay's pairs of that exchange,
+    /// whatever the exchange lists today: the bars are from when it listed them.
+    fn assert_replayed_on(&self, exchange: &ExchangeId, symbol: &str) -> Result<(), ApiError> {
+        self.assert_replay_loaded()?;
+        let replayed = lock(&self.replay).has_on(exchange, symbol);
+        let known = self.engine.market_instruments(exchange);
+        if replayed && known.is_some_and(|registry| registry.get(symbol).is_some()) {
+            return Ok(());
+        }
+        Err(ApiError::bad_request(format!(
+            "The loaded replay has no {} {symbol}. Open the replay data and choose it.",
+            plugins::display_name(exchange)
+        )))
     }
 
     /// [`Self::assert_tradable`] for a pair on `account`, checked against the account's own
     /// exchange (ruling 7). A pair another exchange lists is tradable there even when it is not
     /// an added OKX pair, and one it does not list is not. Before that exchange's registry is
-    /// known, the added OKX pairs are the rule, as before.
-    pub fn assert_tradable_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
+    /// known, its pair list is the rule; a paper account waits for the contracts instead.
+    fn assert_listed_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
         let exchange = Self::market_exchange(account);
         if exchange == ExchangeId::okx() {
             return self.assert_tradable(symbol, account.source);
         }
+        if account.source == DataSource::Replay {
+            return self.assert_replayed_on(&exchange, symbol);
+        }
         if self.contract_registry(&exchange).is_none() {
-            return self.assert_tradable(symbol, account.source);
+            if account.venue == AccountVenue::Paper {
+                return Err(ApiError::bad_request(format!(
+                    "{}'s contracts are not loaded yet. Try again in a moment.",
+                    plugins::display_name(&exchange)
+                )));
+            }
+            return self.assert_offered_on(&exchange, symbol);
         }
         let environment =
             execution::exchange_of(&account.venue).map(|(_, environment)| environment);
@@ -1562,22 +1770,21 @@ impl Runtime {
         }
     }
 
-    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A pair waiting
-    /// for its brackets can still be exited: exits stay possible, and need no leverage or
-    /// margin rate.
+    /// [`Self::assert_tradable_on`] for an order that only reduces a position. A removed pair, or
+    /// one waiting for its brackets, can still be exited: exits stay possible, and need no
+    /// leverage or margin rate.
     pub fn assert_exit_on(&self, account: &PaperAccount, symbol: &str) -> Result<(), ApiError> {
-        if let Some((exchange, environment)) = execution::exchange_of(&account.venue) {
-            if self.awaits_brackets_in(&exchange, environment, symbol) {
-                return Ok(());
-            }
+        if self.awaits_brackets_for(account, symbol) || self.holds_paper(account, symbol) {
+            return Ok(());
         }
-        self.assert_tradable_on(account, symbol)
+        self.assert_listed_on(account, symbol)
     }
 
-    /// The latest quote of every registered pair that has one, in registry order.
+    /// The latest quote of every offered pair that has one, in registry order.
     pub fn quotes(&self, source: DataSource) -> Vec<Quote> {
         self.instruments
             .iter()
+            .filter(|spec| !self.is_removed(&spec.symbol))
             .filter_map(|spec| match source {
                 DataSource::Replay => lock(&self.replay).get_quote(&spec.symbol),
                 DataSource::Live => self.feeds.okx.get_quote(&spec.symbol),
@@ -1592,7 +1799,7 @@ impl Runtime {
         let Some(feed) = self.feeds.get(exchange) else {
             return Vec::new();
         };
-        self.contract_specs(exchange)
+        self.offered_on(exchange, self.contract_specs(exchange))
             .iter()
             .filter_map(|spec| feed.get_quote(&spec.symbol))
             .collect()
@@ -1601,6 +1808,34 @@ impl Runtime {
     /// Replay candles, oldest first. Live candles come from the live feed, awaited by the route.
     pub fn replay_candles(&self, symbol: &str, timeframe: Timeframe, limit: usize) -> Vec<Candle> {
         lock(&self.replay).get_candles(symbol, timeframe, limit)
+    }
+
+    /// [`Self::replay_candles`] of another exchange's pair on the loaded replay.
+    pub fn replay_candles_on(
+        &self,
+        exchange: &ExchangeId,
+        symbol: &str,
+        timeframe: Timeframe,
+        limit: usize,
+    ) -> Result<Vec<Candle>, ApiError> {
+        self.assert_replay_loaded()?;
+        let replay = lock(&self.replay);
+        if !replay.has_on(exchange, symbol) {
+            return Err(ApiError::bad_request(format!(
+                "The loaded replay has no {} {symbol}. Open the replay data and choose it.",
+                plugins::display_name(exchange)
+            )));
+        }
+        Ok(replay.get_candles_on(exchange, symbol, timeframe, limit))
+    }
+
+    /// The replay's latest quote of each of another exchange's pairs it plays.
+    pub fn replay_quotes_on(&self, exchange: &ExchangeId) -> Vec<Quote> {
+        let replay = lock(&self.replay);
+        let markets = replay.markets().into_iter();
+        let ours = markets.filter(|(market, _)| market == exchange);
+        ours.filter_map(|(market, symbol)| replay.get_quote_on(&market, &symbol))
+            .collect()
     }
 
     // ---- read models ----------------------------------------------------------------------
@@ -1629,6 +1864,12 @@ impl Runtime {
             },
             downloading: self.replay_download.as_ref().map(|d| d.fraction()),
             load_error: self.replay_error.clone(),
+            pairs: (loaded && self.replay_history).then(|| {
+                let markets = replay.markets().into_iter();
+                markets
+                    .map(|(exchange, symbol)| ReplayPair::new(exchange, symbol))
+                    .collect()
+            }),
         }
     }
 
@@ -1655,7 +1896,7 @@ impl Runtime {
             vault: self.vault_status()?,
             replay: self.replay_state(),
             feeds: self.feeds(),
-            instruments: self.instruments.clone(),
+            instruments: self.offered(self.instruments.clone()),
         })
     }
 
@@ -1900,7 +2141,7 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
                 Box::new(move |runtime| runtime.emit(ServerEvent::Feed { status }))
             }
             Wake::ExchangeQuote(exchange, quote) => {
-                Box::new(move |runtime| runtime.events.emit_exchange_quote(exchange, quote))
+                Box::new(move |runtime| runtime.on_exchange_quote(exchange, quote))
             }
             Wake::LiveTick => Box::new(Runtime::live_tick),
             Wake::Agent(completion) => Box::new(move |r| r.complete_cycle(*completion)),
@@ -1912,12 +2153,15 @@ async fn run(mut runtime: Runtime, mut inbox: mpsc::Receiver<Command>, mut live:
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&mut runtime))) {
             // The completion owns the reply and is dropped on unwind. Release only its
             // matching cycle so the replay barrier and later requests cannot be stranded.
+            runtime.recover_from_panic(panic.as_ref());
             if let Some((id, token)) = cycle {
                 if runtime.agents.active.get(&id) == Some(&token) {
-                    runtime.agents.active.remove(&id);
+                    let settled = catch_unwind(AssertUnwindSafe(|| runtime.abandon_cycle(&id)));
+                    if let Err(panic) = settled {
+                        runtime.recover_from_panic(panic.as_ref());
+                    }
                 }
             }
-            runtime.recover_from_panic(panic.as_ref());
         }
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| runtime.pump_replay())) {
             runtime.recover_from_panic(panic.as_ref());

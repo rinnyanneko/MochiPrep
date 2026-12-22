@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { TRADING_NAV } from './seed';
+import { freshAccount, freshAgent, removeAccount, removeAgent, stopAll, TRADING_NAV } from './seed';
 
 const usdt = (text: string | null) => Number((text ?? '').replace(/[^\d.-]/g, ''));
 
@@ -20,15 +20,26 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await page.getByRole('button', { name: 'Step 15 minutes' }).click();
   await expect(page.getByTestId('replay-time')).not.toHaveText(before ?? '');
 
-  await page.getByRole('button', { name: 'Review long' }).click();
+  await page.getByRole('button', { name: 'Review LONG' }).click();
   await page.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(1);
   await expect(page.getByTestId('trailing-trigger')).toHaveCount(0);
 
+  // An order against the position says it closes it, before it is placed.
+  const ticket = page.getByTestId('order-ticket');
+  await ticket.getByRole('button', { name: 'SHORT', exact: true }).click();
+  await ticket.getByLabel('Order size').fill('100');
+  await ticket.getByRole('button', { name: 'Review CLOSE LONG', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Confirm CLOSE LONG BTCUSDT' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await ticket.getByLabel('Order size').fill('5000');
+  await expect(ticket.getByRole('button', { name: 'Review CLOSE LONG → OPEN SHORT', exact: true })).toBeVisible();
+
   await page.getByRole('button', { name: /^Edit stop and target for/ }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: 'Percent' }).click();
-  await dialog.getByLabel('Trailing callback').fill('1');
+  // A new row closes everything, starts at once and trails by percent: an ordinary trailing stop.
+  await dialog.getByRole('button', { name: 'Add trailing stop' }).click();
+  await dialog.getByLabel('Callback (%)').fill('1');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -47,19 +58,63 @@ test('a replay paper account trades end to end: order, trailing stop, close, led
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByTestId('position-row')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Trade History' }).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
   await expect(page.getByTestId('ledger-audit')).toHaveText('Ledger balances match');
 
   // Account changes must remount the ticket and load only that account's preferences.
   await page.getByRole('button', { name: TRADING_NAV }).click();
-  await page.getByTestId('order-ticket').getByRole('button', { name: 'Short', exact: true }).click();
+  await page.getByTestId('order-ticket').getByRole('button', { name: 'SHORT', exact: true }).click();
   await page.getByLabel('Leverage', { exact: true }).fill('20');
   await page.getByRole('button', { name: 'New account' }).click();
   await page.getByRole('dialog').getByPlaceholder('My paper account').fill('Other paper');
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'Long', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'LONG', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Leverage', { exact: true })).toHaveValue('3');
   await page.getByLabel('Paper account').selectOption({ label: 'E2E paper' });
-  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'Short', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('order-ticket').getByRole('button', { name: 'SHORT', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Leverage', { exact: true })).toHaveValue('20');
+});
+
+test('a paper account is deleted after a confirmation, but not while an agent trades it', async ({ page, request }) => {
+  await freshAccount(request, 'Spare paper');
+  const gone = await freshAccount(request, 'Gone paper');
+  await freshAgent(request, 'Kept Mochi', 'momentum');
+  await stopAll(request);
+  await page.goto('/');
+  await page.getByRole('button', { name: TRADING_NAV }).click();
+  const picker = page.getByLabel('Paper account');
+  const dialog = page.getByRole('dialog');
+  // A confirmation open while another window deletes its account closes, instead of moving to the next account.
+  await picker.selectOption({ label: 'Gone paper' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dialog).toContainText('Delete Gone paper?');
+  await removeAccount(request, gone);
+  await expect(picker.locator('option', { hasText: 'Gone paper' })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+
+  await picker.selectOption({ label: 'Spare paper' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dialog).toContainText('Delete Spare paper?');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Spare paper' })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Spare paper' })).toHaveCount(0);
+  await expect(picker).not.toHaveValue('');
+
+  await picker.selectOption({ label: 'Kept Mochi account' });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(page.getByText('Delete the agents using this account first')).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(picker.locator('option', { hasText: 'Kept Mochi account' })).toHaveCount(1);
+
+  // Without its agent, the same account goes.
+  await removeAgent(request, 'Kept Mochi');
+  await dialog.getByRole('button', { name: 'Delete account' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.locator('option', { hasText: 'Kept Mochi account' })).toHaveCount(0);
 });

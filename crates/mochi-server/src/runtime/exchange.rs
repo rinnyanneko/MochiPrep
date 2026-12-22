@@ -301,7 +301,7 @@ pub struct Connected {
 
 /// What one account's contract reported beyond its size: the highest leverage and the
 /// maintenance margin rate, each only when reported (and positive).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Bracket {
     pub max_leverage: Option<u32>,
     pub maintenance_margin_rate: Option<Dec>,
@@ -327,6 +327,13 @@ impl Bracket {
     }
 }
 
+/// Why the contract check refused: the exchange refused a read, or what it answered no longer
+/// matches the specs orders are sized from.
+enum ContractRefusal {
+    Exchange(SyncFailure),
+    Mismatch(String),
+}
+
 /// Step 6: every registered pair, added ones included, since sizing reads these values on every
 /// order. One lookup per pair, in order, stopping at the first failure. Passed, it gives the
 /// leverage and maintenance margin each contract reported, which only an exchange whose public
@@ -334,23 +341,23 @@ impl Bracket {
 async fn contract_refusal(
     venue: &dyn VenueAdapter,
     specs: &[InstrumentSpecification],
-) -> Result<Vec<(String, Bracket)>, String> {
+) -> Result<Vec<(String, Bracket)>, ContractRefusal> {
     let mut brackets = Vec::new();
     for spec in specs {
-        let contract = venue
-            .contract(&spec.symbol)
-            .await
-            .map_err(|e| e.to_string())?;
+        let contract = venue.contract(&spec.symbol).await.map_err(|error| {
+            // The exchange refused the read: kept as its failure, so its code survives.
+            ContractRefusal::Exchange(SyncFailure::new(&error.into()))
+        })?;
         // `Number(a) !== Number(b)`: NaN never matches, so a missing field refuses too.
         if js_string_to_number(&contract.contract_value)
             != js_string_to_number(&spec.venue_contract_value)
             || js_string_to_number(&contract.lot_size) != js_string_to_number(&spec.venue_lot_size)
         {
-            return Err(format!(
+            return Err(ContractRefusal::Mismatch(format!(
                 "{} contract specs for {} changed. Refusing to size orders from stale values.",
                 venue.name(),
                 spec.symbol
-            ));
+            )));
         }
         let bracket = Bracket {
             max_leverage: contract.max_leverage.filter(|&leverage| leverage > 0),
@@ -420,17 +427,22 @@ impl RuntimeHandle {
         if exchange == ExchangeId::okx() {
             return self.connect_steps(input, expected_account_id, epoch).await;
         }
+        let _connecting = self.use_plugin(&exchange).await?;
+        self.connect_steps(input, expected_account_id, epoch).await
+    }
+
+    /// Keeps `exchange`'s plugin from being stopped as idle while the guard lives.
+    pub(super) async fn use_plugin(&self, exchange: &ExchangeId) -> Result<Connecting, ApiError> {
         // Counted in the step that finds no idle stop of the plugin under way: a connect that
         // arrives while one is waits for it, then starts the plugin anew.
         let id = exchange.clone();
-        self.after_idle_stop(&exchange, move |r| r.note_connecting(&id, true))
+        self.after_idle_stop(exchange, move |r| r.note_connecting(&id, true))
             .await?;
         // Ended however the connect ends, a dropped request's included.
-        let _connecting = Connecting {
+        Ok(Connecting {
             runtime: self.downgrade(),
-            exchange,
-        };
-        self.connect_steps(input, expected_account_id, epoch).await
+            exchange: exchange.clone(),
+        })
     }
 
     async fn connect_steps(
@@ -527,14 +539,20 @@ impl RuntimeHandle {
         // 2-6. The checks that ask the exchange: its account config first, then each contract.
         let config = match adapter.account_config().await {
             Ok(config) => config,
-            Err(error) => return Err(self.refused(error.to_string(), &secrets).await),
+            Err(error) => {
+                let failure = SyncFailure::new(&error.into());
+                return Err(self.refused_for(&failure, &secrets).await);
+            }
         };
         if let Some(text) = key_refusal(&config, adapter.name(), environment) {
             return Err(self.refused(text, &secrets).await);
         }
         let brackets = match contract_refusal(&*adapter, &specs).await {
             Ok(brackets) => brackets,
-            Err(text) => return Err(self.refused(text, &secrets).await),
+            Err(ContractRefusal::Exchange(failure)) => {
+                return Err(self.refused_for(&failure, &secrets).await)
+            }
+            Err(ContractRefusal::Mismatch(text)) => return Err(self.refused(text, &secrets).await),
         };
         // Ruling 7: leverage and maintenance margin that only this account's contracts report.
         // Kept even if this connect is refused later: they are still the exchange's limits for
@@ -613,7 +631,7 @@ impl RuntimeHandle {
                     .await?;
                 return Err(match refusal {
                     Some(refusal) => refusal,
-                    None => self.refused(error.text.clone(), &secrets).await,
+                    None => self.refused_for(error, &secrets).await,
                 });
             }
         }
@@ -654,10 +672,21 @@ impl RuntimeHandle {
             Ok(error) | Err(error) => error,
         }
     }
+
+    /// [`Self::refused`] for a failure whose cause the operation log may name. The code in it
+    /// came from outside, so the key's own values are removed from it too.
+    async fn refused_for(&self, failure: &SyncFailure, secrets: &Secrets) -> ApiError {
+        let cause = redact_secrets(&failure.cause(), secrets.iter().map(|s| s.as_str()));
+        self.refused(failure.text.clone(), secrets)
+            .await
+            .with_log_cause(cause)
+            .with_refusal_code(failure.code.clone())
+    }
 }
 
-/// A connect to another exchange under way: while it lives, that exchange's plugin is in use.
-struct Connecting {
+/// A connect to another exchange, or a read of its contracts, under way: while it lives, that
+/// exchange's plugin is in use.
+pub(super) struct Connecting {
     runtime: WeakRuntimeHandle,
     exchange: ExchangeId,
 }
@@ -722,6 +751,7 @@ impl Runtime {
                     name,
                     source: mochi_domain::DataSource::Live,
                     venue: environment,
+                    market_exchange: None,
                     exchange_uid: Some(uid),
                     master_uid,
                     group_label: None,
@@ -978,6 +1008,14 @@ impl Runtime {
             }
         }
         self.invalidate(&[Topic::Exchange]);
+    }
+
+    /// Disarms one account and pauses the Auto agents that could not trade any more.
+    pub fn disarm_account(&mut self, id: &str) -> Result<(), ApiError> {
+        // Cleared before the account lookup: an unreadable store must not leave it armed.
+        self.disarm(Some(id));
+        self.require_account(id)?;
+        self.pause_disarmed_auto_agents(id)
     }
 
     /// After a disarm: an Auto agent on a disarmed real account would keep paying for AI calls

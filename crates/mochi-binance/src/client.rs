@@ -46,6 +46,9 @@ pub const TRIGGER_WOULD_FIRE_NOW: [i64; 2] = [-2021, -4142];
 /// success. (`-4059`, "No need to change position side.", is about the position mode and says
 /// nothing about the margin type, so it stays a refusal.)
 pub const MARGIN_TYPE_UNCHANGED: i64 = -4046;
+/// Binance refuses a stock or commodity order until the account owner has signed its TradFi
+/// agreement. MochiPrep never signs it: it says where it is done.
+pub const TRADFI_AGREEMENT_UNSIGNED: i64 = -4411;
 /// Binance's own words for these say the execution status is unknown (a backend timeout, an
 /// internal error, a disconnect), so they never read as a refusal.
 pub const OUTCOME_UNKNOWN: [i64; 4] = [-1007, -1006, -1000, -1001];
@@ -170,7 +173,19 @@ impl BinanceError {
 
 impl From<BinanceError> for VenueError {
     fn from(error: BinanceError) -> Self {
-        let display = error.to_string();
+        let mut display = error.to_string();
+        if matches!(
+            error,
+            BinanceError::Rejection {
+                code: TRADFI_AGREEMENT_UNSIGNED,
+                ..
+            }
+        ) {
+            display = format!(
+                "{}. Binance trades stock and commodity contracts only once you have signed its TradFi agreement: sign it on Binance yourself, then try again. MochiPrep never signs it for you.",
+                display.trim_end_matches('.')
+            );
+        }
         match error {
             BinanceError::Rejection { code, msg, kind } => VenueError::Rejection {
                 code: code.to_string(),

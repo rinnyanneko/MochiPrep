@@ -69,6 +69,14 @@ test('a Tauri signature of the manifest is decoded into the package', () => {
   );
 });
 
+test('an integration manifest keeps its kind and scopes', () => {
+  const integration = { kind: 'integration', id: 'acme', version: '1.0.0', protocol_version: 1, config_fields: [], domains: [], scopes: ['notify'] };
+  const { executable_sha256, target, ...rest } = JSON.parse(signedManifestText(JSON.stringify(integration), Buffer.from('exe'), TARGET));
+  assert.deepEqual(rest, integration);
+  assert.equal(target, TARGET);
+  assert.match(executable_sha256, /^[0-9a-f]{64}$/);
+});
+
 test('a manifest that already names a hash or target is refused', () => {
   const staticManifest = JSON.stringify({ id: 'okx', target: TARGET });
   assert.throws(() => signedManifestText(staticManifest, Buffer.from('x'), TARGET), /already/);
@@ -126,6 +134,31 @@ test('--unsigned writes a package with no signature, and resignPackage signs it 
   );
   assert.equal(both.status, 1);
   assert.match(both.stderr, /exactly one of --sign-key, --tauri-sig and --unsigned/);
+});
+
+test('a Dev build is packed at its Dev version and checked against the Dev key', (t) => {
+  const dir = tempDir(t);
+  const exePath = join(dir, 'plugin');
+  writeFileSync(exePath, Buffer.from('x'));
+  const key = generateKey();
+  const env = { ...process.env, MOCHIPREP_DEV_UPDATER_PUBKEY: Buffer.from(publicKeyText(key.publicKey, key.keyId)).toString('base64') };
+  const run = (args, runEnv = env) => spawnSync(process.execPath,
+    [script, '--exe', exePath, '--manifest', okxManifest, '--target', TARGET, ...args], { encoding: 'utf8', env: runEnv });
+  const dev = ['--dev-version', '0.2.2-dev.31'];
+  const text = join(dir, 'okx.json');
+  assert.equal(run([...dev, '--write-manifest', text]).status, 0);
+  assert.equal(JSON.parse(readFileSync(text, 'utf8')).version, '0.2.2-dev.31');
+
+  const sig = join(dir, 'okx.json.sig');
+  writeFileSync(sig, Buffer.from(sign(readFileSync(text), key, 'timestamp:1')).toString('base64'));
+  const out = join(dir, 'okx.mochiplugin');
+  const packed = run([...dev, '--tauri-sig', sig, '--out', out]);
+  assert.equal(packed.status, 0, packed.stderr);
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).publisher_key, publicKeyText(key.publicKey, key.keyId));
+  // The release key is not asked about a Dev package, nor the Dev key about a release.
+  assert.match(run(['--tauri-sig', sig, '--out', out]).stderr, /does not verify/);
+  assert.match(run([...dev, '--tauri-sig', sig, '--out', out], { ...env, MOCHIPREP_DEV_UPDATER_PUBKEY: '' }).stderr, /PUBKEY is not set/);
+  assert.match(run(['--dev-version', '0.2.2', '--write-manifest', text]).stderr, /expected a Dev version/);
 });
 
 test('the OKX manifest carries the workspace version', () => {

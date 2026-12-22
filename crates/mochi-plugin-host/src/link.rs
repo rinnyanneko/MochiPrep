@@ -6,18 +6,28 @@
 //! looks it up instead of resending.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::future::Future;
 #[cfg(feature = "test-seams")]
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 #[cfg(feature = "test-seams")]
 use mochi_exchange::venue::BoxFuture;
+use mochi_plugin_protocol::integration::{
+    IntegrationError, IntegrationEvent, IntegrationManifest, IntegrationRequest, FEATURE_SUGGEST,
+    INTEGRATION_PROTOCOL_VERSION,
+};
 use mochi_plugin_protocol::manifest::Manifest;
 use mochi_plugin_protocol::messages::{Envelope, Event, Line, Outcome, Request, WireError};
 use mochi_plugin_protocol::PROTOCOL_VERSION;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::Value;
 #[cfg(feature = "test-seams")]
 use tokio::io::DuplexStream;
@@ -35,7 +45,8 @@ use tracing::subscriber::Interest;
 use tracing::{Level, Metadata};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::install::{InstalledTrust, Installer};
+use crate::install::{InstalledTrust, InstallerOf};
+use crate::package::PackagedManifest;
 use crate::Redact;
 
 /// The `hello` handshake's limit.
@@ -48,6 +59,9 @@ const MAX_LOG_LINE: usize = 64 << 10;
 /// Requests are a few hundred bytes; the buffer is reserved once so the credentials in an
 /// `open_session` line are not left behind in a smaller allocation that grew.
 const REQUEST_CAPACITY: usize = 4 << 10;
+/// As [`REQUEST_CAPACITY`], for an integration's `configure`: the largest config, users and chats
+/// the server saves fit.
+const CONFIGURE_CAPACITY: usize = 1 << 20;
 const EVENT_CAPACITY: usize = 1024;
 #[cfg(feature = "test-seams")]
 const PIPE_CAPACITY: usize = 1 << 16;
@@ -64,22 +78,137 @@ const CHILD_ENV: &[&str] = &["PATH"];
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
+/// What one kind of plugin says over the link. Everything else about the link is shared.
+pub trait Protocol: Send + Sync + 'static {
+    type Manifest: PackagedManifest;
+    type Request: Serialize + Send + 'static;
+    type Event: DeserializeOwned + Clone + Send + 'static;
+    type Error: DeserializeOwned + Clone + fmt::Debug + PartialEq + Eq + Send + 'static;
+
+    fn hello() -> Self::Request;
+    /// How much to reserve for a request's line, so a secret in it is never left behind in a
+    /// buffer that grew.
+    fn capacity(request: &Self::Request) -> usize;
+    /// Wipes the plaintext secrets in a request once it is written.
+    fn scrub(request: &mut Self::Request);
+    /// The call an event reports progress for, and the minutes done.
+    fn progress(event: &Self::Event) -> Option<(u64, usize)>;
+    /// The outcome of a call whose answer could not be read: unknown.
+    fn unreadable(text: String) -> Self::Error;
+    /// The outcome of a call that was never sent.
+    fn invalid(text: String) -> Self::Error;
+    fn error_text(error: &Self::Error) -> String;
+}
+
+/// `mochi_plugin_protocol::messages`: an exchange.
+pub struct ExchangeProtocol;
+/// `mochi_plugin_protocol::integration`: a chat platform.
+pub struct IntegrationProtocol;
+
+impl Protocol for ExchangeProtocol {
+    type Manifest = Manifest;
+    type Request = Request;
+    type Event = Event;
+    type Error = WireError;
+
+    fn hello() -> Request {
+        Request::Hello {
+            protocol_version: PROTOCOL_VERSION,
+        }
+    }
+
+    fn capacity(_: &Request) -> usize {
+        REQUEST_CAPACITY
+    }
+
+    fn scrub(request: &mut Request) {
+        if let Request::OpenSession { credentials, .. } = request {
+            for value in credentials.values_mut() {
+                value.zeroize();
+            }
+        }
+    }
+
+    fn progress(event: &Event) -> Option<(u64, usize)> {
+        match event {
+            Event::HistoryProgress { id, minutes } => Some((*id, *minutes)),
+            _ => None,
+        }
+    }
+
+    fn unreadable(text: String) -> WireError {
+        WireError::Unknown { text }
+    }
+
+    fn invalid(text: String) -> WireError {
+        WireError::Invalid { text }
+    }
+
+    fn error_text(error: &WireError) -> String {
+        mochi_exchange::venue::VenueError::from(error.clone()).to_string()
+    }
+}
+
+impl Protocol for IntegrationProtocol {
+    type Manifest = IntegrationManifest;
+    type Request = IntegrationRequest;
+    type Event = IntegrationEvent;
+    type Error = IntegrationError;
+
+    fn hello() -> IntegrationRequest {
+        IntegrationRequest::Hello {
+            protocol_version: INTEGRATION_PROTOCOL_VERSION,
+            features: vec![FEATURE_SUGGEST.into()],
+        }
+    }
+
+    fn capacity(request: &IntegrationRequest) -> usize {
+        match request {
+            IntegrationRequest::Configure { .. } => CONFIGURE_CAPACITY,
+            _ => REQUEST_CAPACITY,
+        }
+    }
+
+    fn scrub(request: &mut IntegrationRequest) {
+        if let IntegrationRequest::Configure { config, .. } = request {
+            for value in config.values_mut() {
+                value.zeroize();
+            }
+        }
+    }
+
+    fn progress(_: &IntegrationEvent) -> Option<(u64, usize)> {
+        None
+    }
+
+    fn unreadable(text: String) -> IntegrationError {
+        IntegrationError::Unknown { text }
+    }
+
+    fn invalid(text: String) -> IntegrationError {
+        IntegrationError::Invalid { text }
+    }
+
+    fn error_text(error: &IntegrationError) -> String {
+        error.text().to_string()
+    }
+}
+
 /// Where a plugin runs. Outside tests only `Installed` exists, so nothing starts a plugin
 /// without checking its signature and hash first.
-#[derive(Clone)]
-pub enum PluginSource {
+pub enum SourceOf<P: Protocol> {
     /// An installed plugin. Every start, restarts included, first checks its files again
-    /// ([`Installer::verify_before_start`]), then starts the executable that passed; one that
+    /// ([`InstallerOf::verify_before_start`]), then starts the executable that passed; one that
     /// fails is never started.
     Installed {
-        installer: Arc<Installer>,
+        installer: Arc<InstallerOf<P::Manifest>>,
         id: String,
         /// The version the owner approved; another one on disk is not started.
         version: String,
         trust: InstalledTrust,
         /// The manifest the core already uses. A start whose verified files carry another one
         /// is refused, so the core never runs a plugin under rules it did not read.
-        manifest: Box<Manifest>,
+        manifest: Box<P::Manifest>,
     },
     /// A process started with arguments, for the scripted test plugin (`mochi-test-plugin`).
     #[cfg(feature = "test-seams")]
@@ -94,6 +223,37 @@ pub enum PluginSource {
     InProcess(Arc<dyn Fn(DuplexStream, DuplexStream) -> BoxFuture<'static, ()> + Send + Sync>),
 }
 
+pub type PluginSource = SourceOf<ExchangeProtocol>;
+pub type IntegrationSource = SourceOf<IntegrationProtocol>;
+
+// Not derived: that would ask for a protocol that can be cloned.
+impl<P: Protocol> Clone for SourceOf<P> {
+    fn clone(&self) -> Self {
+        match self {
+            SourceOf::Installed {
+                installer,
+                id,
+                version,
+                trust,
+                manifest,
+            } => SourceOf::Installed {
+                installer: installer.clone(),
+                id: id.clone(),
+                version: version.clone(),
+                trust: trust.clone(),
+                manifest: manifest.clone(),
+            },
+            #[cfg(feature = "test-seams")]
+            SourceOf::ProcessWithArgs { executable, args } => SourceOf::ProcessWithArgs {
+                executable: executable.clone(),
+                args: args.clone(),
+            },
+            #[cfg(feature = "test-seams")]
+            SourceOf::InProcess(run) => SourceOf::InProcess(run.clone()),
+        }
+    }
+}
+
 /// Why a plugin could not be started, or why the supervisor stopped restarting it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HostError {
@@ -101,10 +261,12 @@ pub enum HostError {
     Spawn(String),
     #[error("{0}")]
     Handshake(String),
-    #[error(
-        "The {name} plugin speaks protocol {version}; this MochiPrep needs {PROTOCOL_VERSION}"
-    )]
-    Protocol { name: String, version: u32 },
+    #[error("The {name} plugin speaks protocol {version}; this MochiPrep needs {needed}")]
+    Protocol {
+        name: String,
+        version: u32,
+        needed: u32,
+    },
     #[error("{0}")]
     Crashed(String),
     /// The installed plugin's files did not pass their check, so it was not started.
@@ -114,26 +276,29 @@ pub enum HostError {
 
 /// How one call ended without an answer of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CallError {
+pub enum CallErrorOf<E> {
     /// The plugin answered with an error.
-    Wire(WireError),
+    Wire(E),
     TimedOut,
     /// The plugin stopped before it answered.
     Stopped,
 }
 
-struct Pending {
-    reply: oneshot::Sender<Outcome>,
+pub type CallError = CallErrorOf<WireError>;
+pub type IntegrationCallError = CallErrorOf<IntegrationError>;
+
+struct Pending<P: Protocol> {
+    reply: oneshot::Sender<Outcome<P::Error>>,
     /// Only for a call made with progress.
     progress: Option<mpsc::UnboundedSender<usize>>,
 }
 
 /// What the link's tasks share.
-struct Shared {
+struct Shared<P: Protocol> {
     /// `None` once the plugin stopped: nothing more can be answered.
-    pending: StdMutex<Option<HashMap<u64, Pending>>>,
+    pending: StdMutex<Option<HashMap<u64, Pending<P>>>>,
     stopped: watch::Sender<bool>,
-    events: broadcast::Sender<Event>,
+    events: broadcast::Sender<P::Event>,
     /// Longest first, so a secret that contains another is masked whole.
     secrets: StdMutex<Vec<Zeroizing<String>>>,
     redact: Redact,
@@ -148,15 +313,15 @@ struct Shared {
 /// One call in flight. Dropping it, when the call ends or its caller gives up, forgets the call;
 /// dropped while its line is being written, it stops the plugin, because the half-written line
 /// has broken the stream.
-struct InFlight<'a> {
-    shared: &'a Shared,
+struct InFlight<'a, P: Protocol> {
+    shared: &'a Shared<P>,
     id: u64,
     /// Set once the call holds the writer. While it only waits for another call's write, none of
     /// its line is out, so giving up then leaves a healthy plugin running.
     writing: bool,
 }
 
-impl Drop for InFlight<'_> {
+impl<P: Protocol> Drop for InFlight<'_, P> {
     fn drop(&mut self) {
         self.shared.take(self.id);
         if self.writing {
@@ -169,8 +334,8 @@ fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Shared {
-    fn register(&self, id: u64, pending: Pending) -> bool {
+impl<P: Protocol> Shared<P> {
+    fn register(&self, id: u64, pending: Pending<P>) -> bool {
         match lock(&self.pending).as_mut() {
             Some(map) => {
                 map.insert(id, pending);
@@ -180,7 +345,7 @@ impl Shared {
         }
     }
 
-    fn take(&self, id: u64) -> Option<Pending> {
+    fn take(&self, id: u64) -> Option<Pending<P>> {
         lock(&self.pending).as_mut()?.remove(&id)
     }
 
@@ -217,7 +382,7 @@ impl Shared {
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        match serde_json::from_slice::<Line>(line) {
+        match serde_json::from_slice::<Line<P::Event, P::Error>>(line) {
             Ok(Line::Reply(reply)) => match self.take(reply.id) {
                 Some(pending) => {
                     let _ = pending.reply.send(reply.outcome);
@@ -225,19 +390,21 @@ impl Shared {
                 // The call timed out and was given up already.
                 None => tracing::debug!("{} answered request {} late", self.plugin(), reply.id),
             },
-            Ok(Line::Event(Event::HistoryProgress { id, minutes })) => {
-                if let Some(Pending {
-                    progress: Some(progress),
-                    ..
-                }) = lock(&self.pending).as_ref().and_then(|map| map.get(&id))
-                {
-                    let _ = progress.send(minutes);
+            Ok(Line::Event(event)) => match P::progress(&event) {
+                Some((id, minutes)) => {
+                    if let Some(Pending {
+                        progress: Some(progress),
+                        ..
+                    }) = lock(&self.pending).as_ref().and_then(|map| map.get(&id))
+                    {
+                        let _ = progress.send(minutes);
+                    }
                 }
-            }
-            Ok(Line::Event(event)) => {
                 // No subscriber is fine: nobody is listening to the feed yet.
-                let _ = self.events.send(event);
-            }
+                None => {
+                    let _ = self.events.send(event);
+                }
+            },
             Err(error) => {
                 // Never the line itself; serde's text can quote it, so it is masked first.
                 tracing::warn!(
@@ -264,9 +431,7 @@ impl Shared {
         };
         if let Some(pending) = self.take(id) {
             let text = format!("{} sent an answer that could not be read", self.plugin());
-            let _ = pending
-                .reply
-                .send(Outcome::Err(WireError::Unknown { text }));
+            let _ = pending.reply.send(Outcome::Err(P::unreadable(text)));
         }
     }
 
@@ -281,16 +446,21 @@ impl Shared {
 }
 
 /// The core's connection to one running plugin. Dropping it kills the plugin.
-pub struct PluginLink {
-    shared: Arc<Shared>,
+pub struct LinkOf<P: Protocol> {
+    shared: Arc<Shared<P>>,
     writer: Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>,
     next_id: AtomicU64,
+    /// Held while waiting for the process to exit, which wakes only the last to ask.
+    exit: Mutex<()>,
     pid: Option<u32>,
     /// The stdout reader, the stderr logger and an in-process plugin's task.
     tasks: Vec<JoinHandle<()>>,
 }
 
-impl Drop for PluginLink {
+pub type PluginLink = LinkOf<ExchangeProtocol>;
+pub type IntegrationLink = LinkOf<IntegrationProtocol>;
+
+impl<P: Protocol> Drop for LinkOf<P> {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
@@ -299,13 +469,24 @@ impl Drop for PluginLink {
     }
 }
 
-impl PluginLink {
+impl<P: Protocol> LinkOf<P> {
     /// Starts the plugin and reads its manifest with `hello`. `redact` masks every text the host
     /// logs about it, stderr included.
     pub async fn connect(
-        source: PluginSource,
+        source: SourceOf<P>,
         redact: Redact,
-    ) -> Result<(PluginLink, Manifest), HostError> {
+    ) -> Result<(LinkOf<P>, P::Manifest), HostError> {
+        let (link, signed) = Self::start(source, redact).await?;
+        let manifest = link.hello(signed).await?;
+        Ok((link, manifest))
+    }
+
+    /// Starts the plugin, without a word to it yet. Also returns an installed plugin's verified
+    /// manifest, for [`Self::hello`].
+    pub(crate) async fn start(
+        source: SourceOf<P>,
+        redact: Redact,
+    ) -> Result<(LinkOf<P>, Option<P::Manifest>), HostError> {
         let shared = Arc::new(Shared {
             pending: StdMutex::new(Some(HashMap::new())),
             stopped: watch::Sender::new(false),
@@ -319,8 +500,8 @@ impl PluginLink {
         let mut tasks = Vec::new();
         // The manifest the core verified, for an installed plugin: its name and id, not the ones
         // the plugin's own `hello` claims, are what texts and the log target use.
-        let ((writer, reader, child), signed): (Pipes, Option<Manifest>) = match source {
-            PluginSource::Installed {
+        let ((writer, reader, child), signed): (Pipes, Option<P::Manifest>) = match source {
+            SourceOf::Installed {
                 installer,
                 id,
                 version,
@@ -352,13 +533,13 @@ impl PluginLink {
                 (pipes, Some(*manifest))
             }
             #[cfg(feature = "test-seams")]
-            PluginSource::ProcessWithArgs { executable, args } => {
+            SourceOf::ProcessWithArgs { executable, args } => {
                 let mut command = Command::new(&executable);
                 command.args(args);
                 (spawn(command, &shared, &mut tasks)?, None)
             }
             #[cfg(feature = "test-seams")]
-            PluginSource::InProcess(run) => {
+            SourceOf::InProcess(run) => {
                 let (core_in, plugin_in) = tokio::io::duplex(PIPE_CAPACITY);
                 let (plugin_out, core_out) = tokio::io::duplex(PIPE_CAPACITY);
                 tasks.push(tokio::spawn(run(plugin_in, plugin_out)));
@@ -368,99 +549,116 @@ impl PluginLink {
         tasks.push(tokio::spawn(read_lines(reader, shared.clone())));
         let pid = child.as_ref().and_then(Child::id);
         *lock(&shared.child) = child;
-        let link = PluginLink {
+        let link = LinkOf {
             shared,
             writer: Mutex::new(Some(writer)),
             next_id: AtomicU64::new(1),
+            exit: Mutex::new(()),
             pid,
             tasks,
         };
-        let manifest = link.hello(signed).await?;
-        Ok((link, manifest))
+        Ok((link, signed))
     }
 
     /// The handshake. With `signed`, the verified manifest of an installed plugin, a plugin
     /// whose `hello` names another id is refused, and `signed` is the manifest returned.
-    async fn hello(&self, signed: Option<Manifest>) -> Result<Manifest, HostError> {
-        let hello = Request::Hello {
-            protocol_version: PROTOCOL_VERSION,
-        };
+    pub(crate) async fn hello(
+        &self,
+        signed: Option<P::Manifest>,
+    ) -> Result<P::Manifest, HostError> {
         let value = self
-            .call(hello, HELLO_TIMEOUT)
+            .call(P::hello(), HELLO_TIMEOUT)
             .await
             .map_err(|error| match error {
-                CallError::TimedOut => {
+                CallErrorOf::TimedOut => {
                     HostError::Handshake("The plugin did not answer its handshake in time".into())
                 }
-                CallError::Stopped => {
+                CallErrorOf::Stopped => {
                     HostError::Handshake("The plugin stopped during its handshake".into())
                 }
-                CallError::Wire(error) => HostError::Handshake(format!(
+                CallErrorOf::Wire(error) => HostError::Handshake(format!(
                     "The plugin refused its handshake: {}",
-                    self.shared
-                        .mask(&mochi_exchange::venue::VenueError::from(error).to_string())
+                    self.shared.mask(&P::error_text(&error))
                 )),
             })?;
-        let manifest: Manifest = serde_json::from_value(value).map_err(|error| {
+        let manifest: P::Manifest = serde_json::from_value(value).map_err(|error| {
             HostError::Handshake(format!(
                 "The plugin's manifest could not be read: {}",
                 self.shared.mask(&error.to_string())
             ))
         })?;
-        if manifest.protocol_version != PROTOCOL_VERSION {
+        if manifest.protocol_version() != P::Manifest::PROTOCOL {
             return Err(HostError::Protocol {
-                name: signed.map_or(manifest.name, |signed| signed.name),
-                version: manifest.protocol_version,
+                name: signed.as_ref().unwrap_or(&manifest).name().to_string(),
+                version: manifest.protocol_version(),
+                needed: P::Manifest::PROTOCOL,
             });
         }
         if let Some(signed) = &signed {
-            if manifest.id != signed.id {
+            if manifest.id() != signed.id() {
                 return Err(HostError::Invalid(format!(
                     "The {} plugin's handshake names another plugin than its signed manifest",
-                    signed.name
+                    signed.name()
                 )));
             }
         }
         let manifest = signed.unwrap_or(manifest);
-        let _ = self.shared.name.set(manifest.name.clone());
+        let _ = self.shared.name.set(manifest.name().to_string());
         let _ = self
             .shared
             .log_site
-            .set(StderrSite::for_plugin(&manifest.id));
+            .set(StderrSite::for_plugin(manifest.id()));
         Ok(manifest)
     }
 
     /// Sends `request` and waits up to `timeout` for its answer.
-    pub async fn call(&self, request: Request, timeout: Duration) -> Result<Value, CallError> {
+    pub async fn call(
+        &self,
+        request: P::Request,
+        timeout: Duration,
+    ) -> Result<Value, CallErrorOf<P::Error>> {
+        let answer = self.exchange(request, timeout, None).await;
+        answer.unwrap_or(Err(CallErrorOf::Stopped))
+    }
+
+    /// As [`LinkOf::call`], but `None` when the plugin had stopped before any of `request` was
+    /// written, so it is safe to send to the next one. `Stopped` says nothing of the kind.
+    pub async fn call_unless_stopped(
+        &self,
+        request: P::Request,
+        timeout: Duration,
+    ) -> Option<Result<Value, CallErrorOf<P::Error>>> {
         self.exchange(request, timeout, None).await
     }
 
-    /// As [`PluginLink::call`], for `history_bars`: each progress event calls `on_progress`
+    /// As [`LinkOf::call`], for `history_bars`: each progress event calls `on_progress`
     /// with the minutes done and starts the timeout again.
     pub async fn call_with_progress(
         &self,
-        request: Request,
+        request: P::Request,
         timeout: Duration,
         on_progress: &(dyn Fn(usize) + Send + Sync),
-    ) -> Result<Value, CallError> {
-        self.exchange(request, timeout, Some(on_progress)).await
+    ) -> Result<Value, CallErrorOf<P::Error>> {
+        let answer = self.exchange(request, timeout, Some(on_progress)).await;
+        answer.unwrap_or(Err(CallErrorOf::Stopped))
     }
 
+    /// `None` when the plugin had stopped before the request was registered: nothing was written.
     async fn exchange(
         &self,
-        request: Request,
+        request: P::Request,
         timeout: Duration,
         on_progress: Option<&(dyn Fn(usize) + Send + Sync)>,
-    ) -> Result<Value, CallError> {
+    ) -> Option<Result<Value, CallErrorOf<P::Error>>> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut envelope = Envelope { id, request };
-        let mut line = Zeroizing::new(Vec::with_capacity(REQUEST_CAPACITY));
+        let mut line = Zeroizing::new(Vec::with_capacity(P::capacity(&envelope.request)));
         let encoded = serde_json::to_writer(&mut *line, &envelope);
-        scrub(&mut envelope.request);
+        P::scrub(&mut envelope.request);
         if encoded.is_err() {
-            return Err(CallError::Wire(WireError::Invalid {
-                text: "The request could not be written".into(),
-            }));
+            return Some(Err(CallErrorOf::Wire(P::invalid(
+                "The request could not be written".into(),
+            ))));
         }
         line.push(b'\n');
 
@@ -473,7 +671,7 @@ impl PluginLink {
             None => (None, None),
         };
         if !self.shared.register(id, Pending { reply, progress }) {
-            return Err(CallError::Stopped);
+            return None;
         }
         let mut in_flight = InFlight {
             shared: &self.shared,
@@ -487,17 +685,17 @@ impl PluginLink {
             Ok(true) => in_flight.writing = false,
             Ok(false) => {
                 in_flight.writing = false;
-                return Err(CallError::Stopped);
+                return Some(Err(CallErrorOf::Stopped));
             }
             // Still queued behind another call's write: none of this line went out, and that
             // call's own deadline stops a plugin that no longer reads.
-            Err(_) if !in_flight.writing => return Err(CallError::TimedOut),
+            Err(_) if !in_flight.writing => return Some(Err(CallErrorOf::TimedOut)),
             // A plugin that stopped reading is hung, and a half-written line has broken the
             // stream, so the plugin is stopped; its calls in flight resolve as `Stopped`.
             Err(_) => {
                 drop(in_flight);
                 self.shut_down().await;
-                return Err(CallError::TimedOut);
+                return Some(Err(CallErrorOf::TimedOut));
             }
         }
         drop(line);
@@ -512,11 +710,11 @@ impl PluginLink {
                             report(done);
                         }
                     }
-                    return match outcome {
+                    return Some(match outcome {
                         Ok(Outcome::Ok(value)) => Ok(value),
-                        Ok(Outcome::Err(error)) => Err(CallError::Wire(error)),
-                        Err(_) => Err(CallError::Stopped),
-                    };
+                        Ok(Outcome::Err(error)) => Err(CallErrorOf::Wire(error)),
+                        Err(_) => Err(CallErrorOf::Stopped),
+                    });
                 }
                 Some(done) = next_progress(&mut progress_rx) => {
                     if let Some(report) = on_progress {
@@ -525,7 +723,7 @@ impl PluginLink {
                     deadline = Instant::now() + timeout;
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    return Err(CallError::TimedOut);
+                    return Some(Err(CallErrorOf::TimedOut));
                 }
             }
         }
@@ -533,7 +731,7 @@ impl PluginLink {
 
     /// `false` once the plugin's stdin is gone. A plugin that no longer reads can answer nothing
     /// more, so it is stopped then: the supervisor starts a new one, and sessions reopen on it.
-    async fn write(&self, line: &[u8], in_flight: &mut InFlight<'_>) -> bool {
+    async fn write(&self, line: &[u8], in_flight: &mut InFlight<'_, P>) -> bool {
         let mut writer = self.writer.lock().await;
         in_flight.writing = true;
         let Some(sink) = writer.as_mut() else {
@@ -558,18 +756,26 @@ impl PluginLink {
         }
     }
 
+    /// Ends the plugin without waiting for its process to exit; [`Self::stop`] still can.
+    pub(crate) fn kill(&self) {
+        self.shared.fail();
+    }
+
     /// Stops the plugin and waits until its process has exited, which releases its executable.
     pub async fn stop(&self) {
         self.shut_down().await;
-        // `shut_down` started the kill; this waits for the exit.
-        let child = lock(&self.shared.child).take();
-        if let Some(mut child) = child {
-            let _ = child.wait().await;
-        }
+        // `shut_down` started the kill; this waits for the exit. The child stays in its place
+        // meanwhile, so when this is given up another stop can still wait for it.
+        let _waiting = self.exit.lock().await;
+        std::future::poll_fn(|cx| match lock(&self.shared.child).as_mut() {
+            Some(child) => pin!(child.wait()).poll(cx).map(|_| ()),
+            None => Poll::Ready(()),
+        })
+        .await;
     }
 
-    /// The plugin's events: quotes and feed statuses.
-    pub fn events(&self) -> broadcast::Receiver<Event> {
+    /// The plugin's events, such as quotes and statuses.
+    pub fn events(&self) -> broadcast::Receiver<P::Event> {
         self.shared.events.subscribe()
     }
 
@@ -616,9 +822,9 @@ type Pipes = (
 );
 
 /// Starts the child with piped stdio and a cleared environment, and starts logging its stderr.
-fn spawn(
+fn spawn<P: Protocol>(
     mut command: Command,
-    shared: &Arc<Shared>,
+    shared: &Arc<Shared<P>>,
     tasks: &mut Vec<JoinHandle<()>>,
 ) -> Result<Pipes, HostError> {
     command
@@ -646,15 +852,6 @@ fn spawn(
     Ok((Box::new(stdin), Box::new(stdout), Some(child)))
 }
 
-/// The plaintext credentials in a request are wiped once it is written.
-fn scrub(request: &mut Request) {
-    if let Request::OpenSession { credentials, .. } = request {
-        for value in credentials.values_mut() {
-            value.zeroize();
-        }
-    }
-}
-
 async fn next_progress(receiver: &mut Option<mpsc::UnboundedReceiver<usize>>) -> Option<usize> {
     match receiver {
         Some(receiver) => receiver.recv().await,
@@ -672,7 +869,10 @@ async fn read_line<R: AsyncBufRead + Unpin>(
 }
 
 /// The plugin's stdout, until it ends; then every call in flight is stopped.
-async fn read_lines(reader: Box<dyn AsyncRead + Send + Unpin>, shared: Arc<Shared>) {
+async fn read_lines<P: Protocol>(
+    reader: Box<dyn AsyncRead + Send + Unpin>,
+    shared: Arc<Shared<P>>,
+) {
     let mut reader = tokio::io::BufReader::new(reader);
     let mut line = Vec::new();
     loop {
@@ -692,7 +892,7 @@ async fn read_lines(reader: Box<dyn AsyncRead + Send + Unpin>, shared: Arc<Share
     shared.fail();
 }
 
-async fn log_stderr(stderr: tokio::process::ChildStderr, shared: Arc<Shared>) {
+async fn log_stderr<P: Protocol>(stderr: tokio::process::ChildStderr, shared: Arc<Shared<P>>) {
     let mut reader = tokio::io::BufReader::new(stderr);
     // A plugin may write a credential to its log; the buffer is wiped after each line.
     let mut line = Zeroizing::new(Vec::with_capacity(MAX_LOG_LINE));
@@ -796,5 +996,28 @@ impl StderrSite {
                 dispatch.event(&tracing::Event::new(metadata, &values));
             }
         });
+    }
+}
+
+#[cfg(all(test, feature = "test-seams"))]
+mod tests {
+    use mochi_plugin_protocol::integration::IntegrationRequest;
+
+    use super::*;
+
+    /// While a plugin stops, its calls are closed a moment before it reads as stopped.
+    #[tokio::test]
+    async fn a_request_never_written_is_told_apart() {
+        let source = SourceOf::InProcess(Arc::new(|_input, _output| {
+            Box::pin(std::future::pending::<()>())
+        }));
+        let redact: Redact = Arc::new(|text: &str| text.to_string());
+        let (link, _) = IntegrationLink::start(source, redact).await.unwrap();
+        lock(&link.shared.pending).take();
+        assert!(!link.is_stopped());
+        let request = || IntegrationRequest::Destinations;
+        let wait = Duration::from_secs(1);
+        assert_eq!(link.call_unless_stopped(request(), wait).await, None);
+        assert_eq!(link.call(request(), wait).await, Err(CallErrorOf::Stopped));
     }
 }

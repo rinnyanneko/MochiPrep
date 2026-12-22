@@ -6,8 +6,8 @@
 
 use mochi_decimal::Dec;
 use mochi_domain::{
-    EntryOrderType, Fill, LedgerEventType, Liquidity, Order, OrderRequest, OrderStatus, OrderType,
-    PaperAccount, Position, PositionSide, PositionStatus, Quote,
+    EntryOrderType, ExchangeId, Fill, LedgerEventType, Liquidity, Order, OrderRequest, OrderStatus,
+    OrderType, PaperAccount, Position, PositionSide, PositionStatus, Quote,
 };
 
 use super::engine::PaperExecutionEngine;
@@ -46,21 +46,33 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
     /// Each funding payment, liquidation and order evaluation commits on its own, and its events
     /// go out as soon as it has (see `settle`). TypeScript instead keeps every event queued until
     /// the end, so after a failure it would later report changes that were rolled back.
+    ///
+    /// The quote is OKX's, or the replay's; [`Self::on_market_quote`] takes another exchange's.
     pub fn on_quote(&mut self, quote: &Quote) -> Result<(), EngineError> {
-        let instrument = self.instrument(&quote.symbol)?;
+        self.on_market_quote(&ExchangeId::okx(), quote)
+    }
+
+    /// [`Self::on_quote`] for a quote of `market`. Only accounts on that market see it: the same
+    /// symbol can be another asset elsewhere, and is at best another price.
+    pub fn on_market_quote(
+        &mut self,
+        market: &ExchangeId,
+        quote: &Quote,
+    ) -> Result<(), EngineError> {
+        let instrument = self.instrument(market, &quote.symbol)?;
         let interval = Self::funding_interval_ms(instrument)?;
 
-        for position in self
-            .store
-            .list_open_positions_for_market(quote.source, &quote.symbol)?
+        for position in
+            self.store
+                .list_open_positions_for_market(quote.source, market, &quote.symbol)?
         {
             let step = self.apply_funding(position, quote, interval);
             self.settle(step)?;
         }
 
-        for position in self
-            .store
-            .list_open_positions_for_market(quote.source, &quote.symbol)?
+        for position in
+            self.store
+                .list_open_positions_for_market(quote.source, market, &quote.symbol)?
         {
             let mark = dec(&quote.mark)?;
             let threshold = dec(&position.liquidation_price)?;
@@ -74,9 +86,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             }
         }
 
-        let mut open = self
-            .store
-            .list_open_orders_for_market(quote.source, &quote.symbol)?;
+        let mut open =
+            self.store
+                .list_open_orders_for_market(quote.source, market, &quote.symbol)?;
         // A stable sort, like Array.prototype.sort, so equal keys keep the store's order.
         open.sort_by_key(|o| (rank(o.order_type), o.created_at));
         for candidate in open {
@@ -163,7 +175,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
     /// a gap.
     fn liquidate(&self, mut position: Position, quote: &Quote) -> Result<(), EngineError> {
         let mut account = self.require_account(&position.account_id)?;
-        let instrument = self.instrument(&position.symbol)?;
+        let instrument = self.instrument(&account.market(), &position.symbol)?;
         let ts = quote.ts;
         let margin = dec(&position.margin)?;
         let quantity = dec(&position.quantity)?;
@@ -181,6 +193,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
 
         self.store.transaction(|| {
             let request = OrderRequest {
+                trailing_stages: Vec::new(),
                 account_id: account.id.clone(),
                 client_order_id: format!("liquidation:{}", position.id),
                 symbol: position.symbol.clone(),
@@ -258,7 +271,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
     /// Fills a resting limit that this quote reaches, or a protection order it triggers.
     fn evaluate_order(&self, mut order: Order, quote: &Quote) -> Result<(), EngineError> {
         let mut account = self.require_account(&order.account_id)?;
-        let instrument = self.instrument(&order.symbol)?;
+        let instrument = self.instrument(&account.market(), &order.symbol)?;
         let position = self
             .store
             .get_open_position(&order.account_id, &order.symbol)?;
@@ -338,7 +351,13 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         if !triggered {
             return Ok(());
         }
-        let quantity = dec(&position.quantity)?;
+        let held = dec(&position.quantity)?;
+        // A partial stage closes the size it was given, or what an earlier stage left of it.
+        // Everything else that protects closes the whole position.
+        let quantity = match order.trailing_size_pct {
+            Some(size) if size < 100 => dec(&order.quantity)?.min(&held),
+            _ => held,
+        };
         let price = fill_model::market_fill_price(
             order.side,
             &quantity,

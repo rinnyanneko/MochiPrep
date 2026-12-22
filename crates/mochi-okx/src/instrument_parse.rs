@@ -3,11 +3,19 @@
 
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::InstrumentSpecification;
+use mochi_domain::{AssetKind, InstrumentSpecification};
 use serde_json::Value;
 
-/// Inferred from OKX data, not documentation: 1 is crypto, 3 stocks, 4 commodities.
-const CRYPTO_CATEGORY: &str = "1";
+/// OKX's `instCategory`, inferred from its data, not documentation: 1 is crypto, 3 stocks and
+/// ETFs (SPY and QQQ are 3), 4 commodities (gold, oil, copper). Any other is left out.
+fn asset_kind(category: Option<&str>) -> Option<AssetKind> {
+    match category {
+        Some("1") => Some(AssetKind::Crypto),
+        Some("3") => Some(AssetKind::Equity),
+        Some("4") => Some(AssetKind::Commodity),
+        _ => None,
+    }
+}
 
 /// A contract value or lot size decimal.js could not read. Node throws this out of
 /// `listInstruments`, so one bad row fails the whole list rather than being guessed around.
@@ -25,8 +33,8 @@ fn dec(text: &str) -> Result<Dec, BadDecimal> {
 }
 
 /// Turns an OKX SWAP row into a spec, or `None` if MochiPrep must not trade it. Only live, linear,
-/// USDT-settled crypto contracts qualify: pre-market, stock and commodity contracts have trading
-/// rules the paper engine and risk checks do not model.
+/// USDT-settled crypto, stock, ETF and commodity contracts qualify. Pre-market contracts (a
+/// company not listed yet) are left out: their rules differ from an ordinary perpetual's.
 pub fn parse_okx_instrument(row: &Value) -> Result<Option<InstrumentSpecification>, BadDecimal> {
     // /^([A-Z0-9]+)-USDT-SWAP$/
     let Some(base) = field(row, "instId").and_then(|id| id.strip_suffix("-USDT-SWAP")) else {
@@ -44,8 +52,8 @@ pub fn parse_okx_instrument(row: &Value) -> Result<Option<InstrumentSpecificatio
         && is("ctType", "linear")
         && is("state", "live")
         && is("ruleType", "normal")
-        && is("instCategory", CRYPTO_CATEGORY)
         && is("ctValCcy", base);
+    let kind = asset_kind(field(row, "instCategory"));
     // `!row.ctVal`: missing and empty are both refused.
     let present = |key: &str| field(row, key).filter(|text| !text.is_empty());
     let (Some(ct_val), Some(lot_sz), Some(min_sz), Some(tick_sz)) = (
@@ -56,9 +64,9 @@ pub fn parse_okx_instrument(row: &Value) -> Result<Option<InstrumentSpecificatio
     ) else {
         return Ok(None);
     };
-    if !eligible {
+    let (true, Some(asset_kind)) = (eligible, kind) else {
         return Ok(None);
-    }
+    };
     // Node's field order, so the same argument is named when two are bad.
     let quantity_step = dec(ct_val)?.mul(&dec(lot_sz)?).to_fixed();
     let min_quantity = dec(ct_val)?.mul(&dec(min_sz)?).to_fixed();
@@ -80,6 +88,7 @@ pub fn parse_okx_instrument(row: &Value) -> Result<Option<InstrumentSpecificatio
         funding_interval_hours: 8,
         venue_contract_value: ct_val.to_string(),
         venue_lot_size: lot_sz.to_string(),
+        asset_kind,
     }))
 }
 

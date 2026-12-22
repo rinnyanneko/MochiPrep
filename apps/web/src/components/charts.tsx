@@ -24,6 +24,8 @@ import { isLiquidationLine, type ChartTone, type PriceLineSpec, type TradeMarker
 import { cn } from '@/lib/utils';
 import { useApp } from '@/store';
 import { ChartRole } from './chart-pool';
+import { sideLabel } from '@/lib/effect';
+import { t, tc, tn } from '@/lib/i18n';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const seconds = (ms: number) => Math.floor(ms / 1000) as UTCTimestamp;
@@ -199,7 +201,7 @@ function clearMarketChart(slot: MarketSlot) {
   slot.chart.clearCrosshairPosition();
 }
 
-// Markets draws indicators and Trading does not, so they are two roles with a chart each.
+// The indicator panes are built with the chart, so each setting of the switch is a role of its own.
 const MARKET_CHARTS = {
   indicators: new ChartRole((element) => buildMarketChart(element, true)),
   plain: new ChartRole((element) => buildMarketChart(element, false)),
@@ -402,9 +404,9 @@ export function MarketChart({ candles, symbol, tick, timeframe, quote, showIndic
         <div className="pointer-events-none absolute top-2 left-2 z-10 rounded-md border border-line bg-surface-2 px-3 py-2 text-xs" data-testid="chart-trade-tip">
           {hovered.map((fill) => (
             <div key={fill.id} className="num flex gap-3 whitespace-nowrap">
-              <span className={cn('font-semibold', fill.side === 'BUY' ? 'text-rise' : 'text-fall')}>{fill.liquidity === 'LIQUIDATION' ? 'Liquidated' : fill.side}</span>
+              <span className={cn('font-semibold', fill.side === 'BUY' ? 'text-rise' : 'text-fall')}>{fill.liquidity === 'LIQUIDATION' ? t('Liquidated') : sideLabel(fill.side, fill.effect)}</span>
               <span>{qty(fill.quantity)} @ {formatPrice(fill.price, symbol, tick)}</span>
-              <span className="text-ink-3">fee {money(fill.fee, 4)}</span>
+              <span className="text-ink-3">{t('fee {fee}', { fee: money(fill.fee, 4) })}</span>
               {Number(fill.realizedPnl) !== 0 && <span className={pnlClass(fill.realizedPnl)}>{signedMoney(fill.realizedPnl)}</span>}
             </div>
           ))}
@@ -418,9 +420,9 @@ export function MarketChart({ candles, symbol, tick, timeframe, quote, showIndic
 export function ChartTradeSummary({ summary }: { summary: TradeSummary }) {
   return (
     <span className="num flex flex-wrap gap-x-3 text-xs text-ink-3" data-testid="chart-trade-summary">
-      <span>{summary.fillCount} {summary.fillCount === 1 ? 'fill' : 'fills'}</span>
-      <span>Realized net <span className={pnlClass(summary.realizedNet)}>{signedMoney(summary.realizedNet)}</span></span>
-      {summary.unrealized !== null && <span>Open <span className={pnlClass(summary.unrealized)}>{signedMoney(summary.unrealized)}</span></span>}
+      <span>{tn('{n} fill', '{n} fills', summary.fillCount)}</span>
+      <span>{t('Realized net')} <span className={pnlClass(summary.realizedNet)}>{signedMoney(summary.realizedNet)}</span></span>
+      {summary.unrealized !== null && <span>{tc('position', 'Open')} <span className={pnlClass(summary.unrealized)}>{signedMoney(summary.unrealized)}</span></span>}
     </span>
   );
 }

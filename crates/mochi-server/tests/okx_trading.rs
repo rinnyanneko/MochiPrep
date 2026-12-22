@@ -110,6 +110,7 @@ fn okx_account() -> PaperAccount {
         name: "OKX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -507,8 +508,13 @@ async fn selected_okx_market_and_limit_orders_can_reduce_an_exact_quantity() {
     assert_eq!(result["order"]["exchangeOrderId"], Value::Null);
     assert_eq!(w.okx.state().placed.last().unwrap()["px"], "76000");
     let lookup = format!("/api/orders/{}", result["order"]["id"].as_str().unwrap());
-    let (status, observed) = send(&w.state, "GET", &lookup, None).await;
+    let (status, mut observed) = send(&w.state, "GET", &lookup, None).await;
     assert_eq!(status, 200);
+    // A looked-up order also says what it does to the position.
+    assert_eq!(
+        observed.as_object_mut().unwrap().remove("effect"),
+        Some(json!("CLOSE"))
+    );
     assert_eq!(observed, result["order"]);
     w.okx.state().lookup_error_code = None;
     w.state.runtime.sync_okx_for_test(ACCOUNT).await.unwrap();
@@ -848,6 +854,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
                 .create_account(CreateAccountArgs {
                     name: "paper".into(),
                     source: DataSource::Live,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,
@@ -881,6 +888,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
                     execution_mode: "AUTO".into(),
                     use_news: false,
                     allow_trailing_stop: false,
+                    learn_from_trades: false,
                     status: "IDLE".into(),
                     running: false,
                     next_run_at: None,
@@ -917,6 +925,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
 
 fn stop(price: &str) -> mochi_domain::Protection {
     mochi_domain::Protection {
+        trailing_stages: Vec::new(),
         stop_loss: Some(price.into()),
         take_profit: None,
         trailing_stop: None,
@@ -929,6 +938,7 @@ fn meta(id: &str) -> ProtectionMeta {
         agent_id: Some("agent_1".into()),
         decision_id: Some(id.into()),
         keep_trailing: false,
+        stages: None,
         keep_take_profit: false,
         checked: None,
     }
@@ -1546,6 +1556,7 @@ fn okx_agent(id: &str, execution_mode: &str) -> rows::Agent {
         execution_mode: execution_mode.into(),
         use_news: false,
         allow_trailing_stop: false,
+        learn_from_trades: false,
         status: "WAITING".into(),
         running: true,
         next_run_at: Some(START + 900_000),
@@ -1604,5 +1615,103 @@ async fn disarming_pauses_auto_agents_and_keeps_suggest_agents_running() {
         refused["error"],
         "OKX is not armed. Arm it in Settings first."
     );
+    w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_okx_accounts_closed_positions_come_from_okx_history() {
+    let w = world(true).await;
+    let row = |pos_id: &str, inst_id: &str, at: i64, kind: &str| {
+        json!({
+            "posId": pos_id, "instId": inst_id, "cTime": at.to_string(),
+            "uTime": (at + 100).to_string(), "realizedPnl": "1.5", "type": kind,
+            "mgnMode": "isolated", "posSide": "net", "direction": "short", "openMaxPos": "2",
+            "openAvgPx": "75000", "closeAvgPx": "74900", "pnl": "2", "fee": "-0.6",
+            "fundingFee": "0.1",
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    };
+    w.okx.state().positions_history = vec![
+        row("liquidated", "BTC-USDT-SWAP", START, "3"),
+        row("part", "BTC-USDT-SWAP", START + 1_000, "1"),
+        // Not a pair of MochiPrep's, so its contract size is unknown.
+        row("other", "ZZZ-USDT-SWAP", START + 2_000, "2"),
+    ];
+    w.clock.fetch_add(60_000, Ordering::SeqCst);
+    w.state.runtime.sync_okx_for_test(ACCOUNT).await.unwrap();
+    // One from before MochiPrep kept more than the result.
+    w.state
+        .runtime
+        .call(|r| {
+            r.connection()
+                .execute(
+                    "INSERT INTO exchange_position_history
+                       (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type)
+                     VALUES (?1,'old',1,'BTC-USDT-SWAP',2,'-4','2')",
+                    [ACCOUNT],
+                )
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+    let path = format!("/api/accounts/{ACCOUNT}/closed-positions");
+    let (status, rows) = send(&w.state, "GET", &path, None).await;
+    assert_eq!(status, 200, "{rows}");
+    let rows = rows.as_array().unwrap();
+    let ids: Vec<&Value> = rows.iter().map(|r| &r["symbol"]).collect();
+    assert_eq!(ids, ["ZZZUSDT", "BTCUSDT", "BTCUSDT", "BTCUSDT"]);
+    assert_eq!(
+        rows[2],
+        json!({
+            "id": format!("liquidated:{START}"), "accountId": ACCOUNT, "symbol": "BTCUSDT",
+            // Two of OKX's contracts of 0.01 BTC.
+            "side": "SHORT", "maxQuantity": "0.02", "entryPrice": "75000", "exitPrice": "74900",
+            "realizedPnl": "2", "feesPaid": "0.6", "fundingPaid": "-0.1", "netPnl": "1.5",
+            "status": "LIQUIDATED", "closedAt": START + 100,
+        })
+    );
+    assert_eq!(rows[1]["status"], "PARTLY_CLOSED");
+    assert_eq!(rows[0]["status"], "CLOSED");
+    assert_eq!(rows[0]["maxQuantity"], Value::Null);
+    assert_eq!(rows[3]["netPnl"], "-4");
+    for field in [
+        "side",
+        "maxQuantity",
+        "entryPrice",
+        "exitPrice",
+        "realizedPnl",
+        "feesPaid",
+    ] {
+        assert_eq!(rows[3][field], Value::Null, "{field}");
+    }
+    let (_, one) = send(&w.state, "GET", &format!("{path}?limit=1"), None).await;
+    assert_eq!(one.as_array().unwrap().len(), 1);
+    assert_eq!(one[0]["symbol"], "ZZZUSDT");
+}
+
+/// Staged trailing stops are paper only so far: an exchange account says so, and sends nothing.
+#[tokio::test]
+async fn an_okx_account_refuses_trailing_stages() {
+    let w = world_with_position().await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let stages = json!([
+        { "kind": "RATIO", "callback": "0.02", "sizePct": 100, "start": null },
+        { "kind": "RATIO", "callback": "0.01", "sizePct": 50, "start": "BREAKEVEN" },
+    ]);
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages });
+    let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        refused["error"],
+        "Staged trailing stops are not available on OKX yet."
+    );
+    assert!(posts(&w).is_empty());
+
+    // Removing stages that cannot exist is no reason to refuse the rest of the edit.
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": null });
+    assert_eq!(send(&w.state, "PUT", &path, Some(body)).await.0, 200);
     w.state.runtime.shutdown().await;
 }

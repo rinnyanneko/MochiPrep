@@ -3,15 +3,11 @@
 //! (`RuntimeOptions::official_key`) and the catalog's address the local server's
 //! (`Catalog::for_test`, which also lets it be plain HTTP on loopback); both are test-seams only.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::{header, Request, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::Router;
+use axum::http::Request;
 use http_body_util::BodyExt;
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
@@ -26,99 +22,19 @@ use mochi_server::runtime::{NewsService, OfflineNews};
 use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::SqlitePaperStore;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
+
+#[path = "support/release_files.rs"]
+mod release_files;
+use release_files::{sha256, start_server, Files, Hold, MOVED};
 
 const HOST: &str = "localhost:8787";
 const VERSION: &str = "9.9.9";
 const CATALOG: &str = "/plugins.json";
 const SIGNATURE: &str = "/plugins.json.minisig";
 const PACKAGE: &str = "/okx.mochiplugin";
-/// Always redirects to the package on a plain-HTTP host that is not loopback.
-const MOVED: &str = "/moved";
-
-// ---- the release downloads --------------------------------------------------------------------
-
-type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
-
-/// What the local server answers, by path, and every path asked for.
-#[derive(Clone, Default)]
-struct Files {
-    bodies: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    asked: Arc<Mutex<Vec<String>>>,
-    /// A path whose next request waits: the first sender is told it arrived, and the
-    /// answer goes out once the second receiver hears or its sender is dropped.
-    holds: Arc<Mutex<HashMap<String, Hold>>>,
-}
-
-impl Files {
-    fn put(&self, path: &str, body: Vec<u8>) {
-        self.bodies.lock().unwrap().insert(path.to_string(), body);
-    }
-
-    fn remove(&self, path: &str) {
-        self.bodies.lock().unwrap().remove(path);
-    }
-
-    fn asked_for(&self, path: &str) -> usize {
-        self.asked
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| *p == path)
-            .count()
-    }
-
-    /// Holds the next request for `path`: returns when it arrived, and what lets it go.
-    fn hold(&self, path: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        let (reached, reached_rx) = oneshot::channel();
-        let (release_tx, release) = oneshot::channel();
-        self.holds
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), (reached, release));
-        (reached_rx, release_tx)
-    }
-
-    fn asked_any(&self) -> usize {
-        self.asked.lock().unwrap().len()
-    }
-}
-
-async fn serve_file(State(files): State<Files>, uri: Uri) -> Response {
-    let path = uri.path().to_string();
-    files.asked.lock().unwrap().push(path.clone());
-    let hold = files.holds.lock().unwrap().remove(&path);
-    if let Some((reached, release)) = hold {
-        let _ = reached.send(());
-        let _ = release.await;
-    }
-    if path == MOVED {
-        let location = format!("http://example.invalid{PACKAGE}");
-        return (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
-    }
-    match files.bodies.lock().unwrap().get(&path) {
-        Some(body) => (StatusCode::OK, body.clone()).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-async fn start_server(files: Files) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let router = Router::new().fallback(serve_file).with_state(files);
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// The OKX plugin's package, signed by `key`. The executable is not a program: these tests only
 /// install it.
@@ -182,6 +98,7 @@ fn okx_account() -> PaperAccount {
         name: "OKX".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -526,6 +443,27 @@ async fn catalog_hash_mismatch_refused() {
     w.shutdown().await;
 }
 
+/// The catalog's version is what the owner is asked about, so the package must be that one.
+#[tokio::test]
+async fn a_package_of_another_version_than_listed_refused() {
+    let w = world(Setup {
+        release: |files, addr, key| {
+            let package = package_at(key, "9.9.8");
+            let catalog = catalog(&format!("http://{addr}{PACKAGE}"), &sha256(&package));
+            publish_catalog(files, key, catalog);
+            files.put(PACKAGE, package);
+        },
+        ..UPGRADE
+    })
+    .await;
+    assert_eq!(
+        w.okx_problem().await,
+        "The plugin catalog lists version 9.9.9 of the OKX plugin, but its package is version 9.9.8"
+    );
+    assert!(w.records().await.is_empty());
+    w.shutdown().await;
+}
+
 #[tokio::test]
 async fn plain_http_package_refused() {
     let w = world(Setup {
@@ -552,13 +490,13 @@ async fn redirect_to_plain_http_refused() {
         release: |files, addr, key| {
             publish(files, addr, key);
             let package = files.bodies.lock().unwrap()[PACKAGE].clone();
-            let url = format!("http://{addr}{MOVED}");
+            let url = format!("http://{addr}{MOVED}{PACKAGE}");
             publish_catalog(files, key, catalog(&url, &sha256(&package)));
         },
         ..UPGRADE
     })
     .await;
-    assert_eq!(w.files.asked_for(MOVED), 1);
+    assert_eq!(w.files.asked_for(&format!("{MOVED}{PACKAGE}")), 1);
     assert_eq!(
         w.okx_problem().await,
         "Could not download the OKX plugin: only https:// addresses are fetched"
@@ -787,4 +725,250 @@ async fn a_removal_during_the_startup_download_is_kept() {
     assert!(w.records().await.is_empty());
     assert!(!w._dir.path().join("plugins/okx").join(VERSION).exists());
     w.shutdown().await;
+}
+
+// ---- updates -----------------------------------------------------------------------------------
+
+impl World {
+    /// A world without accounts where the owner uploaded the official OKX plugin at `version`.
+    async fn with_official(version: &str) -> World {
+        let w = world(Setup {
+            okx_account: false,
+            ..UPGRADE
+        })
+        .await;
+        let (status, body) = w.upload(package_at(&w.official, version)).await;
+        assert_eq!(status, 200, "{body}");
+        w
+    }
+
+    /// Installs the catalog's plugin as the update dialog does.
+    async fn confirmed_update(&self, version: &str, replaces: &str) -> (u16, Value) {
+        self.send(
+            "POST",
+            "/api/exchange-plugins/install",
+            Some(json!({ "id": "okx", "version": version, "replaces": replaces })),
+        )
+        .await
+    }
+
+    /// Makes the database refuse every plugin record from now on.
+    fn refuse_records(&self) {
+        mochi_store::open_database(&self._dir.path().join("mochiprep.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
+                 BEGIN SELECT RAISE(FAIL, 'refused'); END",
+            )
+            .unwrap();
+    }
+
+    async fn update(&self) -> Value {
+        self.list().await["installed"][0]["update"].clone()
+    }
+
+    async fn refusal(&self) -> String {
+        let okx = mochi_domain::ExchangeId::okx();
+        let error = self.state.runtime.unlisted(okx, "NVDAUSDT".into()).await;
+        error.message().to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_newer_official_version_is_offered_and_installed() {
+    let w = World::with_official("9.9.9-dev.31").await;
+    assert_eq!(w.update().await, json!({ "version": VERSION }));
+    assert_eq!(
+        w.refusal().await,
+        "The OKX plugin 9.9.9-dev.31 does not list NVDAUSDT. Version 9.9.9 is available in \
+         Settings > Exchanges and may add it."
+    );
+
+    let (status, body) = w.install().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.list().await["installed"][0]["version"], VERSION);
+    assert_eq!(w.update().await, Value::Null);
+    assert_eq!(
+        w.refusal().await,
+        "NVDAUSDT is not a USDT perpetual MochiPrep can trade on OKX"
+    );
+    w.shutdown().await;
+}
+
+/// A release older than the installed Dev build, or the same version, is no update.
+#[tokio::test]
+async fn an_older_version_is_never_offered() {
+    for version in ["9.9.10-dev.1", VERSION, "not-semver"] {
+        let w = World::with_official(version).await;
+        assert_eq!(w.update().await, Value::Null, "{version}");
+        w.shutdown().await;
+    }
+}
+
+/// The catalog has only official plugins, which never replace a third party's.
+#[tokio::test]
+async fn a_third_party_plugin_is_offered_no_update() {
+    let w = world(Setup {
+        okx_account: false,
+        ..UPGRADE
+    })
+    .await;
+    w.install_third_party(&TestKey::generate(), "1.0.0").await;
+    assert_eq!(w.update().await, Value::Null);
+    w.shutdown().await;
+}
+
+/// As after a switch from Dev to Stable: the plugin an earlier build took as official does not
+/// run, and the catalog's is offered even though it is older.
+#[tokio::test]
+async fn an_official_plugin_under_another_key_is_invalid_until_reinstalled() {
+    let w = World::with_official("9.9.10-dev.1").await;
+    w.state.runtime.shutdown().await;
+
+    let stable = TestKey::generate();
+    publish(&w.files, w.addr, &stable);
+    let w = World {
+        state: AppState::new(
+            Arc::new(config()),
+            runtime(w._dir.path(), w.addr, &stable, true, None),
+        ),
+        official: stable,
+        ..w
+    };
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(plugin["state"], "invalid");
+    assert!(
+        plugin["problem"]
+            .as_str()
+            .unwrap()
+            .contains("does not accept"),
+        "{plugin}"
+    );
+    assert_eq!(
+        plugin["update"],
+        json!({ "version": VERSION, "reinstall": true })
+    );
+
+    let (status, body) = w.install().await;
+    assert_eq!(status, 200, "{body}");
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!(VERSION))
+    );
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_update_that_cannot_be_recorded_puts_the_earlier_plugin_back() {
+    let w = World::with_official("1.0.0").await;
+    w.refuse_records();
+
+    assert_ne!(w.install().await.0, 200);
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!("1.0.0"))
+    );
+    assert!(!w._dir.path().join("plugins/.replaced-okx").exists());
+    w.shutdown().await;
+}
+
+/// The run that replaced the files ended before it recorded them.
+#[tokio::test]
+async fn an_update_cut_short_is_undone_at_the_next_start() {
+    let w = World::with_official("1.0.0").await;
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    std::fs::rename(plugins.join("okx"), plugins.join(".replaced-okx")).unwrap();
+    std::fs::create_dir_all(plugins.join("okx/.installing-9.9.9")).unwrap();
+
+    let state = AppState::new(
+        Arc::new(config()),
+        runtime(w._dir.path(), w.addr, &w.official, true, None),
+    );
+    let w = World { state, ..w };
+    let plugin = w.list().await["installed"][0].clone();
+    assert_eq!(
+        (&plugin["state"], &plugin["version"]),
+        (&json!("stopped"), &json!("1.0.0"))
+    );
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}
+
+/// The owner agreed to one version in place of another. Neither may change unseen.
+#[tokio::test]
+async fn an_update_is_refused_once_the_offer_or_the_installed_plugin_changed() {
+    let w = World::with_official("1.0.0").await;
+    for (version, replaces) in [("9.9.8", "1.0.0"), (VERSION, "0.9.0")] {
+        let (status, body) = w.confirmed_update(version, replaces).await;
+        assert_eq!(status, 409, "{version} over {replaces}: {body}");
+        assert_eq!(w.list().await["installed"][0]["version"], "1.0.0");
+    }
+    let (status, body) = w.confirmed_update(VERSION, "1.0.0").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(w.list().await["installed"][0]["version"], VERSION);
+
+    let (status, _) = w.send("DELETE", "/api/exchange-plugins/okx", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(w.confirmed_update(VERSION, VERSION).await.0, 409);
+    assert_eq!(w.list().await["installed"], json!([]));
+    w.shutdown().await;
+}
+
+/// The files of another build of the same version, by the same key, pass for the recorded ones.
+#[tokio::test]
+async fn a_same_version_change_cut_short_is_undone_at_the_next_start() {
+    let w = World::with_official("1.0.0").await;
+    // A change that begins and is never recorded, as when the run ends in the middle of it.
+    w.refuse_records();
+    assert_ne!(w.install().await.0, 200);
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    copy_dir(&plugins.join("okx"), &plugins.join(".replaced-okx"));
+    std::fs::write(plugins.join("okx/1.0.0/marker"), b"new files").unwrap();
+
+    let w = w.restart().await;
+    assert_eq!(w.list().await["installed"][0]["state"], "stopped");
+    assert!(!plugins.join("okx/1.0.0/marker").exists());
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}
+
+/// The run ended after it recorded a Dev plugin and before it deleted the earlier files. Stable
+/// does not run that plugin, but it is the installed one.
+#[tokio::test]
+async fn a_recorded_plugin_this_build_refuses_keeps_its_files() {
+    let w = World::with_official("9.9.10-dev.1").await;
+    w.state.runtime.shutdown().await;
+    let plugins = w._dir.path().join("plugins");
+    copy_dir(
+        &plugins.join("okx/9.9.10-dev.1"),
+        &plugins.join(".replaced-okx/1.0.0"),
+    );
+
+    let stable = TestKey::generate();
+    let state = AppState::new(
+        Arc::new(config()),
+        runtime(w._dir.path(), w.addr, &stable, true, None),
+    );
+    let w = World { state, ..w };
+    assert_eq!(w.list().await["installed"][0]["state"], "invalid");
+    assert!(plugins.join("okx/9.9.10-dev.1").exists());
+    assert!(!plugins.join(".replaced-okx").exists());
+    w.shutdown().await;
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

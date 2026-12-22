@@ -143,7 +143,8 @@ fn build_interface(app: &AppHandle, port: u16) -> Result<(), Box<dyn std::error:
                 .permission("allow-interface-check-update")
                 .permission("allow-interface-install-update")
                 .permission("allow-interface-restart")
-                .permission("allow-interface-disarm"),
+                .permission("allow-interface-disarm")
+                .permission("allow-interface-test-notification"),
         )?;
         ports.insert(port);
     }
@@ -257,6 +258,15 @@ pub async fn interface_disarm(window: WebviewWindow, app: AppHandle) -> Result<(
     check_interface(&window, &app).await?;
     app::disarm_all(&app).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn interface_test_notification(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    check_interface(&window, &app).await?;
+    crate::notifications::show_test(&app).await
 }
 
 #[tauri::command]

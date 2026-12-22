@@ -1,4 +1,5 @@
 import type { PaperAccount } from '@mochiprep/shared';
+import { t } from './i18n';
 import { demoLabel, exchangeIdOf, exchangeName, isLiveVenue } from './venue';
 
 export interface AccountGroup {
@@ -49,7 +50,7 @@ export function groupAccounts(accounts: PaperAccount[]): AccountGroup[] {
     let uid = '';
     if (account.venue === 'PAPER') {
       key = 'paper';
-      title = 'Paper';
+      title = t('Paper');
     } else if (account.groupLabel) {
       key = `${account.venue}|label|${account.groupLabel}`;
       title = `${venueTitle(account)} · ${account.groupLabel}`;
@@ -67,7 +68,7 @@ export function groupAccounts(accounts: PaperAccount[]): AccountGroup[] {
     .map(({ uid, rank: _rank, ...group }) => {
       // "Main account" is only said when a member reports it; a Binance sub never does, so its lone uid is just a UID.
       const reported = group.accounts.some((a) => a.masterUid === uid);
-      const kind = reported ? 'Main account' : 'UID';
+      const kind = reported ? t('Main account') : 'UID';
       const title = uid ? `${group.title} · ${kind} ${uid}` : group.title;
       return { ...group, title, accounts: mainFirst(group.accounts) };
     });

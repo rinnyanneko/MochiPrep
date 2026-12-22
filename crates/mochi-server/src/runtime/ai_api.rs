@@ -35,6 +35,14 @@ impl Runtime {
     /// Ruling 2: an agent on an exchange that cannot hold a trailing stop may neither send one
     /// nor exit by one. The agent cycle ignores both there anyway; this says so when saving.
     pub fn assert_agent_trailing(&self, input: &AgentInput) -> Result<(), ApiError> {
+        if input.risk.staged_trailing_exit.is_some() {
+            let account = self.require_account(&input.account_id)?;
+            if !Self::account_stages(&account) {
+                return Err(super::execution::stages_unavailable(
+                    &self.exchange_name(&account),
+                ));
+            }
+        }
         if !(input.allow_trailing_stop || input.risk.trail_instead_of_take_profit) {
             return Ok(());
         }
@@ -71,6 +79,7 @@ impl Runtime {
             execution_mode: input.execution_mode,
             use_news: input.use_news,
             allow_trailing_stop: input.allow_trailing_stop,
+            learn_from_trades: input.learn_from_trades,
             status: "IDLE".into(),
             running: false,
             next_run_at: None,
@@ -115,6 +124,16 @@ impl Runtime {
                 .collect();
             self.forget_pairs(id, &removed);
         }
+        self.invalidate(&[Topic::Agents, Topic::Arena]);
+        Ok(agent)
+    }
+    /// Switches an agent between placing orders by itself and only suggesting, under the same
+    /// check as an edit: refused while a cycle runs.
+    pub fn set_agent_mode(&mut self, id: &str, auto: bool) -> Result<rows::Agent, ApiError> {
+        let mut agent = self.api_agent(id)?;
+        self.assert_agent_editable(id)?;
+        agent.execution_mode = if auto { "AUTO" } else { "SIGNAL" }.into();
+        rows::save_agent(self.connection(), &agent).map_err(|e| self.api_error(e))?;
         self.invalidate(&[Topic::Agents, Topic::Arena]);
         Ok(agent)
     }
@@ -224,5 +243,6 @@ fn apply_input(agent: &mut rows::Agent, input: AgentInput) -> Result<(), ApiErro
     agent.execution_mode = input.execution_mode;
     agent.use_news = input.use_news;
     agent.allow_trailing_stop = input.allow_trailing_stop;
+    agent.learn_from_trades = input.learn_from_trades;
     Ok(())
 }

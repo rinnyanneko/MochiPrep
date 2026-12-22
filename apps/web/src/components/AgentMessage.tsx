@@ -4,6 +4,7 @@ import { Button, Input } from '@/components/ui';
 import { api } from '@/lib/api';
 import { MESSAGE_MAX, messageNote, type MessageReply } from '@/lib/agent-message';
 import { attempt } from '@/store';
+import { t } from '@/lib/i18n';
 
 /**
  * A message for the agent's next decision, which runs at once: a correction such as "funding
@@ -40,13 +41,13 @@ export function AgentMessage({ agentId, agentName, send, onSent }: Readonly<{ ag
           value={text}
           maxLength={MESSAGE_MAX}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Tell the agent something for its next decision..."
-          aria-label={`Message to ${agentName}`}
+          placeholder={t('Tell the agent something for its next decision...')}
+          aria-label={t('Message to {agentName}', { agentName })}
           disabled={busy}
         />
-        <Button size="sm" type="submit" disabled={busy || !text.trim()} title="Runs one cycle now with this message"><Send /> Send</Button>
+        <Button size="sm" type="submit" disabled={busy || !text.trim()} title={t('Runs one cycle now with this message')}><Send /> {t('Send')}</Button>
       </div>
-      <p className="mt-1 text-[11px] text-ink-3">{note ?? 'Runs one cycle now. Used for that decision only; the risk limits still apply.'}</p>
+      <p className="mt-1 text-[11px] text-ink-3">{note ?? t('Runs one cycle now. Used for that decision only; the risk limits still apply.')}</p>
     </form>
   );
 }

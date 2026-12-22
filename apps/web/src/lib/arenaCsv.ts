@@ -1,7 +1,7 @@
 import type { ArenaRow } from '@mochiprep/shared';
 
 const HEADER = [
-  'Rank', 'Agent', 'Venue', 'Pairs', 'Provider', 'Model', 'Status', 'Starting capital', 'Equity', 'Return %', 'P&L',
+  'Rank', 'Agent', 'Venue', 'Market', 'Pairs', 'Provider', 'Model', 'Status', 'Starting capital', 'Equity', 'Return %', 'P&L',
   'Realized', 'Max drawdown %', 'Win rate %', 'Trades', 'Decisions', 'AI cost (USD)', 'P&L basis',
 ];
 
@@ -35,7 +35,7 @@ export function arenaCsv(ranked: readonly ArenaRow[]): string {
     const paper = r.venue === 'PAPER';
     lines.push(
       [
-        num(i + 1), text(r.agentName), text(r.venue), text(r.symbols.join(' ')), text(r.providerName), text(r.model),
+        num(i + 1), text(r.agentName), text(r.venue), text(r.marketExchange), text(r.symbols.join(' ')), text(r.providerName), text(r.model),
         text(r.status), num(paper ? r.initialBalance : null), num(r.equity), num(r.returnPct), num(r.pnl),
         num(r.realizedPnl), num(r.maxDrawdownPct), num(r.winRatePct), num(r.tradeCount), num(r.decisionCount),
         num(r.estimatedAiCost), text(r.attribution),

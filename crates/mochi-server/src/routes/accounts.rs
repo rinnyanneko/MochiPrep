@@ -10,10 +10,11 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use mochi_core::ledger::audit_ledger;
 use mochi_core::paper::{CreateAccountArgs, PaperStore, StoreFailure};
-use mochi_domain::{AccountVenue, DataSource, Topic};
+use mochi_domain::{AccountVenue, DataSource, ExchangeId, Topic};
 use mochi_exchange::engine::{holds_back_targets, stop_row_awaited};
 use serde_json::{json, Value};
 
+use super::effect;
 use crate::error::ApiError;
 use crate::runtime::Runtime;
 use crate::validate::{self, CreateAccountInput, GroupLabelInput, LimitQuery, Schema};
@@ -61,6 +62,24 @@ async fn create(
     // Untrusted text reaches `Dec` here: the schema has already held `initialBalance` to
     // `^\d+(\.\d+)?$`, so the engine's parse sees no sign, exponent, hex, Infinity or NaN.
     let input: CreateAccountInput = validate::parse_input(Schema::CreateAccount, body.as_ref())?;
+    let exchange = input
+        .exchange
+        .as_deref()
+        .map(super::market::exchange_named)
+        .transpose()?;
+    if let Some(exchange) = exchange
+        .clone()
+        .filter(|exchange| *exchange != ExchangeId::okx())
+    {
+        let (wanted, source) = (exchange.clone(), input.source);
+        state
+            .runtime
+            .call(move |runtime| runtime.assert_paper_market(&wanted, source))
+            .await??;
+        // Its contracts and prices, so the account can trade at once, and is not made where the
+        // exchange cannot be reached.
+        state.runtime.list_exchange(&exchange, false).await?;
+    }
     let view = state
         .runtime
         .call(move |runtime| {
@@ -73,6 +92,7 @@ async fn create(
                 .create_account(CreateAccountArgs {
                     name: input.name,
                     source: input.source,
+                    market_exchange: exchange,
                     initial_balance: Some(input.initial_balance),
                     is_demo: None,
                     config: None,
@@ -303,6 +323,11 @@ async fn closed_positions(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
+        let account = runtime.require_account(id)?;
+        if account.venue != AccountVenue::Paper {
+            let rows = runtime.exchange_closed_positions(&account, limit)?;
+            return serde_json::to_value(rows).map_err(|e| runtime.api_error(e));
+        }
         store_json(
             runtime,
             runtime.engine().store().list_closed_positions(id, limit),
@@ -322,7 +347,9 @@ async fn orders(
             .list_orders(id, limit)
             .map_err(|e| runtime.api_error(e))?;
         let held = held_for_stop(store, &rows).map_err(|e| runtime.api_error(e))?;
+        let effects = effect::order_effects(runtime, &runtime.require_account(id)?, &rows)?;
         let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        effect::mark(&mut value, &effects);
         if let Some(list) = value.as_array_mut() {
             for index in held {
                 if let Some(row) = list.get_mut(index).and_then(Value::as_object_mut) {
@@ -368,7 +395,15 @@ async fn fills(
     RawQuery(query): RawQuery,
 ) -> Result<Json<Value>, ApiError> {
     limited_read(state, id, query, |runtime, id, limit| {
-        store_json(runtime, runtime.engine().store().list_fills(id, limit))
+        let rows = runtime
+            .engine()
+            .store()
+            .list_fills(id, limit)
+            .map_err(|e| runtime.api_error(e))?;
+        let effects = effect::fill_effects(runtime, &runtime.require_account(id)?, &rows)?;
+        let mut value = store_json(runtime, Ok::<_, StoreFailure>(rows))?;
+        effect::mark(&mut value, &effects);
+        Ok(value)
     })
     .await
 }

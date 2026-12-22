@@ -13,6 +13,43 @@ test('browser Settings does not offer desktop commands', async ({ page }) => {
   await expect(page.getByLabel('Update channel')).toHaveCount(0);
 });
 
+test('desktop Settings turn notifications off and send a test', async ({ page }) => {
+  await page.addInitScript(() => {
+    const desktop = window as DesktopTestWindow & { desktopCommands?: string[] };
+    desktop.desktopCommands = [];
+    const settings = { port: 8787, autostart: false, checkUpdates: true, desktopNotifications: true, updateChannel: 'stable', installedChannel: 'stable', devAvailable: true };
+    desktop.__TAURI__ = {
+      core: {
+        invoke: async (command: string, args?: { changes?: { desktopNotifications?: boolean } }) => {
+          desktop.desktopCommands?.push(command);
+          switch (command) {
+            case 'interface_get_settings':
+              return settings;
+            case 'interface_status':
+              return { phase: 'idle', installedChannel: 'stable', version: '0.2.2', commit: null, progress: null, error: null, packageManaged: false, candidate: null };
+            case 'interface_save_settings':
+              desktop.desktopChanges = args?.changes;
+              return { ...settings, ...args?.changes };
+            case 'interface_test_notification':
+              return null;
+            default:
+              throw new Error(`Unexpected desktop command ${command}`);
+          }
+        },
+      },
+    };
+  });
+  await page.goto('/#settings');
+  const toggle = page.getByLabel('Show desktop notifications');
+  await expect(toggle).toBeChecked();
+  await page.getByRole('button', { name: 'Test desktop notification' }).click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { desktopCommands?: string[] }).desktopCommands)).toContain('interface_test_notification');
+  await toggle.uncheck();
+  await page.getByRole('button', { name: 'Save desktop settings' }).click();
+  await expect.poll(() => page.evaluate(() => (window as DesktopTestWindow).desktopChanges)).toEqual({ desktopNotifications: false });
+  await expect(toggle).not.toBeChecked();
+});
+
 test('desktop Settings distinguish installed and ready builds before handing off installation', async ({ page }) => {
   await page.addInitScript(() => {
     const desktop = window as DesktopTestWindow;
@@ -23,7 +60,7 @@ test('desktop Settings distinguish installed and ready builds before handing off
         invoke: async (command: string, args?: { candidate?: string; changes?: unknown }) => {
           switch (command) {
             case 'interface_get_settings':
-              return { port: 8787, autostart: false, checkUpdates: true, updateChannel: 'dev', devAvailable: true };
+              return { port: 8787, autostart: false, checkUpdates: true, desktopNotifications: true, updateChannel: 'dev', installedChannel: 'dev', devAvailable: true };
             case 'interface_status':
               return {
                 phase: desktop.desktopPhase, installedChannel: 'dev', version: '0.1.3-dev.42',
@@ -37,7 +74,7 @@ test('desktop Settings distinguish installed and ready builds before handing off
               return null;
             case 'interface_save_settings':
               desktop.desktopChanges = args?.changes;
-              return { port: 8899, autostart: false, checkUpdates: false, updateChannel: 'stable', devAvailable: true };
+              return { port: 8899, autostart: false, checkUpdates: false, desktopNotifications: true, updateChannel: 'stable', installedChannel: 'dev', devAvailable: true };
             default:
               throw new Error(`Unexpected desktop command ${command}`);
           }
@@ -77,4 +114,22 @@ test('desktop Settings distinguish installed and ready builds before handing off
   await page.getByRole('button', { name: 'Save desktop settings' }).click();
   expect(await page.evaluate(() => (window as DesktopTestWindow).desktopChanges)).toEqual({ port: '8899' });
   await expect(page.getByLabel('Update channel')).toHaveValue('stable');
+});
+
+// A status that cannot be read says nothing about which channel is installed.
+test('the warning about Stable plugins stays when the status cannot be read', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as DesktopTestWindow).__TAURI__ = {
+      core: {
+        invoke: async (command: string) => {
+          if (command !== 'interface_get_settings') throw new Error(`No answer to ${command}`);
+          return { port: 8787, autostart: false, checkUpdates: true, desktopNotifications: true, updateChannel: 'dev', installedChannel: 'dev', devAvailable: true };
+        },
+      },
+    };
+  });
+  await page.goto('/#settings');
+  await expect(page.getByTestId('stable-plugins-warning')).toHaveCount(0);
+  await page.getByLabel('Update channel').selectOption('stable');
+  await expect(page.getByTestId('stable-plugins-warning')).toBeVisible();
 });

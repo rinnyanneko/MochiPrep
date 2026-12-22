@@ -12,14 +12,17 @@ export function useTradeOverlay(accountId: string | undefined, symbol: SymbolId,
   const { data: positions } = useQuery(() => (accountId ? api.get<PositionView[]>(`/accounts/${accountId}/positions`) : Promise.resolve([])), [accountId], ['positions']);
   const { data: orders } = useQuery(() => (accountId ? api.get<Order[]>(`/accounts/${accountId}/orders?limit=200`) : Promise.resolve([])), [accountId], ['orders']);
 
+  // The labels are built here in the user's language and terms.
+  const locale = useApp((s) => s.locale);
+  const terms = useApp((s) => s.terms);
   const mark = quote ? Number(quote.mark) : null;
   // Markers change only with fills. Lines and PnL follow every quote.
-  const markers = useMemo(() => buildMarkers(fills ?? [], symbol, timeframe), [fills, symbol, timeframe]);
+  const markers = useMemo(() => buildMarkers(fills ?? [], symbol, timeframe), [fills, symbol, timeframe, locale, terms]);
   const notes = useMemo(() => fillsByBar(fills ?? [], symbol, timeframe), [fills, symbol, timeframe]);
   const signals = useApp((s) => s.signals);
   const lines = useMemo(
     () => [...buildPriceLines(positions ?? [], orders ?? [], symbol, mark), ...buildSignalLines(signals.filter((s) => s.accountId === accountId), symbol)],
-    [positions, orders, signals, accountId, symbol, mark],
+    [positions, orders, signals, accountId, symbol, mark, locale, terms],
   );
   const summary = useMemo(() => summarize(fills ?? [], positions ?? [], symbol, mark), [fills, positions, symbol, mark]);
   return { markers, notes, lines, summary };

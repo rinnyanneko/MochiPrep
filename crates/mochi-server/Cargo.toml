@@ -13,6 +13,9 @@ test-seams = ["mochi-plugin-host/test-seams"]
 
 [dependencies]
 axum = { workspace = true }
+# Chart images inside a JSON line to an integration plugin.
+base64 = "0.22"
+semver = "1"
 # Streams for the SSE body; axum's own Sse is built on the same crate.
 futures-util = { workspace = true }
 http-body-util = { workspace = true }
@@ -27,6 +30,8 @@ mochi-plugin-host = { path = "../mochi-plugin-host" }
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }
 mochi-store = { path = "../mochi-store" }
 mochi-vault = { path = "../mochi-vault" }
+# Chart images for chats.
+png = "0.18"
 rand = { workspace = true }
 regex = { workspace = true }
 # Downloads from the official plugin catalog, over the TLS set-up the news feeds use.
@@ -61,6 +66,13 @@ mochi-exchange-bybit = { path = "../mochi-exchange-bybit", features = ["fake"] }
 # The Binance plugin, run in-process against the fake Binance, for the Binance tests. Never a
 # normal dependency: the server reaches Binance only through the installed plugin.
 mochi-exchange-binance = { path = "../mochi-exchange-binance", features = ["fake"] }
+# An integration plugin, run in-process, for the integration tests.
+mochi-plugin-sdk = { path = "../mochi-plugin-sdk" }
+# The Discord plugin, run in-process against the fake Discord, for its tests. Never a normal
+# dependency: the server reaches Discord through the installed plugin.
+mochi-integration-discord = { path = "../mochi-integration-discord", features = ["fake"] }
+# The Telegram plugin, likewise against the fake Telegram.
+mochi-integration-telegram = { path = "../mochi-integration-telegram", features = ["fake"] }
 # Paused time for the timing tests; socket reads and writes for the SSE shutdown test.
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tower = { workspace = true }

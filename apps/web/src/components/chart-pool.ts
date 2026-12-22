@@ -6,7 +6,7 @@ import type { IChartApi } from 'lightweight-charts';
  * Chromium does not give back the native memory (Oilpan, partition_alloc, a GPU transfer buffer)
  * behind a chart's canvases when the chart is destroyed: each create-and-remove left 0.1 to 0.2
  * MiB of renderer memory behind for good, so touring the pages grew the renderer without bound.
- * So each chart role (the Markets chart, the Trading chart, the equity chart) has one instance,
+ * So each chart role (the trading chart with indicators, the one without, the equity chart) has one instance,
  * drawn into a `div` of its own that a mounted component borrows: the div goes into the
  * component's host on mount and comes out again on unmount. The chart is never `remove()`d.
  *

@@ -5,8 +5,8 @@ import { StatusRow, connectTargets, postConnect, reconnectTarget, type ConnectTa
 import { PositionsTable } from '../src/components/trading';
 import { AgentForm } from '../src/pages/Agents';
 import { api } from '../src/lib/api';
-import { exchangeNames } from '../src/lib/venue';
-import { useApp, type AccountView } from '../src/store';
+import { exchangeNames, venueSuffix } from '../src/lib/venue';
+import { marketExchangeOf, useApp, type AccountView } from '../src/store';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -150,6 +150,21 @@ describe('Agent form wiring', () => {
     expect(forOkx).toContain('Allow trailing stops');
   });
 
+  it('offers the staged exit on paper only, and says so elsewhere', () => {
+    const staged = (accountId: string) => ({ ...agent(accountId), risk: { ...DEFAULT_RISK_SETTINGS, stagedTrailingExit: { count: 2, exact: true } } }) as Agent;
+    const box = (html: string) => /<input[^>]*data-testid="staged-exit"[^>]*>/.exec(html)![0];
+    seed({ source: 'LIVE', accounts: [account('PAPER'), account('OKX_DEMO', 'a2')] });
+    const paper = renderToStaticMarkup(<AgentForm agent={staged('a1')} onClose={noop} />);
+    expect(box(paper)).toContain('checked=""');
+    expect(box(paper)).not.toContain('disabled');
+    expect(paper).toContain('data-testid="staged-count"');
+    const okx = renderToStaticMarkup(<AgentForm agent={staged('a2')} onClose={noop} />);
+    expect(box(okx)).not.toContain('checked');
+    expect(box(okx)).toContain('disabled=""');
+    expect(okx).toContain('only on paper accounts for now');
+    expect(okx).not.toContain('data-testid="staged-count"');
+  });
+
   it('keeps the picked pairs and says the list is not known while Bybit\'s list is unknown', () => {
     const html = renderToStaticMarkup(<AgentForm agent={agent('a1')} onClose={noop} />);
     expect(html).toContain('data-testid="pairs-unknown"');
@@ -164,6 +179,12 @@ describe('Exchange names in texts', () => {
   it('names the exchange, and leaves the OKX text as it was', () => {
     expect(exchangeNames(['PAPER'])).toBe('OKX');
     expect(exchangeNames([])).toBe('OKX');
+    expect(exchangeNames([{ venue: 'PAPER', marketExchange: 'bybit' }, { venue: 'OKX_LIVE' }])).toBe('OKX and Bybit');
+    expect(venueSuffix('PAPER', 'bybit')).toBe(' (Bybit paper)');
+    // Its own exchange's prices: OKX, and paper made on it, use the shared ones.
+    expect(marketExchangeOf({ venue: 'PAPER', marketExchange: 'bybit' })).toBe('bybit');
+    expect(marketExchangeOf({ venue: 'BYBIT_LIVE' })).toBe('bybit');
+    expect([marketExchangeOf({ venue: 'PAPER' }), marketExchangeOf({ venue: 'OKX_LIVE' }), marketExchangeOf(undefined)]).toEqual([undefined, undefined, undefined]);
     expect(exchangeNames(['OKX_LIVE', 'OKX_DEMO'])).toBe('OKX');
     expect(exchangeNames(['BYBIT_DEMO'])).toBe('Bybit');
     expect(exchangeNames(['BYBIT_DEMO', 'OKX_LIVE'])).toBe('OKX and Bybit');

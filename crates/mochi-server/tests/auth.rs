@@ -291,7 +291,10 @@ async fn health_with_token_is_ok() {
         .unwrap();
     let (status, body) = send(app(state), request).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, serde_json::json!({ "ok": true }));
+    assert_eq!(
+        body,
+        serde_json::json!({ "ok": true, "version": mochi_server::VERSION })
+    );
 }
 
 #[tokio::test]

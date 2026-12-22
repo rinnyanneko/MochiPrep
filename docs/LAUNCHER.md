@@ -13,7 +13,7 @@ Your data is kept in these folders. The bundle identifier is `io.github.rinnyann
 
 The interface's own saved preferences (such as its theme) are kept separately. On Windows, they are in `%LOCALAPPDATA%\io.github.rinnyanneko.mochiprep\EBWebView`.
 
-Operation logs live in `logs/` beside the database. Each backend start replaces `latest.log` and creates a UTC-dated session log. Both record operation results. In **Settings → Operation logs**, choose how many dated logs to keep. The default is 10. Set 0 to keep only `latest.log`, or −1 to keep every dated log. The log records authenticated changes, agent cycle outcomes, and paper execution events. Request bodies, credentials, and provider responses stay out of the files.
+Operation logs live in `logs/` beside the database. Each backend start replaces `latest.log` and creates a UTC-dated session log. Both record operation results. In **Settings → General → Operation logs**, choose how many dated logs to keep. The default is 10. Set 0 to keep only `latest.log`, or −1 to keep every dated log. The log records authenticated changes, agent cycle outcomes, and paper execution events. Request bodies, credentials, and provider responses stay out of the files.
 
 Changing the port starts those saved preferences fresh, because they belong to the old address.
 
@@ -21,7 +21,7 @@ Changing the port starts those saved preferences fresh, because they belong to t
 
 - The backend does not start until you accept the current risk warning. If you decline, or close the warning, MochiPrep quits.
 - On first start with an empty data folder, MochiPrep offers once to import an existing data folder, such as one from an earlier version. The original folder is not changed.
-- The backend uses port 8787 by default. You can change it in **Settings** (1024 to 65535). If the port is busy, the tray shows `Error: port <p> is in use`. MochiPrep does not pick another port by itself.
+- The backend uses port 8787 by default. You can change it in **Settings** (1024 to 65535). If the port is busy, the tray shows `Error: port <p> is in use`. If Windows has reserved it, the tray shows `Error: port <p> is reserved or blocked by the system; choose another in Settings`. Hyper-V, WSL and Docker reserve port ranges, and the ranges can change when you restart, so a port that worked before can stop working. `netsh interface ipv4 show excludedportrange protocol=tcp` lists them. MochiPrep does not pick another port by itself.
 - Closing the interface window does not stop the backend. Agents keep running in the tray.
 - Left-click the tray icon to open the interface, or to bring it to the front. Right-click it for the menu. On Linux, any click opens the menu, which has **Open interface**.
 - **Quit** and **Restart** ask `Stop MochiPrep's backend?` first if an agent is running, a real account is armed, or the backend's state cannot be read.
@@ -29,7 +29,7 @@ Changing the port starts those saved preferences fresh, because they belong to t
 - On macOS there is no Dock icon. Quit is available in the tray menu and in the desktop interface.
 - On Linux without a tray (for example GNOME without the AppIndicator extension), a small panel window with the same items replaces the tray icon.
 - Quitting the launcher stops the backend cleanly.
-- **Settings → Desktop** in the desktop interface provides the update channel, startup at login, the backend port, Restart, and Disarm all. The launcher's tray and native Settings window are also available. The launcher grants desktop commands to its own interface window while it shows the running backend's address. Regular browser tabs have no desktop controls.
+- **Settings → General → Desktop** in the desktop interface provides the update channel, startup at login, desktop notifications, the backend port, Restart, and Disarm all. The launcher's tray and native Settings window are also available. The launcher grants desktop commands to its own interface window while it shows the running backend's address. Regular browser tabs have no desktop controls.
 
 ## Updates
 

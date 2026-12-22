@@ -330,6 +330,7 @@ pub(super) fn record_deferred_protection(
         decision_id: entry.decision_id.clone(),
     };
     let target = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
@@ -772,6 +773,7 @@ pub(crate) fn effective_of(map: &ProtectionMap, symbol: &str) -> Protection {
     let entry = map.get(symbol);
     let leg = |leg: Leg| entry.and_then(|e| e.leg(leg));
     Protection {
+        trailing_stages: Vec::new(),
         stop_loss: leg(Leg::Sl).and_then(|row| row.trigger_price.clone()),
         take_profit: leg(Leg::Tp).and_then(|row| row.trigger_price.clone()),
         trailing_stop: leg(Leg::Trail).and_then(spec_of),
@@ -794,6 +796,12 @@ fn same_leg(leg: Leg, a: &Protection, b: &Protection) -> Result<bool, EngineErro
 /// Exchange text never reaches the model: only fields that parse as plain numbers are kept.
 fn num(field: &Option<VenueField>) -> Option<String> {
     plain_number(field)
+}
+
+/// A price for display. No contract trades at zero, so an exchange that sends `0` (in any
+/// spelling) for a price means it is not set, such as a trailing stop that is not active yet.
+fn shown_price(field: &Option<VenueField>) -> Option<String> {
+    num(field).filter(|price| Dec::parse(price).is_ok_and(|p| p.gt(&super::zero())))
 }
 
 fn is_alive(algo: &VenueAlgo) -> bool {
@@ -839,7 +847,7 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
     if strict(&algo.order_type) == Some("move_order_stop") {
         let ratio = num(&algo.callback_ratio);
         let spread = num(&algo.callback_spread);
-        let from = num(&algo.activation_price);
+        let from = shown_price(&algo.activation_price);
         let distance = match ratio {
             Some(ratio) => {
                 let hundred = Dec::parse("100").expect("100 is a decimal");
@@ -851,7 +859,7 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
         let from = from.map(|f| format!(" from {f}")).unwrap_or_default();
         return vec![ExternalProtection {
             kind: ExternalProtectionKind::Trailing,
-            trigger_price: num(&algo.move_trigger_price),
+            trigger_price: shown_price(&algo.move_trigger_price),
             detail: format!("trailing {distance}{from}"),
         }];
     }
@@ -869,10 +877,11 @@ pub(crate) fn external_of(algo: &VenueAlgo) -> Vec<ExternalProtection> {
         ),
     ];
     for (kind, label, field) in legs {
-        if truthy(field).is_none() {
+        // An empty or zero leg is not set. Any other unreadable one is still reported.
+        if truthy(field).is_none_or(|text| Dec::parse(text).is_ok_and(|p| p.is_zero())) {
             continue;
         }
-        let price = num(field);
+        let price = shown_price(field);
         let shown = price.clone().unwrap_or_else(|| "unknown".into());
         found.push(ExternalProtection {
             kind,
@@ -908,6 +917,9 @@ pub(crate) fn protection_row(
         _ => None,
     };
     Order {
+        attached_trailing_stages: Vec::new(),
+        trailing_size_pct: None,
+        trailing_stage: None,
         client_order_id: id.clone(),
         id,
         account_id: source.account_id.clone(),
@@ -956,6 +968,7 @@ pub(crate) fn record_attached(
     now: i64,
 ) -> Result<(), EngineError> {
     let protection = Protection {
+        trailing_stages: Vec::new(),
         stop_loss: entry.attached_stop_loss.clone(),
         take_profit: entry.attached_take_profit.clone(),
         trailing_stop: entry.attached_trailing_stop.clone(),
@@ -1359,6 +1372,7 @@ impl ExchangeEngine {
             }
         }
         let target = Protection {
+            trailing_stages: Vec::new(),
             stop_loss: align(&requested.stop_loss, &tick)?,
             // Retained legs keep their exchange prices and sizes even if the tick changed.
             take_profit: if retain.take_profit {
@@ -3203,6 +3217,7 @@ impl ExchangeEngine {
                 decision_id: parent.decision_id.clone(),
             };
             let level = Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: pending.trigger_price.clone(),
                 take_profit: None,
                 trailing_stop: None,
@@ -3458,6 +3473,7 @@ impl ExchangeEngine {
                 decision_id: row.decision_id.clone(),
             };
             let level = Protection {
+                trailing_stages: Vec::new(),
                 stop_loss: row.trigger_price.clone(),
                 take_profit: None,
                 trailing_stop: None,
@@ -4755,7 +4771,7 @@ impl ExchangeEngine {
             let entry = result.entry(effective.symbol.clone()).or_default();
             entry.set(leg, effective.clone());
             if leg == Leg::Trail {
-                entry.trail_trigger = num(&last.1.move_trigger_price);
+                entry.trail_trigger = shown_price(&last.1.move_trigger_price);
             }
         }
 
@@ -4937,6 +4953,7 @@ impl ExchangeEngine {
             return Ok(());
         };
         let protection = Protection {
+            trailing_stages: Vec::new(),
             stop_loss: (leg == Leg::Sl).then(|| level.clone()),
             take_profit: (leg == Leg::Tp).then_some(level),
             trailing_stop: None,

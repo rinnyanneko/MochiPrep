@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mochi_launcher_core::client::{BackendClient, ClientError};
 use mochi_launcher_core::model::BackendSnapshot;
-use mochi_launcher_core::supervisor::{self, BackendCommand, StartError};
+use mochi_launcher_core::supervisor::{self, Backend, BackendCommand, StartError};
 
 fn free_port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -25,19 +25,33 @@ fn command(port: u16, data: &Path) -> BackendCommand {
     }
 }
 
+/// A backend started on a free port, and that port. Another test or program can take the port
+/// between `free_port` letting go of it and the backend binding it; then another one is tried.
+async fn start_on_free_port(data: &Path) -> (Backend, u16) {
+    for _ in 0..5 {
+        let port = free_port();
+        match supervisor::start(&command(port, data)).await {
+            Err(StartError::PortInUse(_)) => {}
+            started => return (started.expect("starts"), port),
+        }
+    }
+    panic!("every port tried was taken before the backend bound it");
+}
+
 #[test]
 fn constants_match_the_server() {
     assert_eq!(supervisor::READY_PREFIX, mochi_server::READY_PREFIX);
     assert_eq!(supervisor::EXIT_PORT_IN_USE, mochi_server::EXIT_PORT_IN_USE);
+    assert_eq!(
+        supervisor::EXIT_PORT_FORBIDDEN,
+        mochi_server::EXIT_PORT_FORBIDDEN
+    );
 }
 
 #[tokio::test]
 async fn start_reports_ready_and_health() {
     let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let mut backend = supervisor::start(&command(port, data.path()))
-        .await
-        .expect("starts");
+    let (mut backend, port) = start_on_free_port(data.path()).await;
     assert_eq!(backend.port(), port);
     assert!(backend.is_alive());
     // `start` already waited for health; a second client must get there on its own too.
@@ -49,10 +63,7 @@ async fn start_reports_ready_and_health() {
 #[tokio::test]
 async fn snapshot_of_a_fresh_backend_is_idle() {
     let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let backend = supervisor::start(&command(port, data.path()))
-        .await
-        .expect("starts");
+    let (backend, port) = start_on_free_port(data.path()).await;
     let client = BackendClient::new(port);
     let snapshot = client.snapshot().await;
     let disarmed = client.disarm_all_live().await;
@@ -73,10 +84,7 @@ async fn snapshot_of_a_fresh_backend_is_idle() {
 #[tokio::test]
 async fn disarm_request_shape_is_accepted() {
     let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let backend = supervisor::start(&command(port, data.path()))
-        .await
-        .expect("starts");
+    let (backend, port) = start_on_free_port(data.path()).await;
     let answer = BackendClient::new(port).disarm("acct_unknown").await;
     backend.stop().await;
     match answer {
@@ -89,10 +97,7 @@ async fn disarm_request_shape_is_accepted() {
 #[tokio::test]
 async fn stop_frees_the_port() {
     let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let backend = supervisor::start(&command(port, data.path()))
-        .await
-        .expect("starts");
+    let (backend, port) = start_on_free_port(data.path()).await;
     backend.stop().await;
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("port is free after stop");
 }
@@ -108,6 +113,20 @@ async fn busy_port_is_port_in_use() {
     assert_eq!(error.to_string(), format!("port {port} is in use"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn forbidden_port_is_port_forbidden() {
+    // Only a refusal for permission is the case under test: root may bind the port, and
+    // another program may hold it.
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, 1)) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
+    }
+    let data = tempfile::tempdir().unwrap();
+    let result = supervisor::start(&command(1, data.path())).await;
+    assert_eq!(result.expect_err("refused"), StartError::PortForbidden(1));
+}
+
 #[tokio::test]
 async fn missing_program_is_spawn_error() {
     let data = tempfile::tempdir().unwrap();
@@ -121,17 +140,16 @@ async fn missing_program_is_spawn_error() {
 #[tokio::test]
 async fn token_is_refetched_after_restart() {
     let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let cmd = command(port, data.path());
+    let (first, port) = start_on_free_port(data.path()).await;
     let client = BackendClient::new(port);
-
-    let first = supervisor::start(&cmd).await.expect("first start");
     let before = client.snapshot().await;
     first.stop().await;
     before.expect("snapshot before restart");
 
     // A new process hands out a new token, so the cached one now earns a 401.
-    let second = supervisor::start(&cmd).await.expect("second start");
+    let second = supervisor::start(&command(port, data.path()))
+        .await
+        .expect("second start");
     let after = client.snapshot().await;
     second.stop().await;
     after.expect("snapshot after restart");

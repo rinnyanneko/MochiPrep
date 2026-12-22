@@ -1,77 +1,69 @@
-import { useState } from 'react';
-import { oneOf, useRemembered } from '@/lib/remembered';
-import type { DecisionOutcome, DecisionRecord, Fill, LedgerEvent, Position } from '@mochiprep/shared';
+import type { ReactNode } from 'react';
+import type { ExchangeClosedPosition, Fill, LedgerEvent, Order, Position, Topic } from '@mochiprep/shared';
 import { PageTitle } from '@/components/Shell';
-import { AccountPicker, ClosedPositionsTable, DecisionDetail, DecisionList, FillsTable, LedgerTable, OUTCOME_OPTIONS, useCurrentAccount } from '@/components/trading';
-import { Badge, Card, CardHeader, Select, Tabs } from '@/components/ui';
+import { AccountPicker, ClosedPositionsTable, FillsTable, LedgerTable, OrdersTable, useCurrentAccount } from '@/components/trading';
+import { Badge, Card, Tabs } from '@/components/ui';
 import { api } from '@/lib/api';
-import { useApp, useQuery, useSourceAccounts } from '@/store';
+import { t } from '@/lib/i18n';
+import { useApp, usePageTab, useQuery } from '@/store';
 
-function Decisions() {
-  const accounts = useSourceAccounts();
-  const ids = new Set(accounts.map((a) => a.id));
-  const [outcome, setOutcome] = useRemembered<DecisionOutcome | ''>('history.outcome', '', oneOf(['', ...OUTCOME_OPTIONS.map((o) => o.value)]));
-  const [selected, setSelected] = useState(() => useApp.getState().historyDecisionId);
-  const { data } = useQuery(() => api.get<DecisionRecord[]>('/decisions?limit=1000'), [], ['decisions']);
-  const decisions = (data ?? []).filter((d) => ids.has(d.accountId) && (!outcome || d.outcome === outcome));
-  const current = decisions.find((d) => d.id === selected) ?? decisions[0];
+/**
+ * One list of an account's records. Keyed by the account where it is used: a query keeps its last
+ * answer until the next one, and one account's rows must never stand under another's name.
+ */
+function Records<T>({ id, path, topics, children }: Readonly<{ id: string | undefined; path: string; topics: Topic[]; children(rows: T[]): ReactNode }>) {
+  const { data, error } = useQuery(() => (id ? api.get<T[]>(`/accounts/${id}/${path}`) : Promise.resolve([])), [id, path], topics);
   return (
-    <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <Card className="flex max-h-[760px] flex-col">
-        <CardHeader
-          title="AI decisions"
-          description={`${decisions.length} shown, newest first`}
-          action={
-            <Select aria-label="Filter by outcome" className="w-44" value={outcome} onChange={(e) => setOutcome(e.target.value as DecisionOutcome | '')}>
-              <option value="">All outcomes</option>
-              {OUTCOME_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </Select>
-          }
-        />
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <DecisionList decisions={decisions.slice(0, 300)} selected={current?.id} onSelect={(d) => setSelected(d.id)} emptyText="No decisions match." />
-        </div>
-      </Card>
-      <Card className="max-h-[760px] overflow-y-auto">
-        <CardHeader title="Decision detail" />
-        {current ? <DecisionDetail decision={current} /> : <p className="px-5 pb-6 text-[13px] text-ink-3">Nothing selected.</p>}
-      </Card>
-    </div>
+    <>
+      {error && <p role="alert" className="px-5 py-3 text-[13px] text-down">{error}</p>}
+      {data ? children(data) : !error && <p role="status" className="px-5 py-8 text-center text-[13px] text-ink-3">{t('Loading…')}</p>}
+    </>
   );
 }
 
-function AccountRecords() {
-  const account = useCurrentAccount();
-  const id = account?.id;
-  const [tab, setTab] = useRemembered<'closed' | 'fills' | 'ledger'>('history.tab', 'closed', oneOf(['closed', 'fills', 'ledger'] as const));
-  const { data: fills } = useQuery(() => (id ? api.get<Fill[]>(`/accounts/${id}/fills?limit=500`) : Promise.resolve([])), [id], ['orders']);
-  const { data: closed } = useQuery(() => (id ? api.get<Position[]>(`/accounts/${id}/closed-positions?limit=500`) : Promise.resolve([])), [id], ['positions']);
-  const { data: ledger } = useQuery(() => (id ? api.get<LedgerEvent[]>(`/accounts/${id}/ledger?limit=1000`) : Promise.resolve([])), [id], ['orders', 'positions']);
-  const { data: audit } = useQuery(() => (id ? api.get<{ consistent: boolean; issues: string[] }>(`/accounts/${id}/audit`) : Promise.resolve(null)), [id], ['orders', 'positions']);
-  return (
-    <Card>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-2">
-        <AccountPicker />
-        {audit && <Badge tone={audit.consistent ? 'up' : 'down'} title={audit.issues.join('\n')} data-testid="ledger-audit">{audit.consistent ? 'Ledger balances match' : 'Ledger mismatch'}</Badge>}
-      </div>
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'closed', label: 'Closed positions' }, { id: 'fills', label: 'Fills' }, { id: 'ledger', label: 'Ledger' }]}>
-        {tab === 'closed' && <ClosedPositionsTable positions={closed ?? []} />}
-        {tab === 'fills' && <FillsTable fills={fills ?? []} />}
-        {tab === 'ledger' && <LedgerTable events={ledger ?? []} />}
-      </Tabs>
-    </Card>
-  );
+function AuditBadge({ id }: Readonly<{ id: string }>) {
+  const { data: audit } = useQuery(() => api.get<{ consistent: boolean; issues: string[] }>(`/accounts/${id}/audit`), [id], ['orders', 'positions']);
+  if (!audit) return null;
+  return <Badge tone={audit.consistent ? 'up' : 'down'} title={audit.issues.join('\n')} data-testid="ledger-audit">{audit.consistent ? t('Ledger balances match') : t('Ledger mismatch')}</Badge>;
 }
 
 export function HistoryPage() {
   const source = useApp((s) => s.source);
+  const account = useCurrentAccount();
+  const id = account?.id;
+  const exchange = !!account && account.venue !== 'PAPER';
+  const [tabInView, setTab] = usePageTab('history', 'closed');
+  // An exchange account has no local ledger.
+  const tab = exchange && tabInView === 'ledger' ? 'closed' : tabInView;
   return (
     <>
-      <PageTitle title="Trade History" description={`Every decision, fill and ledger event on ${source === 'REPLAY' ? 'the replay tape' : 'live data'}.`} />
-      <div className="space-y-3">
-        <Decisions />
-        <AccountRecords />
-      </div>
+      <PageTitle
+        title={t('History')}
+        description={source === 'REPLAY' ? t('Closed positions, orders and fills on the replay tape.') : t('Closed positions, orders and fills on live data.')}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {id && <AuditBadge key={id} id={id} />}
+            <AccountPicker />
+          </div>
+        }
+      />
+      <Card>
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'closed', label: t('Closed positions') },
+            { id: 'orders', label: t('Order history') },
+            { id: 'fills', label: t('Fills') },
+            ...(exchange ? [] : [{ id: 'ledger', label: t('Ledger') }]),
+          ]}
+        >
+          {tab === 'closed' && <Records<Position | ExchangeClosedPosition> key={id} id={id} path="closed-positions?limit=500" topics={['positions']}>{(rows) => <ClosedPositionsTable positions={rows} venue={account?.venue} />}</Records>}
+          {tab === 'orders' && <Records<Order> key={id} id={id} path="orders?limit=500" topics={['orders']}>{(rows) => <OrdersTable orders={rows} exchange={exchange} emptyText={t('No orders yet.')} />}</Records>}
+          {tab === 'fills' && <Records<Fill> key={id} id={id} path="fills?limit=500" topics={['orders']}>{(rows) => <FillsTable fills={rows} />}</Records>}
+          {tab === 'ledger' && <Records<LedgerEvent> key={id} id={id} path="ledger?limit=1000" topics={['orders', 'positions']}>{(rows) => <LedgerTable events={rows} />}</Records>}
+        </Tabs>
+      </Card>
     </>
   );
 }

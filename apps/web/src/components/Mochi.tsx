@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { msg, t } from '@/lib/i18n';
 
 export type MochiMood = 'sleeping' | 'thinking' | 'happy' | 'confused' | 'alert';
 
@@ -62,11 +63,11 @@ function Face({ mood }: { mood: MochiMood }) {
 }
 
 export const MOOD_LABEL: Record<MochiMood, string> = {
-  sleeping: 'Agents paused',
-  thinking: 'Analyzing the market',
-  happy: 'Trade executed',
-  confused: 'AI error',
-  alert: 'Risk warning',
+  sleeping: msg('Agents paused'),
+  thinking: msg('Analyzing the market'),
+  happy: msg('Trade executed'),
+  confused: msg('AI error'),
+  alert: msg('Risk warning'),
 };
 
 export function Mochi({ mood, size = 64, className }: { mood: MochiMood; size?: number; className?: string }) {
@@ -76,7 +77,7 @@ export function Mochi({ mood, size = 64, className }: { mood: MochiMood; size?: 
       width={size}
       height={size * 0.92}
       role="img"
-      aria-label={`Mochi: ${MOOD_LABEL[mood]}`}
+      aria-label={`Mochi: ${t(MOOD_LABEL[mood])}`}
       className={cn('shrink-0 overflow-visible', className)}
     >
       <g className={`mochi-${mood}`}>

@@ -22,7 +22,7 @@ use mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_KEY};
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::agents::CycleTrigger;
-use mochi_server::runtime::{live_feed::FeedResult, LiveFeed, ARM_PHRASE};
+use mochi_server::runtime::{live_feed::FeedResult, ClosePosition, LiveFeed, ARM_PHRASE};
 use mochi_server::validate::{self, AgentInput, OkxConnectInput, Schema};
 use mochi_server::{app, ApiError, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_vault::KdfParams;
@@ -521,6 +521,31 @@ async fn refuses_to_connect_if_a_saved_pair_changed_on_okx() {
     w.rt.shutdown().await;
 }
 
+/// The account is disarmed after the owner was asked and before they agreed: nothing is sent, and
+/// the suggestion is still there to accept once it is armed again.
+#[tokio::test]
+async fn a_suggestion_agreed_to_after_a_disarm_is_kept() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    w.can_execute(&record).await.unwrap();
+    w.rt.call(|r| r.disarm(None)).await.unwrap();
+    let id = record["id"].as_str().unwrap();
+    let refused = w.rt.execute_signal(id).await;
+    assert_eq!(w.placed(), 0);
+    assert_eq!(
+        refused.unwrap_err().message(),
+        "OKX is not armed. Arm it in Settings first."
+    );
+    assert_eq!(w.pending_signals().await, 1);
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let done = w.rt.execute_signal(id).await.unwrap();
+    assert_eq!(done["outcome"], "EXECUTED", "{done}");
+    w.rt.shutdown().await;
+}
+
 /// Node's `removeInstrument` reads `positionsOf`, so a pair held on OKX cannot be removed.
 #[tokio::test]
 async fn a_pair_held_on_okx_cannot_be_removed() {
@@ -555,6 +580,91 @@ async fn a_pair_held_on_okx_cannot_be_removed() {
     w.rt.sync_exchanges().await.unwrap();
     let (status, _) = w.send("DELETE", "/api/instruments/PEPEUSDT", None).await;
     assert_eq!(status, 200);
+    w.rt.shutdown().await;
+}
+
+/// A position opened in OKX's own app on a pair the owner removed here: the pair comes back by
+/// itself, so its quotes, exits and protection work. Its exit is never refused meanwhile.
+#[tokio::test]
+async fn a_removed_pair_held_on_okx_comes_back() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let (status, _) = w.send("DELETE", "/api/instruments/ETHUSDT", None).await;
+    assert_eq!(status, 200);
+    let offered = |r: &mut mochi_server::runtime::Runtime| r.offers("ETHUSDT");
+    assert!(!w.rt.call(offered).await.unwrap());
+    let held = account.clone();
+    let (entry, exit) =
+        w.rt.call(move |r| {
+            (
+                r.assert_tradable_on(&held, "ETHUSDT"),
+                r.assert_exit_on(&held, "ETHUSDT"),
+            )
+        })
+        .await
+        .unwrap();
+    assert!(contains(&entry.unwrap_err(), "ETHUSDT was removed"));
+    exit.unwrap();
+
+    let mut events = w.rt.subscribe();
+    w.okx.state().position = Some(
+        json!({
+            "instId": "ETH-USDT-SWAP", "pos": "1", "avgPx": "3000", "markPx": "3000",
+            "upl": "0", "lever": "3", "liqPx": "2000", "margin": "100", "mgnMode": "isolated",
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    w.rt.sync_exchanges().await.unwrap();
+    for _ in 0..100 {
+        if w.rt.call(offered).await.unwrap() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(w.rt.call(offered).await.unwrap());
+    assert!(toasts(&mut events)
+        .iter()
+        .any(|(_, text)| text.starts_with("ETHUSDT is back in the pair list")));
+    w.rt.shutdown().await;
+}
+
+/// The pair is removed after an order passed the route's check and before it was recorded: the
+/// entry is refused and nothing is sent, on OKX and on paper. An exit is not refused for it.
+#[tokio::test]
+async fn an_entry_on_its_way_when_its_pair_is_removed_is_not_sent() {
+    let w = World::new().await;
+    let okx = w.connect("OKX_LIVE").await;
+    let paper = json!({ "name": "P", "source": "LIVE", "initialBalance": "10000" });
+    let (_, paper) = w.send("POST", "/api/accounts", Some(paper)).await;
+    w.arm(&okx.id, "TRADE REAL MONEY").await.unwrap();
+    let request = |account: &str, reduce: bool| -> mochi_domain::OrderRequest {
+        serde_json::from_value(json!({
+            "accountId": account, "clientOrderId": format!("{account}-{reduce}"),
+            "symbol": "ETHUSDT", "side": "BUY", "type": "MARKET", "quantity": "0.001",
+            "leverage": 2, "reduceOnly": reduce,
+            "stopLoss": if reduce { None } else { Some("74000") },
+        }))
+        .unwrap()
+    };
+    let (status, _) = w.send("DELETE", "/api/instruments/ETHUSDT", None).await;
+    assert_eq!(status, 200);
+    for account in [okx.id.as_str(), paper["id"].as_str().unwrap()] {
+        let engine = w.rt.execution(account).await.unwrap();
+        let entry = engine.place_order(request(account, false)).await;
+        assert!(contains(&entry.unwrap_err(), "ETHUSDT was removed"));
+        if let Err(error) = engine.place_order(request(account, true)).await {
+            assert!(!contains(&error, "was removed"), "{error:?}");
+        }
+        let id = account.to_string();
+        let open =
+            w.rt.call(move |r| r.engine().store().list_open_orders(&id).unwrap())
+                .await
+                .unwrap();
+        assert!(open.is_empty());
+    }
+    assert!(w.okx.state().orders.is_empty());
     w.rt.shutdown().await;
 }
 
@@ -785,6 +895,7 @@ const NO_BYBIT: &str = "Needs the Bybit plugin. Install it in Settings > Exchang
 /// An account row on an exchange this build has no support for, written straight to the store.
 async fn insert_bybit_account(w: &World) -> PaperAccount {
     let account = PaperAccount {
+        market_exchange: None,
         id: "acct_bybit".into(),
         name: "Bybit".into(),
         source: DataSource::Live,
@@ -1165,6 +1276,7 @@ async fn still_trades_automatically_on_a_paper_account() {
                 .create_account(CreateAccountArgs {
                     name: "paper".into(),
                     source: DataSource::Live,
+                    market_exchange: None,
                     initial_balance: None,
                     is_demo: None,
                     config: None,
@@ -1194,6 +1306,38 @@ async fn a_suggestion_can_run_unarmed_because_it_places_nothing() {
     let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
     assert_eq!(record["outcome"], "SIGNAL", "{record}");
     assert_eq!(w.placed(), 0);
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_signal_is_notified() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let account = w.connect("OKX_LIVE").await;
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    w.can_run(&agent).await.unwrap();
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    assert_eq!(record["outcome"], "SIGNAL", "{record}");
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("New suggestion\n"), "{texts:?}");
+    assert!(
+        texts[0].contains(record["symbol"].as_str().unwrap()),
+        "{texts:?}"
+    );
+    // `agent_on` names every agent "auto".
+    assert!(texts[0].contains("\nAgent: auto\n"), "{texts:?}");
     w.rt.shutdown().await;
 }
 
@@ -1698,7 +1842,10 @@ async fn a_disarmed_real_account_can_still_exit_while_sync_with_okx_is_lost() {
             "BTCUSDT".into(),
             1.0,
             "exit-1".into(),
-            Some(position_id),
+            Some(ClosePosition {
+                id: position_id,
+                agreed: None,
+            }),
         )
         .await
         .unwrap();
@@ -2375,6 +2522,75 @@ async fn still_refuses_a_saved_key_that_gained_withdrawal_permission() {
         "OKX: could not reconnect to OKX. This API key has withdrawal permission. Create a key without it."
             .to_string()
     )));
+    w.rt.shutdown().await;
+}
+
+/// A reconnect the exchange refuses logs the refusal's code, which tells a key bound to another
+/// IP from a deleted one, and never the exchange's message. The owner's toast keeps the message.
+#[tokio::test]
+async fn a_refused_reconnect_logs_its_code_and_not_its_message() {
+    let logs = tempfile::tempdir().unwrap();
+    let log = Arc::new(mochi_server::operation_log::OperationLog::open(logs.path(), -1).unwrap());
+    let mut w = World::new().await;
+    enable(&w).await;
+    w.connect_with("OKX_LIVE", true).await.unwrap();
+    // Restarted by hand, not by `World::restart`, to give the new runtime the log.
+    w.rt.shutdown().await;
+    let okx = w.okx.clone();
+    let plugin = okx_plugin::source(move || okx_plugin::trading_options(&okx));
+    let opened = log.clone();
+    w.rt = boot_with_options(&w.path, &w.seen, &w.answer, Some(plugin), |options| {
+        options.operation_logs = Some(opened);
+    });
+    w.okx.state().refuse_all = Some(mochi_okx::fake::Refusal::new(
+        "50110",
+        "IP 203.0.113.7 is not whitelisted",
+    ));
+    let mut events = w.rt.subscribe();
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, ["OKX"]);
+    log.flush().await;
+    let text = std::fs::read_to_string(logs.path().join("logs").join("latest.log")).unwrap();
+    assert!(
+        text.contains("exchange reconnect failed (okx): refused by the exchange, code 50110"),
+        "{text}"
+    );
+    assert!(!text.contains("203.0.113.7"), "{text}");
+    assert!(toasts(&mut events).contains(&(
+        ToastLevel::Error,
+        "OKX: could not reconnect to OKX. OKX 50110: IP 203.0.113.7 is not whitelisted".to_string()
+    )));
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn ip_refused_on_reconnect() {
+    let mut w = World::new().await;
+    enable(&w).await;
+    w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.restart().await;
+    w.okx.state().refuse_all = Some(mochi_okx::fake::Refusal::new(
+        "50110",
+        "Your IP 198.51.100.4 is not included in your API key's IP whitelist.",
+    ));
+    let outcome = w.rt.unlock(PASSWORD.into()).await.unwrap();
+    assert_eq!(outcome.failed, ["OKX"]);
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    let titles: Vec<&str> = notes.iter().map(|n| n.title.as_str()).collect();
+    let refused: Vec<_> = notes
+        .iter()
+        .filter(|n| n.title == "OKX refused the key's IP address")
+        .collect();
+    assert_eq!(refused.len(), 1, "{titles:?}");
+    assert!(
+        refused[0].body.contains("198.51.100.4"),
+        "{:?}",
+        refused[0].body
+    );
+    assert!(
+        notes.iter().any(|n| n.title.contains("reconnect")),
+        "{titles:?}"
+    );
     w.rt.shutdown().await;
 }
 
@@ -3356,6 +3572,7 @@ async fn okx_accounts_list_without_plugin() {
         name: "Main".into(),
         source: DataSource::Live,
         venue: AccountVenue::okx_live(),
+        market_exchange: None,
         exchange_uid: Some("42".into()),
         master_uid: None,
         group_label: None,
@@ -3461,7 +3678,7 @@ async fn installed_plugins_load_by_their_record() {
     };
     let okx = ExchangeId::okx();
     let load = |record: &PluginRecord| {
-        ExchangePlugins::new(Some(installer.clone()), std::slice::from_ref(record))
+        ExchangePlugins::new(Some(installer.clone()), std::slice::from_ref(record), &[])
     };
 
     let plugins = load(&approved);
@@ -3803,7 +4020,7 @@ async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_armi
     );
 
     let mut events = w.rt.subscribe();
-    assert_eq!(upload(package).await, 200);
+    assert_eq!(upload(package.clone()).await, 200);
     let status = &w.statuses().await[0];
     assert_eq!(status["accountId"], account.id.as_str());
     assert_eq!(status["connected"], true, "{status}");
@@ -3812,6 +4029,22 @@ async fn installing_the_plugin_while_unlocked_reconnects_saved_keys_without_armi
     assert!(toasts(&mut events)
         .iter()
         .all(|(_, message)| !message.contains("could not reconnect")));
+
+    // An install that fails puts the earlier plugin back, and its accounts with it.
+    w.rt.call(|r| {
+        r.connection()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON exchange_plugins
+                 BEGIN SELECT RAISE(FAIL, 'refused'); END",
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_ne!(upload(package).await, 200);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true, "{status}");
+    assert_eq!(status["armed"], false, "{status}");
     w.rt.shutdown().await;
 }
 
@@ -3823,6 +4056,17 @@ fn btc_position(pos: &str) -> serde_json::Map<String, Value> {
     .as_object()
     .unwrap()
     .clone()
+}
+
+fn wording(locale: &str, open_long: &str, close_long: &str, only_if_unset: bool) -> Value {
+    json!({
+        "wording": {
+            "locale": locale, "long": "L", "short": "S",
+            "openLong": open_long, "openShort": "OS", "closeLong": close_long, "closeShort": "CS",
+            "rise": "#6fd6ae", "fall": "#f58a9e",
+        },
+        "onlyIfUnset": only_if_unset,
+    })
 }
 
 const DISCORD_URL: &str = "https://discord.com/api/webhooks/1/secret-webhook-token";
@@ -3848,6 +4092,29 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().position = Some(btc_position("3"));
     w.rt.sync_exchanges().await.unwrap();
+    // The owner picks Chinese in the app: later messages follow it. A page that only opens in
+    // another language does not change it back.
+    for (locale, open_long, close_long, only_if_unset) in [
+        ("zh-Hant", "開多", "平多", false),
+        ("en", "OPEN LONG", "CLOSE LONG", true),
+    ] {
+        let (status, _) = w
+            .send(
+                "PUT",
+                "/api/settings/notifications/wording",
+                Some(wording(locale, open_long, close_long, only_if_unset)),
+            )
+            .await;
+        assert_eq!(status, 204);
+    }
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/wording",
+            Some(wording("zh-Hant", "", "平多", false)),
+        )
+        .await;
+    assert_eq!(status, 400);
     w.okx.state().position = None;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().down = true;
@@ -3861,13 +4128,13 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
         .collect();
     assert!(sent.lock().unwrap().iter().all(|(c, _)| c == "discord"));
     assert_eq!(texts.len(), 3, "{texts:?}");
-    assert!(texts[0].starts_with("MochiPrep: "), "{texts:?}");
-    assert!(texts[0].contains("LONG BTCUSDT size"), "{texts:?}");
-    assert!(texts[1].ends_with("LONG BTCUSDT closed"), "{texts:?}");
     assert!(
-        texts[2].contains("lost sync with OKX. Agents paused."),
+        texts[0].starts_with("BTCUSDT position changed\n"),
         "{texts:?}"
     );
+    assert!(texts[0].contains("\nSide: LONG\nSize: "), "{texts:?}");
+    assert!(texts[1].starts_with("平多 BTCUSDT\n帳戶: "), "{texts:?}");
+    assert!(texts[2].starts_with("與 OKX 失去同步\n"), "{texts:?}");
     assert!(texts.iter().all(|t| !t.contains("secret-webhook-token")));
     w.rt.shutdown().await;
 }
@@ -3881,23 +4148,155 @@ async fn notification_events_can_be_turned_off() {
         Some(json!({ "url": DISCORD_URL })),
     )
     .await;
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["discord"] = json!("off");
     let (status, body) = w
-        .send(
-            "PUT",
-            "/api/settings/notifications/events",
-            Some(json!({
-                "agentPaused": true, "syncLost": true, "reconnectFailed": true, "positionChanged": false,
-            })),
-        )
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
         .await;
     assert_eq!(status, 200);
-    assert_eq!(body["events"]["positionChanged"], false);
+    assert_eq!(body["routing"]["positionChanged"]["discord"], "off");
     let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
     w.connect("OKX_LIVE").await;
     w.rt.sync_exchanges().await.unwrap();
     w.okx.state().position = Some(btc_position("1"));
     w.rt.sync_exchanges().await.unwrap();
     assert!(sent.lock().unwrap().is_empty());
+    w.rt.shutdown().await;
+}
+
+/// Every event on, to every destination, unpinged: what an owner with nothing saved gets.
+fn all_on_routing() -> Value {
+    let on = json!({ "desktop": "on", "discord": "on" });
+    json!({
+        "agentPaused": on, "syncLost": on, "reconnectFailed": on, "positionChanged": on,
+        "signalNew": on, "ipRefused": on,
+        "pingDiscord": [], "lookupPublicIp": false,
+    })
+}
+
+#[tokio::test]
+async fn notification_routing_api() {
+    let w = World::new().await;
+    w.send(
+        "PUT",
+        "/api/settings/notifications/discord",
+        Some(json!({ "url": DISCORD_URL })),
+    )
+    .await;
+    let mut routing = all_on_routing();
+    routing["syncLost"]["discord"] = json!("ping");
+    routing["pingDiscord"] = json!(["111"]);
+    let (status, body) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(routing.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    assert!(read.get("telegram").is_none() && read.get("telegramPrivate").is_none());
+    let mut no_ids = routing.clone();
+    no_ids["pingDiscord"] = json!([]);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(no_ids))
+        .await;
+    assert_eq!(status, 400);
+    let (_, read) = w.send("GET", "/api/settings/notifications", None).await;
+    assert_eq!(read["routing"], routing);
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/routing",
+            Some(json!({ "nope": 1 })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/events", Some(json!({})))
+        .await;
+    assert_eq!(status, 404);
+    let mut quiet = all_on_routing();
+    quiet["syncLost"]["discord"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(quiet))
+        .await;
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    // No grace: the failed sync below is lost at once, so the routing is really asked.
+    w.set_grace(0).await;
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = true;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().down = false;
+    // The lost sync reached the desktop and not Discord, whose delivery is off.
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    assert!(
+        notes.iter().any(|n| n.title.starts_with("Lost sync with")),
+        "{notes:?}"
+    );
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "{:?}",
+        sent.lock().unwrap()
+    );
+    w.rt.shutdown().await;
+}
+
+/// Telegram is the integration plugin now: the built-in bot can no longer be saved, nor routed to.
+#[tokio::test]
+async fn the_built_in_telegram_bot_is_gone() {
+    let w = World::new().await;
+    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/telegram",
+            Some(json!({ "token": token, "chatId": "123456" })),
+        )
+        .await;
+    assert_eq!(status, 404);
+    let mut routing = all_on_routing();
+    routing["syncLost"]["telegram"] = json!("on");
+    let (status, _) = w
+        .send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
+    assert_eq!(status, 400);
+    w.rt.shutdown().await;
+}
+
+/// The launcher's notifications need no channel, and follow the same event choices.
+#[tokio::test]
+async fn desktop_notifications_need_no_channel() {
+    let w = World::new().await;
+    let read = |after: u64| format!("/api/notifications/desktop?after={after}");
+    w.connect("OKX_LIVE").await;
+    w.rt.sync_exchanges().await.unwrap();
+    w.okx.state().position = Some(btc_position("1"));
+    w.rt.sync_exchanges().await.unwrap();
+    let (status, body) = w.send("GET", &read(0), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body[0]["seq"], 1);
+    assert_eq!(body[0]["title"], "OPEN LONG BTCUSDT");
+    let (_, again) = w.send("GET", &read(0), None).await;
+    assert_eq!(again, body);
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    let mut routing = all_on_routing();
+    routing["positionChanged"]["desktop"] = json!("off");
+    w.send("PUT", "/api/settings/notifications/routing", Some(routing))
+        .await;
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    let (_, test) = w.send("GET", "/api/notifications/desktop/test", None).await;
+    assert_eq!(test["title"], "Test notification");
+    let (_, none) = w.send("GET", &read(1), None).await;
+    assert_eq!(none, json!([]));
+    let (status, _) = w.send("GET", "/api/notifications/desktop", None).await;
+    assert_eq!(status, 400);
     w.rt.shutdown().await;
 }
 
@@ -3913,7 +4312,6 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
             "discord",
             json!({ "url": "https://evil.example/api/webhooks/1/x" }),
         ),
-        ("telegram", json!({ "token": "nope", "chatId": "1" })),
         ("discord", json!({ "url": DISCORD_URL, "extra": 1 })),
     ] {
         let (status, _) = w
@@ -3925,13 +4323,6 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
             .await;
         assert_eq!(status, 400);
     }
-    let token = "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456_-";
-    w.send(
-        "PUT",
-        "/api/settings/notifications/telegram",
-        Some(json!({ "token": token, "chatId": "-100123" })),
-    )
-    .await;
     let (_, body) = w
         .send(
             "PUT",
@@ -3940,26 +4331,67 @@ async fn notification_settings_never_show_secrets_and_refuse_other_hosts() {
         )
         .await;
     assert_eq!(body["discord"], true);
-    assert_eq!(body["telegram"], true);
-    assert_eq!(body["telegramChatId"], "-100123");
     let text = body.to_string();
-    assert!(
-        !text.contains("secret-webhook-token") && !text.contains(token),
-        "{text}"
-    );
+    assert!(!text.contains("secret-webhook-token"), "{text}");
     // Secrets are redacted from any text the runtime sends out.
     let redacted =
         w.rt.call(move |r| r.redact(&format!("failed at {DISCORD_URL}")))
             .await
             .unwrap();
     assert!(!redacted.contains("secret-webhook-token"), "{redacted}");
-    let (_, body) = w
-        .send("DELETE", "/api/settings/notifications/telegram", None)
-        .await;
-    assert_eq!(body["telegram"], false);
-    let (status, _) = w
-        .send("DELETE", "/api/settings/notifications/slack", None)
-        .await;
-    assert_eq!(status, 404);
+    for channel in ["slack", "telegram"] {
+        let (status, _) = w
+            .send(
+                "DELETE",
+                &format!("/api/settings/notifications/{channel}"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{channel}");
+    }
+    w.rt.shutdown().await;
+}
+
+/// The agent is shown the closed positions the Arena attributes to it: the one its own order
+/// opened, and not the owner's. OKX's result is already after fees.
+#[tokio::test]
+async fn an_okx_agent_is_shown_the_positions_it_opened() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let agent = w.agent_on(&account.id, "SIGNAL").await;
+    let (id, account_id) = (agent.clone(), account.id.clone());
+    w.rt.call(move |r| {
+        r.connection()
+            .execute_batch(&format!(
+                "UPDATE agents SET learn_from_trades=1, created_at=1 WHERE id='{id}';
+                 INSERT INTO orders (id,account_id,client_order_id,symbol,side,type,quantity,
+                   leverage,reduce_only,close_position,status,filled_quantity,reserved_margin,
+                   agent_id,created_at,updated_at) VALUES
+                   ('o1','{account_id}','c1','BTCUSDT','SELL','MARKET','1',1,0,0,'FILLED','1','0',
+                     '{id}',1000,1000);
+                 INSERT INTO exchange_order_executions (order_id,trade_id,executed_at)
+                   VALUES ('o1','1',1000);
+                 INSERT INTO exchange_position_history
+                   (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,
+                    opening_side) VALUES
+                   ('{account_id}','p',1000,'BTC-USDT-SWAP',301000,'-0.0257','2','SELL'),
+                   ('{account_id}','p',900000,'BTC-USDT-SWAP',960000,'5','2','BUY');"
+            ))
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let record = w.cycle(&agent, CycleTrigger::RunOnce).await;
+    assert_eq!(record["pastTrades"]["closedTrades"], 1, "{record}");
+    assert_eq!(
+        record["pastTrades"]["recent"],
+        json!([{"side": "SHORT", "minutesHeld": 5.0, "netPnl": "-0.0257"}])
+    );
+    let shown = w.seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        shown.contains(r#""recent":[{"minutesHeld":5,"netPnl":"-0.0257","side":"SHORT"}]"#)
+            || shown.contains(r#""recent":[{"side":"SHORT","minutesHeld":5,"netPnl":"-0.0257"}]"#),
+        "{shown}"
+    );
     w.rt.shutdown().await;
 }

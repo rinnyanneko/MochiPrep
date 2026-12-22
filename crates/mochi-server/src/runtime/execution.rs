@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use mochi_core::paper::{DailyRisk, PaperStore, ProtectionResult};
+use mochi_decimal::Dec;
 use mochi_domain::{
-    AccountBalance, AccountVenue, Environment, ExchangeId, Order, OrderRequest, OrderResult,
-    PaperAccount, PositionView, Protection, Topic,
+    AccountBalance, AccountVenue, DataSource, Environment, ExchangeId, Order, OrderRequest,
+    OrderResult, PaperAccount, PositionView, Protection, StagePlan, Topic,
 };
 use mochi_exchange::engine::{
     EngineDeps, EngineError, ExchangeEngine, Now, Rows, StoreAccess, StoreWork, UnprotectedFill,
@@ -36,6 +37,9 @@ pub struct ProtectionMeta {
     /// Keep the trailing stop in force and ignore the one in the change. The engine reads it in
     /// the same serialized step as the change, so a concurrent trailing edit is never undone.
     pub keep_trailing: bool,
+    /// Trailing stages to set, an empty list to remove them. None keeps those in force, unless
+    /// the change sets a trailing stop, which replaces them.
+    pub stages: Option<Vec<StagePlan>>,
     pub keep_take_profit: bool,
     pub checked: Option<mochi_exchange::engine::CheckedProtection>,
 }
@@ -52,6 +56,14 @@ impl ProtectionFailure {
     fn refused(error: ApiError) -> Self {
         ProtectionFailure { error, after: None }
     }
+}
+
+/// The position a close is for.
+#[derive(Clone, Debug)]
+pub struct ClosePosition {
+    pub id: String,
+    /// The size the owner agreed to close: refused when the position has any other by then.
+    pub agreed: Option<String>,
 }
 
 /// One account's trading, as routes and agents see it. Errors are already the HTTP answer: a
@@ -80,7 +92,7 @@ pub trait ExecutionEngine: Send + Sync {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
     fn positions(&self, account_id: String) -> BoxFuture<'_, Result<Vec<PositionView>, ApiError>>;
     fn open_orders(&self, account_id: String) -> BoxFuture<'_, Result<Vec<Order>, ApiError>>;
@@ -117,6 +129,8 @@ pub enum ExecutionTarget {
 pub(super) struct SyncFailing {
     pub since: tokio::time::Instant,
     pub kind: &'static str,
+    /// The exchange's refusal code, when the failure was a refusal that carried one.
+    pub code: Option<String>,
     /// The last failure's text, for the toast when the run outlasts the grace period.
     pub text: String,
 }
@@ -190,6 +204,13 @@ pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environme
             environment,
         } => Some((exchange.clone(), *environment)),
     }
+}
+
+/// Trailing stages are paper only so far.
+pub(super) fn stages_unavailable(exchange: &str) -> ApiError {
+    ApiError::bad_request(format!(
+        "Staged trailing stops are not available on {exchange} yet."
+    ))
 }
 
 /// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
@@ -294,6 +315,12 @@ impl Runtime {
     }
 
     pub(super) fn restore_retired_order(&mut self, account_id: &str) -> Result<(), EngineError> {
+        if !self.retired_unsent_orders.contains_key(account_id) {
+            return Ok(());
+        }
+        // Read first: a failed read must leave the orders queued for the next try.
+        let account = self.engine().store().get_account(account_id)?;
+        let exchange = account.map_or_else(ExchangeId::okx, |account| account.market());
         let Some(mut orders) = self.retired_unsent_orders.remove(account_id) else {
             return Ok(());
         };
@@ -304,6 +331,7 @@ impl Runtime {
             let rows = Rows {
                 store: self.engine().store(),
                 instruments: &specs,
+                removed: &self.closed_pairs(&exchange),
             };
             let now = (self.exchange_clock)();
             orders.retain(|order| match order.finalize(&rows, account_id, now) {
@@ -474,6 +502,7 @@ impl StoreAccess for ActorStore {
                         work(&Rows {
                             store: runtime.engine().store(),
                             instruments: &specs,
+                            removed: &runtime.closed_pairs(&exchange),
                         })
                     })
                     .await;
@@ -500,6 +529,21 @@ impl ExecutionEngine for PaperExecution {
         Box::pin(async move {
             self.runtime
                 .call(move |r| {
+                    // Again after the caller's check, in the step that places it: the owner can
+                    // remove the pair in between.
+                    if request.reduce_only != Some(true) {
+                        let account = r.require_account(&request.account_id)?;
+                        let elsewhere = account.market() != ExchangeId::okx();
+                        // A replay of another exchange keeps the pairs it was loaded with, as in
+                        // `assert_tradable_on`.
+                        if !(elsewhere && account.source == DataSource::Replay) {
+                            r.assert_offered_on(&account.market(), &request.symbol)?;
+                        }
+                        // A pair another exchange stopped listing keeps quotes for its exits only.
+                        if elsewhere {
+                            r.assert_listed_on(&account, &request.symbol)?;
+                        }
+                    }
                     r.engine_mut()
                         .place_order(request)
                         .map_err(|e| r.api_error(e))
@@ -526,12 +570,12 @@ impl ExecutionEngine for PaperExecution {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
             self.runtime
                 .call(move |r| {
-                    if let Some(id) = position_id {
+                    if let Some(ClosePosition { id, agreed }) = position {
                         let store = r.engine().store();
                         if let Some(order) = store
                             .get_order_by_client_id(&account_id, &client_order_id)
@@ -550,9 +594,16 @@ impl ExecutionEngine for PaperExecution {
                             .engine()
                             .position_views(&account_id)
                             .map_err(|e| r.api_error(e))?;
+                        let same_size = |held: &str| {
+                            agreed.as_deref().is_none_or(|agreed| {
+                                matches!((Dec::parse(held), Dec::parse(agreed)),
+                                    (Ok(held), Ok(agreed)) if held.eq_value(&agreed))
+                            })
+                        };
                         if !positions
                             .iter()
-                            .any(|p| p.position.id == id && p.position.symbol == symbol)
+                            .map(|p| &p.position)
+                            .any(|p| p.id == id && p.symbol == symbol && same_size(&p.quantity))
                         {
                             return Err(ApiError::conflict(
                                 "The selected position has changed. Refresh and try again.",
@@ -628,17 +679,25 @@ impl ExecutionEngine for PaperExecution {
             let result = self
                 .runtime
                 .call(move |r| {
-                    if meta.keep_trailing || meta.keep_take_profit {
-                        let current = r
+                    let current = r
+                        .engine()
+                        .protection_of(&account_id, &symbol)
+                        .map_err(|e| r.api_error(e))?;
+                    protection.trailing_stages = match &meta.stages {
+                        Some(plans) => r
                             .engine()
-                            .protection_of(&account_id, &symbol)
-                            .map_err(|e| r.api_error(e))?;
-                        if meta.keep_trailing {
-                            protection.trailing_stop = current.trailing_stop;
-                        }
-                        if meta.keep_take_profit {
-                            protection.take_profit = current.take_profit;
-                        }
+                            .stages_by_hand(&account_id, &symbol, plans)
+                            .map_err(|e| r.api_error(e))?,
+                        None if protection.trailing_stop.is_some() => Vec::new(),
+                        None => current.trailing_stages,
+                    };
+                    if meta.keep_trailing {
+                        protection.trailing_stop = current
+                            .trailing_stop
+                            .filter(|_| protection.trailing_stages.is_empty());
+                    }
+                    if meta.keep_take_profit {
+                        protection.take_profit = current.take_profit;
                     }
                     r.engine_mut()
                         .set_protection(&account_id, &symbol, &protection)
@@ -719,7 +778,17 @@ impl ExchangeExecution {
 
 impl ExecutionEngine for ExchangeExecution {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
-        Box::pin(async move { self.submit(self.engine.place_order(request)).await })
+        Box::pin(async move {
+            // The risk engine refuses these first; an entry must never go out without its exits.
+            if !request.trailing_stages.is_empty() {
+                let name = self
+                    .runtime
+                    .call(move |r| r.exchange_name_of(&request.account_id))
+                    .await?;
+                return Err(stages_unavailable(&name));
+            }
+            self.submit(self.engine.place_order(request)).await
+        })
     }
 
     fn reduce_position(
@@ -754,10 +823,10 @@ impl ExecutionEngine for ExchangeExecution {
         symbol: String,
         fraction: f64,
         client_order_id: String,
-        position_id: Option<String>,
+        position: Option<ClosePosition>,
     ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
         Box::pin(async move {
-            let position_id = position_id.ok_or_else(|| {
+            let position = position.ok_or_else(|| {
                 let name = self.engine.venue_name();
                 ApiError::bad_request(format!(
                     "Select {} {name} position to close.",
@@ -771,7 +840,8 @@ impl ExecutionEngine for ExchangeExecution {
                     &symbol,
                     fraction,
                     &client_order_id,
-                    Some(&position_id),
+                    Some(&position.id),
+                    position.agreed.as_deref(),
                 )
                 .await;
             self.answer(result).await
@@ -805,6 +875,17 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
+            if meta.stages.as_ref().is_some_and(|s| !s.is_empty())
+                || !protection.trailing_stages.is_empty()
+            {
+                let id = account_id.clone();
+                let name = self
+                    .runtime
+                    .call(move |r| r.exchange_name_of(&id))
+                    .await
+                    .map_err(ProtectionFailure::refused)?;
+                return Err(ProtectionFailure::refused(stages_unavailable(&name)));
+            }
             // An edit can place a stop that covers an unprotected fill, or have one refused.
             let before = self.engine.unprotected_fills();
             let result = self

@@ -14,7 +14,6 @@ use std::time::Duration;
 use mochi_binance::fake::{FakeBinance, FakeState, Fault, Recorded, API_KEY, SECRET_KEY};
 use mochi_binance::public::{self, BoxFuture, Connection};
 use mochi_binance::{HttpReply, HttpRequest, Transport};
-use mochi_domain::default_instrument;
 use mochi_domain::{Environment, ExchangeId, Quote, ServerEvent, Topic, VaultStatus};
 use mochi_exchange_binance::mochi_binance;
 use mochi_exchange_binance::{manifest, serve, BinancePluginOptions};
@@ -1407,6 +1406,40 @@ async fn binance_pending_pair_position_can_close() {
     w.rt.shutdown().await;
 }
 
+/// Binance tells its leverage limits only to a connected account. Until one has connected, a
+/// Binance paper account opens nothing and says why; afterwards it trades, also after a restart
+/// with no account connected.
+#[tokio::test]
+async fn binance_paper_waits_for_one_connect() {
+    let mut w = World::new().await;
+    let body = json!({ "name": "paper", "source": "LIVE", "exchange": "binance" });
+    let (status, account) = w.send("POST", "/api/accounts", Some(body)).await;
+    assert_eq!(status, 200, "{account}");
+    let id = account["id"].as_str().unwrap().to_string();
+    w.binance_quote("SOLUSDT").await;
+    let order = |client: &str| {
+        Some(json!({
+            "accountId": id, "clientOrderId": client, "symbol": "SOLUSDT", "side": "BUY",
+            "type": "MARKET", "quantity": "1", "leverage": 3,
+        }))
+    };
+    assert_eq!(
+        w.send("POST", "/api/orders", order("early")).await,
+        (400, json!({ "error": SOL_PENDING }))
+    );
+    w.connect_demo().await;
+    let (status, filled) = w.send("POST", "/api/orders", order("in")).await;
+    assert_eq!(status, 200, "{filled}");
+    assert_eq!(filled["order"]["status"], "FILLED", "{filled}");
+
+    w.restart().await;
+    w.binance_quote("SOLUSDT").await;
+    let (status, filled) = w.send("POST", "/api/orders", order("again")).await;
+    assert_eq!(status, 200, "{filled}");
+    assert_eq!(filled["order"]["status"], "FILLED", "{filled}");
+    w.rt.shutdown().await;
+}
+
 /// A pending pair outside the built-in list is still tracked by the Binance feed, so an agent
 /// holding a position there gets a quote and its CLOSE runs to a reduce-only exit, never stopping
 /// at "No quote available yet". The web's Binance quotes still leave the pair out.
@@ -1418,14 +1451,14 @@ async fn binance_agent_exits_pending_pair_outside_builtins() {
     })
     .await;
     // The owner's added pair, so the Binance registry wants it.
-    w.rt.call(|r| {
-        let mut spec = default_instrument("SOLUSDT").unwrap();
-        spec.symbol = "AVAXUSDT".into();
-        spec.base_currency = "AVAX".into();
-        r.add_instrument(spec).unwrap();
-    })
-    .await
-    .unwrap();
+    let (status, added) = w
+        .send(
+            "POST",
+            "/api/instruments?exchange=binance",
+            Some(json!({ "symbol": "AVAXUSDT" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{added}");
     let id = w.connect_demo().await;
     w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
     w.binance.cross_position("AVAXUSDT", "BUY", "2");
@@ -1647,5 +1680,38 @@ async fn okx_and_bybit_routes_unchanged() {
     assert_eq!(w.statuses().await[0]["connected"], true);
     assert_eq!(w.statuses().await[0]["armed"], false);
     assert!(w.requests("POST", ORDER).is_empty());
+    w.rt.shutdown().await;
+}
+
+/// The launcher's notes saying an exchange refused the key's IP: (title, body).
+async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
+    rt.call(|r| r.desktop_notes(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.contains("refused the key's IP"))
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+#[tokio::test]
+async fn ip_refused_names_the_ip() {
+    let w = World::new().await;
+    w.connect_demo().await;
+    w.binance.state().refuse_signed = Some((
+        -2015,
+        "Invalid API-key, IP, or permissions for action, request ip: 203.0.113.7".into(),
+    ));
+    let _ = w.rt.sync_exchanges().await;
+    let notes = ip_refusals(&w.rt).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "Binance refused the key's IP address");
+    assert!(notes[0].1.contains("203.0.113.7"), "{notes:?}");
+    assert!(
+        notes[0]
+            .1
+            .contains("This code also covers a wrong key or a missing permission."),
+        "{notes:?}"
+    );
     w.rt.shutdown().await;
 }

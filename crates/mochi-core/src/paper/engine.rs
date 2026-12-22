@@ -10,27 +10,28 @@ use std::cell::RefCell;
 
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_round};
-use mochi_domain::registry::Instruments;
+use mochi_domain::registry::{ExchangeInstruments, Instruments};
 use mochi_domain::{
-    default_account_config, AccountVenue, EntryOrderType, EquityPoint, InstrumentSpecification,
-    LedgerEventType, Liquidity, Order, OrderRequest, OrderResult, OrderSide, OrderStatus,
-    OrderType, PaperAccount, PaperAccountConfig, PositionSide, Protection, TrailingStopSpec,
+    default_account_config, AccountVenue, EntryOrderType, EquityPoint, ExchangeId,
+    InstrumentSpecification, LedgerEventType, Liquidity, Order, OrderRequest, OrderResult,
+    OrderSide, OrderStatus, OrderType, PaperAccount, PaperAccountConfig, PositionSide, Protection,
 };
 
 use super::store::PaperStore;
 use super::trailing::validate_trailing;
 use super::types::{
-    attached_protection, closing_side, dec, given, math_error, money, reject, same_trailing,
-    side_of, side_text, status_text, trailing_spec_of, zero, Attempt, Clock, CreateAccountArgs,
-    EngineError, EngineEvent, EventSink, IdSource, PaperEngineDeps, Posting, ProtectionResult,
-    QuoteLookup, MAX_FILL_QUOTE_AGE_MS,
+    attached_protection, closing_side, dec, given, math_error, money, reject, resolve_stages,
+    same_trailing, side_of, side_text, stage_of, status_text, trailing_spec_of, trails, zero,
+    Attempt, Clock, CreateAccountArgs, EngineError, EngineEvent, EventSink, IdSource,
+    PaperEngineDeps, Posting, ProtectionResult, QuoteLookup, MAX_FILL_QUOTE_AGE_MS,
 };
-use crate::{fill_model, perp};
+use crate::{fill_model, perp, staged};
 
 /// A self-contained perpetuals simulator. See docs/PAPER_ENGINE.md for the exact rules.
 pub struct PaperExecutionEngine<S: PaperStore> {
     pub(super) store: S,
-    pub(super) instruments: Instruments,
+    /// One registry per market: the same symbol can be another contract on another exchange.
+    pub(super) instruments: ExchangeInstruments,
     pub(super) get_quote: QuoteLookup,
     pub(super) now: Clock,
     // Interior mutability because ids and events are produced inside `store.transaction`
@@ -44,7 +45,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
     pub fn new(deps: PaperEngineDeps<S>) -> Self {
         PaperExecutionEngine {
             store: deps.store,
-            instruments: deps.instruments,
+            instruments: ExchangeInstruments::with_okx(deps.instruments),
             get_quote: deps.get_quote,
             now: deps.now,
             new_id: RefCell::new(deps.new_id),
@@ -57,14 +58,25 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         &self.store
     }
 
+    /// OKX's contracts.
     pub fn instruments(&self) -> &Instruments {
-        &self.instruments
+        self.instruments.okx()
     }
 
     /// TypeScript registers OKX instruments into a global the engine reads live, so pairs added
     /// after startup must reach the engine's own registry through here.
     pub fn instruments_mut(&mut self) -> &mut Instruments {
-        &mut self.instruments
+        self.instruments.for_exchange_mut(&ExchangeId::okx())
+    }
+
+    /// The contracts accounts on `market` trade, if any are known.
+    pub fn market_instruments(&self, market: &ExchangeId) -> Option<&Instruments> {
+        self.instruments.for_exchange(market)
+    }
+
+    /// The contracts accounts on `market` trade, replaced as a whole when its exchange lists them.
+    pub fn set_market_instruments(&mut self, market: &ExchangeId, registry: Instruments) {
+        *self.instruments.for_exchange_mut(market) = registry;
     }
 
     pub(super) fn next_id(&self, prefix: &str) -> String {
@@ -94,9 +106,14 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         self.drop_queued();
     }
 
-    pub(super) fn instrument(&self, symbol: &str) -> Result<&InstrumentSpecification, EngineError> {
+    pub(super) fn instrument(
+        &self,
+        market: &ExchangeId,
+        symbol: &str,
+    ) -> Result<&InstrumentSpecification, EngineError> {
         self.instruments
-            .get(symbol)
+            .for_exchange(market)
+            .and_then(|registry| registry.get(symbol))
             .ok_or_else(|| EngineError::Invalid(format!("Unknown instrument {symbol}")))
     }
 
@@ -140,6 +157,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             name: args.name,
             source: args.source,
             venue: AccountVenue::Paper,
+            market_exchange: args.market_exchange.filter(|x| *x != ExchangeId::okx()),
             exchange_uid: None,
             master_uid: None,
             group_label: None,
@@ -279,7 +297,8 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .store
             .get_open_position(account_id, symbol)?
             .ok_or_else(|| EngineError::Invalid(format!("No open {symbol} position")))?;
-        let instrument = self.instrument(symbol)?;
+        let market = self.require_account(account_id)?.market();
+        let instrument = self.instrument(&market, symbol)?;
         let held = dec(&position.quantity)?;
         let quantity = if fraction >= 1.0 {
             held
@@ -296,6 +315,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 .map_err(|e| math_error("the close quantity", e))?
         };
         self.place_order(OrderRequest {
+            trailing_stages: Vec::new(),
             account_id: account_id.to_string(),
             client_order_id: client_order_id.to_string(),
             symbol: symbol.to_string(),
@@ -325,16 +345,19 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .store
             .get_open_position(account_id, symbol)?
             .ok_or_else(|| EngineError::Invalid(format!("No open {symbol} position")))?;
-        let quote = (self.get_quote)(account.source, symbol)
+        let quote = (self.get_quote)(&account, symbol)
             .ok_or_else(|| EngineError::Invalid("No market data".to_string()))?;
         let before = self.protection_of(account_id, symbol)?;
-        let tick = self.instrument(symbol)?.price_tick.clone();
+        let tick = self
+            .instrument(&account.market(), symbol)?
+            .price_tick
+            .clone();
         self.validate_protection(
             position.side,
             &dec(&quote.last)?,
             protection,
             &tick,
-            before.trailing_stop.as_ref(),
+            Some(&before),
         )
         .map_err(Attempt::into_error)?;
         let now = (self.now)(account.source);
@@ -376,12 +399,18 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         };
         let trailing_stop = match orders
             .iter()
-            .find(|o| o.order_type == OrderType::TrailingStopMarket)
+            .find(|o| o.order_type == OrderType::TrailingStopMarket && o.trailing_stage.is_none())
         {
             Some(order) => Some(trailing_spec_of(order)?),
             None => None,
         };
+        let mut trailing_stages = Vec::new();
+        for order in &orders {
+            trailing_stages.extend(stage_of(order)?);
+        }
+        trailing_stages.sort_by_key(|s| s.stage);
         Ok(Protection {
+            trailing_stages,
             stop_loss: trigger_of(OrderType::StopMarket),
             take_profit: trigger_of(OrderType::TakeProfitMarket),
             trailing_stop,
@@ -390,6 +419,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
 
     pub(super) fn build_order(&self, request: &OrderRequest, now: i64) -> Order {
         Order {
+            attached_trailing_stages: request.trailing_stages.clone(),
+            trailing_size_pct: None,
+            trailing_stage: None,
             id: self.next_id("ord"),
             account_id: request.account_id.clone(),
             client_order_id: request.client_order_id.clone(),
@@ -431,9 +463,9 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         request: &OrderRequest,
         now: i64,
     ) -> Result<OrderResult, Attempt> {
-        let instrument = self.instrument(&request.symbol)?;
+        let instrument = self.instrument(&account.market(), &request.symbol)?;
         let mut order = self.build_order(request, now);
-        let Some(quote) = (self.get_quote)(account.source, &request.symbol) else {
+        let Some(quote) = (self.get_quote)(account, &request.symbol) else {
             return Err(reject(
                 "NO_MARKET_DATA",
                 format!("no quote for {}", request.symbol),
@@ -473,7 +505,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                     "reduce-only orders cannot attach SL/TP",
                 ));
             }
-            if request.trailing_stop.is_some() {
+            if request.trailing_stop.is_some() || !request.trailing_stages.is_empty() {
                 return Err(reject(
                     "INVALID_PROTECTION",
                     "reduce-only orders cannot attach a trailing stop",
@@ -517,15 +549,34 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             // does not.
             let kept = match &position {
                 Some(p) if p.side == side_of(order.side) => {
-                    self.protection_of(&account.id, &request.symbol)?
-                        .trailing_stop
+                    Some(self.protection_of(&account.id, &request.symbol)?)
                 }
                 _ => None,
             };
-            self.validate_protection(
-                side_of(order.side),
+            let side = side_of(order.side);
+            let mut protection = attached_protection(&order);
+            let refused = staged::callback_refusal(
+                side,
                 &reference,
-                &attached_protection(&order),
+                &order.attached_trailing_stages,
+                &[],
+                &dec(&instrument.price_tick)?,
+            )
+            .map_err(|e| math_error("the trailing stages", e))?;
+            if let Some(refused) = refused {
+                return Err(reject("INVALID_PROTECTION", refused));
+            }
+            protection.trailing_stages = resolve_stages(
+                side,
+                &reference,
+                &order.attached_trailing_stages,
+                &account.config,
+                &instrument.price_tick,
+            )?;
+            self.validate_protection(
+                side,
+                &reference,
+                &protection,
                 &instrument.price_tick,
                 kept.as_ref(),
             )?;
@@ -600,8 +651,8 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         })
     }
 
-    /// `kept` is the trailing stop already resting on the position. Restating it unchanged skips
-    /// its checks: it was validated when created, and an activated one would otherwise fail
+    /// `kept` is the protection already resting on the position. Restating a trailing stop of it
+    /// unchanged skips its checks: it was validated when created, and an activated one would otherwise fail
     /// forever because its activation price is no longer ahead of the market.
     fn validate_protection(
         &self,
@@ -609,7 +660,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
         reference: &Dec,
         protection: &Protection,
         tick: &str,
-        kept: Option<&TrailingStopSpec>,
+        kept: Option<&Protection>,
     ) -> Result<(), Attempt> {
         if let Some(stop) = given(&protection.stop_loss) {
             let level = dec(stop)?;
@@ -645,11 +696,21 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
                 ));
             }
         }
-        if let Some(trailing) = &protection.trailing_stop {
-            let unchanged = match kept {
-                Some(kept) => same_trailing(kept, trailing)?,
-                None => false,
-            };
+        if protection.trailing_stop.is_some() && !protection.trailing_stages.is_empty() {
+            return Err(reject(
+                "INVALID_PROTECTION",
+                "a trailing stop and trailing stages cannot be set together",
+            ));
+        }
+        let sizes = protection.trailing_stages.iter().map(|s| s.size_pct);
+        if let Some(refused) = staged::shape_refusal(sizes) {
+            return Err(reject("INVALID_PROTECTION", refused));
+        }
+        for (trailing, size) in trails(protection) {
+            let mut unchanged = false;
+            for (was, was_size) in kept.into_iter().flat_map(trails) {
+                unchanged |= was_size == size && same_trailing(was, trailing)?;
+            }
             if !unchanged {
                 let refused = validate_trailing(side, reference, trailing, &dec(tick)?)
                     .map_err(|e| math_error("the trailing stop check", e))?;

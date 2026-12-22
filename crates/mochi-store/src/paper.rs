@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use mochi_core::paper::{CloseAmount, CloseSelection, PaperStore, StoreFailure, StoreFailureKind};
 use mochi_domain::{
-    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangePositionRecord, Fill, LedgerEvent,
-    Order, OrderSide, PaperAccount, Position, RiskSettings,
+    DataSource, EquityPoint, ExchangeExecutionCursor, ExchangeId, ExchangePositionRecord, Fill,
+    LedgerEvent, Order, OrderSide, PaperAccount, Position, RiskSettings,
 };
 use rusqlite::{params, Connection, Row};
 use serde::de::DeserializeOwned;
@@ -223,6 +223,7 @@ fn to_account(r: &Row) -> rusqlite::Result<PaperAccount> {
         name: r.get("name")?,
         source: enum_col(r, "source")?,
         venue: enum_col(r, "venue")?,
+        market_exchange: opt_enum_col(r, "market_exchange")?,
         exchange_uid: r.get("exchange_uid")?,
         master_uid: r.get("master_uid")?,
         group_label: r.get("group_label")?,
@@ -264,6 +265,9 @@ fn to_order(r: &Row) -> rusqlite::Result<Order> {
         trailing_activation_price: r.get("trailing_activation_price")?,
         trailing_extreme: r.get("trailing_extreme")?,
         attached_trailing_stop: json_col(r, "attached_trailing_stop")?,
+        trailing_stage: r.get("trailing_stage")?,
+        trailing_size_pct: r.get("trailing_size_pct")?,
+        attached_trailing_stages: json_col(r, "attached_trailing_stages")?.unwrap_or_default(),
         reject_reason: r.get("reject_reason")?,
         exchange_order_id: r.get("exchange_order_id")?,
         agent_id: r.get("agent_id")?,
@@ -350,6 +354,14 @@ fn to_position_record(r: &Row) -> rusqlite::Result<ExchangePositionRecord> {
         realized_pnl: r.get("realized_pnl")?,
         close_type: r.get("close_type")?,
         opening_side: r.get("opening_side")?,
+        symbol: r.get("symbol")?,
+        side: opt_enum_col(r, "side")?,
+        size: r.get("size")?,
+        entry_price: r.get("entry_price")?,
+        exit_price: r.get("exit_price")?,
+        gross_pnl: r.get("gross_pnl")?,
+        fees_paid: r.get("fees_paid")?,
+        funding_paid: r.get("funding_paid")?,
     })
 }
 
@@ -390,13 +402,14 @@ impl PaperStore for SqlitePaperStore {
 
     fn insert_account(&self, a: &PaperAccount) -> Result<(), StoreFailure> {
         self.run(
-            "INSERT INTO accounts (id,name,source,venue,exchange_uid,master_uid,group_label,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO accounts (id,name,source,venue,market_exchange,exchange_uid,master_uid,group_label,live_limits,is_demo,initial_balance,wallet_balance,used_margin,realized_pnl,fees_paid,funding_paid,config,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 a.id,
                 a.name,
                 enum_text(&a.source),
                 enum_text(&a.venue),
+                a.market_exchange.as_ref().map(ExchangeId::as_str),
                 a.exchange_uid,
                 a.master_uid,
                 a.group_label,
@@ -466,8 +479,8 @@ impl PaperStore for SqlitePaperStore {
         self.run(
             "INSERT INTO orders (id,account_id,client_order_id,symbol,side,type,quantity,price,trigger_price,leverage,reduce_only,close_position,status,
               filled_quantity,avg_fill_price,reserved_margin,attached_stop_loss,attached_take_profit,trailing_kind,trailing_callback,trailing_activation_price,trailing_extreme,
-              attached_trailing_stop,reject_reason,exchange_order_id,agent_id,decision_id,created_at,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              attached_trailing_stop,trailing_stage,trailing_size_pct,attached_trailing_stages,reject_reason,exchange_order_id,agent_id,decision_id,created_at,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 o.id,
                 o.account_id,
@@ -494,6 +507,12 @@ impl PaperStore for SqlitePaperStore {
                 o.attached_trailing_stop
                     .as_ref()
                     .map(|spec| serde_json::to_string(spec).expect("a trailing spec is plain data")),
+                o.trailing_stage,
+                o.trailing_size_pct,
+                (!o.attached_trailing_stages.is_empty()).then(|| {
+                    serde_json::to_string(&o.attached_trailing_stages)
+                        .expect("trailing stages are plain data")
+                }),
                 o.reject_reason,
                 o.exchange_order_id,
                 o.agent_id,
@@ -612,16 +631,33 @@ impl PaperStore for SqlitePaperStore {
         )
     }
 
+    fn list_ended_stages(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        since: i64,
+    ) -> Result<Vec<Order>, StoreFailure> {
+        self.query(
+            "SELECT * FROM orders WHERE account_id=? AND symbol=? AND created_at>=?
+             AND trailing_stage IS NOT NULL AND status IN ('FILLED','REJECTED')
+             ORDER BY created_at, rowid",
+            params![account_id, symbol, since],
+            to_order,
+        )
+    }
+
     fn list_open_orders_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Order>, StoreFailure> {
         // Paper accounts only: an OKX account's OPEN rows are OKX's to settle, never the simulator's.
         self.query(
             "SELECT o.* FROM orders o JOIN accounts a ON a.id=o.account_id
-             WHERE o.status='OPEN' AND o.symbol=? AND a.source=? AND a.venue='PAPER' ORDER BY o.created_at, o.rowid",
-            [symbol, enum_text(&source).as_str()],
+             WHERE o.status='OPEN' AND o.symbol=? AND a.source=? AND a.venue='PAPER'
+               AND COALESCE(a.market_exchange,'okx')=? ORDER BY o.created_at, o.rowid",
+            [symbol, enum_text(&source).as_str(), market.as_str()],
             to_order,
         )
     }
@@ -865,13 +901,15 @@ impl PaperStore for SqlitePaperStore {
     fn list_open_positions_for_market(
         &self,
         source: DataSource,
+        market: &ExchangeId,
         symbol: &str,
     ) -> Result<Vec<Position>, StoreFailure> {
         // Paper accounts only, as with orders: the simulator never funds or liquidates an OKX account.
         self.query(
             "SELECT p.* FROM positions p JOIN accounts a ON a.id=p.account_id
-             WHERE p.status='OPEN' AND p.symbol=? AND a.source=? AND a.venue='PAPER'",
-            [symbol, enum_text(&source).as_str()],
+             WHERE p.status='OPEN' AND p.symbol=? AND a.source=? AND a.venue='PAPER'
+               AND COALESCE(a.market_exchange,'okx')=?",
+            [symbol, enum_text(&source).as_str(), market.as_str()],
             to_position,
         )
     }
@@ -987,11 +1025,16 @@ impl PaperStore for SqlitePaperStore {
     fn upsert_position_record(&self, r: &ExchangePositionRecord) -> Result<(), StoreFailure> {
         self.run(
             "INSERT INTO exchange_position_history
-               (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side)
-             VALUES (?,?,?,?,?,?,?,?)
+               (account_id,pos_id,opened_at,inst_id,closed_at,realized_pnl,close_type,opening_side,
+                symbol,side,size,entry_price,exit_price,gross_pnl,fees_paid,funding_paid)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(account_id,pos_id,opened_at) DO UPDATE SET inst_id=excluded.inst_id,
                closed_at=excluded.closed_at, realized_pnl=excluded.realized_pnl,
-               close_type=excluded.close_type, opening_side=excluded.opening_side",
+               close_type=excluded.close_type, opening_side=excluded.opening_side,
+               symbol=excluded.symbol, side=excluded.side, size=excluded.size,
+               entry_price=excluded.entry_price, exit_price=excluded.exit_price,
+               gross_pnl=excluded.gross_pnl, fees_paid=excluded.fees_paid,
+               funding_paid=excluded.funding_paid",
             params![
                 r.account_id,
                 r.pos_id,
@@ -1000,7 +1043,15 @@ impl PaperStore for SqlitePaperStore {
                 r.closed_at,
                 r.realized_pnl,
                 r.close_type,
-                r.opening_side
+                r.opening_side,
+                r.symbol,
+                r.side.as_ref().map(enum_text),
+                r.size,
+                r.entry_price,
+                r.exit_price,
+                r.gross_pnl,
+                r.fees_paid,
+                r.funding_paid
             ],
         )
     }
@@ -1015,6 +1066,19 @@ impl PaperStore for SqlitePaperStore {
             "SELECT * FROM exchange_position_history WHERE account_id=? AND inst_id=? AND opened_at>=?
              ORDER BY opened_at, pos_id",
             params![account_id, inst_id, since],
+            to_position_record,
+        )
+    }
+
+    fn list_closed_position_records(
+        &self,
+        account_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ExchangePositionRecord>, StoreFailure> {
+        self.query(
+            "SELECT * FROM exchange_position_history WHERE account_id=?
+             ORDER BY closed_at DESC, opened_at DESC, pos_id LIMIT ?",
+            params![account_id, limit_param(limit)],
             to_position_record,
         )
     }
@@ -1052,6 +1116,26 @@ impl PaperStore for SqlitePaperStore {
             "INSERT INTO exchange_history_cursor (account_id,backfill_before) VALUES (?,?)
              ON CONFLICT(account_id) DO UPDATE SET backfill_before=excluded.backfill_before",
             params![account_id, before],
+        )
+    }
+
+    fn position_details_read(&self, account_id: &str) -> Result<bool, StoreFailure> {
+        Ok(self
+            .query(
+                "SELECT details_read FROM exchange_history_cursor WHERE account_id=?",
+                [account_id],
+                |r| r.get::<_, bool>("details_read"),
+            )?
+            .into_iter()
+            .next()
+            .unwrap_or(false))
+    }
+
+    fn set_position_details_read(&self, account_id: &str) -> Result<(), StoreFailure> {
+        self.run(
+            "INSERT INTO exchange_history_cursor (account_id,details_read) VALUES (?,1)
+             ON CONFLICT(account_id) DO UPDATE SET details_read=1",
+            [account_id],
         )
     }
 }

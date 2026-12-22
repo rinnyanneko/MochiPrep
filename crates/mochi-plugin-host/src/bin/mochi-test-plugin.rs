@@ -4,7 +4,11 @@
 //! - `echo`: writes each request line to stderr as it came (credentials included, so the host's
 //!   masking is tested; a `track` of `LONG` also writes one over-long line) and answers it with its method, params and the names of its environment.
 //! - `crash-on-call`: exits on the first request after `hello`.
+//! - `hang-hello`: never answers, `hello` included.
+//! - `bad-hello`: answers `hello` with no manifest, then follows `hang`.
 //! - `hang`: never answers after `hello`, and keeps running after its stdin ends.
+//! - `integration`: an integration plugin, with that protocol's manifest. It writes each request
+//!   line to stderr as it came and answers it with `null`.
 //!
 //! It speaks the protocol with plain serde_json, so it tests the wire format rather than
 //! sharing the host's types.
@@ -32,6 +36,19 @@ fn manifest() -> Value {
     })
 }
 
+fn integration_manifest() -> Value {
+    json!({
+        "kind": "integration",
+        "id": "test",
+        "name": "Test",
+        "version": "0.0.0",
+        "protocol_version": 1,
+        "config_fields": [{ "name": "token", "label": "Token", "secret": true }],
+        "domains": [],
+        "scopes": ["notify"]
+    })
+}
+
 fn reply(id: &Value, value: Value) {
     let line = json!({ "id": id, "outcome": { "ok": value } });
     let mut stdout = std::io::stdout().lock();
@@ -47,8 +64,13 @@ fn main() {
             continue;
         };
         let id = &request["id"];
-        if request["method"] == "hello" {
-            reply(id, manifest());
+        if request["method"] == "hello" && scenario != "hang-hello" {
+            let manifest = match scenario.as_str() {
+                "integration" => integration_manifest(),
+                "bad-hello" => json!({}),
+                _ => manifest(),
+            };
+            reply(id, manifest);
             continue;
         }
         match scenario.as_str() {
@@ -66,11 +88,15 @@ fn main() {
                     json!({ "method": request["method"], "params": request["params"], "env": env }),
                 );
             }
+            "integration" => {
+                eprintln!("request: {line}");
+                reply(id, Value::Null);
+            }
             "crash-on-call" => std::process::exit(3),
             _ => {}
         }
     }
-    if scenario == "hang" {
+    if matches!(scenario.as_str(), "hang" | "bad-hello") {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
