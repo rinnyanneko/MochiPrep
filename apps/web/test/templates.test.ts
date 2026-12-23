@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RISK_SETTINGS, type AgentTemplate } from '@mochiprep/shared';
-import { missesItsStages, withStagedExit, withTrailInstead, copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
+import { missesItsStages, riskLevelLabel, withStagedExit, withTrailInstead, copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
 
 const template: AgentTemplate = {
   id: 'builtin_balanced',
@@ -15,6 +15,7 @@ const template: AgentTemplate = {
   useNews: false,
   allowTrailingStop: true,
   learnFromTrades: true,
+  riskLevel: 'MEDIUM',
   createdAt: null,
   updatedAt: null,
 };
@@ -34,17 +35,34 @@ describe('agent templates', () => {
     });
     expect(settings.risk).not.toBe(template.risk);
     expect(settings).not.toHaveProperty('name');
+    // It describes the template: the strict agent schema has no such field.
+    expect(settings).not.toHaveProperty('riskLevel');
   });
 
   it('sends only the fields the strict schema accepts', () => {
     expect(Object.keys(templateBody(template)).sort()).toEqual(
-      ['allowTrailingStop', 'description', 'executionMode', 'intervalSec', 'learnFromTrades', 'name', 'risk', 'strategy', 'timeframe', 'useNews'],
+      ['allowTrailingStop', 'description', 'executionMode', 'intervalSec', 'learnFromTrades', 'name', 'risk', 'riskLevel', 'strategy', 'timeframe', 'useNews'],
     );
   });
 
   it('reads a template saved before the past-trades switch as off', () => {
     const { learnFromTrades: _, ...older } = template;
     expect(settingsFromTemplate(older as AgentTemplate).learnFromTrades).toBe(false);
+  });
+
+  it('keeps the risk level through a copy, an export and an import', () => {
+    const high = { ...template, riskLevel: 'HIGH' as const };
+    expect(duplicateTemplate(high, [high]).riskLevel).toBe('HIGH');
+    expect(parseTemplateFile(exportTemplates([high]))[0]!.riskLevel).toBe('HIGH');
+    // A file exported before the field existed says nothing about it, so neither does the import.
+    const older = JSON.parse(exportTemplates([high]));
+    delete older.templates[0].riskLevel;
+    expect(parseTemplateFile(JSON.stringify(older))[0]!.riskLevel).toBeNull();
+  });
+
+  it('names a risk level, and has no name for one that is not set', () => {
+    expect((['LOW', 'MEDIUM', 'HIGH'] as const).map(riskLevelLabel)).toEqual(['Low risk', 'Medium risk', 'High risk']);
+    expect(riskLevelLabel(null)).toBeNull();
   });
 
   it('keeps the staged exit through an export and import', () => {

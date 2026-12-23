@@ -112,9 +112,22 @@ Each agent has one of two modes:
 
 ## Agent templates
 
-A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
+A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. It can also carry a risk level, **Low**, **Medium** or **High**, to choose by. The level is only a label: the risk limits are what holds an agent. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
 
-MochiPrep includes six built-in templates: **Conservative**, **Balanced**, **Trend following**, **Range reversion**, and two 10x ones: **High leverage** (exits at a fixed target) and **High leverage staged** (exits in three trailing stages, on paper and OKX accounts). To have any of them read headlines, turn on **Read recent news headlines** in the form. They are starting points, not proven strategies. All of them use Suggest mode, require a stop loss, and keep risk per trade and the daily loss at or below the defaults. The first four also keep leverage at or below the default; the 10x ones use less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more.
+MochiPrep includes eight built-in templates. They are starting points, not proven strategies. All of them use Suggest mode and require a stop loss.
+
+| Risk level | Template | Trades | Leverage, risk per trade, daily loss |
+| --- | --- | --- | --- |
+| Low | Conservative | 1h trend pullbacks, fixed target | 2x, 0.25%, 1% |
+| Low | Balanced | 15m trend pullbacks, fixed target | 3x, 0.5%, 2% |
+| Low | Trend following | 1h breakouts with the trend, one trailing stop | 3x, 0.5%, 2% |
+| Low | Range reversion | 5m, from the edges of a range | 2x, 0.25%, 1.5% |
+| Medium | Trend pullback | 1h trend pullbacks, fixed target | 10x, 0.5%, 2% |
+| Medium | Staged pullback | 1h trend pullbacks, three trailing stages | 10x, 0.5%, 2% |
+| Medium | Fast staged pullback | 15m trend pullbacks with looser entries, three trailing stages | 10x, 1%, 3% |
+| High | Staged breakout | 15m breakouts, three trailing stages, up to three positions | 10x, 2%, 6% |
+
+A built-in is Low when none of its limits is above what a new agent starts with, Medium with more leverage or up to 1% per trade and 3% a day, and High above that. Higher leverage uses less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more. Ten losing trades in a row take about 5% of the account at 0.5% per trade, 10% at 1% and 18% at 2%. The staged ones work on paper and OKX accounts. An exchange account's own limits in Settings still cap whatever a template asks for. To have any template read headlines, turn on **Read recent news headlines** in the form.
 
 Open **AI > Agents > Templates** to manage them:
 

@@ -1,8 +1,20 @@
-import type { AgentTemplate, AgentTemplateFields, RiskSettings } from '@mochiprep/shared';
+import type { AgentTemplate, AgentTemplateFields, RiskLevel, RiskSettings } from '@mochiprep/shared';
 import { msg, t } from './i18n';
 
-/** The agent settings a template carries: everything in the template except its own name and description. */
-export type AgentSettings = Omit<AgentTemplateFields, 'name' | 'description'>;
+/** The agent settings a template carries: everything in the template except what describes the template itself. */
+export type AgentSettings = Omit<AgentTemplateFields, 'name' | 'description' | 'riskLevel'>;
+
+const RISK_LEVEL_LABELS: Record<RiskLevel, string> = { LOW: msg('Low risk'), MEDIUM: msg('Medium risk'), HIGH: msg('High risk') };
+export const RISK_LEVELS = Object.keys(RISK_LEVEL_LABELS) as RiskLevel[];
+
+/** Null when the template has no level. */
+export const riskLevelLabel = (level: RiskLevel | null): string | null => (level ? t(RISK_LEVEL_LABELS[level]) : null);
+
+/** The template as a choice in a list: its name, then its risk level and whether it is built in. */
+export function templateOption({ name, riskLevel, builtIn }: AgentTemplate): string {
+  const about = [riskLevelLabel(riskLevel), builtIn ? t('built-in') : null].filter(Boolean).join(', ');
+  return about ? `${name} (${about})` : name;
+}
 
 export const INTERVALS = [
   { value: 30, label: msg('Every 30 seconds') },
@@ -63,6 +75,8 @@ export function templateBody(fields: AgentTemplateFields): AgentTemplateFields {
   return {
     name: fields.name,
     description: fields.description,
+    // Absent in a file exported before the field existed.
+    riskLevel: fields.riskLevel ?? null,
     ...settingsFromTemplate({ ...fields, id: '', builtIn: false, createdAt: null, updatedAt: null }),
   };
 }

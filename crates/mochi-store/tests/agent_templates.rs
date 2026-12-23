@@ -3,9 +3,7 @@
 
 use mochi_core::staged;
 use mochi_decimal::Dec;
-use mochi_domain::{
-    default_risk_settings, PositionSide, StagePlan, StageStart, StagedExit, TrailingKind,
-};
+use mochi_domain::{default_risk_settings, PositionSide, StagePlan, StageStart, TrailingKind};
 use mochi_store::open_in_memory;
 use mochi_store::templates::*;
 
@@ -21,116 +19,132 @@ fn fields(name: &str) -> AgentTemplateFields {
         use_news: true,
         allow_trailing_stop: false,
         learn_from_trades: false,
+        risk_level: Some(RiskLevel::High),
+    }
+}
+
+/// The most a built-in at each level may set: leverage, risk per trade and daily loss in percent.
+/// Low is what a new agent starts with, so the level says when a preset goes beyond that.
+fn ceiling(level: RiskLevel) -> (f64, f64, f64) {
+    let defaults = default_risk_settings();
+    match level {
+        RiskLevel::Low => (
+            defaults.max_leverage,
+            defaults.max_risk_per_trade_pct,
+            defaults.max_daily_loss_pct,
+        ),
+        RiskLevel::Medium => (10.0, 1.0, 3.0),
+        RiskLevel::High => (10.0, 2.0, 6.0),
     }
 }
 
 #[test]
-fn builtins_are_conservative() {
+fn builtins_carry_the_lowest_risk_level_their_limits_fit() {
+    let levels = [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High];
     let builtins = builtin_agent_templates();
-    assert!(builtins.len() >= 3);
-    for t in builtins {
+    for t in &builtins {
         assert!(t.built_in && t.id.starts_with(BUILTIN_PREFIX), "{}", t.id);
         assert_eq!(t.execution_mode, "SIGNAL", "{}", t.id);
         assert!(t.risk.require_stop_loss, "{}", t.id);
-        let defaults = default_risk_settings();
-        // Leverage only lowers the margin used; a preset above the default says so in its name,
-        // and its risk per trade stays at the default.
-        if t.risk.max_leverage > defaults.max_leverage {
-            assert!(t.name.starts_with("High leverage"), "{}", t.id);
-            assert!(t.risk.max_leverage <= 10.0, "{}", t.id);
-        }
-        assert!(t.risk.max_risk_per_trade_pct <= defaults.max_risk_per_trade_pct);
-        assert!(t.risk.max_daily_loss_pct <= defaults.max_daily_loss_pct);
-        assert!(t.risk.max_notional <= defaults.max_notional);
+        assert!(
+            t.risk.max_notional <= default_risk_settings().max_notional,
+            "{}",
+            t.id
+        );
+        let fits = levels.into_iter().find(|level| {
+            let (leverage, per_trade, daily) = ceiling(*level);
+            t.risk.max_leverage <= leverage
+                && t.risk.max_risk_per_trade_pct <= per_trade
+                && t.risk.max_daily_loss_pct <= daily
+        });
+        assert!(fits.is_some(), "{} is over the highest level", t.id);
+        assert_eq!(t.risk_level, fits, "{}", t.id);
     }
-}
-
-#[test]
-fn the_high_leverage_presets_are_built_in() {
-    let all = builtin_agent_templates();
-    let find = |id: &str| {
-        all.iter()
-            .find(|t| t.id == id)
-            .unwrap_or_else(|| panic!("{id}"))
-    };
-    let plain = find("builtin_high_leverage");
-    assert_eq!(plain.risk.max_leverage, 10.0);
-    assert!(!plain.allow_trailing_stop && !plain.use_news);
-    let staged = find("builtin_high_leverage_staged");
-    assert_eq!(staged.risk.max_leverage, 10.0);
-    assert_eq!(
-        staged.risk.staged_trailing_exit,
-        Some(StagedExit {
-            count: 3,
-            exact: true
-        })
-    );
-    // An agent has one or the other: the agent routes refuse both.
-    assert!(!staged.risk.trail_instead_of_take_profit);
-    // The strategy compares a callback with roundTripCostPct, which only this switch sends.
-    assert!(staged.learn_from_trades);
+    for level in levels {
+        assert!(
+            builtins.iter().any(|t| t.risk_level == Some(level)),
+            "{level:?}"
+        );
+    }
 }
 
 /// The risk engine refuses a staged entry that carries a stop loss, a take profit or a single
 /// trailing stop, so a strategy that asks for one would keep its agent from ever trading.
 #[test]
-fn the_staged_strategy_asks_for_stages_the_risk_engine_accepts() {
-    let preset = builtin_agent_templates()
+fn staged_strategies_ask_for_stages_the_risk_engine_accepts() {
+    let d = |s: &str| Dec::parse(s).unwrap();
+    // Stage 2's size, and in stage 1 callbacks: stage 2's callback, stage 3's start and callback.
+    let cases = [
+        ("builtin_staged_pullback", (50, "0.6", "2", "0.4")),
+        ("builtin_fast_staged_pullback", (50, "0.7", "2", "0.5")),
+        ("builtin_staged_breakout", (30, "0.8", "3", "0.5")),
+    ];
+    let staged_presets: Vec<_> = builtin_agent_templates()
         .into_iter()
-        .find(|t| t.risk.staged_trailing_exit.is_some())
-        .expect("a staged preset");
-    for text in [
-        "leave stopLoss and takeProfit null",
-        "its callback reaches beyond the pullback's extreme and is at least 1x atr14",
-        "Stage 2 closes 50, starts at BREAKEVEN and has a callback of about 0.6x stage 1's",
-        "Stage 3 closes 100, starts at a price about 2x stage 1's callback beyond the entry",
-        "and has a callback of about 0.4x stage 1's",
-    ] {
-        assert!(
-            preset.strategy.contains(text),
-            "{text}: {}",
-            preset.strategy
-        );
-    }
-    for text in [
-        "activationPrice",
-        "Set the stop loss",
-        "Set the take profit",
-    ] {
-        assert!(
-            !preset.strategy.contains(text),
-            "{text}: {}",
-            preset.strategy
-        );
-    }
+        .filter(|t| t.risk.staged_trailing_exit.is_some())
+        .collect();
+    assert_eq!(staged_presets.len(), cases.len());
 
-    // The stages above for an entry at 100 with an atr14 of 0.5: a calm hour, where the starts
-    // are closest together.
-    let stages = |third: &str| {
-        let plan = |callback: &str, size_pct, start| StagePlan {
+    for (id, (size, second, start, third)) in cases {
+        let preset = staged_presets.iter().find(|t| t.id == id).expect(id);
+        let text = &preset.strategy;
+        for part in [
+            "leave stopLoss and takeProfit null".to_string(),
+            format!("Stage 2 closes {size}, starts at BREAKEVEN and has a callback of about {second}x stage 1's"),
+            format!("Stage 3 closes 100, starts at a price about {start}x stage 1's callback beyond the entry"),
+            format!("and has a callback of about {third}x stage 1's"),
+        ] {
+            assert!(text.contains(&part), "{id}: {part}: {text}");
+        }
+        for part in [
+            "activationPrice",
+            "Set the stop loss",
+            "Set the take profit",
+        ] {
+            assert!(!text.contains(part), "{id}: {part}: {text}");
+        }
+        // An agent has one exit or the other: the agent routes refuse both.
+        assert!(!preset.risk.trail_instead_of_take_profit, "{id}");
+        // The strategy compares a callback with roundTripCostPct, which only this switch sends.
+        assert!(
+            text.contains("roundTripCostPct") && preset.learn_from_trades,
+            "{id}"
+        );
+
+        // An entry at 100 with a stage 1 callback of 0.5: a calm hour, where the starts are
+        // closest together.
+        let first = d("0.5");
+        let of = |times: &str| first.mul(&d(times));
+        let plan = |callback: String, size_pct, start| StagePlan {
             kind: TrailingKind::Spread,
-            callback: callback.into(),
+            callback,
             size_pct,
             start,
         };
-        [
-            plan("0.5", 100, StageStart::AtOnce),
-            plan("0.3", 50, StageStart::Breakeven),
-            plan("0.2", 100, StageStart::Price(third.into())),
-        ]
-    };
-    let d = |s: &str| Dec::parse(s).unwrap();
-    let exit = preset.risk.staged_trailing_exit.unwrap();
-    for (side, third) in [(PositionSide::Long, "101"), (PositionSide::Short, "99")] {
-        let refused = staged::agent_refusal(
-            side,
-            &d("100"),
-            &stages(third),
-            &exit,
-            &d("0.12"),
-            &d("0.01"),
-        );
-        assert_eq!(refused.unwrap(), None);
+        for side in [PositionSide::Long, PositionSide::Short] {
+            let from = match side {
+                PositionSide::Long => d("100").add(&of(start)),
+                PositionSide::Short => d("100").sub(&of(start)),
+            };
+            let stages = [
+                plan(first.to_fixed(), 100, StageStart::AtOnce),
+                plan(of(second).to_fixed(), size, StageStart::Breakeven),
+                plan(
+                    of(third).to_fixed(),
+                    100,
+                    StageStart::Price(from.to_fixed()),
+                ),
+            ];
+            let refused = staged::agent_refusal(
+                side,
+                &d("100"),
+                &stages,
+                &preset.risk.staged_trailing_exit.unwrap(),
+                &d("0.12"),
+                &d("0.01"),
+            );
+            assert_eq!(refused.unwrap(), None, "{id}");
+        }
     }
 }
 
@@ -163,6 +177,7 @@ fn user_templates_round_trip() {
     assert_eq!(saved.name, "Mine");
     assert!(saved.use_news);
     assert_eq!(saved.risk, default_risk_settings());
+    assert_eq!(saved.risk_level, Some(RiskLevel::High));
     assert!(saved.created_at.is_some());
 
     let list = list_agent_templates(&conn).unwrap();
@@ -171,11 +186,13 @@ fn user_templates_round_trip() {
 
     let mut edit = fields("Renamed");
     edit.risk.max_leverage = 2.0;
+    edit.risk_level = None;
     let updated = update_agent_template(&conn, "tpl_1", &edit)
         .unwrap()
         .unwrap();
     assert_eq!(updated.name, "Renamed");
     assert_eq!(updated.risk.max_leverage, 2.0);
+    assert_eq!(updated.risk_level, None);
     assert_eq!(updated.created_at, saved.created_at);
 
     assert!(update_agent_template(&conn, "missing", &edit)

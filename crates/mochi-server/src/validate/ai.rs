@@ -393,6 +393,8 @@ pub(super) fn agent_template_input(input: Input) -> Checked {
     });
     f.required("strategy", strategy);
     f.required("timeframe", |v| check_enum(v, TIMEFRAMES));
+    // Not an agent's field: it describes the template, and no limit reads it.
+    f.nullish("riskLevel", |v| check_enum(v, &["LOW", "MEDIUM", "HIGH"]));
     agent_settings(&mut f);
     f.strict()
 }

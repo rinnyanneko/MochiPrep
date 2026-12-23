@@ -11,7 +11,7 @@ import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from 
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
-import { missesItsStages, settingsFromTemplate, withStagedExit, type AgentSettings } from '@/lib/templates';
+import { missesItsStages, settingsFromTemplate, templateOption, withStagedExit, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStages, supportsTrailingStop, untriedStagesNote } from '@/lib/venue';
@@ -172,7 +172,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
             <Field label={t('Start from template')} hint={t('Fills in the settings below; you can still change any of them.')}>
               <Select value={picked?.id ?? ''} onChange={(e) => applyTemplate(e.target.value)}>
                 <option value="">{t('No template')}</option>
-                {templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.builtIn ? ` (${t('built-in')})` : ''}</option>)}
+                {templates.map((template) => <option key={template.id} value={template.id}>{templateOption(template)}</option>)}
               </Select>
             </Field>
             {templatesError && (

@@ -1,10 +1,10 @@
 import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskSettings, type Timeframe } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskLevel, type RiskSettings, type Timeframe } from '@mochiprep/shared';
 import { ExportDialog } from '@/components/ExportDialog';
-import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea } from '@/components/ui';
+import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
-import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
+import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, RISK_LEVELS, riskLevelLabel, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
 import { attempt, useApp, useQuery } from '@/store';
 import { t, tn } from '@/lib/i18n';
 
@@ -187,7 +187,10 @@ const BLANK: AgentTemplateFields = {
   useNews: false,
   allowTrailingStop: false,
   learnFromTrades: false,
+  riskLevel: null,
 };
+
+const RISK_LEVEL_TONES: Record<RiskLevel, Tone> = { LOW: 'neutral', MEDIUM: 'warn', HIGH: 'down' };
 
 /** Creates a template (no `id`) or saves changes to a user template. */
 function TemplateEditor({ id, initial, onClose }: Readonly<{ id?: string; initial: AgentTemplateFields; onClose(): void }>) {
@@ -216,6 +219,12 @@ function TemplateEditor({ id, initial, onClose }: Readonly<{ id?: string; initia
       <div className="mb-3 grid gap-3 sm:grid-cols-2">
         <Field label={t('Template name')}><Input value={form.name} maxLength={60} onChange={(e) => set({ name: e.target.value })} placeholder={t('My breakout setup')} /></Field>
         <Field label={t('Description')}><Input value={form.description} maxLength={300} onChange={(e) => set({ description: e.target.value })} placeholder={t('Optional')} /></Field>
+        <Field label={t('Risk level')} hint={t('A label to choose by. It changes no limit: the risk limits below do that.')}>
+          <Select value={form.riskLevel ?? ''} onChange={(e) => set({ riskLevel: (e.target.value || null) as RiskLevel | null })}>
+            <option value="">{t('Not set')}</option>
+            {RISK_LEVELS.map((level) => <option key={level} value={level}>{riskLevelLabel(level)}</option>)}
+          </Select>
+        </Field>
       </div>
       <AgentSettingsFields value={form} onChange={set} />
       <div className="mt-4 flex justify-end gap-2">
@@ -350,8 +359,9 @@ export function TemplatesDialog({ onClose }: Readonly<{ onClose(): void }>) {
         {templates.map((template) => (
           <li key={template.id} className="flex items-start gap-3 rounded-md border border-line px-3 py-2" data-testid="template-row">
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-2">
-                <span className="truncate text-sm font-semibold">{template.name}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="max-w-full truncate text-sm font-semibold">{template.name}</span>
+                {template.riskLevel && <Badge tone={RISK_LEVEL_TONES[template.riskLevel]}>{riskLevelLabel(template.riskLevel)}</Badge>}
                 {template.builtIn && <Badge>{t('Built-in')}</Badge>}
                 <Badge tone={template.executionMode === 'AUTO' ? 'accent' : 'info'}>{template.executionMode === 'AUTO' ? t('Auto') : t('Suggest')}</Badge>
               </span>

@@ -164,6 +164,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "029_rss_items.sql",
         include_str!("../migrations/029_rss_items.sql"),
     ),
+    (
+        "030_template_risk_level.sql",
+        include_str!("../migrations/030_template_risk_level.sql"),
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

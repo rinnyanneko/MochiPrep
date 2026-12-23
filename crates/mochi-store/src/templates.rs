@@ -16,6 +16,29 @@ use crate::{unix_ms, StoreError};
 /// Ids of built-in presets start with this, and user templates never do.
 pub const BUILTIN_PREFIX: &str = "builtin_";
 
+/// How risky a template's author calls it. It helps the owner choose and limits nothing: the risk
+/// settings do that. A built-in's follows from its limits (`tests/agent_templates.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RiskLevel {
+    /// No limit above what a new agent starts with, leverage included.
+    Low,
+    /// More leverage than that, or up to 1% per trade and 3% a day.
+    Medium,
+    /// Anything above.
+    High,
+}
+
+impl RiskLevel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "LOW",
+            Self::Medium => "MEDIUM",
+            Self::High => "HIGH",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTemplate {
@@ -31,6 +54,8 @@ pub struct AgentTemplate {
     pub use_news: bool,
     pub allow_trailing_stop: bool,
     pub learn_from_trades: bool,
+    /// None when the owner has not said.
+    pub risk_level: Option<RiskLevel>,
     /// None for built-ins, which were never written to the database.
     pub created_at: Option<i64>,
     pub updated_at: Option<i64>,
@@ -52,6 +77,8 @@ pub struct AgentTemplateFields {
     /// Absent in a template file exported before the switch existed.
     #[serde(default)]
     pub learn_from_trades: bool,
+    #[serde(default)]
+    pub risk_level: Option<RiskLevel>,
 }
 
 struct Preset {
@@ -64,6 +91,7 @@ struct Preset {
     allow_trailing_stop: bool,
     use_news: bool,
     learn_from_trades: bool,
+    risk_level: RiskLevel,
     risk: RiskSettings,
 }
 
@@ -90,17 +118,26 @@ fn limits(
     }
 }
 
-/// Every preset suggests rather than trades (SIGNAL), requires a stop loss and keeps risk per
-/// trade and the daily loss at or below the paper defaults: a preset is a starting point, and the
-/// owner opts into anything riskier by editing a copy. Leverage above the default only lowers the
-/// margin used, since the stop distance sizes the position; the presets that use it say so in
-/// their name. Strategy text names only what the prompt
+/// `risk` with an exit in exactly three stages, as many as the staged presets describe.
+fn staged_exit(risk: RiskSettings) -> RiskSettings {
+    RiskSettings {
+        staged_trailing_exit: Some(StagedExit {
+            count: 3,
+            exact: true,
+        }),
+        ..risk
+    }
+}
+
+/// Every preset suggests rather than trades (SIGNAL) and requires a stop loss, and its risk level
+/// says when its limits go beyond what a new agent starts with. Leverage alone only lowers the
+/// margin used, since the stop distance sizes the position. Strategy text names only what the prompt
 /// carries: candles of the agent's own timeframe and the indicators computed from them (see
 /// `mochi-ai`'s indicators). The model is never sent another timeframe to compare against.
 ///
 /// A preset earns its place by how it trades, not by one switch: the owner turns news or another
 /// switch on in the form, for any of them.
-fn presets() -> [Preset; 6] {
+fn presets() -> [Preset; 8] {
     [
         Preset {
             id: "builtin_conservative",
@@ -116,6 +153,7 @@ fn presets() -> [Preset; 6] {
             allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: false,
+            risk_level: RiskLevel::Low,
             risk: limits(2.0, 0.25, 1.0, 1.0, 30.0, 5_000.0),
         },
         Preset {
@@ -131,6 +169,7 @@ fn presets() -> [Preset; 6] {
             allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: false,
+            risk_level: RiskLevel::Low,
             risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
@@ -147,6 +186,7 @@ fn presets() -> [Preset; 6] {
             allow_trailing_stop: true,
             use_news: false,
             learn_from_trades: false,
+            risk_level: RiskLevel::Low,
             risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
@@ -162,11 +202,12 @@ fn presets() -> [Preset; 6] {
             allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: false,
+            risk_level: RiskLevel::Low,
             risk: limits(2.0, 0.25, 1.5, 1.0, 15.0, 10_000.0),
         },
         Preset {
             id: "builtin_high_leverage",
-            name: "High leverage (10x)",
+            name: "Trend pullback",
             description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, few trades. Suggests only.",
             strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
                        only when price and ema20 are above a rising ema50, and short only when both are \
@@ -185,43 +226,93 @@ fn presets() -> [Preset; 6] {
             allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: true,
+            risk_level: RiskLevel::Medium,
             risk: limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
-            id: "builtin_high_leverage_staged",
-            name: "High leverage staged (10x)",
-            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, exits in 3 trailing stages. Paper and OKX accounts. Suggests only.",
-            // The numbers are held to the risk engine's rules for stages by a test.
+            id: "builtin_staged_pullback",
+            name: "Staged pullback",
+            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, few trades, exits in 3 trailing stages. Paper and OKX accounts. Suggests only.",
             strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
-                       only when price and ema20 are above a rising ema50, and short only when both are \
-                       below a falling one. Enter when price has pulled back toward ema20 and the latest \
-                       closed candles show the trend resuming. Exit in three trailingStages of kind \
-                       SPREAD, and leave stopLoss and takeProfit null. Stage 1 closes 100 and is the way \
-                       out at a loss: its callback reaches beyond the pullback's extreme and is at least \
-                       1x atr14, never smaller just to allow a larger position. Stage 2 closes 50, starts \
-                       at BREAKEVEN and has a callback of about 0.6x stage 1's. Stage 3 closes 100, starts \
-                       at a price about 2x stage 1's callback beyond the entry on the profitable side, and \
-                       has a callback of about 0.4x stage 1's. Skip the trade if stage 3's callback is not \
-                       clearly more than roundTripCostPct, or if recent support or resistance stands closer \
-                       than 1.5x stage 1's callback on the profitable side. Do not trade when ema20 and \
-                       ema50 are flat or crossing repeatedly, or right after a candle much larger than \
-                       atr14. Leverage only lowers the margin used: it is never a reason to trade or to \
-                       take a weaker setup. Once in a position, leave it to its stages. Do not tighten the \
-                       stop loss just because price pauses, and close early only when price closes beyond \
-                       ema50 against the position. When unclear, HOLD.",
+                       only when price and ema20 are above a rising ema50, and short only when both are below \
+                       a falling one. Enter when price has pulled back toward ema20 and the latest closed \
+                       candles show the trend resuming. Exit in three trailingStages of kind SPREAD, and \
+                       leave stopLoss and takeProfit null. Stage 1 closes 100 and is the way out at a loss: \
+                       its callback reaches beyond the pullback's extreme and is at least 1x atr14, never \
+                       smaller just to allow a larger position. Stage 2 closes 50, starts at BREAKEVEN and \
+                       has a callback of about 0.6x stage 1's. Stage 3 closes 100, starts at a price about 2x \
+                       stage 1's callback beyond the entry on the profitable side, and has a callback of \
+                       about 0.4x stage 1's. Skip the trade if stage 3's callback is not clearly more than \
+                       roundTripCostPct, or if recent support or resistance stands closer than 1.5x stage 1's \
+                       callback on the profitable side. Do not trade when ema20 and ema50 are flat or \
+                       crossing repeatedly, or right after a candle much larger than atr14. Leverage only \
+                       lowers the margin used: it is never a reason to trade or to take a weaker setup. Once \
+                       in a position, leave it to its stages. Do not tighten the stop loss just because price \
+                       pauses, and close early only when price closes beyond ema50 against the position. When \
+                       unclear, HOLD.",
             timeframe: "1h",
             interval_sec: 3600,
             // Stages replace the single trailing stop.
             allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: true,
-            risk: RiskSettings {
-                staged_trailing_exit: Some(StagedExit {
-                    count: 3,
-                    exact: true,
-                }),
-                ..limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)
-            },
+            risk_level: RiskLevel::Medium,
+            risk: staged_exit(limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)),
+        },
+        Preset {
+            id: "builtin_fast_staged_pullback",
+            name: "Fast staged pullback",
+            description: "10x leverage with 1% risk per trade. 15m trend pullbacks with looser entries, exits in 3 trailing stages. Paper and OKX accounts. Suggests only.",
+            strategy: "Trade pullbacks in the direction of the trend, taking ema50 as the trend: long while \
+                       price holds above it, short while it holds below. Enter when a pullback has ended and \
+                       a closed candle moves back in the direction of the trend. Exit in three trailingStages \
+                       of kind SPREAD, and leave stopLoss and takeProfit null. Stage 1 closes 100 and is the \
+                       way out at a loss: its callback reaches beyond the pullback's extreme and is at least \
+                       1.5x atr14, never smaller just to allow a larger position. Stage 2 closes 50, starts \
+                       at BREAKEVEN and has a callback of about 0.7x stage 1's. Stage 3 closes 100, starts at \
+                       a price about 2x stage 1's callback beyond the entry on the profitable side, and has a \
+                       callback of about 0.5x stage 1's. Skip the trade if stage 3's callback is not clearly \
+                       more than roundTripCostPct: costs take a larger share of small moves. Do not trade \
+                       while price keeps crossing ema50. Leverage only lowers the margin used: it is never a \
+                       reason to trade or to take a weaker setup. Once in a position, leave it to its stages. \
+                       Do not tighten the stop loss just because price pauses, and close early only when \
+                       price closes beyond ema50 against the position. When unclear, HOLD.",
+            timeframe: "15m",
+            interval_sec: 900,
+            // Stages replace the single trailing stop.
+            allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: true,
+            risk_level: RiskLevel::Medium,
+            risk: staged_exit(limits(10.0, 1.0, 3.0, 2.0, 30.0, 20_000.0)),
+        },
+        Preset {
+            id: "builtin_staged_breakout",
+            name: "Staged breakout",
+            description: "10x leverage with 2% risk per trade and up to 3 positions. 15m breakouts, exits in 3 trailing stages. A losing streak costs the most here. Paper and OKX accounts. Suggests only.",
+            strategy: "Trade breakouts of the recent range. Go long when a candle has closed above its high, \
+                       and short when one has closed below its low, if that candle is larger than atr14 or \
+                       has clearly more volume than the ones before it. Do not chase: skip the trade when \
+                       price is already more than 1x atr14 beyond the range. Exit in three trailingStages of \
+                       kind SPREAD, and leave stopLoss and takeProfit null. Stage 1 closes 100 and is the way \
+                       out at a loss: its callback reaches back inside the range and is at least 1.5x atr14, \
+                       never smaller just to allow a larger position. Stage 2 closes 30, starts at BREAKEVEN \
+                       and has a callback of about 0.8x stage 1's. Stage 3 closes 100, starts at a price \
+                       about 3x stage 1's callback beyond the entry on the profitable side, and has a \
+                       callback of about 0.5x stage 1's. Skip the trade if stage 3's callback is not clearly \
+                       more than roundTripCostPct. Many breakouts fail: after one, wait for a new range \
+                       instead of trading the same edge again. Leverage only lowers the margin used: it is \
+                       never a reason to trade or to take a weaker setup. Once in a position, leave it to its \
+                       stages. Do not tighten the stop loss just because price pauses, and close early only \
+                       when price closes back inside the range. When unclear, HOLD.",
+            timeframe: "15m",
+            interval_sec: 900,
+            // Stages replace the single trailing stop.
+            allow_trailing_stop: false,
+            use_news: false,
+            learn_from_trades: true,
+            risk_level: RiskLevel::High,
+            risk: staged_exit(limits(10.0, 2.0, 6.0, 3.0, 30.0, 50_000.0)),
         },
     ]
 }
@@ -243,6 +334,7 @@ pub fn builtin_agent_templates() -> Vec<AgentTemplate> {
             use_news: p.use_news,
             allow_trailing_stop: p.allow_trailing_stop,
             learn_from_trades: p.learn_from_trades,
+            risk_level: Some(p.risk_level),
             created_at: None,
             updated_at: None,
         })
@@ -254,6 +346,13 @@ fn template_from_row(row: &Row<'_>) -> rusqlite::Result<AgentTemplate> {
     let risk = serde_json::from_str(&risk).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
     })?;
+    let level: Option<String> = row.get("risk_level")?;
+    let risk_level = level
+        .map(|level| serde_json::from_value(level.into()))
+        .transpose()
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
+        })?;
     Ok(AgentTemplate {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -267,6 +366,7 @@ fn template_from_row(row: &Row<'_>) -> rusqlite::Result<AgentTemplate> {
         use_news: row.get::<_, i64>("use_news")? != 0,
         allow_trailing_stop: row.get::<_, i64>("allow_trailing_stop")? != 0,
         learn_from_trades: row.get::<_, i64>("learn_from_trades")? != 0,
+        risk_level,
         created_at: Some(row.get("created_at")?),
         updated_at: Some(row.get("updated_at")?),
     })
@@ -322,8 +422,8 @@ pub fn insert_agent_template(
     let now = unix_ms();
     conn.execute(
         "INSERT INTO agent_templates (id,name,description,strategy,timeframe,interval_sec,\
-         execution_mode,risk,use_news,allow_trailing_stop,learn_from_trades,created_at,updated_at) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         execution_mode,risk,use_news,allow_trailing_stop,learn_from_trades,risk_level,created_at,updated_at) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             id,
             fields.name,
@@ -336,6 +436,7 @@ pub fn insert_agent_template(
             i64::from(fields.use_news),
             i64::from(fields.allow_trailing_stop),
             i64::from(fields.learn_from_trades),
+            fields.risk_level.map(RiskLevel::as_str),
             now,
             now,
         ],
@@ -352,7 +453,7 @@ pub fn update_agent_template(
 ) -> Result<Option<AgentTemplate>, StoreError> {
     let changed = conn.execute(
         "UPDATE agent_templates SET name=?,description=?,strategy=?,timeframe=?,interval_sec=?,\
-         execution_mode=?,risk=?,use_news=?,allow_trailing_stop=?,learn_from_trades=?,updated_at=? WHERE id=?",
+         execution_mode=?,risk=?,use_news=?,allow_trailing_stop=?,learn_from_trades=?,risk_level=?,updated_at=? WHERE id=?",
         params![
             fields.name,
             fields.description,
@@ -364,6 +465,7 @@ pub fn update_agent_template(
             i64::from(fields.use_news),
             i64::from(fields.allow_trailing_stop),
             i64::from(fields.learn_from_trades),
+            fields.risk_level.map(RiskLevel::as_str),
             unix_ms(),
             id,
         ],
