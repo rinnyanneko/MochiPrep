@@ -150,23 +150,24 @@ describe('Agent form wiring', () => {
     expect(forOkx).toContain('Allow trailing stops');
   });
 
-  it('offers the staged exit on paper and OKX demo, and says where it works elsewhere', () => {
+  it('offers the staged exit on paper and OKX, and says where it works elsewhere', () => {
     const staged = (accountId: string) => ({ ...agent(accountId), risk: { ...DEFAULT_RISK_SETTINGS, stagedTrailingExit: { count: 2, exact: true } } }) as Agent;
     const box = (html: string) => /<input[^>]*data-testid="staged-exit"[^>]*>/.exec(html)![0];
     seed({ source: 'LIVE', accounts: [account('PAPER'), account('OKX_DEMO', 'a2'), account('OKX_LIVE', 'a3'), account('BYBIT_DEMO', 'a4')] });
-    for (const id of ['a1', 'a2']) {
+    for (const id of ['a1', 'a2', 'a3']) {
       const html = renderToStaticMarkup(<AgentForm agent={staged(id)} onClose={noop} />);
       expect(box(html)).toContain('checked=""');
       expect(box(html)).not.toContain('disabled');
       expect(html).toContain('data-testid="staged-count"');
+      // Only the real-money account is warned, and only while the setting is on.
+      expect(html.includes('data-testid="untried-stages"')).toBe(id === 'a3');
     }
-    for (const id of ['a3', 'a4']) {
-      const html = renderToStaticMarkup(<AgentForm agent={staged(id)} onClose={noop} />);
-      expect(box(html)).not.toContain('checked');
-      expect(box(html)).toContain('disabled=""');
-      expect(html).toContain('only on paper accounts and OKX Demo Trading for now');
-      expect(html).not.toContain('data-testid="staged-count"');
-    }
+    expect(renderToStaticMarkup(<AgentForm agent={agent('a3')} onClose={noop} />)).not.toContain('data-testid="untried-stages"');
+    const html = renderToStaticMarkup(<AgentForm agent={staged('a4')} onClose={noop} />);
+    expect(box(html)).not.toContain('checked');
+    expect(box(html)).toContain('disabled=""');
+    expect(html).toContain('Works only on paper and OKX accounts for now');
+    expect(html).not.toContain('data-testid="staged-count"');
   });
 
   it('keeps the picked pairs and says the list is not known while Bybit\'s list is unknown', () => {

@@ -25,7 +25,7 @@ A position can have one trailing stop as well as its fixed stop loss.
 
 ### Several trailing stops at once
 
-A paper or replay position can have up to five trailing stops (stages) instead of one. So can a position on an OKX Demo Trading account, where OKX holds them: see [Several trailing stops on OKX Demo](EXCHANGES.md#several-trailing-stops-on-okx-demo). No other exchange account can have them yet.
+A paper or replay position can have up to five trailing stops (stages) instead of one. So can a position on an OKX account, where OKX holds them: see [Several trailing stops on OKX](EXCHANGES.md#several-trailing-stops-on-okx). No other exchange account can have them yet.
 
 - **Each is an order of its own.** They all rest at once, and each follows its own best price by the rules above. A stage closes a share of the position, from 10% to 100%, measured when the stage is set.
 - **Closing in parts.** When a stage fills, the others stay with their best prices. No stage closes more than is left of the position, and once nothing is left the remaining ones are cancelled.

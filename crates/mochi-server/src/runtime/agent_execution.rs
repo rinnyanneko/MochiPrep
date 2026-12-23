@@ -476,23 +476,18 @@ impl Runtime {
 
     /// Why `account` cannot have several trailing stops on one position, or None. Paper always
     /// can. An exchange can when its plugin's manifest says so
-    /// (`native_protection.trailing_stages`), on its demo account alone: none of this has run
-    /// against an exchange yet, and real money waits for the Demo checks in docs/EXCHANGES.md.
+    /// (`native_protection.trailing_stages`), with Demo and real money alike: the owner opened
+    /// real money on 2026-12-23, before the Demo checks in docs/EXCHANGES.md were done.
     pub(super) fn stages_refusal(&self, account: &PaperAccount) -> Option<String> {
-        let (exchange, environment) = super::execution::exchange_of(&account.venue)?;
-        let name = self.exchange_name(account);
+        let (exchange, _) = super::execution::exchange_of(&account.venue)?;
         let held = self
             .plugins
             .manifest(&exchange)
             .is_some_and(|manifest| manifest.capabilities.native_protection.trailing_stages);
-        if !held {
-            return Some(format!(
-                "Staged trailing stops are not available on {name} yet."
-            ));
-        }
-        (environment == mochi_domain::Environment::Live).then(|| {
+        (!held).then(|| {
+            let name = self.exchange_name(account);
             format!(
-                "Staged trailing stops are not available on real-money {name} accounts yet. They work on {name} Demo Trading."
+                "The {name} plugin in use does not support staged trailing stops. Settings > Exchanges shows whether an update is available."
             )
         })
     }

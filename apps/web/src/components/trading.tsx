@@ -21,9 +21,9 @@ import { groupAccounts } from '@/lib/accountGroups';
 import { api } from '@/lib/api';
 import { actionLabel, sideLabel } from '@/lib/effect';
 import { UNKNOWN_TICK, money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
-import { NEW_ROW, aiStagesText, externalBadgeLabel, isDecimal, lacksStop, rowProblem, rowsOf, sameRow, shiftPoint, stagesText, trailingChange, trailingText, type StageRow } from '@/lib/protection';
+import { NEW_ROW, aiStagesText, externalBadgeLabel, isDecimal, isStaged, lacksStop, rowProblem, rowsOf, sameRow, shiftPoint, stagesText, trailingChange, trailingText, type StageRow } from '@/lib/protection';
 import { directionTerm } from '@/lib/terms';
-import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, untriedStagesNote, venueSuffix } from '@/lib/venue';
 import { formatDateTime, formatShortTime } from '@/lib/display';
 import { cn } from '@/lib/utils';
 import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
@@ -89,7 +89,7 @@ export function trailKindOptions(canSpread: boolean): { value: TrailKind; label:
 let newRows = 0;
 
 /** Several trailing stops at once. Each is an order of its own, and the first to fill leaves the rest in place. */
-export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; onChange(rows: StageRow[]): void }>) {
+export function TrailingRows({ rows, before, stopLoss, canSpread, note, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; note?: string | null; onChange(rows: StageRow[]): void }>) {
   const set = (index: number, patch: Partial<StageRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   return (
     <div className="space-y-3">
@@ -127,6 +127,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
       {lacksStop(stopLoss, rows) && (
         <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="no-stop">{t('Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.')}</p>
       )}
+      {note && isStaged(rows) && <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="untried-stages">{note}</p>}
     </div>
   );
 }
@@ -187,7 +188,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
         <Field label={t('Take profit')}><Input inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setTargetEdited(true); }} /></Field>
       </div>
       <div className="mt-4 space-y-3">
-        {canStage && <TrailingRows rows={rows} before={before} stopLoss={stop} canSpread={canSpread} onChange={setRows} />}
+        {canStage && <TrailingRows rows={rows} before={before} stopLoss={stop} canSpread={canSpread} note={untriedStagesNote(venue)} onChange={setRows} />}
         {!canStage && canTrail && <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink-2">{t('Trailing stop')}</span>
           <Segmented<TrailKind>
