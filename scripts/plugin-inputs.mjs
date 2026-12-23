@@ -99,9 +99,9 @@ function checkVariables(file, text) {
   }
 }
 
-/** Adds `start` and every file they compile in to `inputs`. */
-function addSources(inputs, start, { files, read }) {
-  const queue = [...start];
+/** Adds `own`, the files of a plugin's crates, and every file they compile in to `inputs`. */
+function addSources(inputs, own, { files, read }) {
+  const queue = [...own];
   while (queue.length) {
     const file = queue.pop();
     if (inputs.has(file)) continue;
@@ -111,6 +111,8 @@ function addSources(inputs, start, { files, read }) {
     checkVariables(file, text);
     for (const name of included(file, text)) {
       if (!files.has(name)) throw new Error(`${file} compiles in a file this check cannot find`);
+      // It may have modules in files of their own, which only the compiler's rules would find.
+      if (name.endsWith('.rs') && !own.has(name)) throw new Error(`${file} compiles in Rust source from outside its crates`);
       queue.push(name);
     }
   }
@@ -124,7 +126,7 @@ function scriptsOf(text, { files, read }) {
     const file = queue.pop();
     if (scripts.has(file) || !files.has(file)) continue;
     scripts.add(file);
-    queue.push(...[...read(file).matchAll(/\bfrom '\.\/([\w.-]+)'/g)].map(([, name]) => `scripts/${name}`));
+    queue.push(...[...read(file).matchAll(/\b(?:from|import)\s*\(?\s*['"]\.\/([\w.-]+)['"]/g)].map(([, name]) => `scripts/${name}`));
   }
   return scripts;
 }
@@ -182,10 +184,9 @@ export function pluginInputs(repo, commit, metadataOf = cargoMetadata) {
       try {
         const folders = closure(metadata, crate).filter(({ source }) => source === null).map((pkg) => sourceFolder(metadata, pkg));
         const inputs = new Map(shared);
-        for (const folder of folders) {
-          const own = [...tree.files.keys()].filter((file) => file.startsWith(`${folder}/`) && !NOT_BUILT.test(file.slice(folder.length + 1)));
-          addSources(inputs, own, tree);
-        }
+        const own = folders.flatMap((folder) => [...tree.files.keys()]
+          .filter((file) => file.startsWith(`${folder}/`) && !NOT_BUILT.test(file.slice(folder.length + 1))));
+        addSources(inputs, new Set(own), tree);
         return [id, inputs];
       } catch (error) {
         return [id, error];

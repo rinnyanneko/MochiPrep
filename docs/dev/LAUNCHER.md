@@ -214,7 +214,8 @@ An update of a GitHub runner image, such as a new linker, does not count.
 The new build is also published when the comparison cannot be made: a list whose signature does not
 verify, a commit that cannot be fetched, another protocol version, a missing target, an entry made for
 another Stable version, a published package that is gone or does not match its hash, or source this
-script cannot follow (a build script, or a compile-time variable it does not know). The workflow run
+script cannot follow (a build script, a Rust module outside the crates, or a compile-time variable it
+does not know). The workflow run
 shows a notice for each plugin with the reason, and a warning when it could not be compared.
 
 The publisher uploads only the new packages. It downloads each kept one and compares it with the

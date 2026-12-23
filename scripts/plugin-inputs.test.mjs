@@ -90,12 +90,16 @@ test('the workspace, the toolchain and the steps that build and pack change ever
     // plugin-package.mjs imports it, and no step names it.
     'scripts/minisign.mjs': (text) => `${text}\n`,
   };
+  // Either kind of quote imports.
+  const packer = repo.read('scripts/plugin-package.mjs').replace("'./minisign.mjs'", '"./minisign.mjs"');
+  assert.match(packer, /from "\.\/minisign\.mjs"/);
+  const before = repo.commit({ 'scripts/plugin-package.mjs': packer });
   const edited = Object.fromEntries(Object.entries(edits).map(([path, edit]) => {
     const text = path.startsWith('.cargo') ? '' : repo.read(path);
     assert.notEqual(edit(text), text, path);
     return [path, edit(text)];
   }));
-  assert.deepEqual(changes(repo, repo.first, repo.commit(edited)), every(Object.keys(edits).sort()));
+  assert.deepEqual(changes(repo, before, repo.commit(edited)), every(Object.keys(edits).sort()));
 });
 
 test('the steps after the plugins are signed, and the jobs that publish, change no plugin', (t) => {
@@ -117,12 +121,13 @@ test('a file compiled in from elsewhere counts, wherever it is', (t) => {
   const before = repo.commit({
     'docs/words.txt': 'one',
     'crates/mochi-exchange-okx/src/lib.rs': 'const A: &str = include_str!(\n    "../../../docs/words.txt"\n);\n',
+    // Its own modules would be files that nothing here names.
     'crates/mochi-exchange-bybit/src/lib.rs': '#[path = "../tests/all.rs"]\nmod all;\n',
   });
-  const after = repo.commit({ 'docs/words.txt': 'two', 'crates/mochi-exchange-bybit/tests/all.rs': '// changed' });
-  assert.deepEqual(changes(repo, before, after), {
-    ...every([]), okx: ['docs/words.txt'], bybit: ['crates/mochi-exchange-bybit/tests/all.rs'],
-  });
+  const after = repo.commit({ 'docs/words.txt': 'two' });
+  const { bybit, ...others } = changes(repo, before, after);
+  assert.match(bybit, /compiles in Rust source from outside its crates/);
+  assert.deepEqual(others, { okx: ['docs/words.txt'], binance: [], discord: [], telegram: [] });
 });
 
 test('what cannot be known is an error for the plugins that have it, and only those', (t) => {
