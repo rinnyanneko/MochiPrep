@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Installs, updates and removes the Windows installer for real, and checks that MochiPrep is there
-// exactly once each time (crates/mochi-launcher/windows/install-scope.nsh). For CI's Windows
-// machines: it refuses to run where MochiPrep is already installed.
+// exactly once each time, also when another program has its files open
+// (crates/mochi-launcher/windows/install-scope.nsh). For CI's Windows machines: it refuses to run
+// where MochiPrep is already installed.
 //
 //   node scripts/check-windows-installer.mjs
 //
@@ -10,14 +11,16 @@
 // before the .exe asked who to install for. The product is what their names start with. Without
 // administrator rights, the checks that need them are skipped and say so.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isMain } from './is-main.mjs';
 
 const UNINSTALL = String.raw`Software\Microsoft\Windows\CurrentVersion\Uninstall`;
 const NEEDS_ADMIN = 740;
 const CONFLICT = 2;
+const LAUNCHER = 'mochi-launcher.exe';
 
 /** `reg query` output as `[{ key, values }]`. */
 export function parseReg(text) {
@@ -79,13 +82,38 @@ function main() {
   const EVERYONE = { ...NONE, all: ['exe'], inProgramFiles: true };
   const EVERYONE_MSI = { ...EVERYONE, all: ['msi'] };
 
+  const waitFor = (done) => {
+    const end = Date.now() + 30_000;
+    while (!done() && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  };
   /** The uninstaller goes on in a copy of itself after it returns. */
   const settle = (expected) => {
-    const end = Date.now() + 30_000;
-    while (JSON.stringify(state()) !== JSON.stringify(expected) && Date.now() < end) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
-    }
+    waitFor(() => JSON.stringify(state()) === JSON.stringify(expected));
     assert.deepEqual(state(), expected);
+  };
+  const isRunning = ({ pid }) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * A program without a console: Windows closes others with Ctrl+C, which would reach this script.
+   * It ends by itself after ten minutes, longer than the steps of a check can take.
+   */
+  const start = (program, code, argument = '', stdout = 'ignore') => {
+    const child = spawn(program, ['-e', `${code}; setTimeout(() => {}, 600_000)`, argument], { detached: true, stdio: ['ignore', stdout, 'ignore'] });
+    assert.ok(child.pid, `${program} did not start`);
+    return child;
+  };
+  /** Another program that has a file open, as antivirus software does: for reading, all shared. */
+  const hold = (file) => {
+    const ready = path.join(mkdtempSync(path.join(tmpdir(), 'installer-check-')), 'ready');
+    const holder = start(process.execPath, "require('node:fs').openSync(process.argv[1], 'r'); console.log('open')", file, openSync(ready, 'w'));
+    waitFor(() => statSync(ready).size > 0);
+    assert.ok(statSync(ready).size > 0, `${file} was not opened`);
+    return holder;
   };
   const uninstall = (folder) => {
     assert.equal(run(path.join(folder, 'uninstall.exe'), '/S'), 0);
@@ -120,6 +148,33 @@ function main() {
     assert.deepEqual(state(), ONLY_ME);
     assert.equal(run(setup, '/S', '/AllUsers'), CONFLICT);
     assert.deepEqual(state(), ONLY_ME);
+    uninstall(mine);
+  });
+  // Without the installer's own step, Windows is asked to close the other program, and the install
+  // fails if it cannot. This one could be closed, so what shows the step is that it still runs.
+  check('an update and an uninstall leave another program that has the launcher open alone', true, () => {
+    assert.equal(run(setup, '/S'), 0);
+    const launcher = path.join(mine, LAUNCHER);
+    writeFileSync(launcher, 'old');
+    const before = hold(launcher);
+    assert.equal(run(setup, '/P', '/UPDATE'), 0);
+    assert.ok(statSync(launcher).size > 3, 'the launcher was not replaced');
+    assert.deepEqual(readdirSync(mine).filter((file) => file.endsWith('.old')), []);
+    const after = hold(launcher);
+    uninstall(mine);
+    for (const holder of [before, after]) {
+      assert.ok(isRunning(holder), 'the program that had the launcher open was closed');
+      holder.kill();
+    }
+  });
+  check('an update closes a launcher that is still running', true, () => {
+    assert.equal(run(setup, '/S'), 0);
+    const launcher = path.join(mine, LAUNCHER);
+    copyFileSync(process.execPath, launcher);
+    const running = start(launcher, '');
+    assert.equal(run(setup, '/P', '/UPDATE'), 0);
+    assert.ok(!isRunning(running), 'the launcher still runs');
+    assert.notEqual(statSync(launcher).size, statSync(process.execPath).size, 'the launcher was not replaced');
     uninstall(mine);
   });
   check('an update of an older .exe install stays where it was', oldSetup, () => {

@@ -63,6 +63,10 @@ Builds without a configured Forgejo base still check GitHub for Stable. Debug bu
   existing install keeps its scope. `latest.json` still has the `windows-<arch>-msi` keys, which
   point at the `.exe`: a launcher that an older `.msi` installed asks for them, and the installer
   removes the `.msi` first. Unattended: `/S`, with `/CurrentUser` or `/AllUsers` for a new install.
+  The same file moves the installed programs out of the way before an install or uninstall when
+  they are not running. The template's own check stops with `Failed to kill MochiPrep` when a
+  program that Windows cannot close has `mochi-launcher.exe` open, as McAfee was seen to do.
+  A launcher that is running is still closed by that check.
   `scripts/check-windows-installer.mjs` tests all of it on CI's Windows machines. After a Tauri CLI
   upgrade, check that its template still uses the same MultiUser macros.
 - Any other Linux install (a `.deb` or a distribution package) belongs to the package manager: the item reads `v<version> available` and opens `https://github.com/rinnyanneko/MochiPrep/releases/latest`.

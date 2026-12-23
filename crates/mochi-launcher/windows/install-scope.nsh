@@ -38,9 +38,43 @@ Var ScopeOnlyMe
 Var ScopeEveryone
 Var un.ScopeOtherAccount ; 1 when the uninstaller got another account's administrator rights
 
+; Moves a program file that is not running out of the way, before the template's check whether
+; MochiPrep still runs. That check asks Windows to close every program that has mochi-launcher.exe
+; open, and stops with "Failed to kill MochiPrep" if one stays. Antivirus software can have the file
+; open for a long time and refuses to be closed (seen with McAfee), but lets it be moved and deleted.
+; A running program cannot be opened for writing, so MochiPrep itself is still left to that check.
+!macro ScopeFreeFile file
+  ${If} ${FileExists} "${file}" ; opening it would create it
+    ClearErrors
+    FileOpen $0 "${file}" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ; Moved first: a deleted file can keep its name until the last program closes it.
+      Delete "${file}.old"
+      Rename "${file}" "${file}.old"
+      Delete "${file}.old"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
+!macro ScopeFreeFiles
+  !insertmacro ScopeFreeFile "$INSTDIR\${MAINBINARYNAME}.exe"
+  ; With the launcher still there, the check can end the installer: the user may choose Cancel.
+  ; Nothing may be missing then.
+  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro ScopeFreeFile "$INSTDIR\mochi-server.exe"
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro ScopeFreeFiles
+!macroend
+
 ; The template deletes the app data of the account it runs as, if the user ticked that. With another
 ; account's administrator rights that is not the user's data, so it must stay.
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro ScopeFreeFiles
   ${If} $un.ScopeOtherAccount = 1
   ${AndIf} $DeleteAppDataCheckboxState = 1
     StrCpy $DeleteAppDataCheckboxState 0
