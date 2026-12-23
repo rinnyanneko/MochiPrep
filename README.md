@@ -120,11 +120,11 @@ MochiPrep includes eight built-in templates. They are starting points, not prove
 | --- | --- | --- | --- |
 | Low | Conservative | 1h trend pullbacks, fixed target | 2x, 0.25%, 1% |
 | Low | Balanced | 15m trend pullbacks, fixed target | 3x, 0.5%, 2% |
-| Low | Trend following | 1h breakouts with the trend, one trailing stop | 3x, 0.5%, 2% |
-| Low | Range reversion | 5m, from the edges of a range | 2x, 0.25%, 1.5% |
+| Medium | Trend following | 1h breakouts with the trend, one trailing stop | 5x, 1%, 3% |
 | Medium | Trend pullback | 1h trend pullbacks, fixed target | 10x, 0.5%, 2% |
 | Medium | Staged pullback | 1h trend pullbacks, three trailing stages | 10x, 0.5%, 2% |
 | Medium | Fast staged pullback | 15m trend pullbacks with looser entries, three trailing stages | 10x, 1%, 3% |
+| High | Range reversion | 5m, from the edges of a range, fixed target | 10x, 2%, 6% |
 | High | Staged breakout | 15m breakouts, three trailing stages, up to three positions | 10x, 2%, 6% |
 
 A built-in is Low when none of its limits is above what a new agent starts with, Medium with more leverage or up to 1% per trade and 3% a day, and High above that. Higher leverage uses less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more. Ten losing trades in a row take about 5% of the account at 0.5% per trade, 10% at 1% and 18% at 2%. The staged ones work on paper and OKX accounts. An exchange account's own limits in Settings still cap whatever a template asks for. To have any template read headlines, turn on **Read recent news headlines** in the form.

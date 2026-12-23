@@ -60,10 +60,38 @@ fn builtins_carry_the_lowest_risk_level_their_limits_fit() {
         assert!(fits.is_some(), "{} is over the highest level", t.id);
         assert_eq!(t.risk_level, fits, "{}", t.id);
     }
-    for level in levels {
+    // A choice at each level, and no level crowded with the ones nobody asked for.
+    let at = |level| {
+        builtins
+            .iter()
+            .filter(|t| t.risk_level == Some(level))
+            .count()
+    };
+    assert_eq!(levels.map(at), [2, 4, 2]);
+}
+
+/// Bybit and Binance accounts cannot hold stages, so an owner there needs one of each level too.
+#[test]
+fn every_risk_level_has_a_builtin_for_accounts_without_stages() {
+    for level in [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High] {
         assert!(
-            builtins.iter().any(|t| t.risk_level == Some(level)),
+            builtin_agent_templates()
+                .iter()
+                .any(|t| t.risk_level == Some(level) && t.risk.staged_trailing_exit.is_none()),
             "{level:?}"
+        );
+    }
+}
+
+/// Costs reach a strategy only with this switch, so one that names them without it asks the model
+/// to compare with a number it never gets.
+#[test]
+fn builtin_strategies_name_costs_only_when_they_are_sent() {
+    for t in builtin_agent_templates() {
+        assert!(
+            t.learn_from_trades || !t.strategy.contains("roundTripCostPct"),
+            "{}",
+            t.id
         );
     }
 }

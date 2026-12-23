@@ -81,15 +81,19 @@ pub struct AgentTemplateFields {
     pub risk_level: Option<RiskLevel>,
 }
 
+/// A timeframe and its length in seconds: a preset looks once per candle.
+type Candles = (&'static str, i64);
+const M5: Candles = ("5m", 300);
+const M15: Candles = ("15m", 900);
+const H1: Candles = ("1h", 3600);
+
 struct Preset {
     id: &'static str,
     name: &'static str,
     description: &'static str,
     strategy: &'static str,
-    timeframe: &'static str,
-    interval_sec: i64,
+    candles: Candles,
     allow_trailing_stop: bool,
-    use_news: bool,
     learn_from_trades: bool,
     risk_level: RiskLevel,
     risk: RiskSettings,
@@ -148,10 +152,8 @@ fn presets() -> [Preset; 8] {
                        (for shorts) in the recent candles. Always set a stop loss beyond the recent \
                        swing and a take profit at least 2x the stop distance. When the picture is \
                        unclear, HOLD.",
-            timeframe: "1h",
-            interval_sec: 3600,
+            candles: H1,
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: false,
             risk_level: RiskLevel::Low,
             risk: limits(2.0, 0.25, 1.0, 1.0, 30.0, 5_000.0),
@@ -164,10 +166,8 @@ fn presets() -> [Preset; 8] {
                        Enter on a confirmation such as a higher low in an uptrend or a lower high \
                        in a downtrend. Set the stop loss beyond the pullback's extreme and the take \
                        profit near the previous swing. Skip trades during sharp, news-driven moves.",
-            timeframe: "15m",
-            interval_sec: 900,
+            candles: M15,
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: false,
             risk_level: RiskLevel::Low,
             risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
@@ -175,35 +175,17 @@ fn presets() -> [Preset; 8] {
         Preset {
             id: "builtin_trend",
             name: "Trend following",
-            description: "Rides established trends with a trailing stop. Suggests only.",
+            description: "5x leverage with 1% risk per trade. 1h breakouts with the trend, held with a trailing stop. Suggests only.",
             strategy: "Follow established trends. Go long only when price and ema20 are above a \
                        rising ema50, and short only when both are below a falling one. Enter on \
                        breakouts of recent ranges, set an initial stop loss on the other side of \
                        the range, and use a trailing stop to stay in the move. Close when the \
                        trend structure breaks.",
-            timeframe: "1h",
-            interval_sec: 3600,
+            candles: H1,
             allow_trailing_stop: true,
-            use_news: false,
             learn_from_trades: false,
-            risk_level: RiskLevel::Low,
-            risk: limits(3.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
-        },
-        Preset {
-            id: "builtin_range",
-            name: "Range reversion",
-            description: "Fades the edges of a clear range on short timeframes. Suggests only.",
-            strategy: "Look for a clear sideways range in the recent candles. Propose a long near \
-                       the range low or a short near the range high, with the stop loss just \
-                       outside the range and the take profit near the middle or the opposite edge. \
-                       Do not trade when the range is breaking or atr14 shows volatility expanding.",
-            timeframe: "5m",
-            interval_sec: 300,
-            allow_trailing_stop: false,
-            use_news: false,
-            learn_from_trades: false,
-            risk_level: RiskLevel::Low,
-            risk: limits(2.0, 0.25, 1.5, 1.0, 15.0, 10_000.0),
+            risk_level: RiskLevel::Medium,
+            risk: limits(5.0, 1.0, 3.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
             id: "builtin_high_leverage",
@@ -221,10 +203,8 @@ fn presets() -> [Preset; 8] {
                        weaker setup. Once in a position, leave it to its stop loss and take profit, and \
                        close early only when price closes beyond ema50 against the position. When unclear, \
                        HOLD.",
-            timeframe: "1h",
-            interval_sec: 3600,
+            candles: H1,
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: true,
             risk_level: RiskLevel::Medium,
             risk: limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
@@ -250,11 +230,9 @@ fn presets() -> [Preset; 8] {
                        in a position, leave it to its stages. Do not tighten the stop loss just because price \
                        pauses, and close early only when price closes beyond ema50 against the position. When \
                        unclear, HOLD.",
-            timeframe: "1h",
-            interval_sec: 3600,
+            candles: H1,
             // Stages replace the single trailing stop.
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: true,
             risk_level: RiskLevel::Medium,
             risk: staged_exit(limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)),
@@ -277,19 +255,38 @@ fn presets() -> [Preset; 8] {
                        reason to trade or to take a weaker setup. Once in a position, leave it to its stages. \
                        Do not tighten the stop loss just because price pauses, and close early only when \
                        price closes beyond ema50 against the position. When unclear, HOLD.",
-            timeframe: "15m",
-            interval_sec: 900,
+            candles: M15,
             // Stages replace the single trailing stop.
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: true,
             risk_level: RiskLevel::Medium,
             risk: staged_exit(limits(10.0, 1.0, 3.0, 2.0, 30.0, 20_000.0)),
         },
         Preset {
+            id: "builtin_range",
+            name: "Range reversion",
+            description: "10x leverage with 2% risk per trade. 5m entries at the edges of a clear range, fixed target. A losing streak costs the most at this level. Suggests only.",
+            strategy: "Look for a clear sideways range in the recent candles, one that price has turned back \
+                       from on both sides. Go long near the range low or short near the range high, once a \
+                       closed candle has turned back from that edge. Set the stop loss just outside the range \
+                       and at least 1x atr14 from the entry, never closer just to allow a larger position. Set \
+                       the take profit before the opposite edge. Skip the trade when the take profit is less \
+                       than 1.5x the stop distance away, or less than five times roundTripCostPct: costs take \
+                       a larger share of small moves. Do not trade when the range is breaking or atr14 shows \
+                       volatility expanding, and after a stop loss wait for a new range instead of trading the \
+                       same edge again. Leverage only lowers the margin used: it is never a reason to trade or \
+                       to take a weaker setup. Once in a position, leave it to its stop loss and take profit. \
+                       When unclear, HOLD.",
+            candles: M5,
+            allow_trailing_stop: false,
+            learn_from_trades: true,
+            risk_level: RiskLevel::High,
+            risk: limits(10.0, 2.0, 6.0, 2.0, 15.0, 20_000.0),
+        },
+        Preset {
             id: "builtin_staged_breakout",
             name: "Staged breakout",
-            description: "10x leverage with 2% risk per trade and up to 3 positions. 15m breakouts, exits in 3 trailing stages. A losing streak costs the most here. Paper and OKX accounts. Suggests only.",
+            description: "10x leverage with 2% risk per trade and up to 3 positions. 15m breakouts, exits in 3 trailing stages. A losing streak costs the most at this level. Paper and OKX accounts. Suggests only.",
             strategy: "Trade breakouts of the recent range. Go long when a candle has closed above its high, \
                        and short when one has closed below its low, if that candle is larger than atr14 or \
                        has clearly more volume than the ones before it. Do not chase: skip the trade when \
@@ -305,11 +302,9 @@ fn presets() -> [Preset; 8] {
                        never a reason to trade or to take a weaker setup. Once in a position, leave it to its \
                        stages. Do not tighten the stop loss just because price pauses, and close early only \
                        when price closes back inside the range. When unclear, HOLD.",
-            timeframe: "15m",
-            interval_sec: 900,
+            candles: M15,
             // Stages replace the single trailing stop.
             allow_trailing_stop: false,
-            use_news: false,
             learn_from_trades: true,
             risk_level: RiskLevel::High,
             risk: staged_exit(limits(10.0, 2.0, 6.0, 3.0, 30.0, 50_000.0)),
@@ -327,11 +322,11 @@ pub fn builtin_agent_templates() -> Vec<AgentTemplate> {
             description: p.description.into(),
             built_in: true,
             strategy: p.strategy.into(),
-            timeframe: p.timeframe.into(),
-            interval_sec: p.interval_sec,
+            timeframe: p.candles.0.into(),
+            interval_sec: p.candles.1,
             execution_mode: "SIGNAL".into(),
             risk: p.risk,
-            use_news: p.use_news,
+            use_news: false,
             allow_trailing_stop: p.allow_trailing_stop,
             learn_from_trades: p.learn_from_trades,
             risk_level: Some(p.risk_level),
