@@ -21,7 +21,7 @@
   "Learn from past trades": "過去の取引から学ぶ",
   "Shows the AI what its own last trades in each pair made after fees, and what a trade costs. It does not promise better results. Works on paper and OKX accounts; on Bybit and Binance, and on a pair two agents share, only the costs are shown.": "AI に、各ペアでの自身の最近の取引の手数料控除後の結果と、取引コストを見せます。成績の向上を約束するものではありません。ペーパー口座と OKX 口座で使えます。Bybit と Binance、または 2 つのエージェントが共有するペアでは、コストのみを表示します。",
   "Strategy instructions": "戦略の指示",
-  "Sent to the model as style guidance. It cannot override the risk engine.": "方針としてモデルに渡されます。リスクエンジンを上書きすることはできません。",
+  "Sent to the model as style guidance. It cannot override the risk engine. Each switch you turn on adds its own rules, so you need not write them here.": "方針としてモデルに渡されます。リスクエンジンを上書きすることはできません。オンにした機能のルールは自動で追加されるので、ここに書く必要はありません。",
   "Trade pullbacks in the direction of the 1h trend...": "1 時間足のトレンド方向に押し目で入る…",
   "Risk limits": "リスク上限",
   "Max leverage (x)": "最大レバレッジ（倍）",

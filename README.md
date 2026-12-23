@@ -129,6 +129,8 @@ MochiPrep includes eight built-in templates. They are starting points, not prove
 
 A built-in is Low when none of its limits is above what a new agent starts with, Medium with more leverage or up to 1% per trade and 3% a day, and High above that. Higher leverage uses less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more. Ten losing trades in a row take about 5% of the account at 0.5% per trade, 10% at 1% and 18% at 2%. The staged ones work on paper and OKX accounts. An exchange account's own limits in Settings still cap whatever a template asks for. To have any template read headlines, turn on **Read recent news headlines** in the form.
 
+You need not explain the switches in the strategy instructions. Trailing stops, staged exits, news and learning from past trades each add their own rules to what the model is told. With a staged exit, the model is told to read a stop distance in your instructions as the first stage and a target as the start of the last one.
+
 Open **AI > Agents > Templates** to manage them:
 
 - **New template** creates your own from scratch.
@@ -176,7 +178,11 @@ The desktop app also shows the same events as system notifications, with no setu
 
 ## News
 
-On live data, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
+On live data, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first.
+
+Events outside crypto move it too, so up to three of the eight places are kept for the economy. The Federal Reserve's monetary policy releases and CNBC Economy are on from the start; the European Central Bank and the SEC are there to turn on. The Federal Reserve's own titles say that a decision is out, not what it was, so CNBC is there for the result. An agent that reads news is told to compare each headline with how the price has already moved, never to guess a result, and to wait for closed candles after such an event. It has no calendar of coming events, so it cannot step aside before one.
+
+Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
 
 ## Learning from past trades
 

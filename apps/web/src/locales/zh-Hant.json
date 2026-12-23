@@ -21,7 +21,7 @@
   "Learn from past trades": "從過去的交易學習",
   "Shows the AI what its own last trades in each pair made after fees, and what a trade costs. It does not promise better results. Works on paper and OKX accounts; on Bybit and Binance, and on a pair two agents share, only the costs are shown.": "讓 AI 看到自己最近在各交易對的扣費後成績，以及交易成本。不保證成績會變好。適用於模擬和 OKX 帳戶；在 Bybit、Binance，或兩個 Agent 共用的交易對上，只會顯示成本。",
   "Strategy instructions": "策略說明",
-  "Sent to the model as style guidance. It cannot override the risk engine.": "作為風格指引傳給模型，無法凌駕風險引擎。",
+  "Sent to the model as style guidance. It cannot override the risk engine. Each switch you turn on adds its own rules, so you need not write them here.": "作為風格指引傳給模型，無法凌駕風險引擎。開啟的每項功能都會自動附上規則，不用寫在這裡。",
   "Trade pullbacks in the direction of the 1h trend...": "順著 1 小時趨勢，在回檔時進場…",
   "Risk limits": "風險上限",
   "Max leverage (x)": "最高槓桿（倍）",
