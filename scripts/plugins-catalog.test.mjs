@@ -135,6 +135,29 @@ test('a Dev catalog takes only packages of its version, from an HTTPS folder', (
   assert.throws(() => buildCatalog({ ...dev, devVersion: '0.2.2' }), /expected a Dev version/);
 });
 
+test('a Dev catalog lists a kept plugin at its own version and address, beside the new ones', () => {
+  const key = generateKey();
+  const officialKey = publicKeyText(key.publicKey, key.keyId);
+  const at = (staticManifest, devVersion) => Object.fromEntries(KNOWN_TRIPLES.map((target) => [target, Buffer.from(buildPackage({
+    exe: Buffer.from(target), staticManifest, target, devVersion, secret: key,
+  }))]));
+  const packages = { okx: at(okxManifest, '0.2.2-dev.29'), bybit: at(bybitManifest, '0.2.2-dev.31'), binance: at(binanceManifest, '0.2.2-dev.31') };
+  const dev = { packages, officialKey, devVersion: '0.2.2-dev.31', baseUrl: 'https://feed.example/new' };
+  const okx = { version: '0.2.2-dev.29', baseUrl: 'https://feed.example/old' };
+  const { plugins } = JSON.parse(buildCatalog({ ...dev, kept: { okx } }));
+  const win = 'x86_64-pc-windows-msvc';
+  assert.deepEqual(plugins.map(({ id, version, targets }) => [id, version, targets[win].url]), [
+    ['okx', '0.2.2-dev.29', `https://feed.example/old/okx-${win}.mochiplugin`],
+    ['bybit', '0.2.2-dev.31', `https://feed.example/new/bybit-${win}.mochiplugin`],
+    ['binance', '0.2.2-dev.31', `https://feed.example/new/binance-${win}.mochiplugin`],
+  ]);
+  assert.equal(plugins[0].targets[win].sha256, sha256(packages.okx[win]));
+  assert.throws(() => buildCatalog(dev), /okx-.* is not version 0\.2\.2-dev\.31/);
+  assert.throws(() => buildCatalog({ ...dev, kept: { okx, bybit: okx } }), /bybit-.* is not version 0\.2\.2-dev\.29/);
+  // A release lists what its own tag built.
+  assert.throws(() => buildCatalog({ tag: TAG, packages, officialKey, kept: { okx } }), /only a Dev catalog/);
+});
+
 test('a tag that is not vX.Y.Z fails', () => {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);

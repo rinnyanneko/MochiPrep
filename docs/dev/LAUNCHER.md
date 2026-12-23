@@ -174,17 +174,55 @@ when the release list or the workflow run number moves backwards. The build comp
   built between 2026-12-09 (when `MOCHIPREP_UPDATE_FEED_BASE` was set) and 0.2.1 do: a Linux
   install of one fails to update and must install 0.2.1 or later by hand. The GitHub release
   keeps each bundle whole.
-- The Dev feed also carries the plugins of the same build. Each build leg signs its plugins with the
+- The Dev feed also carries the plugins. Each build leg signs its plugins with the
   Dev key, at the Dev version. The `plugins` job lists the exchange plugins in `plugins.json` and
   the Discord and Telegram plugins in `integrations.json`, and signs both lists in
-  `dev-updater-build`. The publisher checks all of it again, uploads the plugins to
+  `dev-updater-build`. The publisher checks all of it again, uploads the new plugins to
   `mochiprep-dev`, and puts the two lists and their `.minisig` files under `dev/` on
   `update-feed` in the same commit as `dev/latest.json`.
   A target without a plugin stops the whole update.
+- A plugin that did not change keeps its published entry: version, addresses and hashes. The app then
+  offers no update for it. See [Unchanged Dev plugins](#unchanged-dev-plugins).
 - A Dev backend reads those lists and takes the Dev key as official beside the release key. Both are
   compiled in, only when `MOCHIPREP_BUILD_VERSION` is a Dev version. A Stable backend reads the
   GitHub release's lists and refuses plugins signed with the Dev key. An installed plugin never
   updates by itself: see "Updating a plugin" in `docs/EXCHANGES.md`.
+
+### Unchanged Dev plugins
+
+Every push to `dev` builds all five plugins, and the version compiled into them makes every build's
+bytes differ. Updating an exchange plugin disarms the owner's accounts, so `scripts/dev-catalogs.mjs`
+lists a new build of a plugin only when something it is built from changed. It compares this commit
+with the one that the published entry was built from, which the entry's address names
+(`<version>-<commit>-r<attempt>`). A build that never reached the feed is therefore never compared with.
+
+What counts as a change (`scripts/plugin-inputs.mjs`):
+
+- a file of the plugin's crate, or of a workspace crate it depends on, outside `tests/`,
+  `examples/` and `benches/`; or a file from elsewhere that their source compiles in. A test module
+  inside `src/` counts too, and so does what it includes
+- a locked version that any of the five plugins uses on a shipped target, or the `Cargo.toml` of a
+  crate of theirs: one cargo command builds them all, so they share features
+- the workspace `Cargo.toml`, `rust-toolchain.toml`, `.cargo/` or `.github/actions/`
+- `build.yml` up to the upload of the signed plugins, the scripts those steps run, and the `build` job
+  of `dev-update.yml`
+- the exact compiler. `build.yml` names Rust without its patch release, so the script reads the
+  compiler's commit from the published package and from the new one.
+
+An update of a GitHub runner image, such as a new linker, does not count.
+
+The new build is also published when the comparison cannot be made: a list whose signature does not
+verify, a commit that cannot be fetched, another protocol version, a missing target, an entry made for
+another Stable version, a published package that is gone or does not match its hash, or source this
+script cannot follow (a build script, or a compile-time variable it does not know). The workflow run
+shows a notice for each plugin with the reason, and a warning when it could not be compared.
+
+The publisher uploads only the new packages. It downloads each kept one and compares it with the
+package the signed list names. A kept entry must also still be the one in the feed when the feed is
+replaced. If either fails, nothing is published: run **all** jobs of the workflow again.
+
+To have every plugin published again, change any file that counts for all of them, such as a comment in
+the workspace `Cargo.toml`.
 
 ### Production transition
 
@@ -218,8 +256,11 @@ usage before enabling Dev and during rollout.
 
 For a cleanup, pause Dev publication, let in-flight runs finish, then synchronize the mirror.
 Read both Dev manifests and both copies of `dev/plugins.json` and `dev/integrations.json`, and record the package version from
-each platform and plugin URL: a re-run of the publisher alone can leave the plugins in the folder
-of an earlier attempt. If a live file cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
+each platform and plugin URL. The plugins can be in other folders than the app, and in several: a
+plugin that did not change stays in the folder of the build that made it, which can be far older than
+the five most recent, and a re-run of the publisher alone can leave plugins in the folder of an earlier
+attempt. Deleting a folder that a live list names breaks installing that plugin until the next Dev
+build, which finds the package gone and publishes a new one. If a live file cannot be read, postpone cleanup. In the Forgejo package owner's cleanup settings, use the
 Generic type and full `package/version` matching. Set **Keep the most recent** to 5,
 **Remove versions older than** to 7 days, and **Remove versions matching** to `mochiprep-dev/.+`.
 Set **Keep versions matching** to the full package/version strings read from all six files,

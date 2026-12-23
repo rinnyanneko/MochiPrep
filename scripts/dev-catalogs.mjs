@@ -1,0 +1,168 @@
+// Writes the Dev channel's plugin catalogs for one build. A plugin that changed is listed as this
+// build made it. One that did not keeps its published entry, so the app offers no update for it:
+// updating an exchange plugin disconnects and disarms the owner's accounts.
+//
+//   node scripts/dev-catalogs.mjs <version> <commit> <attempt> <package base URL> <packages dir>
+//
+// The folder holds every package of this build, signed by the Dev key in
+// $MOCHIPREP_DEV_UPDATER_PUBKEY, and gets both catalogs. A kept plugin's published packages take
+// the place of the new ones there, so the publisher finds exactly what the catalogs list.
+//
+// A plugin is only kept when everything about its published entry checks out. Whatever is missing,
+// unknown or not signed means the new build of it is published.
+import { execFile, execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { oneLine } from './cli-paths.mjs';
+import { buildFolder, mayKeep, pluginBuild, verifiedCatalog } from './dev-update.mjs';
+import { isMain } from './is-main.mjs';
+import { changedInputs, pluginInputs } from './plugin-inputs.mjs';
+import { devKeyText } from './plugin-package.mjs';
+import { CATALOG_FILES, buildCatalog, catalogEntry, packageAssetName, readPackages } from './plugins-catalog.mjs';
+import { KNOWN_TRIPLES } from './triples.mjs';
+
+/** The app takes no larger package either (`UPLOAD_LIMIT`). */
+const PACKAGE_LIMIT = 64 * 1024 * 1024;
+
+/** The package at `url`. */
+async function fetchPackage(url) {
+  const { stdout } = await promisify(execFile)('curl', ['--proto', '=https', '--proto-redir', '=https', '--location', '--fail',
+    '--silent', '--show-error', '--retry', '3', '--max-time', '300', url], { encoding: 'buffer', maxBuffer: PACKAGE_LIMIT });
+  return stdout;
+}
+
+const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+
+/** Reads a Dev file of the feed as it is on GitHub now, not as a cache of its raw files has it. */
+function openFeed(repo) {
+  try {
+    git(repo, 'fetch', '--quiet', 'origin', 'refs/heads/update-feed');
+    const commit = git(repo, 'rev-parse', 'FETCH_HEAD').trim();
+    return (file) => git(repo, 'show', `${commit}:dev/${file}`);
+  } catch {
+    return () => {
+      throw new Error('there is no published Dev feed to compare with');
+    };
+  }
+}
+
+/** Every plugin's inputs at a commit, worked out once for each. CI's checkout has only its own. */
+function inputsReader(repo, readInputs) {
+  const known = new Map();
+  const read = (commit) => {
+    try {
+      git(repo, 'cat-file', '-e', `${commit}^{commit}`);
+    } catch {
+      git(repo, 'fetch', '--quiet', '--depth=1', 'origin', commit);
+    }
+    return readInputs(repo, commit);
+  };
+  return (commit, id) => {
+    if (!known.has(commit)) {
+      try {
+        known.set(commit, read(commit));
+      } catch (error) {
+        known.set(commit, error);
+      }
+    }
+    const inputs = known.get(commit) instanceof Error ? known.get(commit) : known.get(commit)[id];
+    if (inputs instanceof Error) throw inputs;
+    return inputs;
+  };
+}
+
+/**
+ * The commit of the compiler that built a package, from the paths of the standard library in its
+ * executable. build.yml names a Rust version without its patch release, so no file says it.
+ */
+function compilerOf(bytes) {
+  const executable = Buffer.from(JSON.parse(bytes).executable, 'base64').toString('latin1');
+  const found = new Set([...executable.matchAll(/\/rustc\/([0-9a-f]{40})[/\\]/g)].map(([, commit]) => commit));
+  if (found.size !== 1) throw new Error('its packages do not say which compiler built them');
+  return [...found][0];
+}
+
+/** The names in `changed`, short enough for one line of a log. */
+function named(changed) {
+  const more = changed.length - 3;
+  return `${changed.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''} changed`;
+}
+
+/**
+ * Writes both catalogs of the build at `version` to `directory`. `report` gets a line for the
+ * workflow log about each plugin: a warning when it could not be compared.
+ */
+export async function writeDevCatalogs({
+  repo, version, commit, attempt, baseUrl, directory, officialKey, readInputs = pluginInputs, download = fetchPackage, report = console.log,
+}) {
+  const build = { baseUrl: buildFolder(version, commit, attempt, baseUrl), devVersion: version };
+  const feed = openFeed(repo);
+  const inputsOf = inputsReader(repo, readInputs);
+
+  /** What changed in `plugin` since the build that made `entry`. Throws when that is not known. */
+  const changesSince = (entry, plugin) => {
+    const made = pluginBuild(entry, baseUrl);
+    if (!mayKeep(version, entry.version)) throw new Error(`${entry.version} is not an earlier build for the same Stable`);
+    if (entry.protocol_version !== plugin.protocol_version) throw new Error('the published one speaks another protocol version');
+    if (!isDeepStrictEqual(Object.keys(entry.targets).sort(), [...KNOWN_TRIPLES].sort())) throw new Error('the published one is for other targets');
+    return changedInputs(inputsOf(made.commit, plugin.id), inputsOf(commit, plugin.id));
+  };
+
+  /** The published packages of `entry`, once they are what it lists and the compiler is the same. */
+  const publishedPackages = async (kind, entry, own) => {
+    const bytes = await Promise.all(KNOWN_TRIPLES.map((triple) => download(entry.targets[triple].url)));
+    const packages = Object.fromEntries(KNOWN_TRIPLES.map((triple, index) => [triple, bytes[index]]));
+    const from = { baseUrl: pluginBuild(entry, baseUrl).folder, devVersion: entry.version };
+    if (!isDeepStrictEqual(catalogEntry(entry.id, kind, packages, officialKey, from), entry)) {
+      throw new Error('the published packages are not the ones its entry lists');
+    }
+    if (KNOWN_TRIPLES.some((triple) => compilerOf(packages[triple]) !== compilerOf(own[triple]))) {
+      throw new Error('another compiler built the published one');
+    }
+    return packages;
+  };
+
+  for (const [kind, file] of Object.entries(CATALOG_FILES)) {
+    const packages = readPackages(directory, kind);
+    // First as if all of it were new: a build with a missing or unsigned package fails, even where
+    // that package would not be listed.
+    const { plugins } = JSON.parse(buildCatalog({ kind, ...build, packages, officialKey }));
+    let entries;
+    let problem;
+    try {
+      entries = verifiedCatalog(file, feed(file), feed(`${file}.minisig`), officialKey).plugins;
+    } catch (error) {
+      problem = error;
+    }
+    const kept = {};
+    for (const plugin of plugins) {
+      const { id } = plugin;
+      const isNew = `The ${id} plugin is published at ${version}`;
+      try {
+        if (problem) throw problem;
+        const entry = entries.find((published) => published.id === id);
+        if (!entry) throw new Error('the published catalog does not list it');
+        const changed = changesSince(entry, plugin);
+        if (changed.length) {
+          report(`::notice::${oneLine(`${isNew}: ${named(changed)}.`)}`);
+          continue;
+        }
+        packages[id] = await publishedPackages(kind, entry, packages[id]);
+        kept[id] = { version: entry.version, baseUrl: pluginBuild(entry, baseUrl).folder };
+        report(`::notice::The ${id} plugin stays at ${entry.version}: nothing it is built from changed.`);
+      } catch (error) {
+        report(`::warning::${oneLine(`${isNew}, since it could not be compared: ${error.message}`)}`);
+      }
+    }
+    for (const id of Object.keys(kept)) {
+      for (const triple of KNOWN_TRIPLES) writeFileSync(join(directory, packageAssetName(triple, id)), packages[id][triple]);
+    }
+    writeFileSync(join(directory, file), buildCatalog({ kind, ...build, packages, officialKey, kept }));
+  }
+}
+
+if (isMain(import.meta.url)) {
+  const [version, commit, attempt, baseUrl, directory] = process.argv.slice(2);
+  await writeDevCatalogs({ repo: '.', version, commit, attempt, baseUrl, directory, officialKey: devKeyText() });
+}
