@@ -1,5 +1,5 @@
 import { ClipboardCopy, Eye, EyeOff, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { msg, t } from '@/lib/i18n';
 import { attempt, useApp } from '@/store';
@@ -28,6 +28,33 @@ export function rssState({ rss, unreadable, locked }: Pick<NotificationSettings,
 export function parsePort(text: string): number | null {
   const port = /^\d{4,5}$/.test(text.trim()) ? Number(text) : 0;
   return port >= 1024 && port <= 65535 ? port : null;
+}
+
+/** The feed's links while the owner has them on screen. They hold its key, so one that no longer
+ * works is not left there, and an answer that comes after Hide is not shown. */
+export class ShownLinks {
+  private wanted = false;
+  constructor(private readonly read: () => Promise<RssLink[]>, private readonly set: (links: RssLink[] | null) => void) {}
+  show(): Promise<void> {
+    this.wanted = true;
+    return this.refresh();
+  }
+  hide() {
+    this.wanted = false;
+    this.set(null);
+  }
+  /** After the links changed: shows the new ones if the old ones were on screen. */
+  async refresh(): Promise<void> {
+    this.set(null);
+    if (!this.wanted) return;
+    try {
+      const links = await this.read();
+      if (this.wanted) this.set(links);
+    } catch (error) {
+      this.wanted = false;
+      throw error;
+    }
+  }
 }
 
 interface ViewProps {
@@ -118,7 +145,7 @@ export function RssPage({ settings, onChanged, onBack }: Readonly<{ settings: No
   const toast = useApp((s) => s.toast);
   const [busy, setBusy] = useState(false);
   const [links, setLinks] = useState<RssLink[] | null>(null);
-  const load = async () => setLinks((await api.get<{ links: RssLink[] }>('/settings/notifications/rss/links')).links);
+  const shown = useRef(new ShownLinks(async () => (await api.get<{ links: RssLink[] }>('/settings/notifications/rss/links')).links, setLinks));
   const run = async (work: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     const result = await attempt(async () => {
@@ -129,11 +156,10 @@ export function RssPage({ settings, onChanged, onBack }: Readonly<{ settings: No
     onChanged();
     if (result && done) toast('info', done);
   };
-  /** A change to the link. If it is on screen, the one shown must be the one that works. */
   const relink = (work: () => Promise<unknown>, done: string) =>
     run(async () => {
       await work();
-      if (links) await load();
+      await shown.current.refresh();
     }, done);
   const copy = (link: RssLink) =>
     attempt(async () => {
@@ -143,7 +169,7 @@ export function RssPage({ settings, onChanged, onBack }: Readonly<{ settings: No
   const turnOff = () =>
     run(async () => {
       await api.del('/settings/notifications/rss');
-      setLinks(null);
+      shown.current.hide();
     }, t('RSS feed turned off'));
   return (
     <>
@@ -156,8 +182,8 @@ export function RssPage({ settings, onChanged, onBack }: Readonly<{ settings: No
         links={settings.rss ? links : null}
         onPort={(port) => void relink(() => api.put('/settings/notifications/rss', { port }), settings.rss ? t('Settings saved.') : t('RSS feed turned on'))}
         onTurnOff={() => void turnOff()}
-        onShow={() => void run(load)}
-        onHide={() => setLinks(null)}
+        onShow={() => void run(() => shown.current.show())}
+        onHide={() => shown.current.hide()}
         onCopy={(link) => void copy(link)}
         onNewLink={() => void relink(() => api.post('/settings/notifications/rss/key'), t('The feed has a new link'))}
       />

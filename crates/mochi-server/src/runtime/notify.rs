@@ -481,7 +481,9 @@ impl Runtime {
         let message = build(&self.notify_wording(), unix_ms());
         self.notifier.queue(&message, route, &routing);
         if routing.rss.contains(&kind) {
-            self.add_to_rss(&message);
+            if let Err(error) = self.add_to_rss(&message) {
+                tracing::warn!(%error, "could not add a notification to the RSS feed");
+            }
         }
         self.notify_integrations(&message, &route.plugins);
     }

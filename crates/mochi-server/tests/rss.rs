@@ -309,6 +309,32 @@ async fn a_new_link_and_a_new_port_replace_the_old_ones() {
 }
 
 #[tokio::test]
+async fn unreadable_entries_keep_no_old_link_and_pass_no_test() {
+    let w = World::new(None).await;
+    w.turn_on(free_port().await).await;
+    w.pause("Scout").await;
+    let old = w.link().await;
+    w.state
+        .runtime
+        .call(|r| {
+            r.connection()
+                .execute_batch("DROP TABLE rss_items")
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    w.ok("POST", KEY, None).await;
+    assert_eq!(old.read().await.unwrap().0, 404);
+    assert_eq!(w.link().await.titles().await.len(), 1, "what it last held");
+    let sent = w.ok("POST", "/api/settings/notifications/test", None).await;
+    let failed = json!([{
+        "channel": "rss", "ok": false, "error": "the entry could not be saved"
+    }]);
+    assert_eq!(sent, failed);
+    w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_port_it_cannot_have_is_refused_in_words() {
     let api = free_port().await;
     let w = World::new(Some(api)).await;

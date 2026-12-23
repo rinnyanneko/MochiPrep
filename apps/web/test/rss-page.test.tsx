@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { NotificationSettings, NotifyRouting } from '../src/components/NotificationsCard';
-import { parsePort, rssState, RssView, type RssLink } from '../src/components/RssPage';
+import { parsePort, rssState, RssView, ShownLinks, type RssLink } from '../src/components/RssPage';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -83,6 +83,46 @@ describe('RSS feed page', () => {
     expect(state({ rss: { port: 8790, problem: 'Port 8790 is taken' } })).toBe('Not available');
     expect(state({ rss: { port: null, problem: null }, locked: true })).toBe('Locked');
     expect(state({ rss: { port: null, problem: null }, unreadable: ['rss'] })).toBe('Unreadable');
+  });
+
+  describe('the links on screen', () => {
+    const setup = (read: () => Promise<RssLink[]>) => {
+      const seen: (RssLink[] | null)[] = [];
+      return { seen, shown: new ShownLinks(read, (now) => seen.push(now)) };
+    };
+
+    it('are read again after a change only while they are shown', async () => {
+      const read = vi.fn(async () => links);
+      const { seen, shown } = setup(read);
+      await shown.refresh();
+      expect(read).not.toHaveBeenCalled();
+      await shown.show();
+      await shown.refresh();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(seen).toEqual([null, null, links, null, links]);
+    });
+
+    it('stay hidden when Hide is pressed before the answer comes', async () => {
+      let answer: (now: RssLink[]) => void = noop;
+      const { seen, shown } = setup(() => new Promise((resolve) => (answer = resolve)));
+      const showing = shown.show();
+      shown.hide();
+      answer(links);
+      await showing;
+      expect(seen).toEqual([null, null]);
+    });
+
+    it('are gone when the new ones cannot be read', async () => {
+      const read = vi.fn(async () => links);
+      const { seen, shown } = setup(read);
+      await shown.show();
+      read.mockRejectedValueOnce(new Error('offline'));
+      await expect(shown.refresh()).rejects.toThrow('offline');
+      expect(seen.at(-1)).toBeNull();
+      // And a later change does not bring them up unasked.
+      await shown.refresh();
+      expect(seen.at(-1)).toBeNull();
+    });
   });
 
   it('takes the ports the backend takes', () => {

@@ -152,37 +152,48 @@ impl Runtime {
     }
 
     fn publish_rss(&self) {
-        let (Some(listener), Some((_, key))) = (&self.rss.listener, self.rss_config()) else {
-            return;
-        };
-        match self.rss_now(key) {
-            Ok(feed) => drop(listener.feed.send_replace(feed)),
-            Err(error) => tracing::warn!(%error, "could not read the RSS feed's entries"),
+        if let Err(error) = self.try_publish_rss() {
+            tracing::warn!(%error, "could not read the RSS feed's entries");
         }
+    }
+
+    /// Serves the entries as they are now, under the config's key.
+    fn try_publish_rss(&self) -> Result<(), StoreError> {
+        let (Some(listener), Some((_, key))) = (&self.rss.listener, self.rss_config()) else {
+            return Ok(());
+        };
+        let (feed, read) = match self.rss_now(key) {
+            Ok(feed) => (feed, Ok(())),
+            // The text it had, but under this key: a replaced link must stop working all the same.
+            Err(error) => {
+                let xml = listener.feed.borrow().xml.clone();
+                let key = key.into();
+                (Arc::new(Feed { key, xml }), Err(error))
+            }
+        };
+        listener.feed.send_replace(feed);
+        read
     }
 
     /// Adds `message` as the newest entry. Nothing is kept while the feed is off or its config is
     /// locked, as nothing is sent to the webhook then.
-    pub(super) fn add_to_rss(&self, message: &Message) {
+    pub(super) fn add_to_rss(&self, message: &Message) -> Result<(), StoreError> {
         if self.rss_config().is_none() {
-            return;
+            return Ok(());
         }
         let (title, body) = message.entry();
-        let added = mochi_store::add_rss_item(self.connection(), message.at(), &title, &body, KEPT);
-        match added {
-            Ok(()) => self.publish_rss(),
-            Err(error) => tracing::warn!(%error, "could not add a notification to the RSS feed"),
-        }
+        mochi_store::add_rss_item(self.connection(), message.at(), &title, &body, KEPT)?;
+        self.try_publish_rss()
     }
 
     /// Adds a test entry, and says whether it can be read. `None` while the feed is off.
     pub fn test_rss(&self, message: &Message) -> Option<Result<(), String>> {
         self.rss_config()?;
-        self.add_to_rss(message);
-        Some(match &self.rss.problem {
-            None => Ok(()),
-            Some(problem) => Err(problem.clone()),
-        })
+        let added = self
+            .add_to_rss(message)
+            .map_err(|_| "the entry could not be saved".to_string());
+        let problem = self.rss.problem.clone().map_or(Ok(()), Err);
+        Some(added.and(problem))
     }
 
     pub(super) fn rss_settings(&self) -> RssSettings {
