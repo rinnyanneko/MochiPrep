@@ -1,5 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { oneLine } from './cli-paths.mjs';
 import { isMain } from './is-main.mjs';
 import { verify } from './minisign.mjs';
 import { DEV_VERSION } from './plugin-package.mjs';
@@ -48,6 +50,36 @@ export function buildFolder(version, commit, attempt, baseUrl) {
   if (!/^[1-9]\d*$/.test(attempt)) throw new Error('Invalid Dev build attempt');
   // Normalized as plugins-catalog does, so the two always name the same folder.
   return `${new URL(baseUrl).href.replace(/\/$/, '')}/${version}-${commit}-r${attempt}`;
+}
+
+/**
+ * The build that made a catalog's plugin, as the address of its packages names it: `folder` and
+ * `commit`. All of them are in one folder under `baseUrl`, of a build at the plugin's version.
+ */
+export function pluginBuild({ id, version, targets }, baseUrl) {
+  const [folder, ...others] = new Set(Object.values(targets).map(({ url }) => url.slice(0, url.lastIndexOf('/'))));
+  const [, commit, attempt] = /-([a-f0-9]{40})-r(\d+)$/.exec(folder) ?? [];
+  if (others.length || !commit || folder !== buildFolder(version, commit, attempt, baseUrl)) {
+    throw new Error(`the address of the ${id} plugin names no build of it`);
+  }
+  return { folder, commit };
+}
+
+/**
+ * Whether the build at `version` may list a plugin made at `published`: an earlier build, for the same
+ * next Stable. Once another Stable is out, its own plugins would be newer than the kept one.
+ */
+export function mayKeep(version, published) {
+  const [next, kept] = [devParts(version), devParts(published)];
+  return compareParts(next.slice(0, 3), kept.slice(0, 3)) === 0 && kept[3] < next[3];
+}
+
+/** The catalog in `text`, once `signature` verifies under the Dev key `key`. */
+export function verifiedCatalog(file, text, signature, key) {
+  if (!verify(Buffer.from(text), signature, key)) {
+    throw new Error(`${file} does not verify with the configured Dev updater key`);
+  }
+  return JSON.parse(text);
 }
 
 export function buildDevManifest({ version, commit, attempt, baseUrl, ...input }) {
@@ -105,19 +137,20 @@ export function prepare(version, commit, attempt, baseUrl, directory, out, publi
 function checkedPlugins(kind, { version, commit, baseUrl, directory, key }) {
   const file = CATALOG_FILES[kind];
   const catalog = readFileSync(join(directory, file), 'utf8');
-  if (!verify(Buffer.from(catalog), readFileSync(join(directory, `${file}.minisig`), 'utf8'), key)) {
-    throw new Error(`${file} does not verify with the configured Dev updater key`);
-  }
-  // The catalog may be of an earlier attempt of this run than the one publishing it, as when only
-  // the publishing job is run again. Its own folder is then where its packages belong.
-  const first = JSON.parse(catalog).plugins[0].targets[KNOWN_TRIPLES[0]].url;
-  const folder = first.slice(0, first.lastIndexOf('/'));
-  const attempt = /-r(\d+)$/.exec(folder)?.[1] ?? '';
-  if (folder !== buildFolder(version, commit, attempt, baseUrl)) {
-    throw new Error(`${file} is not of this build`);
-  }
+  const { plugins } = verifiedCatalog(file, catalog, readFileSync(join(directory, `${file}.minisig`), 'utf8'), key);
+  // Each plugin is this build's, or one it kept from an earlier build. This build's may be of an
+  // earlier attempt of this run than the one publishing it, as when only the publishing job is run
+  // again. Its own folder is then where its packages belong.
+  const listed = Object.fromEntries(plugins.map((plugin) => {
+    const build = pluginBuild(plugin, baseUrl);
+    if (!(plugin.version === version && build.commit === commit) && !mayKeep(version, plugin.version)) {
+      throw new Error(`${file} is not of this build`);
+    }
+    return [plugin.id, { version: plugin.version, baseUrl: build.folder }];
+  }));
   const packages = readPackages(directory, kind);
-  if (buildCatalog({ kind, baseUrl: folder, devVersion: version, packages, officialKey: key }) !== catalog) {
+  // Every plugin at the version and folder it is listed with, so all that is left to differ is checked.
+  if (buildCatalog({ kind, baseUrl, devVersion: version, packages, officialKey: key, kept: listed }) !== catalog) {
     throw new Error(`${file} does not list these packages`);
   }
   const names = idsOfKind(kind).flatMap((id) => KNOWN_TRIPLES.map((triple) => packageAssetName(triple, id)));
@@ -126,7 +159,8 @@ function checkedPlugins(kind, { version, commit, baseUrl, directory, key }) {
 
 /**
  * Copies the plugin packages and their signed catalogs from `directory` to `out`, once each catalog
- * is the one these packages make: signed by the Dev key, complete, and of this very build.
+ * is the one these packages make: signed by the Dev key, complete, and of this very build but for the
+ * plugins it kept. `checkKept` compares those with the feed.
  */
 export function preparePlugins(version, commit, baseUrl, directory, out, publicKey) {
   const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
@@ -134,6 +168,30 @@ export function preparePlugins(version, commit, baseUrl, directory, out, publicK
     .flatMap((kind) => checkedPlugins(kind, { version, commit, baseUrl, directory, key }));
   mkdirSync(out, { recursive: true });
   for (const name of names) copyFileSync(join(directory, name), join(out, name));
+}
+
+/**
+ * Throws unless every plugin that the catalogs in `directory` kept from an earlier build is listed the
+ * same way in `live`, the `dev` folder of the feed they are about to replace. A build that published
+ * in between may have changed the plugin, and the kept one would take the owner back.
+ */
+export function checkKept(live, directory, version, publicKey) {
+  const key = Buffer.from(publicKey ?? '', 'base64').toString('utf8');
+  for (const file of Object.values(CATALOG_FILES)) {
+    const kept = JSON.parse(readFileSync(join(directory, file), 'utf8')).plugins.filter((plugin) => plugin.version !== version);
+    if (!kept.length) continue;
+    let published = [];
+    try {
+      published = verifiedCatalog(file, readFileSync(join(live, file), 'utf8'), readFileSync(join(live, `${file}.minisig`), 'utf8'), key).plugins;
+    } catch (error) {
+      console.warn(`::warning::The published ${file} cannot be used: ${oneLine(error.message)}`);
+    }
+    for (const plugin of kept) {
+      if (!published.some((entry) => isDeepStrictEqual(entry, plugin))) {
+        throw new Error(`The ${plugin.id} plugin this build keeps is no longer the one in the Dev feed. Run all jobs of this workflow again.`);
+      }
+    }
+  }
 }
 
 // Positive only when the next manifest is a newer Dev build of a different commit.
@@ -158,7 +216,7 @@ if (isMain(import.meta.url)) {
     }
     case 'prepare': prepare(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
     case 'prepare-plugins': preparePlugins(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
-    case 'folder': console.log(buildFolder(...args)); break;
+    case 'check-kept': checkKept(...args, process.env.MOCHIPREP_DEV_UPDATER_PUBKEY); break;
     case 'should-publish': {
       const [current, next] = args.slice(0, 2).map((file) => JSON.parse(readFileSync(file, 'utf8')));
       if (!shouldPublish(current, next, args[2])) {
