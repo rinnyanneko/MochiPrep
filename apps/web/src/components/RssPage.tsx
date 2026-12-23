@@ -99,7 +99,7 @@ export function RssView({ settings, busy, links, onPort, onTurnOff, onShow, onHi
           <Button className="sm:mt-5" variant={rss ? 'secondary' : 'primary'} disabled={disabled || !usable} onClick={() => { if (port !== null) onPort(port); }}>{rss ? t('Save') : t('Turn on')}</Button>
         </div>
       )}
-      {rss && rss.port !== null && (
+      {typeof rss?.port === 'number' && (
         <div className="space-y-2" data-testid="rss-links">
           <p className="text-[13px] font-semibold">{t('Link')}</p>
           {links ? (
