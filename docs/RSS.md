@@ -44,7 +44,10 @@ An online reader, such as Feedly, fetches feeds from its own servers. It can onl
 
 ## Before you go back to an older version
 
-Versions up to 0.3.0 have no feed. If you use a master password, turn the feed off before you install one of them. Otherwise that version refuses to turn the master password off, and names an RSS channel that it has no setting for. Installing a newer version again and turning the feed off there solves it.
+Versions up to 0.3.0 have no feed. Turn the feed off before you install one of them, whether or not you use a master password. If you leave it on:
+
+- **That version cannot turn a master password off**, whether you set it before or after going back. It names an RSS channel that it has no setting for. Installing a newer version again and turning the feed off there solves it.
+- **The feed may lose its events.** This happens once you change an event or a ping in that version, or remove a plugin there that gets notifications. In a newer version the feed then shows as on but gets no notifications, until you choose its events again in the **RSS** column of **Settings > Notifications**.
 
 ## In Docker
 
