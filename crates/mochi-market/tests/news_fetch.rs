@@ -450,6 +450,48 @@ async fn the_economy_keeps_its_places_however_busy_crypto_is() {
     assert_eq!(titles(result.items), picked);
 }
 
+/// The owner turned that source off, so its headlines go even while the group's others are down.
+#[tokio::test]
+async fn a_source_turned_off_leaves_no_headlines_behind() {
+    let s = setup();
+    let mut sources = [
+        built_in("federalreserve"),
+        built_in("cnbceconomy"),
+        source("a"),
+    ];
+    s.feeds.feed(&sources[0].url, &feed("Decision"));
+    s.feeds.feed(&sources[1].url, &feed("Prices"));
+    s.feeds.feed(&sources[2].url, &feed("Coins"));
+    assert_eq!(s.read(&sources).await.0, ["Coins", "Decision", "Prices"]);
+
+    sources[1].enabled = false;
+    s.feeds.unset(&sources[0].url);
+    s.service.invalidate();
+    assert_eq!(
+        s.read(&sources).await,
+        (
+            vec!["Coins".into(), "Decision".into()],
+            Some("Could not read: Federal Reserve".into())
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_story_in_both_groups_takes_one_place() {
+    let s = setup();
+    let sources = [built_in("cnbceconomy"), source("a")];
+    s.feeds
+        .feed(&sources[0].url, &feed_of(&["Fed raises rates"]));
+    s.feeds.feed(
+        &sources[1].url,
+        &feed_of(&["Bitcoin falls", "FED raises rates"]),
+    );
+    assert_eq!(
+        s.read(&sources).await.0,
+        ["Bitcoin falls", "Fed raises rates"]
+    );
+}
+
 #[tokio::test]
 async fn concurrent_readers_share_one_refresh() {
     let s = setup();

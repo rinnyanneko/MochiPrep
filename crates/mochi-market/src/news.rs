@@ -713,7 +713,8 @@ pub fn select_news(
 
 /// [`select_news`], with up to [`ECONOMY_LIMIT`] of the places kept for `economy` and listed last.
 /// Crypto feeds publish many times an hour, so by age alone a rate decision would be gone from the
-/// list within minutes. `limit` must be more than [`ECONOMY_LIMIT`].
+/// list within minutes. A story in both takes one place. `limit` must be more than
+/// [`ECONOMY_LIMIT`].
 fn select_with_economy(
     crypto: &[NewsItem],
     economy: &[NewsItem],
@@ -722,7 +723,16 @@ fn select_with_economy(
     limit: usize,
 ) -> Vec<NewsItem> {
     let economy = select_news(economy, base_currency, now, ECONOMY_LIMIT);
-    let mut chosen = select_news(crypto, base_currency, now, limit - economy.len());
+    let told: Vec<String> = economy
+        .iter()
+        .map(|item| item.title.to_lowercase())
+        .collect();
+    let crypto: Vec<NewsItem> = crypto
+        .iter()
+        .filter(|item| !told.contains(&item.title.to_lowercase()))
+        .cloned()
+        .collect();
+    let mut chosen = select_news(&crypto, base_currency, now, limit - economy.len());
     chosen.extend(economy);
     chosen
 }
@@ -1886,9 +1896,11 @@ async fn refresh(inner: Arc<Inner>, sources: Vec<NewsSource>) {
             .extend(result.unwrap_or_default());
     }
     // When every source of a group is down, its last good headlines stay rather than leaving an
-    // agent with none. A group with no source turned on is emptied.
+    // agent with none, except those of a source the owner has turned off since.
     let replace = |cached: &mut Vec<NewsItem>, read: Option<Vec<NewsItem>>| match read {
-        Some(read) if read.is_empty() => {}
+        Some(read) if read.is_empty() => {
+            cached.retain(|item| enabled.iter().any(|source| source.name == item.source));
+        }
         read => *cached = read.unwrap_or_default(),
     };
     let mut cache = lock(&inner.cache);

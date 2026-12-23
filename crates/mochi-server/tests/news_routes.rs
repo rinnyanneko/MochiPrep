@@ -183,6 +183,44 @@ async fn sources_list_built_ins_then_added_feeds() {
     assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), sources);
 }
 
+/// A list saved before a built-in was added has every source of its day in it, so the new one must
+/// come from the code, and the owner's choices must stay.
+#[tokio::test]
+async fn a_list_saved_by_an_older_version_gets_the_new_built_ins() {
+    let s = setup();
+    s.state
+        .runtime
+        .call(|runtime| {
+            let old = json!([
+                { "id": "coindesk", "name": "CoinDesk", "url": COINDESK, "enabled": false, "builtIn": true },
+                { "id": "cryptoslate", "name": "CryptoSlate", "url": "https://cryptoslate.com/feed/", "enabled": true, "builtIn": true },
+                { "id": "news_1", "name": "Mine", "url": "https://example.com/rss", "enabled": true, "builtIn": false },
+            ]);
+            mochi_store::set_setting(runtime.connection(), "news.sources", &old).unwrap();
+        })
+        .await
+        .unwrap();
+    let sources = s.ok("GET", "/api/news/sources", None).await;
+    let states: Vec<(&str, bool)> = sources
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["enabled"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(states[0], ("coindesk", false));
+    assert_eq!(
+        states[5..],
+        [
+            ("cryptoslate", true),
+            ("federalreserve", true),
+            ("cnbceconomy", true),
+            ("ecb", false),
+            ("sec", false),
+            ("news_1", true),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn add_refuses_with_nodes_texts() {
     let s = setup();

@@ -372,10 +372,10 @@ pub fn with_staged_exit(system: String, exit: Option<&StagedExit>) -> String {
     lines.push("- Stage 1 is the way out at a loss: sizePct 100 and start null, with a callback wide enough for normal moves. Each later stage has a smaller callback than the one before and starts further into profit, never before BREAKEVEN. Later sizes are 10 to 100, and only the last stage may be 100.".to_string());
     // Notes are often written before the switch is turned on. An entry that did what they say
     // would be refused, so such an agent would never open a position.
-    let target = if exit.exact && exit.count == 1 {
-        "a target has no place here"
-    } else {
-        "a target is where the last stage starts"
+    let target = match (exit.exact, exit.count) {
+        (_, 1) => "a target has no place here",
+        (true, _) => "a target is where the last stage starts",
+        (false, _) => "a target, if you send more than one stage, is where the last one starts",
     };
     lines.push(format!(
         "- The strategy notes may have been written for a stop loss, a take profit or a single trailing stop. Keep their meaning in the stages: a stop distance in them is stage 1's callback, and {target}. Never send stopLoss, takeProfit or trailingStop with LONG or SHORT because the notes name one."

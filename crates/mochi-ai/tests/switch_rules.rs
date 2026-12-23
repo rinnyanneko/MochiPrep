@@ -18,13 +18,23 @@ fn another_exit_says_how_to_read_notes_that_name_a_stop_loss_or_target() {
         three.contains("a stop distance in them is stage 1's callback, and a target is where the last stage starts"),
         "{three}"
     );
-    // The only stage starts at once, so there is nowhere for a target to go.
-    let one = staged(1);
+    // The only stage starts at once, so there is nowhere for a target to go, "up to 1" included.
+    for exact in [true, false] {
+        let exit = StagedExit { count: 1, exact };
+        let one = with_staged_exit(build_system_prompt(false), Some(&exit));
+        assert!(
+            one.contains("stage 1's callback, and a target has no place here"),
+            "{one}"
+        );
+    }
+    let exit = StagedExit {
+        count: 5,
+        exact: false,
+    };
+    let up_to = with_staged_exit(build_system_prompt(false), Some(&exit));
     assert!(
-        one.contains(
-            "a stop distance in them is stage 1's callback, and a target has no place here"
-        ),
-        "{one}"
+        up_to.contains("a target, if you send more than one stage, is where the last one starts"),
+        "{up_to}"
     );
 
     let trail = with_trailing_exit(build_system_prompt(true), true);
