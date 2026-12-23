@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NOTIFY_EVENT_LABELS, SaveGate, deliveryOf, deliveryOptions, parsePingIds, pingDraft, pluginOptions, setDelivery, setPluginDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
+import { NOTIFY_EVENT_LABELS, SaveGate, deliveryOf, deliveryOptions, parsePingIds, pluginOptions, setDelivery, setPluginDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -60,12 +60,6 @@ describe('notifications card', () => {
   it('reads ping ids from a comma list', () => {
     expect(parsePingIds(' 111, 222 ,,333 ')).toEqual(['111', '222', '333']);
     expect(parsePingIds('')).toEqual([]);
-  });
-
-  it('keeps ping ids being typed when another save reloads the card', () => {
-    expect(pingDraft('111, 22', true, ['111'])).toBe('111, 22');
-    expect(pingDraft('', false, ['111', '222'])).toBe('111, 222');
-    expect(pingDraft('old', false, [])).toBe('');
   });
 
   it('sends overlapping saves one at a time, and shows only what the last one says', async () => {

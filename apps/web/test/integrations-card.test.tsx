@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { InstalledIntegration, IntegrationList, PendingIntegration, PluginCatalog } from '@mochiprep/shared';
-import { FULL_ACCESS_WARNING, IntegrationApproval, IntegrationsView, withInstalled } from '../src/components/IntegrationsCard';
+import { BuiltInView, FULL_ACCESS_WARNING, IntegrationApproval, IntegrationsView, withInstalled, type BuiltIn } from '../src/components/IntegrationsCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -116,6 +116,17 @@ describe('Integrations card', () => {
     expect(view([{ ...plugin, state: 'locked', configured: [] }], true)).toContain('Locked');
     expect(view([{ ...plugin, state: 'needs_config', configured: [] }])).toContain('Fill in its settings to start it.');
     expect(view([])).toContain('No integration plugins are installed.');
+  });
+
+  it('lists what is built in like a plugin, and opens its page in place of the list', () => {
+    const items: BuiltIn[] = [{ id: 'builtin:webhook', name: 'Discord webhook', state: { text: 'Set up', tone: 'up' }, page: <p>its own page</p> }];
+    const rows = (open: string | null) => html(<BuiltInView items={items} open={open} hidden={open !== null} onOpen={noop} />);
+    expect(rows(null)).toContain('Built in');
+    expect(rows(null)).toContain('Set up');
+    expect(rows(null)).toContain('aria-label="Settings for Discord webhook"');
+    expect(rows(null)).toMatch(/<div hidden=""[^>]*data-testid="built-in-page"/);
+    expect(rows('builtin:webhook')).toMatch(/<div hidden=""[^>]*data-testid="built-in"/);
+    expect(rows('builtin:webhook')).not.toMatch(/<div hidden=""[^>]*data-testid="built-in-page"/);
   });
 
   const discord = { id: 'discord', name: 'Discord', version: '0.3.0' };

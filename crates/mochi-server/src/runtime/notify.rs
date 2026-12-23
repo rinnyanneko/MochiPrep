@@ -574,7 +574,7 @@ impl Runtime {
             None => Ok(opened),
             Some(channel) => Err(ApiError::bad_request(format!(
                 "The saved {channel} notification channel could not be opened. Delete it in \
-                 Settings > Notifications before turning the master password off."
+                 Settings > Integrations before turning the master password off."
             ))),
         }
     }

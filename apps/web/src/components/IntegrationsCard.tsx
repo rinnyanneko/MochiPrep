@@ -1,5 +1,5 @@
 import { Download, Settings2, ShieldAlert, Trash2, TriangleAlert, Upload } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import {
   pluginTrustPhrase,
   type InstalledIntegration,
@@ -14,7 +14,9 @@ import { attempt, useApp, useQuery } from '@/store';
 import { msg, t } from '@/lib/i18n';
 import { MAX_PACKAGE_BYTES, PluginKey } from './ExchangesCard';
 import { IntegrationBadges, IntegrationPage, IntegrationTrouble, scopeText, type IntegrationActions } from './IntegrationPage';
-import { Badge, Button, Card, CardHeader, Dialog, Field, Input } from './ui';
+import type { NotificationSettings } from './NotificationsCard';
+import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from './ui';
+import { WebhookPage, webhookState } from './WebhookPage';
 
 /** Shown before every approval, official or not. */
 export const FULL_ACCESS_WARNING = msg(
@@ -23,6 +25,35 @@ export const FULL_ACCESS_WARNING = msg(
 
 /** What a plugin could do by itself, as it relays the confirmation too. */
 const CONFIRMS_ITSELF = new Set(['act_confirmed', 'instruct', 'settings']);
+
+/** Something MochiPrep connects to by itself, listed like a plugin and with a page of its own. */
+export interface BuiltIn {
+  /** Starts with `builtin:`, which no plugin id can. */
+  id: string;
+  name: string;
+  state: { text: string; tone: Tone };
+  page: ReactNode;
+}
+
+/** The built-in rows and their pages. Every page stays mounted, so going back keeps what was typed. */
+export function BuiltInView({ items, open, hidden, onOpen }: Readonly<{ items: BuiltIn[]; open: string | null; hidden: boolean; onOpen(id: string): void }>) {
+  return (
+    <>
+      <div hidden={hidden} data-testid="built-in">
+        {items.map((item) => (
+          <div key={item.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="built-in-row">
+            <span className="font-semibold">{item.name}</span>
+            <Badge>{t('Built in')}</Badge>
+            <Badge tone={item.state.tone}>{t(item.state.text)}</Badge>
+            <Button size="sm" className="ml-auto" aria-label={t('Settings for {name}', { name: item.name })} onClick={() => onOpen(item.id)}><Settings2 /> {t('Settings')}</Button>
+          </div>
+        ))}
+      </div>
+      {items.map((item) => <div key={item.id} hidden={item.id !== open} data-testid="built-in-page">{item.page}</div>)}
+    </>
+  );
+}
+
 interface ViewProps extends IntegrationActions {
   list: IntegrationList;
   /** The official plugins on offer; null until they are known. */
@@ -32,10 +63,12 @@ interface ViewProps extends IntegrationActions {
   /** The plugin whose page is open, if one is. */
   open: string | null;
   onOpen(id: string | null): void;
+  /** Set while a built-in page is open in the list's place. */
+  hidden?: boolean;
 }
 
 /** The list and each plugin's page, with no requests of its own. Every page stays mounted, so going back keeps what was typed. */
-export function IntegrationsView({ list, catalog, busy, open, onOpen, onInstall, ...actions }: Readonly<ViewProps>) {
+export function IntegrationsView({ list, catalog, busy, open, onOpen, hidden, onInstall, ...actions }: Readonly<ViewProps>) {
   const shown = list.installed.some((plugin) => plugin.id === open) ? open : null;
   const offered = catalog?.available ?? [];
   const missing = offered.filter((entry) => !list.installed.some((plugin) => plugin.id === entry.id));
@@ -43,7 +76,7 @@ export function IntegrationsView({ list, catalog, busy, open, onOpen, onInstall,
     plugin.official ? offered.find((entry) => entry.id === plugin.id && entry.version !== plugin.version)?.version : undefined;
   return (
     <>
-      <div hidden={shown !== null} data-testid="integrations">
+      <div hidden={hidden || shown !== null} data-testid="integrations">
         {!list.installed.length && !missing.length && <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t('No integration plugins are installed.')}</p>}
         {list.installed.map((plugin) => {
           const version = updateTo(plugin);
@@ -146,6 +179,8 @@ export function IntegrationsCard() {
   const { data: list, error, reload, update } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
   // On its own: the download may be slow, and the installed plugins must not wait for it.
   const { data: catalog, reload: reloadCatalog } = useQuery(() => api.get<PluginCatalog>('/integrations/catalog'), []);
+  // Also on its own: what is built in stays usable when the plugins cannot be listed.
+  const { data: notifications, error: notificationsError, reload: reloadNotifications } = useQuery(() => api.get<NotificationSettings>('/settings/notifications'), [], ['vault']);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingIntegration | null>(null);
   const [phrase, setPhrase] = useState('');
@@ -241,16 +276,24 @@ export function IntegrationsCard() {
     if (!approving.current) setPending(null);
   };
 
+  const builtIn: BuiltIn[] = notifications ? [
+    { id: 'builtin:webhook', name: t('Discord webhook'), state: webhookState(notifications), page: <WebhookPage settings={notifications} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
+  ] : [];
+  const builtInOpen = builtIn.some((item) => item.id === open);
+  const pageOpen = builtInOpen || !!list?.installed.some((plugin) => plugin.id === open);
+
   return (
     <Card>
       <input ref={picker} type="file" accept=".mochiplugin" className="hidden" aria-label={t('Integration package')} onChange={choose} />
-      <div hidden={!!open && !!list?.installed.some((plugin) => plugin.id === open)}>
+      <div hidden={pageOpen}>
         <CardHeader
           title={t('Integrations')}
-          description={t('Plugins that connect MochiPrep to a chat platform and post your notifications there. Each runs as a separate program. Choose what goes where in Settings > Notifications.')}
+          description={t('Places MochiPrep can send your notifications to. What is not built in is a plugin, which runs as a separate program and can also take commands. Choose what goes where in Settings > Notifications.')}
           action={<Button disabled={busy} onClick={() => picker.current?.click()}><Upload /> {t('Upload plugin')}</Button>}
         />
       </div>
+      {notificationsError && <p className="border-t border-line px-5 py-3 text-xs text-down">{notificationsError}</p>}
+      <BuiltInView items={builtIn} open={open} hidden={pageOpen} onOpen={setOpen} />
       {error && <p className="border-t border-line px-5 py-3 text-xs text-down">{error}</p>}
       {list && (
         <IntegrationsView
@@ -259,6 +302,7 @@ export function IntegrationsCard() {
           busy={busy}
           open={open}
           onOpen={setOpen}
+          hidden={builtInOpen}
           onInstall={(id) => void install(id)}
           onEnable={(id, enabled) => void change(() => api.put<InstalledIntegration>(at(id, '/enabled'), { enabled }))}
           onRetry={retry}
