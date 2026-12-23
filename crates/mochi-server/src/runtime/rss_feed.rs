@@ -214,6 +214,11 @@ impl Runtime {
         }
         .validate()?;
         let row = self.stored_channel(&config)?;
+        if before.is_none() {
+            // Left by a version that forgets the feed's config but does not know its entries.
+            // Before the port opens, as the listener starts with the entries there are.
+            self.write_rss(mochi_store::clear_rss_items)?;
+        }
         let runs_there = self.rss.listener.as_ref().is_some_and(|l| l.port == port);
         let opened = if runs_there {
             None

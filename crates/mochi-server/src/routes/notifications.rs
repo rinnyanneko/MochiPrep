@@ -6,6 +6,8 @@ use axum::extract::{
     rejection::{JsonRejection, QueryRejection},
     Query, State,
 };
+use axum::http::header::CACHE_CONTROL;
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -93,14 +95,17 @@ async fn read(State(state): State<AppState>) -> Result<Json<NotificationSettings
 
 async fn routing(
     State(state): State<AppState>,
-    input: Result<Json<NotifyRouting>, JsonRejection>,
+    input: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Result<Json<NotificationSettings>, ApiError> {
-    let Json(routing) = input.map_err(|_| ApiError::bad_request("Choose where each event goes"))?;
+    let refused = || ApiError::bad_request("Choose where each event goes");
+    let Json(sent) = input.map_err(|_| refused())?;
+    let names_rss = sent.get("rss").is_some();
+    let routing: NotifyRouting = serde_json::from_value(sent).map_err(|_| refused())?;
     Ok(Json(
         state
             .runtime
             .call(move |runtime| {
-                runtime.set_notify_routing(routing)?;
+                runtime.set_notify_routing(routing, names_rss)?;
                 runtime.notification_settings()
             })
             .await??,
@@ -188,9 +193,10 @@ async fn rss_key(State(state): State<AppState>) -> Result<Json<NotificationSetti
     changed(&state, Runtime::renew_rss_link).await
 }
 
-async fn rss_links(State(state): State<AppState>) -> Result<Json<RssLinks>, ApiError> {
+async fn rss_links(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
     let links = state.runtime.call(|runtime| runtime.rss_links()).await??;
-    Ok(Json(RssLinks { links }))
+    // They hold the feed's key, which a browser would otherwise be free to write to its cache.
+    Ok(([(CACHE_CONTROL, "no-store")], Json(RssLinks { links })))
 }
 
 /// The notifications after the last one the launcher saw.

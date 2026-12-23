@@ -177,6 +177,7 @@ export const withInstalled = (list: IntegrationList, changed: InstalledIntegrati
 
 export function IntegrationsCard() {
   const toast = useApp((s) => s.toast);
+  const tab = useApp((s) => s.tab);
   const { data: list, error, reload, update } = useQuery(() => api.get<IntegrationList>('/integrations'), [], ['integrations', 'vault']);
   // On its own: the download may be slow, and the installed plugins must not wait for it.
   const { data: catalog, reload: reloadCatalog } = useQuery(() => api.get<PluginCatalog>('/integrations/catalog'), []);
@@ -279,7 +280,7 @@ export function IntegrationsCard() {
 
   const builtIn: BuiltIn[] = notifications ? [
     { id: 'builtin:webhook', name: t('Discord webhook'), state: webhookState(notifications), page: <WebhookPage settings={notifications} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
-    { id: 'builtin:rss', name: t('RSS feed'), state: rssState(notifications), page: <RssPage settings={notifications} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
+    { id: 'builtin:rss', name: t('RSS feed'), state: rssState(notifications), page: <RssPage settings={notifications} onScreen={tab === 'integrations' && open === 'builtin:rss'} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
   ] : [];
   const builtInOpen = builtIn.some((item) => item.id === open);
   const pageOpen = builtInOpen || !!list?.installed.some((plugin) => plugin.id === open);
