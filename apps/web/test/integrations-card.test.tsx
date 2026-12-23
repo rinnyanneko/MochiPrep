@@ -131,6 +131,14 @@ describe('Integrations card', () => {
 
   const discord = { id: 'discord', name: 'Discord', version: '0.3.0' };
 
+  it('says who made a plugin, never that a company did', () => {
+    const ours = view([{ ...plugin, id: 'discord', name: 'Discord', official: true }], false, { available: [{ ...discord, id: 'telegram', name: 'Telegram' }] });
+    expect(ours.match(/By MochiPrep/g)).toHaveLength(3);
+    expect(ours).not.toContain('Official');
+    expect(view([plugin])).toContain('Third party');
+    expect(approval({ official: true })).toContain('By MochiPrep');
+  });
+
   it('offers an official integration that is not installed', () => {
     const text = view([plugin], false, { available: [discord] });
     expect(text).toContain('aria-label="Install Discord"');

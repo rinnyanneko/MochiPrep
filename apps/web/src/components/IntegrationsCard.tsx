@@ -12,7 +12,7 @@ import {
 import { api } from '@/lib/api';
 import { attempt, useApp, useQuery } from '@/store';
 import { msg, t } from '@/lib/i18n';
-import { MAX_PACKAGE_BYTES, PluginKey } from './ExchangesCard';
+import { MAX_PACKAGE_BYTES, MakerBadge, NOT_AFFILIATED, PluginKey } from './ExchangesCard';
 import { IntegrationBadges, IntegrationPage, IntegrationTrouble, scopeText, type IntegrationActions } from './IntegrationPage';
 import type { NotificationSettings } from './NotificationsCard';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from './ui';
@@ -98,7 +98,7 @@ export function IntegrationsView({ list, catalog, busy, open, onOpen, hidden, on
           <div key={entry.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="integration-offered">
             <span className="font-semibold">{entry.name}</span>
             <span className="num text-xs text-ink-3">{entry.version}</span>
-            <Badge tone="up">{t('Official')}</Badge>
+            <MakerBadge official />
             <Button size="sm" variant="primary" className="ml-auto" disabled={busy} aria-label={t('Install {name}', { name: entry.name })} onClick={() => onInstall(entry.id)}><Download /> {t('Install')}</Button>
           </div>
         ))}
@@ -135,7 +135,7 @@ export function IntegrationApproval({ pending, phrase, busy, onPhrase, onApprove
       <div className="mb-3 space-y-1 text-[13px] text-ink-2">
         <div className="flex items-center gap-2">
           <span className="font-semibold">{pending.name}</span> <span className="num text-ink-3">{pending.version}</span>
-          {pending.official ? <Badge tone="up">{t('Official')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>}
+          <MakerBadge official={pending.official} />
         </div>
         <div>{t('It asks to:')}</div>
         <ul className="list-disc pl-5" data-testid="integration-permissions">
@@ -311,6 +311,9 @@ export function IntegrationsCard() {
           onAccess={saveAccess}
         />
       )}
+      <div hidden={pageOpen}>
+        <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t(NOT_AFFILIATED)}</p>
+      </div>
       {pending && (
         <Dialog open onOpenChange={closePending} title={t('Trust {name}?', { name: pending.name })}>
           <IntegrationApproval pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={closePending} />

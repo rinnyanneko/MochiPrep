@@ -125,6 +125,6 @@ Only prehashed (`ED`) minisign signatures are accepted. That is what `minisign` 
 
 3. Publish the public key and its key id where owners can find it, apart from where they download the plugin. The owner approves your plugin by typing `TRUST` and the key id: 16 upper-case hex digits, shown in the key's first line (`minisign public key: 0123456789ABCDEF`).
 
-### Official plugins
+### MochiPrep's own plugins
 
-Official packages are signed with the MochiPrep updater key, and each release lists them in a signed `plugins.json`. A package signed with any other key is third-party, whatever it says about itself.
+MochiPrep's own packages (`official` in the code and the API, **By MochiPrep** on the page) are signed with the MochiPrep updater key, and each release lists them in a signed `plugins.json`. A package signed with any other key is third-party, whatever it says about itself.

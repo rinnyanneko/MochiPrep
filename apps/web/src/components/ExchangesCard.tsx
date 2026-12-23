@@ -31,8 +31,15 @@ const updateLabel = (update: NonNullable<InstalledExchangePlugin['update']>): st
 
 /** The card's description. */
 export const EXCHANGES_DESCRIPTION = msg(
-  'Each exchange runs as a separate plugin program. The official OKX and Bybit plugins are signed by MochiPrep. The OKX plugin installs automatically on upgrade when you have OKX accounts; otherwise press Install.',
+  'Each exchange runs as a separate plugin program. MochiPrep makes and signs the OKX, Bybit and Binance plugins; the exchanges do not. The OKX plugin installs automatically on upgrade when you have OKX accounts; otherwise press Install.',
 );
+
+/** Who made a plugin: beside a company's name, "official" reads as that company's own. */
+export function MakerBadge({ official }: Readonly<{ official: boolean }>) {
+  return official ? <Badge tone="up">{t('By MochiPrep')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>;
+}
+
+export const NOT_AFFILIATED = msg('MochiPrep is not affiliated with OKX, Bybit, Binance, Discord or Telegram.');
 
 export const missingPluginPositionsText = (name: string): string =>
   t('Positions on {name} cannot be closed through MochiPrep until the plugin is installed. Stop-loss and take-profit orders already on {name} still work. Close positions on the {name} website if needed.', { name });
@@ -89,7 +96,7 @@ export function ExchangesView({ list, busy, onInstall, onUpdate, onRetry, onRemo
           <div key={plugin.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="plugin-row">
             <span className="font-semibold">{plugin.name}</span>
             <span className="num text-xs text-ink-3">{plugin.version}</span>
-            {plugin.official ? <Badge tone="up">{t('Official')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>}
+            <MakerBadge official={plugin.official} />
             <Badge tone={state.tone}>{t(state.text)}</Badge>
             <span className="ml-auto flex gap-1">
               {plugin.update && (
@@ -119,7 +126,7 @@ export function ExchangesView({ list, busy, onInstall, onUpdate, onRetry, onRemo
         <div key={entry.id} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" data-testid="plugin-offered">
           <span className="font-semibold">{entry.name}</span>
           <span className="num text-xs text-ink-3">{entry.version}</span>
-          <Badge tone="up">{t('Official')}</Badge>
+          <MakerBadge official />
           <span className="ml-auto">
             <Button size="sm" variant="primary" disabled={busy} onClick={() => onInstall(entry.id)}><Download /> {t('Install')}</Button>
           </span>
@@ -292,6 +299,7 @@ export function ExchangesCard() {
       />
       {error && <p className="border-t border-line px-5 py-3 text-xs text-down" data-testid="plugins-error">{error}</p>}
       {list && <ExchangesView list={list} busy={busy} onInstall={install} onUpdate={setUpdating} onRetry={retry} onRemove={setRemoving} />}
+      <p className="border-t border-line px-5 py-3 text-xs text-ink-3">{t(NOT_AFFILIATED)}</p>
       {pending && (
         <Dialog open onOpenChange={closePending} title={t('Trust {name}?', { name: pending.name })} description={t('This plugin is signed by a key you have not approved.')}>
           <ApprovalForm pending={pending} phrase={phrase} busy={busy} onPhrase={setPhrase} onApprove={approve} onCancel={closePending} />
