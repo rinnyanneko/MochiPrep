@@ -3,8 +3,8 @@
 //! in-app toasts only reach someone looking at the page; these reach a phone. The same messages are
 //! kept a while for the desktop launcher, which shows them as the system's own notifications.
 //!
-//! The RSS feed (`runtime::rss_feed`) is a channel for its config, which holds the link's key, but is
-//! read rather than sent to: its messages are kept in the database.
+//! The RSS feed (`runtime::rss_feed`) is a channel for its config, which holds the link's key, but
+//! it is read rather than sent to: its messages are kept in the database.
 //!
 //! A Telegram or Discord bot is an integration plugin (`runtime::integrations`), not a channel here.
 //!
@@ -102,8 +102,8 @@ pub enum ChannelConfig {
     Rss { port: u16, key: String },
 }
 
-/// Names the channel only: the webhook URL and the feed's key are secrets, and a `{:?}` in a log or an
-/// error must not print them.
+/// Names the channel only: the webhook URL and the feed's key are secrets, and a `{:?}` in a log or
+/// an error must not print them.
 impl std::fmt::Debug for ChannelConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ChannelConfig({})", self.channel())
@@ -305,8 +305,8 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
     sender
 }
 
-/// Posts one message to a Discord webhook. The error says only what kind of failure it was: a reqwest error prints
-/// its URL, which holds the webhook token.
+/// Posts one message to a Discord webhook. The error says only what kind of failure it was: a
+/// reqwest error prints its URL, which holds the webhook token.
 pub async fn deliver(
     client: &reqwest::Client,
     webhook: &str,
