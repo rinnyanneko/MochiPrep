@@ -66,7 +66,8 @@ const REAL_FILES = ['.github/workflows/build.yml', '.github/workflows/dev-update
 export function pluginRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), 'plugin-repo-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (args, input) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', input }).trim();
+  // git is a developer tool found on PATH by design.
+  const git = (args, input) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', input }).trim(); // NOSONAR
   git(['init', '--quiet', '--initial-branch=dev']);
   // As GitHub does, serve any commit that is asked for by its SHA.
   appendFileSync(join(dir, '.git', 'config'), '[uploadpack]\nallowAnySHA1InWant = true\n');

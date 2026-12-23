@@ -32,7 +32,8 @@ async function fetchPackage(url) {
   return stdout;
 }
 
-const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' });
+// git is the runner's own, found on PATH by design, as in the workflow's shell steps.
+const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: 'pipe' }); // NOSONAR
 
 /** Reads a Dev file of the feed as it is on GitHub now, not as a cache of its raw files has it. */
 function openFeed(repo) {
@@ -85,8 +86,48 @@ function compilerOf(bytes) {
 
 /** The names in `changed`, short enough for one line of a log. */
 function named(changed) {
-  const more = changed.length - 3;
-  return `${changed.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''} changed`;
+  const more = changed.length > 3 ? ` and ${changed.length - 3} more` : '';
+  return `${changed.slice(0, 3).join(', ')}${more} changed`;
+}
+
+/** Finds a plugin's published entry in the catalog `file`. Throws when there is none to trust. */
+function publishedEntries(file, feed, officialKey) {
+  try {
+    const { plugins } = verifiedCatalog(file, feed(file), feed(`${file}.minisig`), officialKey);
+    return (id) => {
+      const entry = plugins.find((published) => published.id === id);
+      if (!entry) throw new Error('the published catalog does not list it');
+      return entry;
+    };
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
+}
+
+/** Throws unless a build at `version` could list `entry` in place of `plugin`, its own. */
+function checkComparable(entry, plugin, version) {
+  if (!mayKeep(version, entry.version)) throw new Error(`${entry.version} is not an earlier build for the same Stable`);
+  if (entry.protocol_version !== plugin.protocol_version) throw new Error('the published one speaks another protocol version');
+  if (!isDeepStrictEqual(new Set(Object.keys(entry.targets)), new Set(KNOWN_TRIPLES))) throw new Error('the published one is for other targets');
+}
+
+/**
+ * The published packages of `entry`, in `folder`, once they are what it lists and the compiler
+ * that built them also built `own`, this build's.
+ */
+async function publishedPackages({ kind, entry, folder, own, officialKey, download }) {
+  const bytes = await Promise.all(KNOWN_TRIPLES.map((triple) => download(entry.targets[triple].url)));
+  const packages = Object.fromEntries(KNOWN_TRIPLES.map((triple, index) => [triple, bytes[index]]));
+  const from = { baseUrl: folder, devVersion: entry.version };
+  if (!isDeepStrictEqual(catalogEntry(entry.id, kind, packages, officialKey, from), entry)) {
+    throw new Error('the published packages are not the ones its entry lists');
+  }
+  if (KNOWN_TRIPLES.some((triple) => compilerOf(packages[triple]) !== compilerOf(own[triple]))) {
+    throw new Error('another compiler built the published one');
+  }
+  return packages;
 }
 
 /**
@@ -100,59 +141,30 @@ export async function writeDevCatalogs({
   const feed = openFeed(repo);
   const inputsOf = inputsReader(repo, readInputs);
 
-  /** What changed in `plugin` since the build that made `entry`. Throws when that is not known. */
-  const changesSince = (entry, plugin) => {
-    const made = pluginBuild(entry, baseUrl);
-    if (!mayKeep(version, entry.version)) throw new Error(`${entry.version} is not an earlier build for the same Stable`);
-    if (entry.protocol_version !== plugin.protocol_version) throw new Error('the published one speaks another protocol version');
-    if (!isDeepStrictEqual(Object.keys(entry.targets).sort(), [...KNOWN_TRIPLES].sort())) throw new Error('the published one is for other targets');
-    return changedInputs(inputsOf(made.commit, plugin.id), inputsOf(commit, plugin.id));
-  };
-
-  /** The published packages of `entry`, once they are what it lists and the compiler is the same. */
-  const publishedPackages = async (kind, entry, own) => {
-    const bytes = await Promise.all(KNOWN_TRIPLES.map((triple) => download(entry.targets[triple].url)));
-    const packages = Object.fromEntries(KNOWN_TRIPLES.map((triple, index) => [triple, bytes[index]]));
-    const from = { baseUrl: pluginBuild(entry, baseUrl).folder, devVersion: entry.version };
-    if (!isDeepStrictEqual(catalogEntry(entry.id, kind, packages, officialKey, from), entry)) {
-      throw new Error('the published packages are not the ones its entry lists');
-    }
-    if (KNOWN_TRIPLES.some((triple) => compilerOf(packages[triple]) !== compilerOf(own[triple]))) {
-      throw new Error('another compiler built the published one');
-    }
-    return packages;
-  };
-
   for (const [kind, file] of Object.entries(CATALOG_FILES)) {
     const packages = readPackages(directory, kind);
     // First as if all of it were new: a build with a missing or unsigned package fails, even where
     // that package would not be listed.
     const { plugins } = JSON.parse(buildCatalog({ kind, ...build, packages, officialKey }));
-    let entries;
-    let problem;
-    try {
-      entries = verifiedCatalog(file, feed(file), feed(`${file}.minisig`), officialKey).plugins;
-    } catch (error) {
-      problem = error;
-    }
+    const entryOf = publishedEntries(file, feed, officialKey);
     const kept = {};
     for (const plugin of plugins) {
       const { id } = plugin;
       const isNew = `The ${id} plugin is published at ${version}`;
       try {
-        if (problem) throw problem;
-        const entry = entries.find((published) => published.id === id);
-        if (!entry) throw new Error('the published catalog does not list it');
-        const changed = changesSince(entry, plugin);
+        const entry = entryOf(id);
+        const made = pluginBuild(entry, baseUrl);
+        checkComparable(entry, plugin, version);
+        const changed = changedInputs(inputsOf(made.commit, id), inputsOf(commit, id));
         if (changed.length) {
-          report(`::notice::${oneLine(`${isNew}: ${named(changed)}.`)}`);
+          report(oneLine(`::notice::${isNew}: ${named(changed)}.`));
           continue;
         }
-        packages[id] = await publishedPackages(kind, entry, packages[id]);
-        kept[id] = { version: entry.version, baseUrl: pluginBuild(entry, baseUrl).folder };
+        packages[id] = await publishedPackages({ kind, entry, folder: made.folder, own: packages[id], officialKey, download });
+        kept[id] = { version: entry.version, baseUrl: made.folder };
         report(`::notice::The ${id} plugin stays at ${entry.version}: nothing it is built from changed.`);
       } catch (error) {
-        report(`::warning::${oneLine(`${isNew}, since it could not be compared: ${error.message}`)}`);
+        report(oneLine(`::warning::${isNew}, since it could not be compared: ${error.message}`));
       }
     }
     for (const id of Object.keys(kept)) {

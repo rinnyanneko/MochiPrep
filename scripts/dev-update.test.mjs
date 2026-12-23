@@ -135,11 +135,18 @@ function mixedBuild(t) {
   const key = generateKey();
   const officialKey = publicKeyText(key.publicKey, key.keyId);
   const base = 'https://updates.example.com/packages';
-  const at = (id, devVersion) => Object.fromEntries(KNOWN_TRIPLES.map((target) => {
+  const pack = (id, devVersion) => Object.fromEntries(KNOWN_TRIPLES.map((target) => {
     const crate = INTEGRATION_IDS.includes(id) ? `mochi-integration-${id}` : `mochi-exchange-${id}`;
     const staticManifest = readFileSync(new URL(`../crates/${crate}/manifest.json`, import.meta.url), 'utf8');
     return [target, Buffer.from(buildPackage({ exe: Buffer.from(`${id} ${target}`), staticManifest, target, devVersion, secret: key }))];
   }));
+  // Once for each: a signature has the time in it, so packing again a second later gives other bytes.
+  const packed = new Map();
+  const at = (id, devVersion) => {
+    const name = `${id} ${devVersion}`;
+    if (!packed.has(name)) packed.set(name, pack(id, devVersion));
+    return packed.get(name);
+  };
   /** Writes the catalogs and packages to a new folder, with `old` as the version and commit of the kept OKX plugin. */
   const write = (name, old, { edit = (text) => text, signer = key } = {}) => {
     const dir = join(root, name);

@@ -68,11 +68,12 @@ asset_url=$(jq -er '.platforms["windows-x86_64-nsis"].url' publication/latest.js
 asset_base=${asset_url%/*}
 [[ "$asset_base" == "${PACKAGE_BASE%/}/"* ]]
 
-# What anyone downloads from $2 must be the bytes of $1. One command, since `set -e` does not stop a
-# function that is called as a condition: `cmp` would then read the file of an earlier download.
+# What anyone downloads from the URL must be the file's bytes. One command, since `set -e` does not
+# stop a function that is called as a condition: `cmp` would then read an earlier download.
 compare_public() {
-  curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --retry 3 --output existing "$2" &&
-    cmp "$1" existing
+  local item=$1 url=$2
+  curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --retry 3 --output existing "$url" &&
+    cmp "$item" existing
 }
 
 # Files already there are from an earlier attempt, and must be the same bytes.

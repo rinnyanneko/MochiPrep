@@ -27,7 +27,8 @@ const CRATES = Object.fromEntries(Object.keys(CATALOG_FILES)
 /** The workspace in `dir` as cargo resolves it for the shipped targets. Runs none of its code. */
 function cargoMetadata(dir) {
   const targets = KNOWN_TRIPLES.flatMap((triple) => ['--filter-platform', triple]);
-  return JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', ...targets], {
+  // The toolchain that rustup put on PATH, as for the build itself.
+  return JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', ...targets], { // NOSONAR
     cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'inherit'],
   }));
 }
@@ -126,7 +127,7 @@ function scriptsOf(text, { files, read }) {
     const file = queue.pop();
     if (scripts.has(file) || !files.has(file)) continue;
     scripts.add(file);
-    queue.push(...[...read(file).matchAll(/\b(?:from|import)\s*\(?\s*['"]\.\/([\w.-]+)['"]/g)].map(([, name]) => `scripts/${name}`));
+    queue.push(...[...read(file).matchAll(/\b(?:from|import)[\s(]*['"]\.\/([\w.-]+)['"]/g)].map(([, name]) => `scripts/${name}`));
   }
   return scripts;
 }
@@ -154,7 +155,8 @@ function sharedInputs(tree, metadata) {
 
 /** The files of `commit` in `repo`, and its text and metadata, while `use` runs. */
 function withTree(repo, commit, metadataOf, use) {
-  const git = (args, options) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: 'pipe', ...options });
+  // git is the runner's own, found on PATH by design.
+  const git = (args, options) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: 'pipe', ...options }); // NOSONAR
   // "<mode> <type> <hash>\t<path>", so a file's value changes with its content.
   const files = new Map(git(['ls-tree', '-r', '-z', '--full-tree', commit]).split('\0').filter(Boolean)
     .map((line) => line.split('\t')).map(([about, file]) => [file, about]));
@@ -197,5 +199,6 @@ export function pluginInputs(repo, commit, metadataOf = cargoMetadata) {
 
 /** The names of the inputs that differ between two commits' `pluginInputs` of one plugin. */
 export function changedInputs(before, after) {
-  return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name)).sort();
+  return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name))
+    .sort((a, b) => a.localeCompare(b));
 }

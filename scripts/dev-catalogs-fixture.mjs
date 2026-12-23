@@ -58,7 +58,8 @@ export function world(t) {
 
   /** What the `plugins` job lists for a build of `commit`: each plugin's version, and the report. */
   const build = async (commit, version, { repository = repo.dir, broken, ...options } = {}) => {
-    const directory = join(repo.dir, `packages-${run += 1}`);
+    run += 1;
+    const directory = join(repo.dir, `packages-${run}`);
     mkdirSync(directory);
     const packages = packagesAt(version, options);
     if (broken) packages[broken][WIN] = Buffer.from('broken');
