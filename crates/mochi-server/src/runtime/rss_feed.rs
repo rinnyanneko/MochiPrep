@@ -214,6 +214,11 @@ impl Runtime {
         }
         .validate()?;
         let row = self.stored_channel(&config)?;
+        if before.is_none() {
+            // Left by a version that forgets the feed's config but does not know its entries.
+            // Before the port opens, as the listener starts with the entries there are.
+            self.write_rss(mochi_store::clear_rss_items)?;
+        }
         let runs_there = self.rss.listener.as_ref().is_some_and(|l| l.port == port);
         let opened = if runs_there {
             None
@@ -225,10 +230,6 @@ impl Runtime {
             routing.rss = NotifyKind::ALL.into();
         }
         self.write_rss(|conn| {
-            if before.is_none() {
-                // Left by a version that forgets the feed's config but does not know its entries.
-                mochi_store::clear_rss_items(conn)?;
-            }
             row.save(conn, unix_ms())?;
             set_setting(conn, NOTIFY_ROUTING_SETTING, &routing)
         })?;
@@ -238,10 +239,6 @@ impl Runtime {
         }
         self.rss.problem = None;
         self.notifier.channels.insert(RSS, config);
-        if before.is_none() {
-            // Its text was made while the port was tried, before the entries were cleared.
-            self.publish_rss();
-        }
         Ok(())
     }
 
