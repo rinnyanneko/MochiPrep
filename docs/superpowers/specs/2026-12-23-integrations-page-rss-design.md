@@ -1,6 +1,6 @@
 # Integrations page: Discord webhook, RSS feed, and who made a plugin
 
-**Status:** waiting for the owner's approval. Nothing is built.
+**Status:** approved by the owner on 2026-12-23. Nothing is built.
 
 **Why:** the owner found the Discord webhook's setup under Settings > Notifications, where it does
 not belong. They want notifications to go out as an RSS feed too. They also worry that "Official"
@@ -13,8 +13,8 @@ beside a name like OKX or Telegram reads as if that company made the plugin.
 - An RSS reader on this computer, or on a device on the same network, can read the notifications.
 - A plugin's badge says who made it.
 
-**Not goals:** reading the feed from the internet; readers that fetch from their own servers, such
-as Feedly; HTTPS; acting on a suggestion from the feed; reading news (Settings > AI has that);
+**Not goals:** serving the feed to the internet or over HTTPS by itself (see Reading it from
+outside); acting on a suggestion from the feed; reading news (Settings > AI has that);
 moving Settings > Exchanges; renaming Integrations.
 
 **Must not happen:** the feed opens a way to MochiPrep's own API, or keeps MochiPrep from starting.
@@ -93,11 +93,21 @@ It is off until the owner turns it on:
   example when they dial the internet connection themselves, and there the port must not answer the
   internet. IPv4 only.
 - At most 32 connections at once, each closed after 10 seconds, so one that stalls holds nothing up.
+- A link can leak, through a reader's own servers or a message it is pasted into. **Make a new link**
+  is the answer to that.
 - If the port cannot be opened, the row says so and the rest of MochiPrep runs as usual. The feed's
   port may not be the main port.
 - The key is stored as the webhook URL is: sealed once a master password is set, never in a log or
   an error. The page gets it only when the owner presses **Show** or **Copy**.
 - The kept entries are stored unsealed, as positions and trades already are.
+
+## Reading it from outside
+
+MochiPrep does not do this itself: without encryption, any network on the way would see the link and
+with it the key. An owner who wants it runs a tunnel or a reverse proxy with HTTPS on the same
+computer (Cloudflare Tunnel, for example) and points it at the feed's port. Its requests come from
+this computer, so they are answered, whatever host name they carry. The guide says so, and that a
+service such as Feedly then holds the link.
 
 ## Who made a plugin
 
@@ -137,6 +147,7 @@ text reaches the listener.
   control characters in an agent's name stay text; the 101st entry drops the first; entries survive
   a restart; a new link stops the old one; a taken port is reported and MochiPrep still starts; a
   stalled client holds nothing up; with a master password the port opens only after the unlock.
+- Feed: a request from this computer with a foreign host name is answered, as a tunnel sends it.
 - Settings: a webhook and routing saved by v0.3.0 load unchanged; turning the feed on and off changes
   no other event; the key is in no settings answer, log or error.
 - Page: both rows and their pages, the RSS column only while the feed is on, all four languages.
