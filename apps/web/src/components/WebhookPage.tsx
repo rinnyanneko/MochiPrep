@@ -57,20 +57,20 @@ export function WebhookView({ settings, busy, onSave, onRemove, onSavePings }: R
       {settings.unreadable.includes('discord') && <p className="text-xs text-down">{t('This saved webhook could not be read, so nothing is sent to it. Remove it, then add it again.')}</p>}
       {settings.discord ? (
         <>
-          <div className="flex max-w-xl flex-wrap items-end gap-3">
+          <div className="flex max-w-xl flex-wrap items-start gap-3">
             <Field label={t('Ping these Discord user ids')} hint={t('Comma separated. Developer Mode → right-click a user → Copy User ID')} className="min-w-60 flex-1">
               <Input value={pings ?? saved.join(', ')} disabled={disabled} onChange={(e) => setPings(e.target.value)} placeholder="123456789012345678" />
             </Field>
-            <Button disabled={disabled || !changed} onClick={() => onSavePings(parsePingIds(pings ?? ''))}>{t('Save')}</Button>
+            <Button className="sm:mt-5" disabled={disabled || !changed} onClick={() => onSavePings(parsePingIds(pings ?? ''))}>{t('Save')}</Button>
           </div>
           <Button size="sm" variant="danger" disabled={disabled} onClick={onRemove}><Trash2 /> {t('Remove webhook')}</Button>
         </>
       ) : (
-        <div className="flex max-w-xl flex-wrap items-end gap-3">
+        <div className="flex max-w-xl flex-wrap items-start gap-3">
           <Field label={t('Webhook URL')} hint={t('Channel settings → Integrations → Webhooks → Copy Webhook URL')} className="min-w-72 flex-1">
             <Input type="password" autoComplete="off" value={url} disabled={disabled} onChange={(e) => setUrl(e.target.value)} placeholder="https://discord.com/api/webhooks/…" />
           </Field>
-          <Button disabled={disabled || !url.trim()} onClick={async () => { if (await onSave(url)) setUrl(''); }}>{t('Save')}</Button>
+          <Button className="sm:mt-5" disabled={disabled || !url.trim()} onClick={async () => { if (await onSave(url)) setUrl(''); }}>{t('Save')}</Button>
         </div>
       )}
     </div>
