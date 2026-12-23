@@ -19,6 +19,11 @@ semver = "1"
 # Streams for the SSE body; axum's own Sse is built on the same crate.
 futures-util = { workspace = true }
 http-body-util = { workspace = true }
+# The RSS feed's own listener. axum's `serve` has no limit on connections or on their time.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# This computer's addresses, for the RSS feed's links.
+if-addrs = "0.16"
 indexmap = { version = "2", features = ["serde"] }
 mochi-ai = { path = "../mochi-ai" }
 mochi-core = { path = "../mochi-core" }

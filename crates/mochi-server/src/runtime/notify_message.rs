@@ -613,6 +613,20 @@ impl Message {
         )
     }
 
+    /// An entry of the RSS feed: its title, and a line for each field and the reason. As text; the
+    /// feed escapes it.
+    pub(super) fn entry(&self) -> (String, String) {
+        let mut lines: Vec<_> = self
+            .filled()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        lines.extend(self.note());
+        (
+            format!("{} {}", self.mark, truncate(&self.title, TITLE_MAX)),
+            lines.join("\n"),
+        )
+    }
+
     /// Everything it says, unformatted, for tests.
     pub(super) fn plain(&self) -> String {
         let mut lines = vec![self.title.clone()];

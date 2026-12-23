@@ -7,6 +7,7 @@ mod paper;
 mod plugins;
 mod replay_bars;
 pub mod rows;
+mod rss;
 mod settings;
 pub mod templates;
 mod vault;
@@ -24,6 +25,7 @@ pub use replay_bars::{
     count_replay_bars, count_replay_bars_of, delete_replay_span, load_replay_bars,
     replay_bar_before, replay_coverage, replay_coverage_of, save_replay_bars, Covered, Span,
 };
+pub use rss::{add_rss_item, clear_rss_items, rss_items, RssItem};
 pub use settings::{
     delete_instrument, delete_setting, get_setting, has_vault, list_instruments, save_instrument,
     set_setting,
@@ -157,6 +159,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "028_remove_builtin_telegram.sql",
         include_str!("../migrations/028_remove_builtin_telegram.sql"),
+    ),
+    (
+        "029_rss_items.sql",
+        include_str!("../migrations/029_rss_items.sql"),
     ),
 ];
 

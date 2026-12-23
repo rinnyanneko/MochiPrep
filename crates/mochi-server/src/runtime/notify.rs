@@ -45,7 +45,8 @@ const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum NotifyKind {
     AgentPaused,
     SyncLost,
@@ -53,6 +54,17 @@ pub enum NotifyKind {
     PositionChanged,
     SignalNew,
     IpRefused,
+}
+
+impl NotifyKind {
+    pub const ALL: [NotifyKind; 6] = [
+        NotifyKind::AgentPaused,
+        NotifyKind::SyncLost,
+        NotifyKind::ReconnectFailed,
+        NotifyKind::PositionChanged,
+        NotifyKind::SignalNew,
+        NotifyKind::IpRefused,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,7 +450,7 @@ impl Runtime {
     ) {
         let routing = self.notify_routing();
         let route = routing.route(kind);
-        if route.is_off() {
+        if !routing.wants(kind) {
             return;
         }
         let message = build(&self.notify_wording(), unix_ms());
