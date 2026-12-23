@@ -1,6 +1,6 @@
 import { LayoutTemplate, Pause, Pencil, Play, Plus, ScanSearch, Square, StepForward, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type DecisionRecord, type ExchangePluginList, type SymbolId } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type AgentTemplate, type DecisionRecord, type ExchangePluginList, type SymbolId } from '@mochiprep/shared';
 import { AgentSettingsFields, TemplatesDialog, useAgentTemplates } from '@/components/AgentTemplates';
 import { AgentMessage } from '@/components/AgentMessage';
 import { ArmDialog } from '@/components/ExchangeCard';
@@ -11,7 +11,7 @@ import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from 
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
 import { money, pct, pnlClass } from '@/lib/format';
-import { settingsFromTemplate, withStagedExit, type AgentSettings } from '@/lib/templates';
+import { missesItsStages, settingsFromTemplate, withStagedExit, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStages, supportsTrailingStop, untriedStagesNote } from '@/lib/venue';
@@ -69,12 +69,13 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const set = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }));
   const { templates: loadedTemplates, error: templatesError, reload: reloadTemplates } = useAgentTemplates();
   const templates = loadedTemplates ?? [];
-  const [templateId, setTemplateId] = useState('');
+  // Kept as it was picked: the list is read again when another tab edits or deletes the template.
+  const [picked, setPicked] = useState<AgentTemplate>();
   // Only copies values into the form: the agent is still validated on save and every order still
   // meets the risk engine, so a template can never loosen a limit on its own.
   const applyTemplate = (id: string) => {
-    setTemplateId(id);
     const template = templates.find((t) => t.id === id);
+    setPicked(template);
     // News is live-only, as for a blank form: the replay tape is synthetic.
     if (template) set({ ...settingsFromTemplate(template), useNews: template.useNews && source === 'LIVE' });
   };
@@ -106,6 +107,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const untried = canStage && form.risk.stagedTrailingExit ? untriedStagesNote(selectedAccount?.venue ?? 'PAPER') : null;
   // The setting is taken out of the form below, so a save for any other reason would drop it unseen.
   const stagesDropped = !canStage && !!agent?.risk.stagedTrailingExit;
+  const stagesMissing = missesItsStages(picked, form);
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
   useEffect(() => {
@@ -168,7 +170,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         {!agent && (
           <div className="sm:col-span-2">
             <Field label={t('Start from template')} hint={t('Fills in the settings below; you can still change any of them.')}>
-              <Select value={templateId} onChange={(e) => applyTemplate(e.target.value)}>
+              <Select value={picked?.id ?? ''} onChange={(e) => applyTemplate(e.target.value)}>
                 <option value="">{t('No template')}</option>
                 {templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.builtIn ? ` (${t('built-in')})` : ''}</option>)}
               </Select>
@@ -235,6 +237,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       </div>
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {stagesDropped && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-dropped">{t('This agent exits in stages, which this account cannot do now. Saving turns that off.')}</p>}
+      {stagesMissing && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-missing">{t("This template's instructions are for an agent that exits in stages, which is off here, so its trades may be refused. Turn on Staged trailing exit, or pick another template.")}</p>}
       {untried && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="untried-stages">{untried}</p>}
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">

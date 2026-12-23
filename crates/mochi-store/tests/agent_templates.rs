@@ -1,7 +1,11 @@
 //! Agent template storage: built-ins come from code, user templates from SQLite, and deleting a
 //! built-in only hides it until restored.
 
-use mochi_domain::default_risk_settings;
+use mochi_core::staged;
+use mochi_decimal::Dec;
+use mochi_domain::{
+    default_risk_settings, PositionSide, StagePlan, StageStart, StagedExit, TrailingKind,
+};
 use mochi_store::open_in_memory;
 use mochi_store::templates::*;
 
@@ -52,12 +56,82 @@ fn the_high_leverage_presets_are_built_in() {
     let plain = find("builtin_high_leverage");
     assert_eq!(plain.risk.max_leverage, 10.0);
     assert!(!plain.allow_trailing_stop && !plain.use_news);
-    let trailing = find("builtin_high_leverage_trailing");
-    assert!(trailing.allow_trailing_stop && trailing.risk.trail_instead_of_take_profit);
-    assert!(!trailing.use_news);
-    let news = find("builtin_high_leverage_trailing_news");
-    assert!(news.use_news && news.allow_trailing_stop && news.learn_from_trades);
-    assert!(news.strategy.contains("headlines"));
+    let staged = find("builtin_high_leverage_staged");
+    assert_eq!(staged.risk.max_leverage, 10.0);
+    assert_eq!(
+        staged.risk.staged_trailing_exit,
+        Some(StagedExit {
+            count: 3,
+            exact: true
+        })
+    );
+    // An agent has one or the other: the agent routes refuse both.
+    assert!(!staged.risk.trail_instead_of_take_profit);
+    // The strategy compares a callback with roundTripCostPct, which only this switch sends.
+    assert!(staged.learn_from_trades);
+}
+
+/// The risk engine refuses a staged entry that carries a stop loss, a take profit or a single
+/// trailing stop, so a strategy that asks for one would keep its agent from ever trading.
+#[test]
+fn the_staged_strategy_asks_for_stages_the_risk_engine_accepts() {
+    let preset = builtin_agent_templates()
+        .into_iter()
+        .find(|t| t.risk.staged_trailing_exit.is_some())
+        .expect("a staged preset");
+    for text in [
+        "leave stopLoss and takeProfit null",
+        "its callback reaches beyond the pullback's extreme and is at least 1x atr14",
+        "Stage 2 closes 50, starts at BREAKEVEN and has a callback of about 0.6x stage 1's",
+        "Stage 3 closes 100, starts at a price about 2x stage 1's callback beyond the entry",
+        "and has a callback of about 0.4x stage 1's",
+    ] {
+        assert!(
+            preset.strategy.contains(text),
+            "{text}: {}",
+            preset.strategy
+        );
+    }
+    for text in [
+        "activationPrice",
+        "Set the stop loss",
+        "Set the take profit",
+    ] {
+        assert!(
+            !preset.strategy.contains(text),
+            "{text}: {}",
+            preset.strategy
+        );
+    }
+
+    // The stages above for an entry at 100 with an atr14 of 0.5: a calm hour, where the starts
+    // are closest together.
+    let stages = |third: &str| {
+        let plan = |callback: &str, size_pct, start| StagePlan {
+            kind: TrailingKind::Spread,
+            callback: callback.into(),
+            size_pct,
+            start,
+        };
+        [
+            plan("0.5", 100, StageStart::AtOnce),
+            plan("0.3", 50, StageStart::Breakeven),
+            plan("0.2", 100, StageStart::Price(third.into())),
+        ]
+    };
+    let d = |s: &str| Dec::parse(s).unwrap();
+    let exit = preset.risk.staged_trailing_exit.unwrap();
+    for (side, third) in [(PositionSide::Long, "101"), (PositionSide::Short, "99")] {
+        let refused = staged::agent_refusal(
+            side,
+            &d("100"),
+            &stages(third),
+            &exit,
+            &d("0.12"),
+            &d("0.01"),
+        );
+        assert_eq!(refused.unwrap(), None);
+    }
 }
 
 /// An agent sees candles of its own timeframe only, so a preset that asks the model to compare

@@ -64,6 +64,34 @@ test('a duplicated template pre-fills a new agent, which keeps its own limits', 
   await expect(saved.getByLabel('Max leverage (x)')).toHaveValue('2');
 });
 
+test('the staged template turns stages on, and says so when they are taken off again', async ({ page, request }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('replay-time')).toBeVisible();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
+  // Without an agent yet, the empty list offers the button too.
+  await page.getByRole('button', { name: 'New agent' }).first().click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Start from template').selectOption({ label: 'High leverage staged (10x) (built-in)' });
+  await expect(form.getByTestId('staged-exit')).toBeChecked();
+  await expect(form.getByTestId('staged-count')).toHaveValue('3');
+  await expect(form.getByTestId('trail-instead')).not.toBeChecked();
+  await expect(form.getByTestId('stages-missing')).toHaveCount(0);
+
+  await form.getByTestId('staged-exit').uncheck();
+  await expect(form.getByTestId('stages-missing')).toBeVisible();
+
+  // Removed in another tab: the form still holds its instructions, so the note stays.
+  const { token } = (await (await request.get('/api/session')).json()) as { token: string };
+  const headers = { authorization: `Bearer ${token}` };
+  expect((await request.delete('/api/agent-templates/builtin_high_leverage_staged', { headers })).ok()).toBe(true);
+  await expect(form.getByRole('option', { name: 'High leverage staged (10x)' })).toHaveCount(0);
+  await expect(form.getByTestId('stages-missing')).toBeVisible();
+  expect((await request.post('/api/agent-templates/restore-builtins', { headers })).ok()).toBe(true);
+
+  await form.getByLabel('Strategy instructions').fill('My own setup.');
+  await expect(form.getByTestId('stages-missing')).toHaveCount(0);
+});
+
 test('a failed template load says so and retries, instead of showing an empty list', async ({ page }) => {
   let fail = true;
   await page.route('**/api/agent-templates', async (route) => {

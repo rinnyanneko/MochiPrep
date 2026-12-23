@@ -45,6 +45,13 @@ export const withStagedExit = ({ risk }: Pick<AgentSettings, 'risk'>, on: boolea
   risk: on ? { ...risk, trailInsteadOfTakeProfit: false, stagedTrailingExit: { count: 3, exact: true } } : withoutStagedExit(risk),
 });
 
+/**
+ * Whether the form still has a staged template's instructions with the stages themselves off, as on
+ * an account that cannot hold them: the model would then be told to give stages the risk engine refuses.
+ */
+export const missesItsStages = (template: AgentTemplate | undefined, { strategy, risk }: Pick<AgentSettings, 'strategy' | 'risk'>): boolean =>
+  !!template?.risk.stagedTrailingExit && !risk.stagedTrailingExit && strategy === template.strategy;
+
 /** Turning it on also turns trailing stops on, so the saved agent reads the same without it. */
 export const withTrailInstead = ({ risk, allowTrailingStop }: Pick<AgentSettings, 'risk' | 'allowTrailingStop'>, on: boolean): Pick<AgentSettings, 'risk' | 'allowTrailingStop'> => ({
   allowTrailingStop: allowTrailingStop || on,

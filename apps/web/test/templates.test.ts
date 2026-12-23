@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RISK_SETTINGS, type AgentTemplate } from '@mochiprep/shared';
-import { withStagedExit, withTrailInstead, copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
+import { missesItsStages, withStagedExit, withTrailInstead, copyName, duplicateTemplate, exportTemplates, importNames, importReport, IMPORT_MAX_TEMPLATES, intervalOptions, parseTemplateFile, settingsFromTemplate, templateBody, TEMPLATE_FILE_FORMAT } from '../src/lib/templates';
 
 const template: AgentTemplate = {
   id: 'builtin_balanced',
@@ -52,6 +52,18 @@ describe('agent templates', () => {
     expect(settingsFromTemplate(staged).risk.stagedTrailingExit).toEqual({ count: 4, exact: false });
     const [read] = parseTemplateFile(exportTemplates([staged]));
     expect(read!.risk.stagedTrailingExit).toEqual({ count: 4, exact: false });
+  });
+
+  it('notices instructions written for stages on an agent that has them off', () => {
+    const staged = { ...template, risk: { ...template.risk, stagedTrailingExit: { count: 3, exact: true } } };
+    const on = settingsFromTemplate(staged);
+    const off = { ...on, ...withStagedExit(on, false) };
+    expect(missesItsStages(staged, on)).toBe(false);
+    expect(missesItsStages(staged, off)).toBe(true);
+    // Once the owner has rewritten them, they are no longer the template's.
+    expect(missesItsStages(staged, { ...off, strategy: 'Buy dips' })).toBe(false);
+    expect(missesItsStages(template, settingsFromTemplate(template))).toBe(false);
+    expect(missesItsStages(undefined, off)).toBe(false);
   });
 
   it('turns either exit on only by turning the other off', () => {

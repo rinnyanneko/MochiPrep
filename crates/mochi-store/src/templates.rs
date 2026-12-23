@@ -6,7 +6,7 @@
 //! They are read-only (the web app offers Duplicate instead of Edit); deleting one only hides it,
 //! and [`restore_builtin_agent_templates`] shows every hidden one again.
 
-use mochi_domain::RiskSettings;
+use mochi_domain::{RiskSettings, StagedExit};
 use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -97,7 +97,10 @@ fn limits(
 /// their name. Strategy text names only what the prompt
 /// carries: candles of the agent's own timeframe and the indicators computed from them (see
 /// `mochi-ai`'s indicators). The model is never sent another timeframe to compare against.
-fn presets() -> [Preset; 7] {
+///
+/// A preset earns its place by how it trades, not by one switch: the owner turns news or another
+/// switch on in the form, for any of them.
+fn presets() -> [Preset; 6] {
     [
         Preset {
             id: "builtin_conservative",
@@ -185,69 +188,38 @@ fn presets() -> [Preset; 7] {
             risk: limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0),
         },
         Preset {
-            id: "builtin_high_leverage_trailing",
-            name: "High leverage trailing (10x)",
-            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, exits by trailing stop. Suggests only.",
+            id: "builtin_high_leverage_staged",
+            name: "High leverage staged (10x)",
+            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, exits in 3 trailing stages. Paper and OKX accounts. Suggests only.",
+            // The numbers are held to the risk engine's rules for stages by a test.
             strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
                        only when price and ema20 are above a rising ema50, and short only when both are \
                        below a falling one. Enter when price has pulled back toward ema20 and the latest \
-                       closed candles show the trend resuming. Set the stop loss beyond the pullback's \
-                       extreme and at least 1x atr14 from the entry, never closer just to allow a larger \
-                       position. Exit by trailing stop instead of a take profit: set activationPrice about \
-                       1.5x the stop distance beyond the entry on the profitable side, and use kind SPREAD \
-                       with a callback of about 1x atr14, always smaller than the distance from entry to \
-                       activationPrice by clearly more than roundTripCostPct. Skip the trade if recent \
-                       support or resistance stands before activationPrice. Do not trade when ema20 and \
+                       closed candles show the trend resuming. Exit in three trailingStages of kind \
+                       SPREAD, and leave stopLoss and takeProfit null. Stage 1 closes 100 and is the way \
+                       out at a loss: its callback reaches beyond the pullback's extreme and is at least \
+                       1x atr14, never smaller just to allow a larger position. Stage 2 closes 50, starts \
+                       at BREAKEVEN and has a callback of about 0.6x stage 1's. Stage 3 closes 100, starts \
+                       at a price about 2x stage 1's callback beyond the entry on the profitable side, and \
+                       has a callback of about 0.4x stage 1's. Skip the trade if stage 3's callback is not \
+                       clearly more than roundTripCostPct, or if recent support or resistance stands closer \
+                       than 1.5x stage 1's callback on the profitable side. Do not trade when ema20 and \
                        ema50 are flat or crossing repeatedly, or right after a candle much larger than \
                        atr14. Leverage only lowers the margin used: it is never a reason to trade or to \
-                       take a weaker setup. Once in a position, leave it to its stop loss and trailing \
-                       stop. Do not tighten either one just because price pauses, and close early only when \
-                       price closes beyond ema50 against the position. When unclear, HOLD.",
+                       take a weaker setup. Once in a position, leave it to its stages. Do not tighten the \
+                       stop loss just because price pauses, and close early only when price closes beyond \
+                       ema50 against the position. When unclear, HOLD.",
             timeframe: "1h",
             interval_sec: 3600,
-            allow_trailing_stop: true,
+            // Stages replace the single trailing stop.
+            allow_trailing_stop: false,
             use_news: false,
             learn_from_trades: true,
             risk: RiskSettings {
-                trail_instead_of_take_profit: true,
-                ..limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)
-            },
-        },
-        Preset {
-            id: "builtin_high_leverage_trailing_news",
-            name: "High leverage trailing + news (10x)",
-            description: "10x leverage with 0.5% risk per trade. 1h trend pullbacks, trailing exit, headlines as a filter. Suggests only.",
-            strategy: "Trade pullbacks in the direction of an established trend, and trade rarely. Go long \
-                       only when price and ema20 are above a rising ema50, and short only when both are \
-                       below a falling one. Enter when price has pulled back toward ema20 and the latest \
-                       closed candles show the trend resuming. Set the stop loss beyond the pullback's \
-                       extreme and at least 1x atr14 from the entry, never closer just to allow a larger \
-                       position. Exit by trailing stop instead of a take profit: set activationPrice about \
-                       1.5x the stop distance beyond the entry on the profitable side, and use kind SPREAD \
-                       with a callback of about 1x atr14, always smaller than the distance from entry to \
-                       activationPrice by clearly more than roundTripCostPct. Skip the trade if recent \
-                       support or resistance stands before activationPrice. Do not trade when ema20 and \
-                       ema50 are flat or crossing repeatedly, or right after a candle much larger than \
-                       atr14. Use the headlines as a filter, never as the only reason to trade. Judge only \
-                       headlines that clearly concern this asset or the whole market, such as hacks, \
-                       lawsuits, listings, regulation, interest rates or earnings, and ignore opinion, \
-                       price predictions and recaps of moves that already happened. Compare publishedAt \
-                       with currentTime and give little weight to anything older than a few hours. Skip a \
-                       trade when fresh major news points against it, or when the candles already show the \
-                       spike: do not chase it, wait for a pullback and a resumed trend. If fresh major news \
-                       clearly breaks the reason for an open position and price confirms it, close it. \
-                       Leverage only lowers the margin used: it is never a reason to trade or to take a \
-                       weaker setup. Once in a position, leave it to its stop loss and trailing stop. Do \
-                       not tighten either one just because price pauses, and close early only when price \
-                       closes beyond ema50 against the position or for the news case above. When unclear, \
-                       HOLD.",
-            timeframe: "1h",
-            interval_sec: 3600,
-            allow_trailing_stop: true,
-            use_news: true,
-            learn_from_trades: true,
-            risk: RiskSettings {
-                trail_instead_of_take_profit: true,
+                staged_trailing_exit: Some(StagedExit {
+                    count: 3,
+                    exact: true,
+                }),
                 ..limits(10.0, 0.5, 2.0, 2.0, 30.0, 20_000.0)
             },
         },

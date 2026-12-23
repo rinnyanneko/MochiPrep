@@ -1050,6 +1050,7 @@
   "New positions carry no take profit, and the fixed stop is set just behind the first stage.": "新倉不設停利，固定停損設在第一段的後面一點。",
   "Works only on paper and OKX accounts for now. OKX needs an up-to-date plugin: see Settings > Exchanges.": "目前只支援模擬帳戶與 OKX 帳戶。OKX 需要最新版的外掛：請到「設定 > 交易所」查看。",
   "This agent exits in stages, which this account cannot do now. Saving turns that off.": "這個代理採用分段出場，但此帳戶目前無法使用。儲存後會關閉這項設定。",
+  "This template's instructions are for an agent that exits in stages, which is off here, so its trades may be refused. Turn on Staged trailing exit, or pick another template.": "這個範本的指示是寫給分段出場的代理的，但這裡沒有開啟該設定，所以交易可能會被拒絕。請開啟「分段移動停損出場」，或改選其他範本。",
   "Several trailing stops on one position have only been tested against a simulated exchange, never on {name} itself, Demo included. Start with a small position and compare the orders in the {name} app.": "同一倉位掛多個移動停損，目前只以模擬交易所測試過，從未在 {name} 上實際執行，連 Demo 也沒有。請先用小倉位，並到 {name} App 核對訂單。",
   "Number of stages": "段數",
   "Exactly": "固定",
