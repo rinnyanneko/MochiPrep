@@ -115,26 +115,28 @@ Keys with Trade permission can also transfer funds and change account settings o
 
 ### Stop losses, take profits and trailing stops
 
-A position's protection is its stop loss, an optional take profit and an optional trailing stop. You can change them from the position's pencil button. An agent can also change them with a `PROTECT` decision. Several trailing stops on one position, and the **Staged trailing exit** of an agent, work on paper and replay accounts and, on an exchange, only on OKX Demo Trading for now: see [Several trailing stops on OKX Demo](#several-trailing-stops-on-okx-demo).
+A position's protection is its stop loss, an optional take profit and an optional trailing stop. You can change them from the position's pencil button. An agent can also change them with a `PROTECT` decision. Several trailing stops on one position, and the **Staged trailing exit** of an agent, work on paper and replay accounts and, on an exchange, only on OKX for now: see [Several trailing stops on OKX](#several-trailing-stops-on-okx).
 
 - **Placed before cancelled.** New protection is placed on OKX first, and the old protection is cancelled only after OKX has accepted the new one. The position is never left without a stop. If OKX refuses a change, the protection that OKX already accepted stays in force, and the dialog shows what is in force now.
 - **Arming.** Changes that can only lower risk work while disarmed, like an exit. Changes that add risk need the account to be armed. Adding a stop loss or trailing stop where there was none, and moving a stop loss toward the price, are examples of changes that add risk. A refused change says `NOT_ARMED: this change increases risk`.
 - **Risk budget for agents.** A new or looser stop loss from an agent must keep the loss within the agent's risk per trade if it fires. Keeping or tightening a stop is always allowed. Manual changes in the dialog do not use this budget.
-- **Awaiting confirmation.** If OKX does not answer a change, the order is never sent again. The dialog says "Sent to OKX, awaiting confirmation", the old protection stays in force, and further changes wait until it is resolved.
+- **Awaiting confirmation.** If OKX does not answer a change, the order is never sent again. The dialog says "Sent to OKX, awaiting confirmation", the old protection stays in force, and further changes wait until it is resolved. The change stops at that order: what came after it, such as later trailing stops or the removal of an old one, is not done when OKX confirms. Check the position then and make the change again, which sends only what is missing.
 - **No record yet.** If OKX still has no record of an ordinary order a minute after it was sent, MochiPrep shows it as canceled with "OKX has no record of this order yet; check its outcome in OKX". OKX did not confirm a cancellation: MochiPrep keeps looking the order up and takes up whatever OKX then reports, and the order ticket keeps its retry key meanwhile. Three days after that local expiry, the next lookup that OKX answers with no record changes the reason to "OKX has no record of this order". A lookup that fails or goes unanswered leaves the order unconfirmed. A deferred market take profit has its own reason, "OKX has no record of this market take profit; check its outcome in OKX", and keeps being looked up without this three-day limit. Nothing is resent in any of these cases.
 - **External orders.** Stops and targets you place in the OKX app appear on the position as External. MochiPrep never cancels or edits them.
 - **Cleanup.** When a position closes on OKX, MochiPrep cancels its own leftover stops only after the position has been missing for two checks at least 10 seconds apart. A failed cancel shows as a Cancel pending badge and is retried on every sync.
 
-### Several trailing stops on OKX Demo
+### Several trailing stops on OKX
 
-An OKX Demo Trading account can hold up to five trailing stops (stages) on one position, as [paper accounts do](PAPER_ENGINE.md#several-trailing-stops-at-once), set by an agent with **Staged trailing exit** or by hand. A real-money OKX account refuses them with a reason, and so do Bybit and Binance accounts. This has run only against the fake OKX: nothing here is confirmed on OKX itself.
+An OKX account, Demo or real money, can hold up to five trailing stops (stages) on one position, as [paper accounts do](PAPER_ENGINE.md#several-trailing-stops-at-once), set by an agent with **Staged trailing exit** or by hand. Bybit and Binance accounts refuse them with a reason, and so does an OKX account whose plugin is from before stages: update it in Settings > Exchanges.
+
+> **Real money warning:** This has run only against the fake OKX. Nothing here is confirmed on OKX itself, on Demo or with real money. It was opened to real-money accounts on 2026-12-23, before the checks below were done. Do them on Demo first. If you use real money anyway, start with a small position and compare the orders in the OKX app with what MochiPrep shows.
 
 - **The fixed stop comes first and stays.** The entry carries its fixed stop. The stages are sent after the entry fills and that stop is confirmed on OKX, each as a reduce-only trailing order of its own. Until then only the fixed stop protects the position. An entry whose stages have no fixed stop is refused.
 - **Break-even start.** It is worked out from the real average entry price once the entry has filled, with the account's fees.
 - **A stage that cannot be placed.** A stage below the pair's minimum size, or one that OKX refuses, is shown on its order row with the reason. The other stages and the fixed stop stay in force.
 - **Known limit.** A stage still waiting to be sent when another stage has already closed part of the position can no longer be matched to the entry's fills. It is cancelled with its reason rather than sent with a guessed size.
 
-Before real money can use this, these need to be seen on an OKX Demo account. Use a small position on a liquid pair, and compare the orders in the OKX app with what MochiPrep shows.
+These have not been seen on OKX yet. Check them on an OKX Demo account before you trust this with real money. Use a small position on a liquid pair, and compare the orders in the OKX app with what MochiPrep shows.
 
 1. **Five at once.** Set five stages of 100% and a fixed stop on one position. OKX should accept all six, although together they are several times the position's size. If it refuses one, write down OKX's code and how many it accepted.
 2. **Closing in parts.** Set a first stage of 50% with a small callback and a second of 100% with a larger one. After the first closes, the second and the fixed stop should close only the rest, and never open a position the other way.

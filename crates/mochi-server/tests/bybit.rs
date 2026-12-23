@@ -1679,7 +1679,7 @@ async fn bybit_agent_never_needs_a_trailing_stop() {
         (status, body),
         (
             400,
-            json!({ "error": "Staged trailing stops are not available on Bybit yet." })
+            json!({ "error": "The Bybit plugin in use does not support staged trailing stops. Settings > Exchanges shows whether an update is available." })
         )
     );
     let mut plain = input;

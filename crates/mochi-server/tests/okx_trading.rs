@@ -138,6 +138,16 @@ async fn world_as(
     armed: bool,
     provider: Option<Arc<dyn AiProvider>>,
 ) -> World {
+    world_with(venue, armed, provider, |_| {}).await
+}
+
+/// [`world_as`], with the runtime's options changed by `change` before it starts.
+async fn world_with(
+    venue: AccountVenue,
+    armed: bool,
+    provider: Option<Arc<dyn AiProvider>>,
+    change: fn(&mut RuntimeOptions),
+) -> World {
     let okx = FakeOkx::new();
     let clock = Arc::new(AtomicI64::new(START));
     let now: Arc<dyn Fn() -> i64 + Send + Sync> = {
@@ -155,6 +165,7 @@ async fn world_as(
         options.provider_factory = Some(Arc::new(move |_, _| Ok(provider.clone())));
     }
     okx_plugin::install_trading(&mut options, &okx);
+    change(&mut options);
     let runtime = RuntimeHandle::start(options).unwrap();
     let account = PaperAccount {
         venue,
@@ -1713,7 +1724,7 @@ async fn an_okx_accounts_closed_positions_come_from_okx_history() {
 
 // ---- staged trailing stops ---------------------------------------------------------------------
 
-const REAL_MONEY: &str = "Staged trailing stops are not available on real-money OKX accounts yet. They work on OKX Demo Trading.";
+const OLD_PLUGIN: &str = "The OKX plugin in use does not support staged trailing stops. Settings > Exchanges shows whether an update is available.";
 
 fn stages() -> Value {
     json!([
@@ -1757,27 +1768,44 @@ async fn add_provider(w: &World) {
         .unwrap();
 }
 
-/// Nothing here has run against OKX itself, so real money waits for the Demo checks: the account
-/// says so, and sends nothing.
+/// An agent's settings as the web app sends them, with the staged exit on.
+fn staged_agent_input() -> Value {
+    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
+    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    json!({
+        "name": "Agent", "providerId": "remote", "model": "m", "symbols": ["BTCUSDT"],
+        "timeframe": "15m", "strategy": "", "accountId": ACCOUNT, "risk": risk, "intervalSec": 900,
+    })
+}
+
 #[tokio::test]
-async fn a_real_money_okx_account_refuses_trailing_stages() {
-    let w = world_with_position().await;
+async fn an_agent_on_a_real_money_okx_account_can_have_the_staged_exit() {
+    let w = world_as(AccountVenue::okx_live(), true, None).await;
+    add_provider(&w).await;
+    let (status, agent) = send(&w.state, "POST", "/api/agents", Some(staged_agent_input())).await;
+    assert_eq!(status, 200, "{agent}");
+    assert_eq!(
+        agent["risk"]["stagedTrailingExit"],
+        json!({ "count": 3, "exact": true })
+    );
+    w.state.runtime.shutdown().await;
+}
+
+/// The plugin's own word is what keeps stages off an exchange. One from before stages is refused
+/// on real money too, before anything is sent.
+#[tokio::test]
+async fn an_okx_plugin_from_before_stages_refuses_them() {
+    let old = okx_plugin::without_stages;
+    let w = with_position(world_with(AccountVenue::okx_live(), true, None, old).await).await;
     add_provider(&w).await;
     let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
     let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages() });
     let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
-    assert_eq!(status, 400);
-    assert_eq!(refused["error"], REAL_MONEY);
+    assert_eq!((status, &refused["error"]), (400, &json!(OLD_PLUGIN)));
     assert!(posts(&w).is_empty());
 
-    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
-    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
-    let agent = json!({
-        "name": "Agent", "providerId": "remote", "model": "m", "symbols": ["BTCUSDT"],
-        "timeframe": "15m", "strategy": "", "accountId": ACCOUNT, "risk": risk, "intervalSec": 900,
-    });
-    let (status, refused) = send(&w.state, "POST", "/api/agents", Some(agent)).await;
-    assert_eq!((status, &refused["error"]), (400, &json!(REAL_MONEY)));
+    let (status, refused) = send(&w.state, "POST", "/api/agents", Some(staged_agent_input())).await;
+    assert_eq!((status, &refused["error"]), (400, &json!(OLD_PLUGIN)));
 
     // Removing stages that cannot exist is no reason to refuse the rest of the edit.
     let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": null });
@@ -1787,7 +1815,16 @@ async fn a_real_money_okx_account_refuses_trailing_stages() {
 
 #[tokio::test]
 async fn stages_are_set_kept_and_removed_on_okx_demo() {
-    let w = with_position(world_as(AccountVenue::okx_demo(), true, None).await).await;
+    stages_are_set_kept_and_removed(AccountVenue::okx_demo()).await;
+}
+
+#[tokio::test]
+async fn stages_are_set_kept_and_removed_on_real_money_okx() {
+    stages_are_set_kept_and_removed(AccountVenue::okx_live()).await;
+}
+
+async fn stages_are_set_kept_and_removed(venue: AccountVenue) {
+    let w = with_position(world_as(venue, true, None).await).await;
     let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
     let numbers = || async {
         let path = format!("/api/accounts/{ACCOUNT}/positions");
@@ -1824,8 +1861,12 @@ async fn stages_are_set_kept_and_removed_on_okx_demo() {
     w.state.runtime.shutdown().await;
 }
 
-/// One cycle of an automatic agent that exits in three stages, on an account of `venue`.
-async fn staged_agent_cycle(venue: AccountVenue) -> (World, Value) {
+/// One cycle of an automatic agent that exits in three stages, on an account of `venue`, with the
+/// runtime's options changed by `change`.
+async fn staged_agent_cycle(
+    venue: AccountVenue,
+    change: fn(&mut RuntimeOptions),
+) -> (World, Value) {
     let decision = json!({
         "symbol": "BTCUSDT", "action": "LONG", "orderType": "MARKET", "entryPrice": null,
         "stopLoss": null, "takeProfit": null, "reason": "test", "confidence": 0.5,
@@ -1837,7 +1878,7 @@ async fn staged_agent_cycle(venue: AccountVenue) -> (World, Value) {
         ]},
     });
     let provider = Arc::new(Says(decision.to_string()));
-    let w = world_as(venue, true, Some(provider)).await;
+    let w = world_with(venue, true, Some(provider), change).await;
     add_provider(&w).await;
     let mut agent = okx_agent("staged", "AUTO");
     let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
@@ -1860,7 +1901,16 @@ async fn staged_agent_cycle(venue: AccountVenue) -> (World, Value) {
 /// and each stage on OKX.
 #[tokio::test]
 async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
-    let (w, record) = staged_agent_cycle(AccountVenue::okx_demo()).await;
+    a_staged_agent_opens_with_every_stage(AccountVenue::okx_demo()).await;
+}
+
+#[tokio::test]
+async fn a_staged_agent_opens_on_real_money_okx_with_every_stage() {
+    a_staged_agent_opens_with_every_stage(AccountVenue::okx_live()).await;
+}
+
+async fn a_staged_agent_opens_with_every_stage(venue: AccountVenue) {
+    let (w, record) = staged_agent_cycle(venue, |_| {}).await;
     let runtime = &w.state.runtime;
     assert_eq!(record["outcome"], "EXECUTED", "{record}");
     runtime
@@ -1886,13 +1936,14 @@ async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
     runtime.shutdown().await;
 }
 
-/// The setting outlives a move of the agent's account to real money. The entry is then refused
-/// with the reason, never sent without its stages.
+/// The setting outlives a step back to a plugin from before stages. The entry is then refused with
+/// the reason, never sent without its stages.
 #[tokio::test]
-async fn a_staged_agent_on_a_real_money_account_sends_nothing() {
-    let (w, record) = staged_agent_cycle(AccountVenue::okx_live()).await;
+async fn a_staged_agent_on_a_plugin_from_before_stages_sends_nothing() {
+    let (w, record) =
+        staged_agent_cycle(AccountVenue::okx_live(), okx_plugin::without_stages).await;
     assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
-    assert!(record["risk"].to_string().contains(REAL_MONEY), "{record}");
+    assert!(record["risk"].to_string().contains(OLD_PLUGIN), "{record}");
     assert!(w.okx.state().placed.is_empty());
     w.state.runtime.shutdown().await;
 }

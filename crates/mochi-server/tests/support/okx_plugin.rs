@@ -43,3 +43,10 @@ pub fn install_trading(options: &mut RuntimeOptions, okx: &Arc<FakeOkx>) {
     let okx = okx.clone();
     install(options, source(move || trading_options(&okx)));
 }
+
+/// Makes the installed OKX plugin one from before trailing stages: its manifest does not declare
+/// them.
+pub fn without_stages(options: &mut RuntimeOptions) {
+    let (_, manifest) = options.plugin_sources.get_mut("okx").expect("installed");
+    manifest.capabilities.native_protection.trailing_stages = false;
+}

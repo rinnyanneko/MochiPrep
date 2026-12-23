@@ -113,10 +113,14 @@ const planOf = (row: StageRow): StagePlan => ({
 
 export const sameRow = (a: StageRow, b: StageRow): boolean => JSON.stringify(planOf(a)) === JSON.stringify(planOf(b));
 
+/** Whether the plans need stages. One that closes everything is the ordinary trailing stop, unless it starts at break-even, which only a stage can say. */
+const needsStages = ([only, ...more]: StagePlan[]): boolean => !!only && (more.length > 0 || only.sizePct !== 100 || only.start === BREAKEVEN);
+
+export const isStaged = (rows: StageRow[]): boolean => needsStages(rows.map(planOf));
+
 /**
  * The trailing part of a protection change. An absent key keeps what is in force, so unchanged rows
- * send nothing. One row that closes everything is the ordinary trailing stop, unless it starts at
- * break-even, which only a stage can say. `canStage` is false on an account that has no stages.
+ * send nothing. `canStage` is false on an account that has no stages.
  */
 export function trailingChange(rows: StageRow[], before: StageRow[], canStage: boolean): { trailingStop?: TrailingStopSpec | null; trailingStages?: StagePlan[] | null } {
   if (rows.length === before.length && rows.every((row, i) => sameRow(row, before[i]!))) return {};
@@ -126,8 +130,8 @@ export function trailingChange(rows: StageRow[], before: StageRow[], canStage: b
     const was = row.active ? before.find((b) => b.stage === row.stage) : undefined;
     return was && !sameRow(row, was) && row.start === 'PRICE' && row.price.trim() === was.price ? { ...planOf(row), start: null } : planOf(row);
   });
+  if (canStage && needsStages(plans)) return { trailingStages: plans };
   const [only] = plans;
-  if (canStage && only && (plans.length > 1 || only.sizePct !== 100 || only.start === BREAKEVEN)) return { trailingStages: plans };
   const trailingStop = only ? { kind: only.kind, callback: only.callback, activationPrice: only.start } : null;
   return canStage ? { trailingStop, trailingStages: null } : { trailingStop };
 }

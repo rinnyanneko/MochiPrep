@@ -152,7 +152,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           {t('Staged trailing exit')}
           <span className="block text-[11px] text-ink-3">
             {t('Closes in stages with several trailing stops. It changes how wins and losses are spread and does not promise better results.')}{' '}
-            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper accounts and OKX Demo Trading for now.')}
+            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper and OKX accounts for now. OKX needs an up-to-date plugin: see Settings > Exchanges.')}
           </span>
         </span>
       </label>
