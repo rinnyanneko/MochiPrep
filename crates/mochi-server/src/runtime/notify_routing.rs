@@ -79,6 +79,10 @@ pub struct NotifyRouting {
     pub ping_discord: Vec<String>,
     /// When an exchange refuses the key's IP without saying which, ask a public service.
     pub lookup_public_ip: bool,
+    /// The events the RSS feed gets, empty while it is off. Not a field of each event: an older
+    /// version refuses a whole routing over one it does not know there, and ignores one here.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rss: BTreeSet<NotifyKind>,
 }
 
 impl NotifyRouting {
@@ -99,6 +103,7 @@ impl NotifyRouting {
             ip_refused: route(new_events_on),
             ping_discord: Vec::new(),
             lookup_public_ip: false,
+            rss: BTreeSet::new(),
         }
     }
 
@@ -112,6 +117,10 @@ impl NotifyRouting {
         let mut base = serde_json::to_value(NotifyRouting::all_off()).ok()?;
         let fields = base.as_object_mut()?;
         for (key, value) in stored {
+            if key == "rss" {
+                fields.insert(key, known_events(value));
+                continue;
+            }
             if let Some(field) = fields.get_mut(&key) {
                 *field = usable_route(value);
             }
@@ -131,6 +140,7 @@ impl NotifyRouting {
             ip_refused: off(),
             ping_discord: Vec::new(),
             lookup_public_ip: false,
+            rss: BTreeSet::new(),
         }
     }
 
@@ -154,6 +164,11 @@ impl NotifyRouting {
             NotifyKind::SignalNew => &self.signal_new,
             NotifyKind::IpRefused => &self.ip_refused,
         }
+    }
+
+    /// Whether `kind` goes anywhere at all.
+    pub fn wants(&self, kind: NotifyKind) -> bool {
+        !self.route(kind).is_off() || self.rss.contains(&kind)
     }
 
     pub fn routes(&self) -> [&EventRoute; 6] {
@@ -225,6 +240,18 @@ fn usable_route(mut value: serde_json::Value) -> serde_json::Value {
         None => {}
     }
     value
+}
+
+/// The stored RSS events this version knows, so one a newer version added never costs the owner
+/// the rest of the routing.
+fn known_events(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(mut events) => {
+            events.retain(|event| NotifyKind::deserialize(event).is_ok());
+            events.into()
+        }
+        _ => serde_json::Value::Array(Vec::new()),
+    }
 }
 
 fn check_ids(platform: &str, ids: &[String]) -> Result<(), ApiError> {
@@ -395,6 +422,35 @@ mod tests {
         bad["syncLost"]["desktop"] = "ping".into();
         assert_eq!(NotifyRouting::from_stored(bad), None);
         assert_eq!(NotifyRouting::from_stored(serde_json::json!("x")), None);
+    }
+
+    /// An older version ignores a top-level field it does not know, and reads the rest.
+    #[test]
+    fn rss_events_are_stored_apart_from_the_routes() {
+        let mut routing = NotifyRouting::from_legacy(None);
+        routing.rss = BTreeSet::from([NotifyKind::SyncLost, NotifyKind::IpRefused]);
+        let mut value = serde_json::to_value(&routing).unwrap();
+        assert_eq!(value["rss"], serde_json::json!(["syncLost", "ipRefused"]));
+        assert_eq!(
+            value["syncLost"],
+            serde_json::json!({ "desktop": "on", "discord": "on" })
+        );
+        assert_eq!(
+            NotifyRouting::from_stored(value.clone()),
+            Some(routing.clone())
+        );
+        value["rss"] = serde_json::json!(["syncLost", "futureEvent", 7, "ipRefused"]);
+        assert_eq!(NotifyRouting::from_stored(value.clone()), Some(routing));
+        value["rss"] = "x".into();
+        assert!(NotifyRouting::from_stored(value).unwrap().rss.is_empty());
+    }
+
+    #[test]
+    fn an_event_only_the_feed_gets_is_wanted() {
+        let mut routing = NotifyRouting::all_off();
+        assert!(NotifyKind::ALL.iter().all(|kind| !routing.wants(*kind)));
+        routing.rss.insert(NotifyKind::SignalNew);
+        assert!(routing.wants(NotifyKind::SignalNew) && !routing.wants(NotifyKind::SyncLost));
     }
 
     #[test]

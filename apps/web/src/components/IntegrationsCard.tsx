@@ -15,6 +15,7 @@ import { msg, t } from '@/lib/i18n';
 import { MAX_PACKAGE_BYTES, MakerBadge, NOT_AFFILIATED, PluginKey } from './ExchangesCard';
 import { IntegrationBadges, IntegrationPage, IntegrationTrouble, scopeText, type IntegrationActions } from './IntegrationPage';
 import type { NotificationSettings } from './NotificationsCard';
+import { RssPage, rssState } from './RssPage';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, type Tone } from './ui';
 import { WebhookPage, webhookState } from './WebhookPage';
 
@@ -278,6 +279,7 @@ export function IntegrationsCard() {
 
   const builtIn: BuiltIn[] = notifications ? [
     { id: 'builtin:webhook', name: t('Discord webhook'), state: webhookState(notifications), page: <WebhookPage settings={notifications} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
+    { id: 'builtin:rss', name: t('RSS feed'), state: rssState(notifications), page: <RssPage settings={notifications} onChanged={reloadNotifications} onBack={() => setOpen(null)} /> },
   ] : [];
   const builtInOpen = builtIn.some((item) => item.id === open);
   const pageOpen = builtInOpen || !!list?.installed.some((plugin) => plugin.id === open);

@@ -3,6 +3,9 @@
 //! in-app toasts only reach someone looking at the page; these reach a phone. The same messages are
 //! kept a while for the desktop launcher, which shows them as the system's own notifications.
 //!
+//! The RSS feed (`runtime::rss_feed`) is a channel for its config, which holds the link's key, but
+//! it is read rather than sent to: its messages are kept in the database.
+//!
 //! A Telegram or Discord bot is an integration plugin (`runtime::integrations`), not a channel here.
 //!
 //! A channel's config holds a secret (the webhook URL), so it is stored as an AI
@@ -25,6 +28,7 @@ use tokio::sync::mpsc;
 use super::integrations::PluginDestination;
 use super::notify_message::{Message, PositionChange, Wording};
 use super::notify_routing::{Delivery, EventRoute, NotifyRouting, NOTIFY_ROUTING_SETTING};
+use super::rss_feed::RssSettings;
 use super::{unix_ms, Runtime};
 use crate::error::ApiError;
 
@@ -34,6 +38,9 @@ pub const NOTIFY_EVENTS_SETTING: &str = "notifications.events";
 /// The app's language, position words and colours, for the messages (English until it sends them).
 pub const NOTIFY_WORDING_SETTING: &str = "notifications.wording";
 pub const DISCORD: &str = "discord";
+pub const RSS: &str = "rss";
+/// The characters of an RSS link's key: 128 bits in base64.
+const RSS_KEY_LEN: usize = 22;
 /// Messages waiting to be sent, per channel. Past this, that channel's new ones are dropped: a
 /// channel that cannot keep up must not grow memory without bound.
 const QUEUE: usize = 64;
@@ -45,7 +52,8 @@ const USER_AGENT: &str = concat!("MochiPrep/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum NotifyKind {
     AgentPaused,
     SyncLost,
@@ -53,6 +61,17 @@ pub enum NotifyKind {
     PositionChanged,
     SignalNew,
     IpRefused,
+}
+
+impl NotifyKind {
+    pub const ALL: [NotifyKind; 6] = [
+        NotifyKind::AgentPaused,
+        NotifyKind::SyncLost,
+        NotifyKind::ReconnectFailed,
+        NotifyKind::PositionChanged,
+        NotifyKind::SignalNew,
+        NotifyKind::IpRefused,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,10 +99,11 @@ impl Default for NotifyEvents {
 #[serde(untagged)]
 pub enum ChannelConfig {
     Discord { url: String },
+    Rss { port: u16, key: String },
 }
 
-/// Names the channel only: the webhook URL is a secret, and a `{:?}` in a log or an
-/// error must not print them.
+/// Names the channel only: the webhook URL and the feed's key are secrets, and a `{:?}` in a log or
+/// an error must not print them.
 impl std::fmt::Debug for ChannelConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ChannelConfig({})", self.channel())
@@ -94,6 +114,7 @@ impl ChannelConfig {
     pub fn channel(&self) -> &'static str {
         match self {
             ChannelConfig::Discord { .. } => DISCORD,
+            ChannelConfig::Rss { .. } => RSS,
         }
     }
 
@@ -101,11 +122,12 @@ impl ChannelConfig {
     fn secrets(&self) -> Vec<String> {
         match self {
             ChannelConfig::Discord { url } => vec![url.clone()],
+            ChannelConfig::Rss { key, .. } => vec![key.clone()],
         }
     }
 
-    /// Refuses anything but a Discord webhook address. Only
-    /// those hosts are ever posted to, so a typo cannot send the owner's alerts elsewhere.
+    /// Refuses anything but a Discord webhook address, or a port and a key made here. Only Discord's
+    /// hosts are ever posted to, so a typo cannot send the owner's alerts elsewhere.
     pub fn validate(self) -> Result<Self, ApiError> {
         match self {
             ChannelConfig::Discord { url } => {
@@ -134,6 +156,20 @@ impl ChannelConfig {
                 }
                 Ok(ChannelConfig::Discord { url })
             }
+            ChannelConfig::Rss { port, key } => {
+                // Lower ones belong to the system, and most systems keep them from a program.
+                if port < 1024 {
+                    return Err(ApiError::bad_request("Choose a port from 1024 to 65535"));
+                }
+                let made_here = key.len() == RSS_KEY_LEN
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+                if !made_here {
+                    return Err(ApiError::bad_request("The RSS feed's link is not usable"));
+                }
+                Ok(ChannelConfig::Rss { port, key })
+            }
         }
     }
 }
@@ -143,6 +179,8 @@ impl ChannelConfig {
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSettings {
     pub discord: bool,
+    /// `None` while it is off.
+    pub rss: Option<RssSettings>,
     pub routing: NotifyRouting,
     /// A master password is set and not unlocked: saved channels cannot be read, so nothing is
     /// sent and none can be saved until it is.
@@ -154,12 +192,12 @@ pub struct NotificationSettings {
     pub plugins: Vec<PluginDestination>,
 }
 
-/// A message on its way to one channel, as configured when it was queued.
+/// A message on its way to the webhook, as configured when it was queued.
 struct Outgoing {
-    channel: ChannelConfig,
+    webhook: String,
     message: Message,
     delivery: Delivery,
-    /// The user ids a ping mentions, for this channel's platform.
+    /// The Discord user ids a ping mentions.
     pings: Vec<String>,
 }
 
@@ -179,9 +217,9 @@ pub struct DesktopNote {
 pub(super) struct Notifier {
     desktop: VecDeque<DesktopNote>,
     desktop_seq: u64,
-    channels: BTreeMap<&'static str, ChannelConfig>,
-    /// One sending task per channel, started on its first message.
-    senders: BTreeMap<&'static str, mpsc::Sender<Outgoing>>,
+    pub(super) channels: BTreeMap<&'static str, ChannelConfig>,
+    /// The webhook's sending task, started on its first message.
+    sender: Option<mpsc::Sender<Outgoing>>,
     test_sink: Option<TestSink>,
 }
 
@@ -199,41 +237,33 @@ impl Notifier {
         if route.desktop == Delivery::On {
             self.keep_for_desktop(message);
         }
-        let channels: Vec<_> = self
-            .channels
-            .values()
-            .filter_map(|channel| {
-                let (delivery, pings) = match channel {
-                    ChannelConfig::Discord { .. } => (route.discord, &routing.ping_discord),
-                };
-                (delivery != Delivery::Off).then(|| (channel.clone(), delivery, pings.clone()))
-            })
-            .collect();
-        if channels.is_empty() {
+        let Some(webhook) = self.webhook().filter(|_| route.discord != Delivery::Off) else {
             return;
-        }
+        };
         if let Some(sink) = &self.test_sink {
             let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
-            for (channel, _, _) in &channels {
-                sink.push((channel.channel().to_string(), message.plain()));
-            }
+            sink.push((DISCORD.to_string(), message.plain()));
             return;
         }
-        for (channel, delivery, pings) in channels {
-            let name = channel.channel();
-            let sender = self.senders.entry(name).or_insert_with(spawn_sender);
-            let outgoing = Outgoing {
-                channel,
-                message: message.clone(),
-                delivery,
-                pings,
-            };
-            if sender.try_send(outgoing).is_err() {
-                tracing::warn!(
-                    channel = name,
-                    "notification queue full; a notification was dropped"
-                );
-            }
+        let outgoing = Outgoing {
+            webhook: webhook.to_string(),
+            message: message.clone(),
+            delivery: route.discord,
+            pings: routing.ping_discord.clone(),
+        };
+        let sender = self.sender.get_or_insert_with(spawn_sender);
+        if sender.try_send(outgoing).is_err() {
+            tracing::warn!(
+                channel = DISCORD,
+                "notification queue full; a notification was dropped"
+            );
+        }
+    }
+
+    fn webhook(&self) -> Option<&str> {
+        match self.channels.get(DISCORD) {
+            Some(ChannelConfig::Discord { url }) => Some(url),
+            _ => None,
         }
     }
 }
@@ -261,61 +291,46 @@ fn spawn_sender() -> mpsc::Sender<Outgoing> {
     tokio::spawn(async move {
         let client = client();
         while let Some(Outgoing {
-            channel,
+            webhook,
             message,
             delivery,
             pings,
         }) = receiver.recv().await
         {
-            if let Err(reason) = deliver(&client, &channel, &message, delivery, &pings).await {
-                tracing::warn!(channel = channel.channel(), %reason, "could not send a notification");
+            if let Err(reason) = deliver(&client, &webhook, &message, delivery, &pings).await {
+                tracing::warn!(channel = DISCORD, %reason, "could not send a notification");
             }
         }
     });
     sender
 }
 
-/// Posts one message. The error says only what kind of failure it was: a reqwest error prints
-/// its URL, which holds the webhook token.
+/// Posts one message to a Discord webhook. The error says only what kind of failure it was: a
+/// reqwest error prints its URL, which holds the webhook token.
 pub async fn deliver(
     client: &reqwest::Client,
-    channel: &ChannelConfig,
+    webhook: &str,
     message: &Message,
     delivery: Delivery,
     pings: &[String],
 ) -> Result<(), String> {
-    let (url, body) = request_for(channel, message, delivery, pings);
-    post(client, url, &body).await
+    post(client, webhook, &body_for(message, delivery, pings)).await
 }
 
-/// Where a message to `channel` goes, and what is posted. A ping mentions exactly `pings`.
-fn request_for(
-    channel: &ChannelConfig,
-    message: &Message,
-    delivery: Delivery,
-    pings: &[String],
-) -> (String, serde_json::Value) {
-    let ping = delivery == Delivery::Ping;
-    match channel {
-        ChannelConfig::Discord { url } => {
-            let mut body = message.discord();
-            if ping && !pings.is_empty() {
-                let mentions: Vec<String> = pings.iter().map(|id| format!("<@{id}>")).collect();
-                body["content"] = mentions.join(" ").into();
-                // Names in the card stay unable to ping: only the listed users are allowed.
-                body["allowed_mentions"] = serde_json::json!({ "parse": [], "users": pings });
-            }
-            (url.clone(), body)
-        }
+/// What is posted. A ping mentions exactly `pings`.
+fn body_for(message: &Message, delivery: Delivery, pings: &[String]) -> serde_json::Value {
+    let mut body = message.discord();
+    if delivery == Delivery::Ping && !pings.is_empty() {
+        let mentions: Vec<String> = pings.iter().map(|id| format!("<@{id}>")).collect();
+        body["content"] = mentions.join(" ").into();
+        // Names in the card stay unable to ping: only the listed users are allowed.
+        body["allowed_mentions"] = serde_json::json!({ "parse": [], "users": pings });
     }
+    body
 }
 
 /// The POST itself, apart from the channel's address so a test can aim it at a local server.
-async fn post(
-    client: &reqwest::Client,
-    url: String,
-    body: &serde_json::Value,
-) -> Result<(), String> {
+async fn post(client: &reqwest::Client, url: &str, body: &serde_json::Value) -> Result<(), String> {
     let request = client
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -414,6 +429,28 @@ pub(super) fn position_changes(
         .collect()
 }
 
+/// A channel's config in the form it is stored in, ready to be written in any transaction.
+pub(super) struct StoredChannel {
+    channel: &'static str,
+    text: String,
+    sealed: bool,
+}
+
+impl StoredChannel {
+    pub(super) fn save(
+        &self,
+        conn: &rusqlite::Connection,
+        now: i64,
+    ) -> Result<(), mochi_store::StoreError> {
+        let save = if self.sealed {
+            mochi_store::save_sealed_notification_channel
+        } else {
+            mochi_store::save_notification_channel
+        };
+        save(conn, self.channel, &self.text, now)
+    }
+}
+
 fn notification_context(channel: &str) -> String {
     format!("notification-channel:{channel}")
 }
@@ -438,11 +475,16 @@ impl Runtime {
     ) {
         let routing = self.notify_routing();
         let route = routing.route(kind);
-        if route.is_off() {
+        if !routing.wants(kind) {
             return;
         }
         let message = build(&self.notify_wording(), unix_ms());
         self.notifier.queue(&message, route, &routing);
+        if routing.rss.contains(&kind) {
+            if let Err(error) = self.add_to_rss(&message) {
+                tracing::warn!(%error, "could not add a notification to the RSS feed");
+            }
+        }
         self.notify_integrations(&message, &route.plugins);
     }
 
@@ -495,7 +537,11 @@ impl Runtime {
     }
 
     pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
-        let routing = routing.validate()?;
+        let mut routing = routing.validate()?;
+        if self.notification_settings()?.rss.is_none() {
+            // A page from before it was turned off: the events must not wait for it to come back.
+            routing.rss.clear();
+        }
         let saved = self.notify_routing();
         for (route, saved) in routing.routes().into_iter().zip(saved.routes()) {
             self.check_plugin_routes(&route.plugins, &saved.plugins)?;
@@ -637,6 +683,7 @@ impl Runtime {
 
     pub(super) fn use_notification_channels(&mut self, channels: Vec<ChannelConfig>) {
         self.notifier.channels = channels.into_iter().map(|c| (c.channel(), c)).collect();
+        self.follow_rss_config();
     }
 
     pub fn notification_settings(&self) -> Result<NotificationSettings, ApiError> {
@@ -649,7 +696,8 @@ impl Runtime {
             self.notifier.channels.contains_key(channel) || saved.iter().any(|c| c == channel)
         };
         let discord = set_up(DISCORD);
-        let unreadable = [(DISCORD, discord)]
+        let rss = set_up(RSS);
+        let unreadable = [(DISCORD, discord), (RSS, rss)]
             .into_iter()
             .filter(|(channel, set)| {
                 !locked && *set && !self.notifier.channels.contains_key(channel)
@@ -658,6 +706,7 @@ impl Runtime {
             .collect();
         Ok(NotificationSettings {
             discord,
+            rss: rss.then(|| self.rss_settings()),
             routing: self.notify_routing(),
             locked,
             unreadable,
@@ -669,9 +718,19 @@ impl Runtime {
     /// config could not be sealed under it.
     pub fn save_notification_channel(&mut self, config: ChannelConfig) -> Result<(), ApiError> {
         let config = config.validate()?;
-        let now = unix_ms();
-        let text = serde_json::to_string(&config).map_err(|e| self.api_error(e))?;
-        match self.vault_status()? {
+        self.stored_channel(&config)?
+            .save(self.connection(), unix_ms())
+            .map_err(|e| self.api_error(e))?;
+        self.notifier.channels.insert(config.channel(), config);
+        self.follow_rss_config();
+        Ok(())
+    }
+
+    /// `config` as it is stored now: sealed, or as text while no master password is set.
+    pub(super) fn stored_channel(&self, config: &ChannelConfig) -> Result<StoredChannel, ApiError> {
+        let text = serde_json::to_string(config).map_err(|e| self.api_error(e))?;
+        let channel = config.channel();
+        Ok(match self.vault_status()? {
             VaultStatus::Locked => {
                 return Err(ApiError::bad_request(
                     "Unlock the master password before saving a notification channel",
@@ -681,37 +740,24 @@ impl Runtime {
                 let key = self
                     .data_key()
                     .ok_or_else(|| ApiError::bad_request("Unlock the master password first"))?;
-                let sealed = seal(key, &text, &notification_context(config.channel()));
-                mochi_store::save_sealed_notification_channel(
-                    self.connection(),
-                    config.channel(),
-                    &sealed,
-                    now,
-                )
-                .map_err(|e| self.api_error(e))?;
+                StoredChannel {
+                    channel,
+                    text: seal(key, &text, &notification_context(channel)),
+                    sealed: true,
+                }
             }
-            VaultStatus::Off => {
-                mochi_store::save_notification_channel(
-                    self.connection(),
-                    config.channel(),
-                    &text,
-                    now,
-                )
-                .map_err(|e| self.api_error(e))?;
-            }
-        }
-        self.notifier.channels.insert(config.channel(), config);
-        Ok(())
+            VaultStatus::Off => StoredChannel {
+                channel,
+                text,
+                sealed: false,
+            },
+        })
     }
 
-    pub fn delete_notification_channel(&mut self, channel: &str) -> Result<(), ApiError> {
-        let channel = match channel {
-            DISCORD => DISCORD,
-            _ => return Err(ApiError::not_found("No such notification channel")),
-        };
-        mochi_store::delete_notification_channel(self.connection(), channel)
+    pub fn delete_webhook(&mut self) -> Result<(), ApiError> {
+        mochi_store::delete_notification_channel(self.connection(), DISCORD)
             .map_err(|e| self.api_error(e))?;
-        self.notifier.channels.remove(channel);
+        self.notifier.channels.remove(DISCORD);
         Ok(())
     }
 
@@ -731,9 +777,9 @@ impl Runtime {
         desktop_note(0, &Message::test(&self.notify_wording(), unix_ms()))
     }
 
-    /// The configured channels, for a test message sent by the route.
-    pub fn notification_channels(&self) -> Vec<ChannelConfig> {
-        self.notifier.channels.values().cloned().collect()
+    /// The Discord webhook, for a test message sent by the route.
+    pub fn webhook(&self) -> Option<String> {
+        self.notifier.webhook().map(str::to_string)
     }
 
     /// Records messages instead of sending them. For tests.
@@ -822,12 +868,9 @@ mod tests {
     #[tokio::test]
     async fn a_post_identifies_itself_and_sends_json() {
         let (url, server) = serve_once("204 No Content").await;
-        let channel = ChannelConfig::Discord {
-            url: "https://discord.com/api/webhooks/1/abc".into(),
-        };
         let message = Message::agent_paused(&Wording::default(), "Scout", "no key", 0);
-        let (_, body) = request_for(&channel, &message, Delivery::On, &[]);
-        assert_eq!(post(&client(), url, &body).await, Ok(()));
+        let body = body_for(&message, Delivery::On, &[]);
+        assert_eq!(post(&client(), &url, &body).await, Ok(()));
         let request = server.await.unwrap();
         let lower = request.to_ascii_lowercase();
         assert!(lower.contains(&format!("user-agent: {}", USER_AGENT.to_ascii_lowercase())));
@@ -841,7 +884,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_post_names_only_the_status() {
         let (url, server) = serve_once("403 Forbidden").await;
-        let error = post(&client(), url.clone(), &serde_json::json!({}))
+        let error = post(&client(), &url, &serde_json::json!({}))
             .await
             .unwrap_err();
         server.await.unwrap();
@@ -852,13 +895,13 @@ mod tests {
     #[tokio::test]
     async fn an_ok_false_answer_is_a_failure() {
         let (url, server) = serve_once_with("200 OK", r#"{"ok":false,"error_code":400}"#).await;
-        let error = post(&client(), url, &serde_json::json!({}))
+        let error = post(&client(), &url, &serde_json::json!({}))
             .await
             .unwrap_err();
         server.await.unwrap();
         assert_eq!(error, "the service refused the message");
         let (url, server) = serve_once_with("200 OK", r#"{"ok":true,"result":{}}"#).await;
-        assert_eq!(post(&client(), url, &serde_json::json!({})).await, Ok(()));
+        assert_eq!(post(&client(), &url, &serde_json::json!({})).await, Ok(()));
         server.await.unwrap();
     }
 
@@ -968,21 +1011,36 @@ mod tests {
         let telegram = r#"{"token":"1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","chatId":"5"}"#;
         assert_eq!(parse_config("telegram", telegram), None);
         assert_eq!(parse_config(DISCORD, telegram), None);
+        let rss = ChannelConfig::Rss {
+            port: 8788,
+            key: "AAAAAAAAAAAAAAAAAAAA-_".into(),
+        };
+        let text = serde_json::to_string(&rss).unwrap();
+        assert_eq!(format!("{rss:?}"), "ChannelConfig(rss)");
+        assert_eq!(parse_config(DISCORD, &text), None);
+        assert_eq!(parse_config(RSS, &text), Some(rss));
+        // A row edited to an easy key or a system port is not used.
+        for bad in [
+            r#"{"port":8788,"key":""}"#,
+            r#"{"port":8788,"key":"short"}"#,
+            r#"{"port":8788,"key":"AAAAAAAAAAAAAAAAAAAA/<"}"#,
+            r#"{"port":80,"key":"AAAAAAAAAAAAAAAAAAAA-_"}"#,
+            r#"{"port":0,"key":"AAAAAAAAAAAAAAAAAAAA-_"}"#,
+        ] {
+            assert_eq!(parse_config(RSS, bad), None, "{bad}");
+        }
     }
 
     #[test]
     fn discord_ping_keeps_parse_empty() {
-        let ch = ChannelConfig::Discord {
-            url: "https://discord.com/api/webhooks/1/abc".into(),
-        };
         let msg = Message::agent_paused(&Wording::default(), "@everyone <@999>", "x", 0);
-        let (_, body) = request_for(&ch, &msg, Delivery::Ping, &["111".into(), "222".into()]);
+        let body = body_for(&msg, Delivery::Ping, &["111".into(), "222".into()]);
         assert_eq!(body["content"], "<@111> <@222>");
         assert_eq!(
             body["allowed_mentions"],
             serde_json::json!({ "parse": [], "users": ["111", "222"] })
         );
-        let (_, plain) = request_for(&ch, &msg, Delivery::On, &["111".into()]);
+        let plain = body_for(&msg, Delivery::On, &["111".into()]);
         assert!(plain.get("content").is_none());
         assert_eq!(
             plain["allowed_mentions"],

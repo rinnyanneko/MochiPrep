@@ -109,7 +109,7 @@ bool`; `serve(TcpListener, watch::Receiver<Arc<Feed>>)`.
 `RuntimeOptions`), `main.rs`, `routes/notifications.rs`; test `tests/rss.rs`.
 
 **Interfaces, produced:** `PUT /api/settings/notifications/rss {port}`, `DELETE` of it,
-`POST .../rss/key`, `GET .../rss/links -> { links: string[] }`; `NotificationSettings.rss:
+`POST .../rss/key`, `GET .../rss/links -> { links: { network: string | null, url: string }[] }`; `NotificationSettings.rss:
 { port: number | null, problem: string | null } | null`.
 
 - [ ] Failing tests: on, read, off; off and on at once; every event on after turning on, and no other

@@ -79,7 +79,10 @@ impl Runtime {
         let name = display_name(exchange);
         let binance = exchange.as_str() == "binance";
         let routing = self.notify_routing();
-        if refusal.ip.is_none() && routing.lookup_public_ip && !routing.ip_refused.is_off() {
+        if refusal.ip.is_none()
+            && routing.lookup_public_ip
+            && routing.wants(super::notify::NotifyKind::IpRefused)
+        {
             if let Some(handle) = self.handle.clone() {
                 let account = account.to_string();
                 tokio::spawn(async move {
