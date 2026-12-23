@@ -102,6 +102,18 @@ test('the workspace, the toolchain and the steps that build and pack change ever
   assert.deepEqual(changes(repo, before, repo.commit(edited)), every(Object.keys(edits).sort()));
 });
 
+test('a script counts however a packaging script imports it', (t) => {
+  const repo = pluginRepo(t);
+  const packer = repo.read('scripts/plugin-package.mjs');
+  const before = repo.commit({
+    'scripts/plugin-package.mjs': `${packer}\nimport './one.mjs';\nawait import("./two.mjs");\n`,
+    'scripts/one.mjs': '// one',
+    'scripts/two.mjs': '// two',
+  });
+  const after = repo.commit({ 'scripts/one.mjs': '// changed', 'scripts/two.mjs': '// changed' });
+  assert.deepEqual(changes(repo, before, after), every(['scripts/one.mjs', 'scripts/two.mjs']));
+});
+
 test('the steps after the plugins are signed, and the jobs that publish, change no plugin', (t) => {
   const repo = pluginRepo(t);
   const build = repo.read('.github/workflows/build.yml');
