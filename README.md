@@ -61,7 +61,7 @@ pnpm build
 pnpm start
 ```
 
-Then open <http://localhost:8787>. The release server embeds the UI and listens on `127.0.0.1` only.
+Then open <http://localhost:8787>. The release server embeds the UI and listens on `127.0.0.1` only. The [RSS feed](docs/RSS.md), if you turn it on, has a port of its own that your network can reach.
 
 To run it in Docker instead, see [Self-hosting with Docker](docs/SELF_HOSTING.md). The image is built from source with `docker compose up -d`.
 
@@ -151,9 +151,11 @@ The same card sets your words for direction (LONG / SHORT, BUY / SELL, the local
 
 ## Notifications
 
-In **Settings > Integrations**, set up a Discord webhook, or use the [Telegram bot](docs/TELEGRAM.md) or [Discord bot](docs/DISCORD.md) plugin described below, to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. MochiPrep can also tell you when an agent suggests a trade (live data only, not replays) and when an exchange refuses your API key because of your IP address, which happens when your home IP changes. That alert comes from the regular sync and from reconnecting a saved key; connecting by hand shows the exchange's error on the page instead. It names the IP the exchange saw when its error says it (OKX and Binance do; Bybit does not). If you allow it, MochiPrep then asks `api.ipify.org` for this computer's public IP instead and says it was looked up, since it may not be the address the exchange saw; this is off until you turn it on.
+In **Settings > Integrations**, set up a Discord webhook or an [RSS feed](docs/RSS.md), or use the [Telegram bot](docs/TELEGRAM.md) or [Discord bot](docs/DISCORD.md) plugin described below, to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. MochiPrep can also tell you when an agent suggests a trade (live data only, not replays) and when an exchange refuses your API key because of your IP address, which happens when your home IP changes. That alert comes from the regular sync and from reconnecting a saved key; connecting by hand shows the exchange's error on the page instead. It names the IP the exchange saw when its error says it (OKX and Binance do; Bybit does not). If you allow it, MochiPrep then asks `api.ipify.org` for this computer's public IP instead and says it was looked up, since it may not be the address the exchange saw; this is off until you turn it on.
 
-In **Settings > Notifications**, choose for each event **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for the Discord webhook and each place a plugin posts to, separately. **Ping** mentions the Discord user ids listed on the webhook's page, so your phone rings; in a private chat with a plugin's bot, **On** arrives silently and **Ping** with sound. Use **Send test** to check them. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
+In **Settings > Notifications**, choose for each event **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for the Discord webhook and each place a plugin posts to, separately. The RSS feed has **Off** and **On**. **Ping** mentions the Discord user ids listed on the webhook's page, so your phone rings; in a private chat with a plugin's bot, **On** arrives silently and **Ping** with sound. Use **Send test** to check them. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
+
+The **RSS feed** holds the newest 100 notifications for a reader on this computer or on your own network. It is off until you turn it on. Its link holds a key, and anyone on your network who has the link can read the feed, unencrypted, so use it only on a network you trust. MochiPrep does not put it on the internet. See [the guide](docs/RSS.md).
 
 **Settings > Integrations** also runs plugins that connect MochiPrep to a chat platform, for example as a bot that can write to you privately. A plugin can post these notifications and, if you allow it, take commands from the people you list: show accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app. MochiPrep's own are a [Discord bot](docs/DISCORD.md) and a [Telegram bot](docs/TELEGRAM.md) of your own, which you install there; it runs on your computer, so it works only while MochiPrep does. Anyone who wants to write another can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md). An integration plugin runs as you, with no sandbox, so install only ones you trust. One that passes on your commands also passes on your confirmations, so it could confirm one itself.
 
@@ -183,9 +185,10 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 - MochiPrep keeps its database and launcher settings in your operating system's application data folder. Only your user account should be able to read them. See [the launcher guide](docs/LAUNCHER.md#where-things-live).
 - **AI keys** are unencrypted unless you set a master password. Anyone who can read the database, including backups and copies, can read unencrypted keys. Do not keep the data folder in iCloud, Dropbox or other sync folders.
-- **Notification channels** (a Discord webhook URL) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token.
+- **Notification channels** (a Discord webhook URL) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token. The RSS feed's link is stored the same way and shown when you ask for it; the notifications the feed holds are stored unencrypted, as your trades are.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
+- If you turn on the RSS feed, devices on your network that have its link can read it from your computer.
 - Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, OKX's replay history and OKX paper accounts; a paper account or replayed pair on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, to Discord or Telegram when you set up notifications, to the sites an integration plugin you installed connects to, and to `api.ipify.org` only if you turn on the public IP lookup.
 
 ## Current limits
@@ -227,6 +230,7 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 - [Exchanges, OKX, Bybit and Binance](docs/EXCHANGES.md)
 - [Use MochiPrep from Discord](docs/DISCORD.md)
 - [Use MochiPrep from Telegram](docs/TELEGRAM.md)
+- [Read your notifications in an RSS reader](docs/RSS.md)
 - [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
 - [Integration plugin protocol](docs/INTEGRATION_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)

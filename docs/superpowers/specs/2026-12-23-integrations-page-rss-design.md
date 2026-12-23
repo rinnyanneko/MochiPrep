@@ -75,9 +75,10 @@ It is off until the owner turns it on:
 - **Turning it off** closes the port, deletes the kept entries and the link, and switches its events
   off.
 - **Make a new link** keeps the entries, and the old link stops working at once.
-- **Links:** one for each private IPv4 address of this computer, so a VPN's address shows as well.
+- **Links:** one for each private IPv4 address of this computer, so a VPN's address shows as well, each
+  with its network adapter's name: virtual machines and WSL add addresses a phone cannot reach.
   The page says that an address can change, and that Windows may ask to allow access: choose
-  private networks.
+  private networks, and have the network itself set to Private.
 - **While MochiPrep is closed or its master password is locked,** the feed cannot be read, and
   nothing is added to it, as nothing is sent to the webhook then. Afterwards a reader gets the kept
   entries it missed.

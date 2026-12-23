@@ -39,6 +39,10 @@ struct World {
 }
 
 fn start(path: &Path, api_port: Option<u16>) -> AppState {
+    start_on(path, api_port, Ipv4Addr::LOCALHOST)
+}
+
+fn start_on(path: &Path, api_port: Option<u16>, host: Ipv4Addr) -> AppState {
     let mut options = RuntimeOptions::new(mochi_store::open_database(path).unwrap());
     options.replay_minutes = Some(mochi_market::tape::WARMUP_MINUTES + 30);
     options.kdf = KdfParams {
@@ -47,6 +51,7 @@ fn start(path: &Path, api_port: Option<u16>) -> AppState {
         p: 1,
     };
     options.api_port = api_port;
+    options.rss_host = host;
     let config = config_from(|name| (name == "MOCHIPREP_PORT").then(|| "8787".into()));
     AppState::new(Arc::new(config), RuntimeHandle::start(options).unwrap())
 }
@@ -138,9 +143,11 @@ impl Link {
 
     /// The status and the text, or `None` when nothing listens there.
     async fn read(&self) -> Option<(u16, String)> {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))
-            .await
-            .ok()?;
+        self.read_at(Ipv4Addr::LOCALHOST).await
+    }
+
+    async fn read_at(&self, host: Ipv4Addr) -> Option<(u16, String)> {
+        let mut stream = TcpStream::connect((host, self.port)).await.ok()?;
         let head = format!("GET {} HTTP/1.1\r\nHost: feed.example\r\n\r\n", self.path);
         stream.write_all(head.as_bytes()).await.unwrap();
         let mut answer = String::new();
@@ -164,7 +171,7 @@ impl Link {
 }
 
 async fn free_port() -> u16 {
-    let probe = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
+    let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     probe.local_addr().unwrap().port()
 }
 
@@ -196,6 +203,27 @@ async fn it_is_off_until_turned_on_and_holds_what_is_sent_since() {
     w.restart().await;
     assert_eq!(link.titles().await.len(), 2);
     assert_eq!(w.link().await.path, link.path);
+    w.state.runtime.shutdown().await;
+}
+
+/// Served as the real server serves it, to this computer's own network addresses. Only on Linux:
+/// the other systems' firewalls ask the person at the screen about a program that does this.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn every_link_it_gives_works() {
+    let mut w = World::new(None).await;
+    w.state.runtime.shutdown().await;
+    w.state = start_on(&w.path, None, Ipv4Addr::UNSPECIFIED);
+    w.turn_on(free_port().await).await;
+    let link = w.link().await;
+    let links = w.ok("GET", LINKS, None).await;
+    for given in links["links"].as_array().unwrap() {
+        let url = given["url"].as_str().unwrap();
+        let end = format!(":{}{}", link.port, link.path);
+        let host = url.strip_prefix("http://").unwrap().strip_suffix(&end);
+        let read = link.read_at(host.unwrap().parse().unwrap()).await;
+        assert_eq!(read.unwrap().0, 200, "{}", given["network"]);
+    }
     w.state.runtime.shutdown().await;
 }
 
@@ -320,7 +348,7 @@ async fn a_port_taken_at_start_is_said_and_stops_nothing_else() {
     w.state.runtime.shutdown().await;
     let other = loop {
         // The feed's own listener may take a moment to end.
-        if let Ok(other) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+        if let Ok(other) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             break other;
         }
         tokio::task::yield_now().await;

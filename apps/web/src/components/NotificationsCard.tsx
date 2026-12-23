@@ -25,15 +25,19 @@ export type NotifyEvent = 'agentPaused' | 'syncLost' | 'reconnectFailed' | 'posi
 export type NotifyRouting = Record<NotifyEvent, EventRoute> & {
   pingDiscord: string[];
   lookupPublicIp: boolean;
+  /** The events the RSS feed gets. Left out when there are none. */
+  rss?: NotifyEvent[];
 };
 
-/** What `/api/settings/notifications` answers. It never holds a webhook URL. */
+/** What `/api/settings/notifications` answers. It never holds a webhook URL or the feed's link. */
 export interface NotificationSettings {
   discord: boolean;
+  /** Null while the feed is off. Its port is null while its saved settings cannot be read. */
+  rss: { port: number | null; problem: string | null } | null;
   routing: NotifyRouting;
   locked: boolean;
   /** Saved but unreadable even unlocked (a damaged row): nothing is sent to it, and it can only be removed. */
-  unreadable: 'discord'[];
+  unreadable: ('discord' | 'rss')[];
   plugins: PluginDestination[];
 }
 
@@ -69,6 +73,15 @@ export function setPluginDelivery(routing: NotifyRouting, event: NotifyEvent, ke
   return { ...routing, [event]: { ...route, plugins: { ...route.plugins, [key]: delivery } } };
 }
 
+/** The feed's name in the table and in a test's result, the same in every language. */
+const FEED = 'RSS';
+
+/** Whether the RSS feed gets an event. It is read rather than sent to, so there is no one to ping. */
+export function setFeed(routing: NotifyRouting, event: NotifyEvent, delivery: Delivery): NotifyRouting {
+  const others = (routing.rss ?? []).filter((e) => e !== event);
+  return { ...routing, rss: delivery === 'off' ? others : [...others, event] };
+}
+
 const placeName = (place: PluginDestination) => `${place.plugin} · ${place.name}`;
 
 /** Ids typed as a comma list, blanks dropped. The backend checks each is a number. */
@@ -102,7 +115,7 @@ export class SaveGate {
 const DELIVERY_LABELS: Record<Delivery, string> = { off: msg('Off'), on: msg('On'), ping: msg('Ping') };
 
 interface TestResult {
-  /** `discord`, or a plugin destination's key. */
+  /** `discord`, `rss`, or a plugin destination's key. */
   channel: string;
   ok: boolean;
   error: string | null;
@@ -112,6 +125,7 @@ interface TestResult {
 export function testSummary(results: TestResult[], places: PluginDestination[] = []): string {
   const name = (channel: string) => {
     if (channel === 'discord') return 'Discord';
+    if (channel === 'rss') return FEED;
     const place = places.find((p) => p.key === channel);
     return place ? placeName(place) : channel;
   };
@@ -168,6 +182,9 @@ export function NotificationsCard() {
   const changePlugin = (event: NotifyEvent, key: string, delivery: Delivery) => {
     if (routing) saveRouting(setPluginDelivery(routing, event, key, delivery));
   };
+  const changeFeed = (event: NotifyEvent, delivery: Delivery) => {
+    if (routing) saveRouting(setFeed(routing, event, delivery));
+  };
   const test = () =>
     run(
       () => api.post<TestResult[]>('/settings/notifications/test'),
@@ -179,13 +196,13 @@ export function NotificationsCard() {
       <CardHeader
         title={t('Notifications')}
         description={t('Choose where each event is sent, so you hear about it away from the screen. Alerts are sent only while MochiPrep is running and online.')}
-        action={(data?.discord || !!data?.plugins.length) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
+        action={(data?.discord || data?.rss || !!data?.plugins.length) && !data.locked ? <Button size="sm" disabled={busy} onClick={test}><Send /> {t('Send test')}</Button> : undefined}
       />
       {error && <p className="px-5 pb-4 text-sm text-down">{error}</p>}
       {data?.locked && <p className="px-5 pb-3 text-xs text-warn">{t('Unlock your master password to send notifications or change channels.')}</p>}
       {data && (
         <div className="space-y-4 px-5 pb-4">
-          {!data.discord && !data.plugins.length && <p className="text-xs text-ink-3" data-testid="no-destinations">{t('To be told away from this computer, set up a Discord webhook or a chat bot in Settings > Integrations.')}</p>}
+          {!data.discord && !data.rss && !data.plugins.length && <p className="text-xs text-ink-3" data-testid="no-destinations">{t('To be told away from this computer, set up a Discord webhook, an RSS feed or a chat bot in Settings > Integrations.')}</p>}
           {(() => {
             const current = routing ?? data.routing;
             const destinations: { key: Destination; name: string }[] = [
@@ -201,6 +218,7 @@ export function NotificationsCard() {
                     <tr>
                       <th className="text-left font-normal text-ink-3" />
                       {destinations.map((d) => <th key={d.key} className="px-2 text-left font-normal text-ink-3">{d.name}</th>)}
+                      {data.rss && <th className="px-2 text-left font-normal text-ink-3">{FEED}</th>}
                       {data.plugins.map((p) => <th key={p.key} className="max-w-40 px-2 text-left font-normal break-words text-ink-3">{placeName(p)}</th>)}
                     </tr>
                   </thead>
@@ -221,6 +239,19 @@ export function NotificationsCard() {
                             </Select>
                           </td>
                         ))}
+                        {data.rss && (
+                          <td className="px-2 py-1">
+                            <Select
+                              aria-label={`${t(label)} · ${FEED}`}
+                              className="h-7 w-24 text-xs"
+                              value={current.rss?.includes(key) ? 'on' : 'off'}
+                              disabled={busy || data.locked}
+                              onChange={(e) => changeFeed(key, e.target.value as Delivery)}
+                            >
+                              {(['off', 'on'] as const).map((o) => <option key={o} value={o}>{t(DELIVERY_LABELS[o])}</option>)}
+                            </Select>
+                          </td>
+                        )}
                         {data.plugins.map((p) => {
                           const value = deliveryOf(current[key], p.key);
                           return (

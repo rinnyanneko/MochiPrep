@@ -52,6 +52,7 @@ pub use vault::{UnlockOutcome, VAULT_RESET_PHRASE};
 
 use std::borrow::Cow;
 use std::fmt::Display;
+use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -157,6 +158,9 @@ pub struct RuntimeOptions {
     pub integration_catalog: Option<catalog::Catalog>,
     /// The port the API is served on, which the RSS feed must not take.
     pub api_port: Option<u16>,
+    /// The address the RSS feed is served on: every one of this computer's, for its network to
+    /// reach. Tests stay on loopback, since Windows asks about each new program that does not.
+    pub rss_host: Ipv4Addr,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -216,6 +220,7 @@ impl RuntimeOptions {
             plugin_catalog: None,
             integration_catalog: None,
             api_port: None,
+            rss_host: Ipv4Addr::UNSPECIFIED,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -414,6 +419,7 @@ impl RuntimeHandle {
         )?;
         runtime.replay_history = options.replay_history;
         runtime.api_port = options.api_port;
+        runtime.rss_host = options.rss_host;
         runtime.follow_rss_config();
         #[cfg(feature = "test-seams")]
         {
@@ -605,6 +611,7 @@ pub struct Runtime {
     /// Where outside notifications go (see [`notify`]).
     notifier: notify::Notifier,
     rss: rss_feed::RssFeed,
+    rss_host: Ipv4Addr,
     api_port: Option<u16>,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
@@ -860,6 +867,7 @@ impl Runtime {
             exchange_quotes: exchanges.quotes,
             notifier: Default::default(),
             rss: Default::default(),
+            rss_host: Ipv4Addr::UNSPECIFIED,
             api_port: None,
         };
 

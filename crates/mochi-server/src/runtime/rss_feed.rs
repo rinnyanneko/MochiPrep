@@ -76,12 +76,12 @@ fn new_key() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn open_port(port: u16) -> Result<TcpListener, String> {
+fn open_port(host: Ipv4Addr, port: u16) -> Result<TcpListener, String> {
     let open = || {
         // Windows lets one program have a port on every address and another the same one on this
         // computer's alone. Then a tunnel here would reach the other, so ask for both.
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?);
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
+        let listener = TcpListener::bind((host, port))?;
         listener.set_nonblocking(true)?;
         Ok(listener)
     };
@@ -121,7 +121,7 @@ impl Runtime {
         }
         let unread = |_| "The kept notifications could not be read".to_string();
         let (feed, reader) = watch::channel(self.rss_now(key).map_err(unread)?);
-        let listener = tokio::net::TcpListener::from_std(open_port(port)?)
+        let listener = tokio::net::TcpListener::from_std(open_port(self.rss_host, port)?)
             .map_err(|_| format!("Port {port} could not be opened. Choose another port."))?;
         let task = tokio::spawn(serve(listener, reader, LIMITS));
         Ok(Listener { port, feed, task })

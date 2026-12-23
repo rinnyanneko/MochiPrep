@@ -14,7 +14,7 @@ cd MochiPrep
 docker compose up -d
 ```
 
-Open <http://localhost:8787>. The port is published on `127.0.0.1` only, so this is the only machine that can reach it.
+Open <http://localhost:8787>. The port is published on `127.0.0.1` only, so this is the only machine that can reach it. The RSS feed has a port of its own, which is not published until you add it: see [the RSS guide](RSS.md#in-docker).
 
 Common commands:
 
@@ -50,7 +50,7 @@ In `compose.yaml`, change the port line and add the origin:
 
 Then open `http://192.168.1.20:8787` on the other device. If your address changes, update the origin.
 
-The desktop app never does this. It removes `MOCHIPREP_HOST` from the backend's environment, so the desktop backend always listens on loopback.
+The desktop app never does this. It removes `MOCHIPREP_HOST` from the backend's environment, so the desktop backend always listens on loopback. Only the [RSS feed](RSS.md), once turned on, can be reached from your network, on a port that serves nothing else.
 
 For a source build, set the same variables in your shell, for example:
 

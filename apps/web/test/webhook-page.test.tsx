@@ -15,7 +15,7 @@ const routing: NotifyRouting = {
   pingDiscord: ['111'],
   lookupPublicIp: false,
 };
-const settings: NotificationSettings = { discord: true, routing, locked: false, unreadable: [], plugins: [] };
+const settings: NotificationSettings = { discord: true, rss: null, routing, locked: false, unreadable: [], plugins: [] };
 const noop = () => undefined;
 const done = async () => true;
 const view = (over: Partial<NotificationSettings>) =>
