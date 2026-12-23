@@ -617,6 +617,9 @@ export interface Agent {
   createdAt: number;
 }
 
+/** How risky a template's author calls it. A label to choose by: the risk settings are what limits an agent. */
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
+
 /** The agent form settings a template saves. Provider, model, symbol and account belong to the agent. */
 export interface AgentTemplateFields {
   name: string;
@@ -629,6 +632,8 @@ export interface AgentTemplateFields {
   useNews: boolean;
   allowTrailingStop: boolean;
   learnFromTrades: boolean;
+  /** Null when the owner has not said. */
+  riskLevel: RiskLevel | null;
 }
 
 /**

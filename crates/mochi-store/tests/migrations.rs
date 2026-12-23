@@ -510,6 +510,29 @@ fn closed_position_details_keep_older_records_and_wait_for_the_plugin() {
     assert_eq!(store.position_history_backfill("a").unwrap(), None);
 }
 
+/// The owner never said how risky an older template is, so no level is made up for it.
+#[test]
+fn templates_saved_before_the_risk_level_have_none() {
+    let conn = open_in_memory_bare();
+    let level = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "030_template_risk_level.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..level]).unwrap();
+    conn.execute(
+        "INSERT INTO agent_templates (id,name,description,strategy,timeframe,interval_sec,
+           execution_mode,risk,use_news,allow_trailing_stop,learn_from_trades,created_at,updated_at)
+         VALUES ('tpl_1','Mine','','Buy dips','5m',300,'SIGNAL',?,0,0,0,1,1)",
+        [serde_json::to_string(&mochi_domain::default_risk_settings()).unwrap()],
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let kept = mochi_store::templates::get_agent_template(&conn, "tpl_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!((kept.name.as_str(), kept.risk_level), ("Mine", None));
+}
+
 #[test]
 fn the_built_in_telegram_channel_is_deleted_and_discord_kept() {
     let conn = open_in_memory_bare();
