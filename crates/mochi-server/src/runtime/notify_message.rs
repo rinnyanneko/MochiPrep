@@ -613,6 +613,10 @@ impl Message {
         )
     }
 
+    pub(super) fn at(&self) -> i64 {
+        self.at
+    }
+
     /// An entry of the RSS feed: its title, and a line for each field and the reason. As text; the
     /// feed escapes it.
     pub(super) fn entry(&self) -> (String, String) {

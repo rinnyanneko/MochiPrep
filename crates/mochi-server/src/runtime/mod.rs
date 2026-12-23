@@ -44,6 +44,7 @@ pub mod redact;
 mod removed_pairs;
 pub mod replay_clock;
 mod replay_data;
+pub mod rss_feed;
 mod scheduling;
 mod track_record;
 mod vault;
@@ -154,6 +155,8 @@ pub struct RuntimeOptions {
     /// The official catalog of integration plugins ([`catalog::Catalog::integrations`]). `None`
     /// offline.
     pub integration_catalog: Option<catalog::Catalog>,
+    /// The port the API is served on, which the RSS feed must not take.
+    pub api_port: Option<u16>,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -212,6 +215,7 @@ impl RuntimeOptions {
             plugins_dir: None,
             plugin_catalog: None,
             integration_catalog: None,
+            api_port: None,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -409,6 +413,8 @@ impl RuntimeHandle {
             },
         )?;
         runtime.replay_history = options.replay_history;
+        runtime.api_port = options.api_port;
+        runtime.follow_rss_config();
         #[cfg(feature = "test-seams")]
         {
             runtime.test_hooks.startup_gate = startup_gate;
@@ -598,6 +604,8 @@ pub struct Runtime {
     pause_owed: std::collections::HashSet<String>,
     /// Where outside notifications go (see [`notify`]).
     notifier: notify::Notifier,
+    rss: rss_feed::RssFeed,
+    api_port: Option<u16>,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
@@ -851,6 +859,8 @@ impl Runtime {
             exchange_pending: Default::default(),
             exchange_quotes: exchanges.quotes,
             notifier: Default::default(),
+            rss: Default::default(),
+            api_port: None,
         };
 
         // Demo mode and the mock AI were removed: a database that used them loses the demo

@@ -61,8 +61,16 @@ pub fn allowed_peer(ip: IpAddr) -> bool {
         || (a == 100 && (64..128).contains(&b))
 }
 
-/// Answers readers until it is dropped, which also ends the connections it has open.
+/// Answers readers until the sender of `feed` is dropped, which also ends the open connections.
 pub async fn serve(listener: TcpListener, feed: watch::Receiver<Arc<Feed>>, limits: Limits) {
+    let mut sender = feed.clone();
+    tokio::select! {
+        () = accept(listener, feed, limits) => {}
+        () = async { while sender.changed().await.is_ok() {} } => {}
+    }
+}
+
+async fn accept(listener: TcpListener, feed: watch::Receiver<Arc<Feed>>, limits: Limits) {
     let room = Arc::new(Semaphore::new(limits.connections));
     let mut open = JoinSet::new();
     loop {
@@ -187,9 +195,11 @@ fn rfc822(ms: i64) -> String {
     )
 }
 
-/// Every address the owner can give a reader, with the network it is on: this computer's private
-/// ones, then the one only this computer can use, which a tunnel or a proxy here needs.
-pub fn addresses() -> Vec<(String, Ipv4Addr)> {
+/// Every address the owner can give a reader, each with its network adapter's name: the one this
+/// computer reaches the internet through first, since a phone at home is on that network, and last
+/// the one without a name, which only this computer can use. A tunnel or a proxy here needs it.
+pub fn addresses() -> Vec<(Option<String>, Ipv4Addr)> {
+    let main = main_address();
     let mut found: Vec<_> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -198,15 +208,26 @@ pub fn addresses() -> Vec<(String, Ipv4Addr)> {
             IpAddr::V4(ip)
                 if allowed_peer(ip.into()) && !ip.is_loopback() && !ip.is_link_local() =>
             {
-                Some((interface.name, ip))
+                Some((Some(interface.name), ip))
             }
             _ => None,
         })
         .collect();
-    found.sort();
+    found.sort_by_key(|(name, ip)| (Some(*ip) != main, name.clone(), *ip));
     found.dedup_by_key(|(_, ip)| *ip);
-    found.push((String::new(), Ipv4Addr::LOCALHOST));
+    found.push((None, Ipv4Addr::LOCALHOST));
     found
+}
+
+/// This computer's address on its way out. Naming a peer makes the system choose the route, and
+/// sends nothing.
+fn main_address() -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -293,8 +314,12 @@ mod tests {
     #[test]
     fn this_computer_is_always_among_the_addresses() {
         let found = addresses();
-        assert_eq!(found.last().unwrap().1, Ipv4Addr::LOCALHOST);
+        assert_eq!(found.last(), Some(&(None, Ipv4Addr::LOCALHOST)));
         assert!(found.iter().all(|(_, ip)| allowed_peer((*ip).into())));
+        let named = &found[..found.len() - 1];
+        assert!(named
+            .iter()
+            .all(|(name, _)| name.as_ref().is_some_and(|n| !n.is_empty())));
     }
 
     async fn start(limits: Limits) -> (u16, watch::Sender<Arc<Feed>>, tokio::task::JoinHandle<()>) {
@@ -385,13 +410,16 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_it_ends_open_connections_and_frees_the_port() {
-        let (port, _feed, server) = start(LIMITS).await;
+        let (port, feed, server) = start(LIMITS).await;
         let mut open = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
             .await
             .unwrap();
         assert!(ask(port, "GET", "/").await.starts_with("HTTP/1.1 404"));
-        server.abort();
-        let _ = server.await;
+        drop(feed);
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
         let ended = timeout(Duration::from_secs(5), open.read(&mut [0; 8]))
             .await
             .unwrap();
