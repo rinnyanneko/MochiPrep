@@ -168,6 +168,11 @@ describe('Agent form wiring', () => {
     expect(box(html)).toContain('disabled=""');
     expect(html).toContain('Works only on paper and OKX accounts for now');
     expect(html).not.toContain('data-testid="staged-count"');
+    // The setting cannot be kept there, so the form says that saving drops it.
+    const dropped = 'data-testid="stages-dropped"';
+    expect(html).toContain(dropped);
+    expect(renderToStaticMarkup(<AgentForm agent={agent('a4')} onClose={noop} />)).not.toContain(dropped);
+    expect(renderToStaticMarkup(<AgentForm agent={staged('a3')} onClose={noop} />)).not.toContain(dropped);
   });
 
   it('keeps the picked pairs and says the list is not known while Bybit\'s list is unknown', () => {

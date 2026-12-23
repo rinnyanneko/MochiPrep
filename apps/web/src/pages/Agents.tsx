@@ -104,6 +104,8 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const canStage = supportsTrailingStages(selectedAccount?.venue ?? 'PAPER', plugins);
   const stopGap = stopAfterFillNote(selectedAccount?.venue ?? 'PAPER', plugins);
   const untried = canStage && form.risk.stagedTrailingExit ? untriedStagesNote(selectedAccount?.venue ?? 'PAPER') : null;
+  // The setting is taken out of the form below, so a save for any other reason would drop it unseen.
+  const stagesDropped = !canStage && !!agent?.risk.stagedTrailingExit;
   const [dropped, setDropped] = useState<SymbolId[]>([]);
   // Switching to such an account drops the picked pairs it does not list, so the save is not refused for them. The owner is told which.
   useEffect(() => {
@@ -232,6 +234,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} />
       </div>
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
+      {stagesDropped && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-dropped">{t('This agent exits in stages, which this account cannot do now. Saving turns that off.')}</p>}
       {untried && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="untried-stages">{untried}</p>}
       {isLiveVenue(selectedAccount?.venue) && form.executionMode === 'AUTO' && (
         <p className="mt-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down">

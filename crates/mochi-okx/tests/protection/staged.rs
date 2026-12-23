@@ -481,6 +481,51 @@ async fn stages_set_by_hand_are_placed_before_the_old_trailing_stop_is_cancelled
     assert_eq!(sizes, ["0.1", "0.1", "0.05", "0.1"]);
 }
 
+/// The edit stops at a stage OKX does not answer for: nothing records the later ones or the removal
+/// of the old trailing stop, so confirming that stage does not finish the edit. Making it again does,
+/// and sends only what is missing. The dialog and docs/EXCHANGES.md tell the owner to.
+#[tokio::test]
+async fn an_unanswered_stage_leaves_the_rest_of_the_edit_to_be_made_again() {
+    let h = Harness::with_position().await;
+    h.set(Protection {
+        trailing_stop: Some(ratio("0.03")),
+        ..stop("74000")
+    })
+    .await
+    .unwrap();
+    let mut rows = h.protection_rows().into_iter();
+    let trail = rows
+        .find(|row| row.order_type == OrderType::TrailingStopMarket)
+        .unwrap();
+    {
+        let mut okx = h.okx.state();
+        okx.lose_next_algo_response = true;
+        okx.algo_lookup_down = true;
+    }
+    let wanted = || Some(plans());
+    let result = h.set_stages(Some("74000"), wanted(), None).await.unwrap();
+    assert!(result.pending);
+    let again = h.set_stages(Some("74000"), wanted(), None).await;
+    assert!(message(again.unwrap_err()).starts_with("PROTECTION_PENDING"));
+
+    h.okx.state().algo_lookup_down = false;
+    h.sync().await;
+    h.sync().await;
+    let held = h.engine.protection_of("BTCUSDT");
+    assert_eq!(h.stages(), [1]);
+    assert_eq!(held.trailing_stop, Some(ratio("0.03")));
+    assert_eq!(held.stop_loss.as_deref(), Some("74000"));
+    assert_eq!(h.trails_placed().len(), 2, "the old one and stage 1");
+    assert!(h.canceled().is_empty());
+
+    let result = h.set_stages(Some("74000"), wanted(), None).await.unwrap();
+    assert!(!result.pending);
+    assert_eq!(h.stages(), [1, 2, 3]);
+    assert_eq!(result.after.trailing_stop, None);
+    assert_eq!(h.trails_placed().len(), 4, "stage 1 is not sent again");
+    assert_eq!(h.canceled(), [trail.exchange_order_id.unwrap()]);
+}
+
 #[tokio::test]
 async fn editing_one_stage_leaves_the_others_alone() {
     let (h, entry) = with_stages().await;

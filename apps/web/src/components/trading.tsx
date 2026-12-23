@@ -175,9 +175,10 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
     setSaving(false);
     if (!result) return;
     // On OKX an unanswered placement is resolved later; the dialog must not claim it is in force.
+    // The edit stopped there, and confirming that one placement does not send what came after it.
     if (result.pending) {
       const name = exchangeName(exchangeIdOf(venue) ?? 'okx');
-      toast('warn', t('Sent to {name}, awaiting confirmation. The old protection stays until {name} confirms.', { name }));
+      toast('warn', t('Sent to {name}, awaiting confirmation. The old protection stays until {name} confirms. If you changed more than one thing, check the position then: the rest may not have been done, and you need to set it again.', { name }));
     }
     onClose();
   };
