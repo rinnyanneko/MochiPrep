@@ -85,7 +85,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
             </span>
           </span>
         </label>
-        <Field label={t('Strategy instructions')} className="sm:col-span-2" hint={t('Sent to the model as style guidance. It cannot override the risk engine.')}>
+        <Field label={t('Strategy instructions')} className="sm:col-span-2" hint={t('Sent to the model as style guidance. It cannot override the risk engine. Each switch you turn on adds its own rules, so you need not write them here.')}>
           <Textarea value={value.strategy} onChange={(e) => onChange({ strategy: e.target.value })} placeholder={t('Trade pullbacks in the direction of the 1h trend...')} />
         </Field>
       </div>

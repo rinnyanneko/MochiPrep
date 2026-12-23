@@ -14,11 +14,11 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use futures_util::StreamExt;
-use mochi_domain::NewsSource;
+use mochi_domain::{NewsItem, NewsSource};
 use mochi_market::news::BoxFuture;
 use mochi_market::news::{
-    fetch_following, fetch_source, FeedReply, FeedTransport, HostLookup, NetFeedTransport,
-    NewsService, ACCEPT, MAX_BODY_BYTES, MAX_FEED_CHARS, REFRESH_MS, USER_AGENT,
+    default_news_sources, fetch_following, fetch_source, FeedReply, FeedTransport, HostLookup,
+    NetFeedTransport, NewsService, ACCEPT, MAX_BODY_BYTES, MAX_FEED_CHARS, REFRESH_MS, USER_AGENT,
 };
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -372,6 +372,82 @@ async fn sources_change_invalidates_cache() {
     s.advance(REFRESH_MS);
     s.read(&[source("b")]).await;
     assert_eq!(s.feeds.asked().len(), 3);
+}
+
+/// A feed of `titles`, the first the newest, a minute apart from 05:00.
+fn feed_of(titles: &[&str]) -> String {
+    let items: String = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            format!(
+                "<item><title>{title}</title><pubDate>Sat, 07 Nov 2026 05:{:02}:00 GMT</pubDate></item>",
+                59 - i
+            )
+        })
+        .collect();
+    format!("<rss>{items}</rss>")
+}
+
+fn built_in(id: &str) -> NewsSource {
+    let source = default_news_sources().into_iter().find(|s| s.id == id);
+    source.unwrap_or_else(|| panic!("no built-in {id}"))
+}
+
+/// Crypto feeds publish many times an hour, so by age alone a rate decision would be gone from an
+/// agent's list within minutes.
+#[tokio::test]
+async fn the_economy_keeps_its_places_however_busy_crypto_is() {
+    let s = setup();
+    let mut sources = vec![built_in("federalreserve"), built_in("cnbceconomy")];
+    s.feeds.feed(
+        &sources[0].url,
+        "<rss><item><title>Federal Reserve issues FOMC statement</title><pubDate><![CDATA[Fri, 6 Nov 2026 19:00:00 GMT]]></pubDate></item></rss>",
+    );
+    s.feeds.feed(
+        &sources[1].url,
+        "<rss><item><title>Fed raises rates</title><pubDate>Fri, 06 Nov 2026 19:05:00 GMT</pubDate></item></rss>",
+    );
+    for id in ["a", "b", "c", "d"] {
+        let titles = ["Bitcoin one", "Bitcoin two", "Bitcoin three"].map(|t| format!("{t} {id}"));
+        s.feeds.feed(
+            &format!("https://{id}.test/feed"),
+            &feed_of(&titles.each_ref().map(String::as_str)),
+        );
+        sources.push(source(id));
+    }
+    let read = |limit| s.service.for_symbol(sources.clone(), "BTC", limit);
+    let titles = |items: Vec<NewsItem>| items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+
+    let picked = titles(read(8).await.items);
+    assert_eq!(picked.len(), 8);
+    // The coin first, as before, then the economy.
+    assert!(
+        picked[..6].iter().all(|t| t.starts_with("Bitcoin")),
+        "{picked:?}"
+    );
+    assert_eq!(
+        picked[6..],
+        ["Fed raises rates", "Federal Reserve issues FOMC statement"]
+    );
+
+    // A busy economy feed never takes more than three of the places.
+    s.feeds.feed(
+        &sources[1].url,
+        &feed_of(&["Jobs", "Prices", "Trade", "Growth"]),
+    );
+    s.advance(REFRESH_MS);
+    let picked = titles(read(8).await.items);
+    assert_eq!(picked[5..], ["Jobs", "Prices", "Trade"]);
+
+    // The crypto feeds down: their last good headlines stay beside the fresh ones.
+    for id in ["a", "b", "c", "d"] {
+        s.feeds.unset(&format!("https://{id}.test/feed"));
+    }
+    s.advance(REFRESH_MS);
+    let result = read(8).await;
+    assert_eq!(result.error.as_deref(), Some("Could not read: a, b, c, d"));
+    assert_eq!(titles(result.items), picked);
 }
 
 #[tokio::test]

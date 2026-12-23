@@ -319,7 +319,7 @@ fn news_block(news: Option<&[NewsItem]>) -> String {
     }).unwrap_or_default()
 }
 
-const TRAILING_EXIT_RULE: &str = "\n- This agent exits by trailing stop instead of take profit. LONG and SHORT must set takeProfit null and carry a trailingStop with an activationPrice on the profitable side of the entry, so trailing starts once the trade is in profit. PROTECT may keep a takeProfit the position already has, but cannot set a new one.";
+const TRAILING_EXIT_RULE: &str = "\n- This agent exits by trailing stop instead of take profit. LONG and SHORT must set takeProfit null and carry a trailingStop with an activationPrice on the profitable side of the entry, so trailing starts once the trade is in profit. PROTECT may keep a takeProfit the position already has, but cannot set a new one. A target in the strategy notes is where trailing starts: give it as the activationPrice.";
 
 /// The system prompt for an agent that exits by trailing stop instead of take profit: the rules
 /// plus that one. The risk engine enforces it either way; this tells the model up front. Only
@@ -370,6 +370,16 @@ pub fn with_staged_exit(system: String, exit: Option<&StagedExit>) -> String {
         "- trailingStages holds {count} that all rest at once and only close. kind RATIO means every callback is a fraction of the price (0.015 is 1.5%); kind SPREAD means a distance in USDT. sizePct is the percent of the position a stage closes. start is where a stage begins to trail: null at once, a price, or \"BREAKEVEN\", the price at which stage 1 has locked in a small profit after costs."
     ));
     lines.push("- Stage 1 is the way out at a loss: sizePct 100 and start null, with a callback wide enough for normal moves. Each later stage has a smaller callback than the one before and starts further into profit, never before BREAKEVEN. Later sizes are 10 to 100, and only the last stage may be 100.".to_string());
+    // Notes are often written before the switch is turned on. An entry that did what they say
+    // would be refused, so such an agent would never open a position.
+    let target = if exit.exact && exit.count == 1 {
+        "a target has no place here"
+    } else {
+        "a target is where the last stage starts"
+    };
+    lines.push(format!(
+        "- The strategy notes may have been written for a stop loss, a take profit or a single trailing stop. Keep their meaning in the stages: a stop distance in them is stage 1's callback, and {target}. Never send stopLoss, takeProfit or trailingStop with LONG or SHORT because the notes name one."
+    ));
     lines.join("\n")
 }
 
@@ -383,6 +393,19 @@ pub fn with_past_trades(system: String, on: bool, trailing: bool) -> String {
         (false, _) => system,
         (true, false) => system + PAST_TRADES_RULES,
         (true, true) => system + PAST_TRADES_RULES + PAST_TRADES_TRAILING_RULE,
+    }
+}
+
+const NEWS_RULES: &str = "\n- Headlines can report events outside this market, such as a central bank decision, inflation data or a change in the law. These can move every pair at once, in either direction and within minutes. Compare each publishedAt with currentTime and with the candles since: what the price has already answered is not a new reason to trade.\n- A title that only names an event, such as \"issues FOMC statement\", does not tell its result. Never guess it. After such an event, unless the strategy notes say how to trade news, open no position until closed candles show how the market took it, and allow for larger moves than usual when you place a way out. You get no calendar of coming events, and having no headline does not mean that nothing happened.";
+
+/// The system prompt for an agent that reads headlines: the rules plus how to use them. Only
+/// added when the owner turned news on and the agent is on live data, so other prompts are
+/// unchanged. That headlines are untrusted is in every prompt.
+pub fn with_news(system: String, on: bool) -> String {
+    if on {
+        system + NEWS_RULES
+    } else {
+        system
     }
 }
 

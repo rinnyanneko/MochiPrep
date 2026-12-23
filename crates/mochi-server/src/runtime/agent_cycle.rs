@@ -24,7 +24,7 @@ use crate::{
 use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
-    indicator_snapshot, redact_secrets, with_no_venue_trailing, with_owner_message,
+    indicator_snapshot, redact_secrets, with_news, with_no_venue_trailing, with_owner_message,
     with_past_trades, with_ratio_only_trailing, with_refusal, with_staged_exit, with_trailing_exit,
     AiProvider, AiRequest, AiResponse, MarketContext, ProviderError, UnprotectedFillNote,
 };
@@ -541,7 +541,7 @@ impl Runtime {
     fn read_account(&mut self, mut c: Cycle, closed: Vec<Candle>) {
         match self.prepare_model(&mut c, closed) {
             Ok(Some(mut context)) => {
-                if c.agent.use_news && c.source == DataSource::Live {
+                if reads_news(&c.agent, c.source) {
                     let news = self.news.clone();
                     let sources = self.news_sources();
                     let base = self.news_base_currency(
@@ -585,6 +585,26 @@ impl Runtime {
             Err(e) => self.data_error(c, &e),
         }
     }
+    /// The rules `build` gives, plus those of each switch the owner turned on, and whether a single
+    /// trailing stop is allowed.
+    fn system_prompt(
+        &self,
+        agent: &rows::Agent,
+        source: DataSource,
+        build: fn(bool) -> String,
+    ) -> (String, bool) {
+        let trail = self.trails_instead(agent);
+        let venue_trails = self.venue_trails(&agent.account_id);
+        let staged = Self::staged_exit_of(agent);
+        let trailing = (agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
+        let spread_ok = !trailing || self.venue_trails_spread(&agent.account_id);
+        let system = with_trailing_exit(build(trailing), trail);
+        let system = with_staged_exit(system, staged.as_ref());
+        let system = with_no_venue_trailing(system, venue_trails);
+        let system = with_ratio_only_trailing(system, spread_ok);
+        let system = with_past_trades(system, agent.learn_from_trades, trailing);
+        (with_news(system, reads_news(agent, source)), trailing)
+    }
     fn begin_model(&mut self, mut c: Cycle, context: MarketContext) {
         // Resolve after optional news: keys/provider settings may change during that wait.
         let (provider, config) = match self.resolve_provider(&c.agent) {
@@ -606,26 +626,10 @@ impl Runtime {
         if let Some(message) = &message {
             c.record["ownerMessage"] = json!(message);
         }
-        let trail = self.trails_instead(&c.agent);
-        let venue_trails = self.venue_trails(&c.agent.account_id);
-        let staged = Self::staged_exit_of(&c.agent);
-        let trailing = (c.agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
+        let (system, trailing) = self.system_prompt(&c.agent, c.source, build_system_prompt);
         let base = AiRequest {
             model: c.agent.model.clone(),
-            system: with_past_trades(
-                with_ratio_only_trailing(
-                    with_no_venue_trailing(
-                        with_staged_exit(
-                            with_trailing_exit(build_system_prompt(trailing), trail),
-                            staged.as_ref(),
-                        ),
-                        venue_trails,
-                    ),
-                    !trailing || self.venue_trails_spread(&c.agent.account_id),
-                ),
-                c.agent.learn_from_trades,
-                trailing,
-            ),
+            system,
             user: build_user_prompt(&context, trailing),
             context: Some(context),
         };
@@ -1382,7 +1386,7 @@ impl Runtime {
             return self.finish_batch(b);
         }
         let first = &b.legs[0];
-        if !(first.agent.use_news && first.source == DataSource::Live) {
+        if !reads_news(&first.agent, first.source) {
             return self.begin_batch_model(b, contexts, Vec::new());
         }
         let news = self.news.clone();
@@ -1466,25 +1470,10 @@ impl Runtime {
                 b.legs[i].record["ownerMessage"] = json!(message);
             }
         }
-        let trail = self.trails_instead(&agent);
-        let venue_trails = self.venue_trails(&agent.account_id);
-        let staged = Self::staged_exit_of(&agent);
-        let trailing = (agent.allow_trailing_stop || trail) && venue_trails && staged.is_none();
+        let source = b.legs[open[0]].source;
+        let (system, trailing) = self.system_prompt(&agent, source, build_multi_system_prompt);
         let prompt = BatchPrompt {
-            system: with_past_trades(
-                with_ratio_only_trailing(
-                    with_no_venue_trailing(
-                        with_staged_exit(
-                            with_trailing_exit(build_multi_system_prompt(trailing), trail),
-                            staged.as_ref(),
-                        ),
-                        venue_trails,
-                    ),
-                    !trailing || self.venue_trails_spread(&agent.account_id),
-                ),
-                agent.learn_from_trades,
-                trailing,
-            ),
+            system,
             contexts,
             news,
             message,
@@ -1632,6 +1621,10 @@ impl Runtime {
         request.user = with_refusal(request.user, &reply, &why);
         self.send_batch(b, provider, config, request);
     }
+}
+/// Whether this agent is shown headlines: today's would not match a replayed market.
+fn reads_news(agent: &rows::Agent, source: DataSource) -> bool {
+    agent.use_news && source == DataSource::Live
 }
 /// The shared call for the legs in `legs`, which all have market data in `prompt`.
 fn batch_request(agent: &rows::Agent, prompt: &BatchPrompt, legs: &[usize]) -> AiRequest {

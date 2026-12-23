@@ -140,6 +140,10 @@ async fn sources_list_built_ins_then_added_feeds() {
             { "id": "theblock", "name": "The Block", "url": "https://www.theblock.co/rss.xml", "enabled": true, "builtIn": true },
             { "id": "bitcoinmagazine", "name": "Bitcoin Magazine", "url": "https://bitcoinmagazine.com/feed", "enabled": false, "builtIn": true },
             { "id": "cryptoslate", "name": "CryptoSlate", "url": "https://cryptoslate.com/feed/", "enabled": false, "builtIn": true },
+            { "id": "federalreserve", "name": "Federal Reserve", "url": "https://www.federalreserve.gov/feeds/press_monetary.xml", "enabled": true, "builtIn": true },
+            { "id": "cnbceconomy", "name": "CNBC Economy", "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258", "enabled": true, "builtIn": true },
+            { "id": "ecb", "name": "European Central Bank", "url": "https://www.ecb.europa.eu/rss/press.html", "enabled": false, "builtIn": true },
+            { "id": "sec", "name": "SEC", "url": "https://www.sec.gov/news/pressreleases.rss", "enabled": false, "builtIn": true },
         ])
     );
 
@@ -157,8 +161,8 @@ async fn sources_list_built_ins_then_added_feeds() {
         json!({ "id": id, "name": "My feed", "url": "https://example.com/rss", "enabled": true, "builtIn": false })
     );
     let sources = s.ok("GET", "/api/news/sources", None).await;
-    assert_eq!(sources.as_array().unwrap().len(), 7);
-    assert_eq!(sources[6], added);
+    assert_eq!(sources.as_array().unwrap().len(), 11);
+    assert_eq!(sources[10], added);
 
     // Stored as Node stores it: the whole list, built-ins included.
     let saved: String = s
@@ -230,7 +234,7 @@ async fn add_refuses_with_nodes_texts() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        10
     );
 }
 
@@ -285,12 +289,12 @@ async fn toggle_and_remove() {
         json!({ "ok": true })
     );
     assert_eq!(
-        s.ok("GET", "/api/news/sources", None).await[6]["enabled"],
+        s.ok("GET", "/api/news/sources", None).await[10]["enabled"],
         false
     );
     assert_eq!(s.ok("DELETE", &path, None).await, json!({ "ok": true }));
     let sources = s.ok("GET", "/api/news/sources", None).await;
-    assert_eq!(sources.as_array().unwrap().len(), 6);
+    assert_eq!(sources.as_array().unwrap().len(), 10);
     // The built-in stays off.
     assert_eq!(sources[0]["enabled"], false);
 }
@@ -315,13 +319,13 @@ async fn news_reads_enabled_feeds_and_reports_failures() {
                 { "id": "CoinDesk:Bitcoin rallies", "source": "CoinDesk", "title": "Bitcoin rallies", "url": "https://x.test/15", "publishedAt": NOW - 3_600_000 },
                 { "id": "CoinDesk:Markets calm", "source": "CoinDesk", "title": "Markets calm", "url": "https://x.test/12", "publishedAt": NOW - 2 * 3_600_000 },
             ],
-            "error": "Could not read: Cointelegraph, Decrypt, The Block",
+            "error": "Could not read: Cointelegraph, Decrypt, The Block, Federal Reserve, CNBC Economy",
         })
     );
-    // The four enabled built-ins, once: the next read is cached.
-    assert_eq!(s.asked(), 4);
+    // The six enabled built-ins, once: the next read is cached.
+    assert_eq!(s.asked(), 6);
     s.ok("GET", "/api/news?symbol=ETHUSDT", None).await;
-    assert_eq!(s.asked(), 4);
+    assert_eq!(s.asked(), 6);
     assert_eq!(
         s.refused("GET", "/api/news?symbol=btc", None).await,
         "symbol: expected a pair like DOGEUSDT"
@@ -336,10 +340,17 @@ async fn changing_sources_refetches_and_tells_the_web_app() {
         &format!("<rss>{}</rss>", item("From CoinDesk", 1)),
     );
     s.ok("GET", "/api/news?symbol=BTCUSDT", None).await;
-    assert_eq!(s.asked(), 4);
+    assert_eq!(s.asked(), 6);
 
     let mut events = s.state.runtime.subscribe();
-    for id in ["coindesk", "cointelegraph", "decrypt", "theblock"] {
+    for id in [
+        "coindesk",
+        "cointelegraph",
+        "decrypt",
+        "theblock",
+        "federalreserve",
+        "cnbceconomy",
+    ] {
         let path = format!("/api/news/sources/{id}");
         s.ok("PUT", &path, Some(r#"{"enabled":false}"#)).await;
     }
@@ -357,5 +368,5 @@ async fn changing_sources_refetches_and_tells_the_web_app() {
     // Every source off: a fresh read, which fetches nothing and empties the cache.
     let news = s.ok("GET", "/api/news?symbol=BTCUSDT", None).await;
     assert_eq!(news, json!({ "items": [], "error": null }));
-    assert_eq!(s.asked(), 4);
+    assert_eq!(s.asked(), 6);
 }
