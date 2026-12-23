@@ -30,7 +30,7 @@ of its own through a `watch` channel; the listener has no other way in.
   another: the save must not put old events back. (Task 1)
 - `/integrations` fails to load: the webhook's row must still be there. (Task 1)
 - An agent or account named `<b>&amp;]]>` or holding a control character: the feed must stay valid and
-  show it as typed. (Task 4)
+  show it as typed, less the characters XML forbids, which are left out. (Task 4)
 - The feed is turned off and on again at once on the same port: it must open. (Task 5)
 - The routing was saved by a newer version with an event this one does not know: the other events must
   survive. (Task 3)
