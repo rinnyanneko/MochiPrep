@@ -303,8 +303,8 @@ pub(super) fn set_unrecorded_in(
 
 /// An official plugin this build does not take as official.
 pub(super) const UNACCEPTED_KEY: &str =
-    "It is signed with a key this version of MochiPrep does not accept. Install the official \
-     plugin again.";
+    "It is signed with a key this version of MochiPrep does not accept. Install MochiPrep's \
+     own plugin again.";
 
 /// One recorded plugin, read from its files under the record's trust. `None` when the record
 /// does not let it run (turned off, or a key the owner has not approved) or it has no files.
@@ -886,12 +886,12 @@ pub(super) fn mix_refusal(
 ) -> Result<(), ApiError> {
     match installed {
         Some(true) if !official => Err(ApiError::conflict(format!(
-            "The official {name} plugin is installed. Remove it first to install another \
+            "MochiPrep's own {name} plugin is installed. Remove it first to install another \
              publisher's."
         ))),
         Some(false) if official => Err(ApiError::conflict(format!(
-            "A third-party {name} plugin is installed. Remove it first to install the official \
-             one."
+            "A third-party {name} plugin is installed. Remove it first to install \
+             MochiPrep's own."
         ))),
         _ => Ok(()),
     }

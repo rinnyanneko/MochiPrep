@@ -225,6 +225,10 @@ impl Runtime {
             routing.rss = NotifyKind::ALL.into();
         }
         self.write_rss(|conn| {
+            if before.is_none() {
+                // Left by a version that forgets the feed's config but does not know its entries.
+                mochi_store::clear_rss_items(conn)?;
+            }
             row.save(conn, unix_ms())?;
             set_setting(conn, NOTIFY_ROUTING_SETTING, &routing)
         })?;
@@ -234,6 +238,10 @@ impl Runtime {
         }
         self.rss.problem = None;
         self.notifier.channels.insert(RSS, config);
+        if before.is_none() {
+            // Its text was made while the port was tried, before the entries were cleared.
+            self.publish_rss();
+        }
         Ok(())
     }
 

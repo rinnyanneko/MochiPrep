@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::Request;
+use axum::response::Response;
 use http_body_util::BodyExt;
 use mochi_server::config::config_from;
 use mochi_server::runtime::VAULT_RESET_PHRASE;
@@ -21,6 +22,7 @@ const RSS: &str = "/api/settings/notifications/rss";
 const LINKS: &str = "/api/settings/notifications/rss/links";
 const KEY: &str = "/api/settings/notifications/rss/key";
 const SETTINGS: &str = "/api/settings/notifications";
+const ROUTING: &str = "/api/settings/notifications/routing";
 const EVENTS: [&str; 6] = [
     "agentPaused",
     "syncLost",
@@ -74,7 +76,7 @@ impl World {
         self.state = start(&self.path, self.api_port);
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    async fn send(&self, method: &str, path: &str, body: Option<Value>) -> Response {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -83,7 +85,11 @@ impl World {
             .header("content-type", "application/json")
             .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
             .unwrap();
-        let answer = app(self.state.clone()).oneshot(request).await.unwrap();
+        app(self.state.clone()).oneshot(request).await.unwrap()
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let answer = self.send(method, path, body).await;
         let status = answer.status().as_u16();
         let bytes = answer.into_body().collect().await.unwrap().to_bytes();
         (
@@ -259,8 +265,7 @@ async fn only_the_chosen_events_are_added() {
     let link = w.link().await;
     let mut routing = w.ok("GET", SETTINGS, None).await["routing"].clone();
     routing["rss"] = json!(["syncLost"]);
-    let path = "/api/settings/notifications/routing";
-    let saved = w.ok("PUT", path, Some(routing.clone())).await;
+    let saved = w.ok("PUT", ROUTING, Some(routing.clone())).await;
     assert_eq!(saved["routing"]["rss"], json!(["syncLost"]));
     w.pause("Scout").await;
     assert!(link.titles().await.is_empty());
@@ -268,7 +273,7 @@ async fn only_the_chosen_events_are_added() {
     // An event that goes nowhere else is still sent to the feed.
     routing["rss"] = json!(["agentPaused"]);
     routing["agentPaused"] = json!({ "desktop": "off", "discord": "off" });
-    w.ok("PUT", path, Some(routing.clone())).await;
+    w.ok("PUT", ROUTING, Some(routing.clone())).await;
     w.pause("Scout").await;
     assert_eq!(link.titles().await.len(), 1);
 
@@ -277,10 +282,60 @@ async fn only_the_chosen_events_are_added() {
     let moved = w.turn_on(port).await;
     assert_eq!(moved["routing"]["rss"], json!(["agentPaused"]));
     w.ok("DELETE", RSS, None).await;
-    let stale = w.ok("PUT", path, Some(routing.clone())).await;
+    let stale = w.ok("PUT", ROUTING, Some(routing.clone())).await;
     assert_eq!(stale["routing"]["rss"], Value::Null);
     routing["rss"] = json!(["noSuchEvent"]);
-    w.refused("PUT", path, Some(routing)).await;
+    w.refused("PUT", ROUTING, Some(routing)).await;
+    w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_page_from_before_it_was_turned_on_switches_none_of_its_events_off() {
+    let w = World::new(None).await;
+    let mut routing = w.ok("GET", SETTINGS, None).await["routing"].clone();
+    assert_eq!(routing["rss"], Value::Null);
+    w.turn_on(free_port().await).await;
+
+    routing["agentPaused"] = json!({ "desktop": "off", "discord": "off" });
+    let saved = w.ok("PUT", ROUTING, Some(routing.clone())).await;
+    assert_eq!(saved["routing"]["agentPaused"], routing["agentPaused"]);
+    let events = saved["routing"]["rss"].as_array().map(Vec::len);
+    assert_eq!(events, Some(EVENTS.len()));
+
+    // Switching the last one off is said in so many words, and stays.
+    routing["rss"] = json!([]);
+    let none = w.ok("PUT", ROUTING, Some(routing.clone())).await;
+    assert_eq!(none["routing"]["rss"], Value::Null);
+    let again = w.ok("PUT", ROUTING, Some(none["routing"].clone())).await;
+    assert_eq!(again["routing"]["rss"], Value::Null);
+    w.state.runtime.shutdown().await;
+}
+
+/// A version without the feed resets a forgotten password without its entries.
+#[tokio::test]
+async fn turned_on_it_holds_nothing_left_from_another_time() {
+    let w = World::new(None).await;
+    w.state
+        .runtime
+        .call(|r| mochi_store::add_rss_item(r.connection(), 1000, "Old", "b", 100).unwrap())
+        .await
+        .unwrap();
+    w.turn_on(free_port().await).await;
+    let link = w.link().await;
+    assert!(link.titles().await.is_empty());
+    w.pause("Scout").await;
+    assert_eq!(link.titles().await.len(), 1);
+    w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_browser_is_told_not_to_keep_the_links() {
+    let w = World::new(None).await;
+    w.turn_on(free_port().await).await;
+    let answer = w.send("GET", LINKS, None).await;
+    assert_eq!(answer.status(), 200);
+    let kept = answer.headers().get("cache-control");
+    assert_eq!(kept.map(|v| v.to_str().unwrap()), Some("no-store"));
     w.state.runtime.shutdown().await;
 }
 
@@ -436,8 +491,7 @@ async fn a_master_password_locks_it() {
     w.refused("PUT", RSS, Some(json!({ "port": link.port })))
         .await;
     let routing = locked["routing"].clone();
-    let path = "/api/settings/notifications/routing";
-    let saved = w.ok("PUT", path, Some(routing.clone())).await;
+    let saved = w.ok("PUT", ROUTING, Some(routing.clone())).await;
     assert_eq!(saved["routing"], routing, "its events outlast the lock");
 
     let rt = w.state.runtime.clone();

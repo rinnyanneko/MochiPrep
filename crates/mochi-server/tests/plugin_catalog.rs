@@ -672,7 +672,7 @@ async fn a_removal_clears_why_a_catalog_install_failed() {
         (status, body),
         (
             409,
-            json!({ "error": "A third-party OKX plugin is installed. Remove it first to install the official one." })
+            json!({ "error": "A third-party OKX plugin is installed. Remove it first to install MochiPrep's own." })
         )
     );
 
@@ -841,7 +841,7 @@ async fn an_official_plugin_under_another_key_is_invalid_until_reinstalled() {
         plugin["problem"]
             .as_str()
             .unwrap()
-            .contains("does not accept"),
+            .contains("does not accept. Install MochiPrep's own plugin again."),
         "{plugin}"
     );
     assert_eq!(

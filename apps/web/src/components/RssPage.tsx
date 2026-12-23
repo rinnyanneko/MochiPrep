@@ -1,5 +1,5 @@
 import { ClipboardCopy, Eye, EyeOff, RefreshCw } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { msg, t } from '@/lib/i18n';
 import { attempt, useApp } from '@/store';
@@ -141,11 +141,15 @@ export function RssView({ settings, busy, links, onPort, onTurnOff, onShow, onHi
   );
 }
 
-export function RssPage({ settings, onChanged, onBack }: Readonly<{ settings: NotificationSettings; onChanged(): void; onBack(): void }>) {
+export function RssPage({ settings, onScreen, onChanged, onBack }: Readonly<{ settings: NotificationSettings; onScreen: boolean; onChanged(): void; onBack(): void }>) {
   const toast = useApp((s) => s.toast);
   const [busy, setBusy] = useState(false);
   const [links, setLinks] = useState<RssLink[] | null>(null);
   const shown = useRef(new ShownLinks(async () => (await api.get<{ links: RssLink[] }>('/settings/notifications/rss/links')).links, setLinks));
+  // The page stays mounted when the owner leaves it, and must not have the key up when they return.
+  useEffect(() => {
+    if (!onScreen) shown.current.hide();
+  }, [onScreen]);
   const run = async (work: () => Promise<unknown>, done?: string) => {
     setBusy(true);
     const result = await attempt(async () => {

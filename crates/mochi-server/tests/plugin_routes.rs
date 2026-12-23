@@ -383,7 +383,7 @@ async fn official_and_third_party_never_replace_each_other() {
         (status, body),
         (
             409,
-            json!({ "error": "The official OKX plugin is installed. Remove it first to install another publisher's." })
+            json!({ "error": "MochiPrep's own OKX plugin is installed. Remove it first to install another publisher's." })
         )
     );
     assert!(w.records().await[0].official);
@@ -396,7 +396,7 @@ async fn official_and_third_party_never_replace_each_other() {
         (status, body),
         (
             409,
-            json!({ "error": "A third-party OKX plugin is installed. Remove it first to install the official one." })
+            json!({ "error": "A third-party OKX plugin is installed. Remove it first to install MochiPrep's own." })
         )
     );
     assert!(!w.records().await[0].official);

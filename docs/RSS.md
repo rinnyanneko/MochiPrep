@@ -42,6 +42,10 @@ An online reader, such as Feedly, fetches feeds from its own servers. It can onl
 - **It works on this computer but not on another device**: check that both are on the same network, that you copied that network's link, that your firewall allows MochiPrep on private networks, and that Windows has the network set to Private. Guest Wi-Fi often keeps devices apart.
 - **It worked before**: your computer may have a new address. Copy the link again. A fixed address for this computer, set in your router, avoids this.
 
+## Before you go back to an older version
+
+Versions up to 0.3.0 have no feed. If you use a master password, turn the feed off before you install one of them. Otherwise that version refuses to turn the master password off, and names an RSS channel that it has no setting for. Installing a newer version again and turning the feed off there solves it.
+
 ## In Docker
 
 Publish the feed's port as well, in `compose.yaml`:

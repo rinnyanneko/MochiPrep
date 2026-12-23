@@ -536,13 +536,20 @@ impl Runtime {
             })
     }
 
-    pub fn set_notify_routing(&mut self, routing: NotifyRouting) -> Result<(), ApiError> {
+    pub fn set_notify_routing(
+        &mut self,
+        routing: NotifyRouting,
+        names_rss: bool,
+    ) -> Result<(), ApiError> {
         let mut routing = routing.validate()?;
+        let saved = self.notify_routing();
         if self.notification_settings()?.rss.is_none() {
             // A page from before it was turned off: the events must not wait for it to come back.
             routing.rss.clear();
+        } else if !names_rss {
+            // A page from before it was turned on, which does not know of its events.
+            routing.rss.clone_from(&saved.rss);
         }
-        let saved = self.notify_routing();
         for (route, saved) in routing.routes().into_iter().zip(saved.routes()) {
             self.check_plugin_routes(&route.plugins, &saved.plugins)?;
         }
