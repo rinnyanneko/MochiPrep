@@ -1,7 +1,9 @@
 # Agents that choose their own pairs
 
-Status: approved by the owner on 2026-12-24. The plugin request (phase 1) is built; nothing uses it
-yet, and the rest is not built.
+Status: approved by the owner on 2026-12-24. The plugin request (phase 1) and the scan in the core
+(phase 2) are built. AUTO is not in the app yet: its form, card and list entry are phase 3, so for now
+only the API can turn it on. On Binance a scan chooses only among the pairs whose leverage limits a
+connect has read, which are those on the owner's pair list or in use.
 
 **Why:** the owner saw a post about agents that find their own coins, and wants that part in
 MochiPrep. Today the owner picks up to ten pairs per agent and the model only decides whether to
