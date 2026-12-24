@@ -11,3 +11,9 @@ export function tighterCeilings(risk: RiskSettings, ceilings: RiskSettings | nul
   if (!ceilings) return {};
   return Object.fromEntries(CEILINGS.filter((key) => ceilings[key] < risk[key]).map((key) => [key, ceilings[key]]));
 }
+
+/** The account's minimum confidence where it is above the agent's: this one is a floor, so the higher of the two applies. */
+export function higherConfidence(risk: RiskSettings, ceilings: RiskSettings | null | undefined): number | undefined {
+  const floor = ceilings?.minConfidence ?? 0;
+  return floor > (risk.minConfidence ?? 0) ? floor : undefined;
+}

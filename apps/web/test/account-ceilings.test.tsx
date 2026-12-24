@@ -68,7 +68,7 @@ describe('Agent form on an account with ceilings', () => {
   // A server render reads the store's initial state, not what setState changed after it.
   afterEach(() => void Object.assign(useApp.getInitialState(), before));
 
-  const form = (venue: AccountView['venue'], liveLimits: RiskSettings | null) => {
+  const form = (venue: AccountView['venue'], liveLimits: RiskSettings | null, risk: RiskSettings = agentRisk) => {
     const amounts = { initialBalance: '0', walletBalance: '0', usedMargin: '0', realizedPnl: '0', feesPaid: '0', fundingPaid: '0' };
     const account: AccountView = {
       id: 'a1', name: 'Main', source: 'LIVE', venue, exchangeUid: null, liveLimits, isDemo: false, ...amounts, config: DEFAULT_ACCOUNT_CONFIG, createdAt: 0,
@@ -77,30 +77,47 @@ describe('Agent form on an account with ceilings', () => {
     Object.assign(useApp.getInitialState(), { source: 'LIVE', accounts: [account] });
     const agent = {
       id: 'g1', name: 'Kinako', providerId: 'p', model: 'm', symbols: ['BTCUSDT'], timeframe: '15m', strategy: '', accountId: 'a1',
-      risk: agentRisk, intervalSec: 900, executionMode: 'SIGNAL', useNews: false, allowTrailingStop: false, learnFromTrades: false, running: false,
+      risk, intervalSec: 900, executionMode: 'SIGNAL', useNews: false, allowTrailingStop: false, learnFromTrades: false, running: false,
     } as unknown as Agent;
-    return renderToStaticMarkup(<AgentForm agent={agent} onClose={noop} />);
+    return renderToStaticMarkup(<AgentForm agent={agent} onClose={noop} />).replaceAll('&#x27;', "'");
   };
-  const NOTE = 'data-testid="ceiling-note"';
+  const CEILING = "The account's ceiling applies: ";
+  const FLOOR = "The account's minimum applies: ";
+  const STOP = 'The account always requires a stop loss.';
 
   it('marks each limit the account holds lower, with the value that applies, and leaves what was typed', () => {
     const html = form('OKX_LIVE', DEFAULT_LIVE_LIMITS);
-    const risk = field(html, 'Risk per trade (%)');
-    expect(risk).toContain('value="2"');
-    expect(risk).toContain(NOTE);
-    expect(risk).toContain('0.5');
-    expect(field(html, 'Max open positions')).toContain(NOTE);
-    expect(field(html, 'Max notional (USDT)')).toContain(NOTE);
+    expect(field(html, 'Risk per trade (%)')).toContain('value="2"');
+    expect(field(html, 'Risk per trade (%)')).toContain(`>${CEILING}0.5<`);
+    expect(field(html, 'Max open positions')).toContain(`>${CEILING}2<`);
+    expect(field(html, 'Max notional (USDT)')).toContain(`>${CEILING}100<`);
   });
 
   it('marks nothing where the agent is as strict as the account, or stricter', () => {
     const html = form('OKX_LIVE', DEFAULT_LIVE_LIMITS);
-    expect(field(html, 'Max leverage (x)')).not.toContain(NOTE);
-    expect(field(html, 'Max daily loss (%)')).not.toContain(NOTE);
-    expect(field(html, 'Max quote age (s)')).not.toContain(NOTE);
+    expect(field(html, 'Max leverage (x)')).not.toContain(CEILING);
+    expect(field(html, 'Max daily loss (%)')).not.toContain(CEILING);
+    expect(field(html, 'Max quote age (s)')).not.toContain(CEILING);
   });
 
   it('marks nothing on a paper account, which has no ceilings', () => {
-    expect(form('PAPER', null)).not.toContain(NOTE);
+    const html = form('PAPER', null, { ...agentRisk, requireStopLoss: false });
+    for (const note of [CEILING, FLOOR, STOP]) expect(html).not.toContain(note);
+  });
+
+  it('says the account requires a stop loss when the agent does not', () => {
+    expect(form('OKX_LIVE', DEFAULT_LIVE_LIMITS, { ...agentRisk, requireStopLoss: false })).toContain(STOP);
+    expect(form('OKX_LIVE', DEFAULT_LIVE_LIMITS)).not.toContain(STOP);
+    expect(form('OKX_LIVE', { ...DEFAULT_LIVE_LIMITS, requireStopLoss: false }, { ...agentRisk, requireStopLoss: false })).not.toContain(STOP);
+  });
+
+  it("marks the account's minimum confidence where it is the higher one, as a percentage", () => {
+    const limits = { ...DEFAULT_LIVE_LIMITS, minConfidence: 0.9 };
+    const confidence = (risk: RiskSettings) => field(form('OKX_LIVE', limits, risk), 'Min confidence (%)');
+    expect(confidence({ ...agentRisk, minConfidence: 0.5 })).toContain(`>${FLOOR}90%<`);
+    // An agent saved without a minimum has none.
+    expect(confidence(agentRisk)).toContain(`>${FLOOR}90%<`);
+    expect(confidence({ ...agentRisk, minConfidence: 0.9 })).not.toContain(FLOOR);
+    expect(field(form('OKX_LIVE', DEFAULT_LIVE_LIMITS, { ...agentRisk, minConfidence: 0.5 }), 'Min confidence (%)')).not.toContain(FLOOR);
   });
 });
