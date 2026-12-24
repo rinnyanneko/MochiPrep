@@ -9,10 +9,12 @@
 // the place of the new ones there, so the publisher finds exactly what the catalogs list.
 //
 // A plugin is only kept when everything about its published entry checks out. Whatever is missing,
-// unknown or not signed means the new build of it is published.
+// unknown or not signed means the new build of it is published. The exception is a published package
+// that is there but cannot be downloaded: that says nothing about the plugin, so the build stops.
 import { execFile, execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { oneLine } from './cli-paths.mjs';
 import { buildFolder, mayKeep, pluginBuild, verifiedCatalog } from './dev-update.mjs';
@@ -25,11 +27,39 @@ import { KNOWN_TRIPLES } from './triples.mjs';
 /** The app takes no larger package either (`UPLOAD_LIMIT`). */
 const PACKAGE_LIMIT = 64 * 1024 * 1024;
 
-/** The package at `url`. */
-async function fetchPackage(url) {
-  const { stdout } = await promisify(execFile)('curl', ['--proto', '=https', '--proto-redir', '=https', '--location', '--fail',
-    '--silent', '--show-error', '--retry', '3', '--max-time', '300', url], { encoding: 'buffer', maxBuffer: PACKAGE_LIMIT });
-  return stdout;
+/** Seconds before each further attempt at a download that failed. publish-forgejo-update.sh waits as long. */
+const RETRY_WAITS = [10, 30, 60];
+
+/** A published package that may well be there, but that the host did not hand over. */
+class DownloadFailed extends Error {}
+
+/**
+ * One request for `url`: the HTTP status, or 0 without a whole answer, the body, and what to say of a
+ * failure. The host is behind Cloudflare, whose event log finds a refusal by its ray.
+ */
+async function request(url) {
+  try {
+    const { stdout, stderr } = await promisify(execFile)('curl', ['--proto', '=https', '--proto-redir', '=https', '--location',
+      '--silent', '--show-error', '--max-time', '300', '--write-out', '%{stderr}%{http_code} %header{cf-ray}', url],
+    { encoding: 'buffer', maxBuffer: PACKAGE_LIMIT });
+    const [status, ray] = stderr.toString().trim().split(' ');
+    return { status: Number(status), body: stdout, detail: `HTTP ${status}${ray ? `, Cloudflare ray ${ray}` : ''}` };
+  } catch (error) {
+    // Not the error's own message, which is the whole command.
+    return { status: 0, detail: error.stderr?.toString().split('\n')[0].trim() || error.code };
+  }
+}
+
+/** The package at `url`. Throws `DownloadFailed` unless the host says that there is none. */
+export async function fetchPackage(url, { get = request, wait = sleep } = {}) {
+  const name = url.split('/').at(-1);
+  for (const seconds of [...RETRY_WAITS, null]) {
+    const { status, body, detail } = await get(url);
+    if (status === 200) return body;
+    if (status === 404 || status === 410) throw new Error(`the published ${name} is gone (HTTP ${status})`);
+    if (seconds === null) throw new DownloadFailed(`the published ${name} could not be downloaded (${detail})`);
+    await wait(seconds * 1000);
+  }
 }
 
 // git is the runner's own, found on PATH by design, as in the workflow's shell steps.
@@ -132,7 +162,8 @@ async function publishedPackages({ kind, entry, folder, own, officialKey, downlo
 
 /**
  * Writes both catalogs of the build at `version` to `directory`. `report` gets a line for the
- * workflow log about each plugin: a warning when it could not be compared.
+ * workflow log about each plugin: a warning when it could not be compared. Throws when a plugin that
+ * did not change cannot be kept because the host does not hand over its published packages.
  */
 export async function writeDevCatalogs({
   repo, version, commit, attempt, baseUrl, directory, officialKey, readInputs = pluginInputs, download = fetchPackage, report = console.log,
@@ -164,6 +195,10 @@ export async function writeDevCatalogs({
         kept[id] = { version: entry.version, baseUrl: made.folder };
         report(`::notice::The ${id} plugin stays at ${entry.version}: nothing it is built from changed.`);
       } catch (error) {
+        if (error instanceof DownloadFailed) {
+          report(oneLine(`::error::The ${id} plugin did not change, but ${error.message}. Nothing is published. Run the failed jobs of this workflow again.`));
+          throw error;
+        }
         report(oneLine(`::warning::${isNew}, since it could not be compared: ${error.message}`));
       }
     }
