@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, DEFAULT_RISK_SETTINGS, type Agent, type ExchangeStatus } from '@mochiprep/shared';
-import { StatusRow, connectTargets, postConnect, reconnectTarget, type ConnectTarget } from '../src/components/ExchangeCard';
+import { ArmDialog, StatusRow, connectTargets, phraseFor, postArm, postConnect, reconnectTarget, type ConnectTarget } from '../src/components/ExchangeCard';
 import { PositionsTable } from '../src/components/trading';
 import { AgentForm } from '../src/pages/Agents';
 import { api } from '../src/lib/api';
@@ -12,12 +13,17 @@ import { marketExchangeOf, useApp, type AccountView } from '../src/store';
 vi.hoisted(() => {
   vi.stubGlobal('location', { hash: '' });
 });
+// A dialog renders into a portal, which a server render leaves out.
+vi.mock('../src/components/ui', async (original) => ({
+  ...(await original<typeof import('../src/components/ui')>()),
+  Dialog: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? children : null),
+}));
 
 const noop = () => undefined;
 // A server render reads the store's initial state, not what setState changed after it, so a test
 // that renders sets that state in place and puts it back afterwards.
 const seed = (patch: Partial<ReturnType<typeof useApp.getState>>) => Object.assign(useApp.getInitialState(), patch);
-const initial = { accounts: useApp.getInitialState().accounts, source: useApp.getInitialState().source };
+const initial = { accounts: useApp.getInitialState().accounts, source: useApp.getInitialState().source, exchange: useApp.getInitialState().exchange };
 const unseed = () => seed(initial);
 const bybit: ConnectTarget = {
   id: 'bybit',
@@ -128,6 +134,64 @@ describe('Connect submit', () => {
       limits: DEFAULT_RISK_SETTINGS,
       remember: false,
     });
+  });
+
+  it('names the account a reconnect is for, on both bodies, and none on a first connect', async () => {
+    post.mockResolvedValue({});
+    const sent = () => JSON.parse(JSON.stringify(post.mock.lastCall![1])) as Record<string, unknown>;
+    for (const target of [okx, bybit]) {
+      await postConnect(target, { ...input({}), accountId: 'a1' });
+      expect(sent().accountId).toBe('a1');
+      await postConnect(target, input({}));
+      expect(sent()).not.toHaveProperty('accountId');
+    }
+  });
+});
+
+describe('Arming', () => {
+  const post = vi.spyOn(api, 'post');
+  const get = vi.spyOn(api, 'get');
+  afterEach(() => {
+    post.mockReset();
+    get.mockReset();
+    useApp.setState({ exchange: [] });
+    unseed();
+  });
+  const shown: ExchangeStatus = { ...status('OKX_LIVE'), connected: true, healthy: true, sessionId: 's1' };
+  const now: ExchangeStatus = { ...shown, sessionId: 's2', limits: { ...DEFAULT_LIVE_LIMITS, maxNotional: 90_000 } };
+  const CHANGED = 'data-testid="arm-changed"';
+
+  it('names the session whose ceilings were shown', async () => {
+    post.mockResolvedValue({ ok: true });
+    expect(await postArm(shown, 'TRADE REAL MONEY')).toBeTruthy();
+    expect(post).toHaveBeenCalledWith('/exchange/okx/a1/arm', { confirmation: 'TRADE REAL MONEY', sessionId: 's1' });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reads the account again when the server refuses, and still reports the refusal', async () => {
+    post.mockRejectedValue(new Error('connected again'));
+    get.mockResolvedValue([now]);
+    await expect(postArm(shown, 'TRADE REAL MONEY')).rejects.toThrow('connected again');
+    expect(get).toHaveBeenCalledWith('/exchange/status');
+    expect(useApp.getState().exchange).toEqual([now]);
+  });
+
+  it('drops a phrase typed under the ceilings of another session', () => {
+    const typed = { phrase: 'TRADE REAL MONEY', sessionId: 's1' };
+    expect(phraseFor(typed, shown)).toBe('TRADE REAL MONEY');
+    expect(phraseFor(typed, now)).toBe('');
+    expect(phraseFor(typed, { ...now, sessionId: undefined })).toBe('');
+  });
+
+  it('shows the ceilings the account has now, not those from when it opened, and says so', () => {
+    seed({ exchange: [now] });
+    const changed = renderToStaticMarkup(<ArmDialog status={shown} onClose={noop} />);
+    expect(changed).toContain('Up to 90000 USDT per order');
+    expect(changed).toContain(CHANGED);
+    seed({ exchange: [shown] });
+    const same = renderToStaticMarkup(<ArmDialog status={shown} onClose={noop} />);
+    expect(same).toContain('Up to 100 USDT per order');
+    expect(same).not.toContain(CHANGED);
   });
 });
 

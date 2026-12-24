@@ -313,9 +313,16 @@ impl World {
             .unwrap()
     }
 
+    /// Arms the session the account has now.
     async fn arm(&self, id: &str, phrase: &str) -> Result<(), ApiError> {
         let (id, phrase) = (id.to_string(), phrase.to_string());
-        self.rt.call(move |r| r.arm(&id, &phrase)).await.unwrap()
+        self.rt
+            .call(move |r| {
+                let session = exchange_harness::session_of(r, &id);
+                r.arm(&id, &phrase, session.as_deref())
+            })
+            .await
+            .unwrap()
     }
 
     async fn place(&self, account_id: &str) -> Value {
@@ -761,8 +768,9 @@ async fn a_connect_writes_the_account_and_its_status_in_node_order() {
             "lastSyncAt",
             "error",
             "limits",
-            // After Node's keys: Node had no plugins.
-            "plugin"
+            // After Node's keys: Node had no plugins, and armed whichever session there was.
+            "plugin",
+            "sessionId"
         ]
     );
     assert_eq!(statuses[0]["connected"], true);
@@ -804,6 +812,230 @@ async fn a_connect_writes_the_account_and_its_status_in_node_order() {
     w.rt.shutdown().await;
 }
 
+/// Ceilings no test account has, so a write of them shows.
+fn loose_limits() -> Value {
+    json!({"maxLeverage":20,"maxRiskPerTradePct":5,"maxDailyLossPct":50,"maxOpenPositions":9,
+           "requireStopLoss":true,"maxQuoteAgeSec":10,"maxNotional":90000})
+}
+
+/// The two bodies `/api/exchange/okx/connect` takes for a reconnect of `account_id` with the
+/// fake's key (uid 42): Node's own, and the generic one with `fields`.
+fn reconnect_bodies(account_id: &str) -> [Value; 2] {
+    let common = json!({
+        "accountId": account_id, "name": "OKX", "environment": "OKX_LIVE",
+        "limits": loose_limits(), "remember": false,
+    });
+    let with = |extra: Value| {
+        let mut body = common.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    [
+        with(json!({ "apiKey": API_KEY, "secretKey": SECRET_KEY, "passphrase": PASSPHRASE })),
+        with(json!({ "fields": {
+            "api_key": API_KEY, "secret_key": SECRET_KEY, "passphrase": PASSPHRASE,
+        } })),
+    ]
+}
+
+/// The owner picked one account and entered another one's key: neither account's ceilings,
+/// session, arming or saved key change, on OKX's own body and the generic one.
+#[tokio::test]
+async fn a_reconnect_with_another_accounts_key_changes_nothing() {
+    let w = World::new().await;
+    enable(&w).await;
+    let keys_own = w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.arm(&keys_own.id, ARM_PHRASE).await.unwrap();
+    let mut picked_limits = default_live_limits();
+    picked_limits.max_notional = 25.0;
+    let picked = PaperAccount {
+        id: "acct_picked".into(),
+        name: "Picked".into(),
+        exchange_uid: Some("41".into()),
+        live_limits: Some(picked_limits),
+        ..keys_own.clone()
+    };
+    let row = picked.clone();
+    w.rt.call(move |r| r.engine().store().insert_account(&row).unwrap())
+        .await
+        .unwrap();
+    // A sync may move these on its own.
+    let settled = |mut statuses: Vec<Value>| {
+        for status in &mut statuses {
+            status["lastSyncAt"] = Value::Null;
+        }
+        statuses
+    };
+    let before = settled(w.statuses().await);
+    let saved = w.rt.open_saved_key_for_test(&keys_own.id).await.unwrap();
+
+    for body in reconnect_bodies(&picked.id) {
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(
+            (status, answer),
+            (
+                400,
+                json!({"error": "This API key belongs to a different OKX account than Picked, so nothing was changed. Enter a key made on Picked, or connect the other account separately."})
+            )
+        );
+        assert_eq!(settled(w.statuses().await), before);
+        assert_eq!(
+            w.rt.open_saved_key_for_test(&keys_own.id).await.unwrap(),
+            saved
+        );
+    }
+    // A key for an account MochiPrep does not have yet is no reason to add one either.
+    w.rt.call(|r| {
+        r.connection()
+            .execute(
+                "UPDATE accounts SET exchange_uid='43' WHERE exchange_uid='42'",
+                [],
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    for body in reconnect_bodies(&picked.id) {
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 400, "{answer}");
+        assert_eq!(w.account_count().await, 2);
+    }
+    w.rt.shutdown().await;
+}
+
+/// An account that is gone, or on the other environment, is not connected and no other is made
+/// for the key, which is never sent to OKX.
+#[tokio::test]
+async fn a_reconnect_of_an_account_that_is_not_there_sends_nothing() {
+    let w = World::new().await;
+    let demo = w.connect("OKX_DEMO").await;
+    let accounts = w.account_count().await;
+    w.okx.state().calls.clear();
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    for id in ["acct_gone", &demo.id] {
+        for body in reconnect_bodies(id) {
+            let (status, answer) = w
+                .send("POST", "/api/exchange/okx/connect", Some(body))
+                .await;
+            assert_eq!(
+                (status, answer),
+                (404, json!({"error": "Unknown account"})),
+                "{id}"
+            );
+        }
+    }
+    assert_eq!(w.account_count().await, accounts);
+    assert!(
+        !w.okx
+            .state()
+            .calls
+            .iter()
+            .any(|call| call.ends_with("/account/config")),
+        "the key was never tried"
+    );
+    w.rt.shutdown().await;
+}
+
+/// A reconnect by hand is not an unlock's: it replaces a session that is already open, takes the
+/// ceilings it brought, and starts disarmed.
+#[tokio::test]
+async fn a_reconnect_by_hand_with_the_accounts_own_key_replaces_its_session() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    for body in reconnect_bodies(&account.id) {
+        w.arm(&account.id, ARM_PHRASE).await.unwrap();
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["id"], account.id.as_str());
+        let status = &w.statuses().await[0];
+        assert_eq!(status["connected"], true);
+        assert_eq!(status["armed"], false);
+        assert_eq!(status["limits"], loose_limits());
+    }
+    assert_eq!(w.account_count().await, 1);
+    w.rt.shutdown().await;
+}
+
+const ANOTHER_SESSION: &str = "This account was connected again after its ceilings were shown to you. Check the ceilings it has now, then type the phrase again.";
+
+/// Arming names the session whose ceilings the owner read. Connected again meanwhile, with other
+/// ceilings or the same ones, the account stays disarmed until the owner reads them anew.
+#[tokio::test]
+async fn arming_is_refused_for_a_session_the_owner_was_not_shown() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": ARM_PHRASE, "sessionId": status["sessionId"] }))
+    };
+    for body in reconnect_bodies(&account.id) {
+        let shown = w.statuses().await[0].clone();
+        assert!(shown["sessionId"].is_string(), "{shown}");
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+        assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+        let now = w.statuses().await[0].clone();
+        assert_eq!(now["armed"], false);
+        let (status, answer) = w.send("POST", &path, arm(&now)).await;
+        assert_eq!((status, answer), (200, json!({"ok": true})));
+        assert_eq!(w.statuses().await[0]["armed"], true);
+    }
+    w.rt.shutdown().await;
+}
+
+/// A client that does not say which session it means arms nothing.
+#[tokio::test]
+async fn arming_without_naming_the_session_is_refused() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let (status, answer) = w
+        .send("POST", &path, Some(json!({ "confirmation": ARM_PHRASE })))
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({"error": "This request does not say which connection to arm. Reload the page and try again, or send the account's sessionId from /api/exchange/status."})
+        )
+    );
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.rt.shutdown().await;
+}
+
+/// A page left open over a restart reads the new token by itself, so what it knew of the old
+/// session must match nothing.
+#[tokio::test]
+async fn a_session_from_before_a_restart_arms_nothing() {
+    let mut w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let shown = w.statuses().await[0]["sessionId"].clone();
+    w.restart().await;
+    assert!(w.statuses().await[0].get("sessionId").is_none());
+    w.connect("OKX_LIVE").await;
+    let (status, answer) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/okx/{}/arm", account.id),
+            Some(json!({ "confirmation": ARM_PHRASE, "sessionId": shown })),
+        )
+        .await;
+    assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_exchange_routes_check_the_account_and_the_phrase() {
     let w = World::new().await;
@@ -824,9 +1056,7 @@ async fn the_exchange_routes_check_the_account_and_the_phrase() {
         (status, body),
         (400, json!({"error": "Type exactly: TRADE REAL MONEY"}))
     );
-    let (status, body) = w
-        .send("POST", &arm, Some(json!({"confirmation": ARM_PHRASE})))
-        .await;
+    let (status, body) = exchange_harness::arm(&w.state, "okx", &account.id).await;
     assert_eq!((status, body), (200, json!({"ok": true})));
     assert_eq!(w.statuses().await[0]["armed"], true);
     let disarm = format!("/api/exchange/okx/{}/disarm", account.id);
@@ -967,6 +1197,7 @@ async fn unknown_exchange_lists_but_refuses_connect() {
         environment: account.venue.clone(),
         limits: default_live_limits(),
         remember: false,
+        account_id: None,
     };
     let error =
         w.rt.connect_okx(input, Some(account.id.clone()))

@@ -101,16 +101,23 @@ function connectShape(target: ConnectTarget) {
   };
 }
 
-/** Sends a connect. OKX keeps the request it always sent; the others post the generic body with `fields`. */
+/**
+ * Sends a connect. OKX keeps the request it always sent; the others post the generic body with
+ * `fields`. A reconnect names its account, so the server refuses the key of any other one.
+ */
 export function postConnect(
   target: ConnectTarget,
-  input: { name: string; venue: AccountVenue; values: Record<string, string>; limits: RiskSettings; remember: boolean },
+  input: { name: string; venue: AccountVenue; values: Record<string, string>; limits: RiskSettings; remember: boolean; accountId?: string },
 ) {
-  const { name, venue, values, limits, remember } = input;
-  const body =
-    target.id === 'okx'
-      ? { name, environment: venue, ...values, limits, remember }
-      : { name, environment: venue, fields: values, limits, remember };
+  const { name, venue, values, limits, remember, accountId } = input;
+  const body = {
+    name,
+    environment: venue,
+    ...(target.id === 'okx' ? values : { fields: values }),
+    limits,
+    remember,
+    ...(accountId && { accountId }),
+  };
   return api.post<{ warnings?: string[] }>(`/exchange/${target.id}/connect`, body);
 }
 
@@ -129,7 +136,7 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
 
   const connect = async () => {
     setBusy(true);
-    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked }));
+    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked, accountId: preset?.accountId }));
     setBusy(false);
     if (answer) {
       toast('info', t('Connected to {name}.', { name: target.name }));
@@ -225,9 +232,34 @@ export function ArmLimits({ limits }: Readonly<{ limits: RiskSettings }>) {
   );
 }
 
-/** `reason` says what is waiting on the arm, such as starting an agent; `onArmed` then does it. */
-export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ status: ExchangeStatus; onClose(): void; onArmed?(): void; reason?: string }>) {
-  const [phrase, setPhrase] = useState('');
+/**
+ * Arms the session in `status`, whose ceilings were on screen. When the server refuses, the
+ * account may have been connected again since, so its status is read anew before the refusal is
+ * passed on.
+ */
+export async function postArm(status: ExchangeStatus, confirmation: string) {
+  try {
+    return await api.post<{ ok: true }>(`/exchange/${exchangeIdOf(status.venue)}/${status.accountId}/arm`, { confirmation, sessionId: status.sessionId });
+  } catch (error) {
+    await useApp.getState().refresh(['exchange']);
+    throw error;
+  }
+}
+
+/** What was typed, unless it was typed under the ceilings of another session than `status` has. */
+export const phraseFor = (typed: { phrase: string; sessionId?: string }, status: ExchangeStatus): string =>
+  typed.sessionId === status.sessionId ? typed.phrase : '';
+
+/**
+ * `reason` says what is waiting on the arm, such as starting an agent; `onArmed` then does it.
+ * `opened` is the account as the owner clicked it. The dialog follows the account from there: once
+ * it is connected again its ceilings may differ, so they are shown anew and the phrase starts over.
+ */
+export function ArmDialog({ status: opened, onClose, onArmed, reason }: Readonly<{ status: ExchangeStatus; onClose(): void; onArmed?(): void; reason?: string }>) {
+  const status = useApp((s) => s.exchange.find((e) => e.accountId === opened.accountId)) ?? opened;
+  const [openedSession] = useState(opened.sessionId);
+  const [typed, setTyped] = useState<{ phrase: string; sessionId?: string }>({ phrase: '' });
+  const phrase = phraseFor(typed, status);
   const [busy, setBusy] = useState(false);
   // Cancelling while the arm request is in flight must not start what was waiting on it, such
   // as an Auto agent on real money. The account may still end up armed: the server decides.
@@ -243,7 +275,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
     const current = cancellable();
     request.current = current;
     setBusy(true);
-    const ok = await attempt(() => api.post(`/exchange/${exchangeIdOf(status.venue)}/${status.accountId}/arm`, { confirmation: phrase }));
+    const ok = await attempt(() => postArm(status, phrase));
     current.live(() => {
       setBusy(false);
       if (ok) {
@@ -255,10 +287,15 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   return (
     <Dialog open onOpenChange={close} title={t('Arm {name}?', { name: status.name })} description={t('Arming allows real orders from you and from running agents. It ends at Stop All, Disarm, or a backend restart, even when the key is saved.')}>
       {reason && <p className="mb-3 text-[13px] text-ink-2" data-testid="arm-reason">{reason}</p>}
+      {status.sessionId !== openedSession && (
+        <p role="alert" className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="arm-changed">
+          {t("This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.")}
+        </p>
+      )}
       <ArmLimits limits={status.limits} />
       <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="arm-dyor">{t(DYOR_NOTICE)}</p>
       <Field label={t('Type {phrase} to confirm', { phrase: ARM_PHRASE })}>
-        <Input autoComplete="off" value={phrase} onChange={(e) => setPhrase(e.target.value)} aria-label={t('Arm confirmation')} />
+        <Input autoComplete="off" value={phrase} onChange={(e) => setTyped({ phrase: e.target.value, sessionId: status.sessionId })} aria-label={t('Arm confirmation')} />
       </Field>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={close}>{t('Cancel')}</Button>

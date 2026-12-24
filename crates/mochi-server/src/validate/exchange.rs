@@ -23,6 +23,12 @@ const CONFIRMATION: StringRule = StringRule {
     max: Some(100),
     ..StringRule::PLAIN
 };
+/// An account or session id, which the server made itself.
+const ID: StringRule = StringRule {
+    min: Some(1),
+    max: Some(100),
+    ..StringRule::PLAIN
+};
 
 /// `POST /api/exchange/okx/connect`. No `Debug`, so the key cannot reach a log, and the key is
 /// wiped when the connect is done.
@@ -41,11 +47,15 @@ pub struct OkxConnectInput {
     pub limits: RiskSettings,
     #[zeroize(skip)]
     pub remember: bool,
+    /// The account the owner chose to reconnect. Absent on a first connect.
+    #[zeroize(skip)]
+    pub account_id: Option<String>,
 }
 
 /// `POST /api/exchange/{exchange}/connect`: the plugin's credential fields by name. No `Debug`,
 /// so the key cannot reach a log, and its values are wiped when the connect is done.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExchangeConnectInput {
     pub name: String,
     /// One of the exchange's own environments, e.g. `BYBIT_DEMO`.
@@ -53,6 +63,8 @@ pub struct ExchangeConnectInput {
     pub fields: BTreeMap<String, String>,
     pub limits: RiskSettings,
     pub remember: bool,
+    /// The account the owner chose to reconnect. Absent on a first connect.
+    pub account_id: Option<String>,
 }
 
 impl Drop for ExchangeConnectInput {
@@ -91,6 +103,7 @@ pub fn exchange_connect(
             ai::risk,
         );
         fields.defaulted("remember", json!(false), check_bool);
+        fields.optional("accountId", |v| check_string(v, &ID));
         fields.strict()
     });
     let value = checked.map_err(|issues| ApiError::bad_request(format_issues(&issues)))?;
@@ -155,8 +168,12 @@ pub fn credential_refusal(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArmInput {
     pub confirmation: String,
+    /// `ExchangeStatus::session_id` as the owner was shown it. Optional here only so that a
+    /// request without it is told what to send: `Runtime::arm` refuses it.
+    pub session_id: Option<String>,
 }
 
 /// `OkxCredentialsSchema.extend({...})`: the credentials' keys first, then the extension's.
@@ -173,12 +190,14 @@ pub(super) fn okx_connect(input: Input) -> Checked {
         ai::risk,
     );
     fields.defaulted("remember", json!(false), check_bool);
+    fields.optional("accountId", |v| check_string(v, &ID));
     fields.strict()
 }
 
 pub(super) fn arm(input: Input) -> Checked {
     let mut fields = Fields::new(input)?;
     fields.required("confirmation", |v| check_string(v, &CONFIRMATION));
+    fields.optional("sessionId", |v| check_string(v, &ID));
     fields.strict()
 }
 
