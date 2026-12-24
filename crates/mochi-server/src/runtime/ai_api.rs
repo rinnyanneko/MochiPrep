@@ -1,12 +1,66 @@
 //! API-owned agent configuration, and the removal of old demo data. Analysis stays in the runner.
+use super::plugins::display_name;
 use super::{unix_ms, Runtime};
-use crate::{error::ApiError, validate::AgentInput};
+use crate::{
+    error::ApiError,
+    validate::{AgentInput, AutoPairsInput},
+};
 use mochi_core::paper::PaperStore;
-use mochi_domain::Topic;
+use mochi_domain::{AccountVenue, DataSource, ExchangeId, PaperAccount, Timeframe, Topic};
 use mochi_store::{delete_setting, rows};
 use serde_json::{value::to_raw_value, Value};
 
+const HOUR_MS: i64 = 3_600_000;
+
 impl Runtime {
+    /// Why an agent on `account` cannot choose its own pairs. A replay holds only pairs the owner
+    /// picked beforehand, so a choice among them would look better than it is; and a Demo or real
+    /// account waits until its results cover every pair an agent has traded.
+    pub fn auto_pairs_refusal(&self, account: &PaperAccount) -> Option<String> {
+        if account.venue != AccountVenue::Paper {
+            return Some("AUTO pairs work only on live paper accounts for now".into());
+        }
+        if account.source == DataSource::Replay {
+            return Some(
+                "AUTO pairs do not work in the replay, which holds only the pairs you chose".into(),
+            );
+        }
+        let exchange = account.market();
+        if exchange == ExchangeId::okx() && self.feeds.okx.has_market_summary() {
+            return None;
+        }
+        if !self.exchange_feeds_online {
+            return Some(
+                "AUTO pairs need live market data, which is turned off (MOCHIPREP_OFFLINE=1)"
+                    .into(),
+            );
+        }
+        // Another exchange's feed may not run yet, so its plugin's manifest says what it can do.
+        match self.plugins.venue(&exchange) {
+            Err(missing) => Some(missing.message().to_string()),
+            Ok((_, manifest))
+                if exchange != ExchangeId::okx()
+                    && manifest
+                        .feed
+                        .as_ref()
+                        .is_some_and(|feed| feed.market_summary) =>
+            {
+                None
+            }
+            Ok(_) => Some(format!(
+                "Update the {} plugin: this version cannot list the whole market",
+                display_name(&exchange)
+            )),
+        }
+    }
+    fn assert_auto_pairs(&self, input: &AgentInput) -> Result<(), ApiError> {
+        if input.auto_pairs.is_none() {
+            return Ok(());
+        }
+        let account = self.require_account(&input.account_id)?;
+        self.auto_pairs_refusal(&account)
+            .map_or(Ok(()), |text| Err(ApiError::bad_request(text)))
+    }
     pub fn assert_agent_refs(
         &self,
         provider: &str,
@@ -51,25 +105,22 @@ impl Runtime {
         let exchange = Self::market_exchange(&account);
         Err(ApiError::bad_request(format!(
             "Trailing stops are not available on {}. Turn them off for this agent.",
-            super::plugins::display_name(&exchange)
+            display_name(&exchange)
         )))
     }
     pub fn create_agent(&mut self, input: AgentInput) -> Result<rows::Agent, ApiError> {
         let symbols = input.pairs();
         self.assert_agent_refs(&input.provider_id, &input.account_id, &symbols)?;
         self.assert_agent_trailing(&input)?;
+        self.assert_auto_pairs(&input)?;
         let agent = rows::Agent {
             id: format!("agent_{}", uuid::Uuid::new_v4()),
             name: input.name,
             provider_id: input.provider_id,
             model: input.model,
-            symbol: symbols[0].clone(),
+            symbol: symbols.first().cloned().unwrap_or_default(),
             symbols,
-            timeframe: serde_json::to_value(input.timeframe)
-                .expect("timeframe")
-                .as_str()
-                .expect("timeframe string")
-                .into(),
+            timeframe: timeframe_text(input.timeframe),
             strategy: input.strategy,
             account_id: input.account_id,
             risk: to_raw_value(&input.risk).map_err(|e| self.api_error(e))?,
@@ -78,7 +129,7 @@ impl Runtime {
             use_news: input.use_news,
             allow_trailing_stop: input.allow_trailing_stop,
             learn_from_trades: input.learn_from_trades,
-            auto_pairs: None,
+            auto_pairs: input.auto_pairs.map(first_scan),
             status: "IDLE".into(),
             running: false,
             next_run_at: None,
@@ -95,10 +146,11 @@ impl Runtime {
     pub fn update_agent(&mut self, id: &str, input: AgentInput) -> Result<rows::Agent, ApiError> {
         self.assert_agent_refs(&input.provider_id, &input.account_id, &input.pairs())?;
         self.assert_agent_trailing(&input)?;
+        self.assert_auto_pairs(&input)?;
         let mut agent = self.api_agent(id)?;
         self.assert_agent_editable(id)?;
+        let source = self.require_account(&input.account_id)?.source;
         if agent.running && agent.account_id != input.account_id {
-            let source = self.require_account(&input.account_id)?.source;
             let previous = self
                 .engine()
                 .store()
@@ -111,6 +163,11 @@ impl Runtime {
         let moved = agent.account_id != input.account_id;
         let before = agent.symbols.clone();
         apply_input(&mut agent, input)?;
+        // With no pairs it was waiting for its next scan, which may have moved or be gone.
+        if agent.running && before.is_empty() {
+            let scan = agent.auto_pairs.as_ref().and_then(|auto| auto.next_scan_at);
+            agent.next_run_at = scan.or_else(|| Some(self.market_now(source)));
+        }
         rows::save_agent(self.connection(), &agent).map_err(|e| self.api_error(e))?;
         // What the agent saw, and any OKX order still settling, belong to the old account. On
         // the new one it starts over: pairs seen there for the first time are only recorded.
@@ -223,18 +280,69 @@ impl Runtime {
         Ok(())
     }
 }
-fn apply_input(agent: &mut rows::Agent, input: AgentInput) -> Result<(), ApiError> {
-    let symbols = input.pairs();
-    agent.name = input.name;
-    agent.provider_id = input.provider_id;
-    agent.model = input.model;
-    agent.symbol = symbols[0].clone();
-    agent.symbols = symbols;
-    agent.timeframe = serde_json::to_value(input.timeframe)
+fn timeframe_text(timeframe: Timeframe) -> String {
+    serde_json::to_value(timeframe)
         .expect("timeframe")
         .as_str()
         .expect("timeframe string")
-        .into();
+        .into()
+}
+/// AUTO pairs just turned on: the first scan is due.
+fn first_scan(settings: AutoPairsInput) -> rows::AutoPairs {
+    rows::AutoPairs {
+        max_pairs: settings.max_pairs,
+        scan_hours: settings.scan_hours,
+        exclude: settings.exclude,
+        next_scan_at: None,
+        failures: 0,
+        leaving: Vec::new(),
+        problem: None,
+    }
+}
+/// Where the agent's scans stand once `input` is saved. What a scan is asked makes a new one due;
+/// another name or risk limit does not cost one, and a shorter wait brings the next one forward.
+fn scans_after(agent: &rows::Agent, input: &AgentInput, now: i64) -> Option<rows::AutoPairs> {
+    let next = first_scan(input.auto_pairs.clone()?);
+    let Some(before) = &agent.auto_pairs else {
+        return Some(next);
+    };
+    // The old pairs were chosen for the other account.
+    if agent.account_id != input.account_id {
+        return Some(next);
+    }
+    let sorted = |list: &[String]| {
+        let mut list = list.to_vec();
+        list.sort();
+        list
+    };
+    let same = before.max_pairs == next.max_pairs
+        && sorted(&before.exclude) == sorted(&next.exclude)
+        && agent.strategy == input.strategy
+        && agent.timeframe == timeframe_text(input.timeframe);
+    let soonest = now + i64::from(next.scan_hours) * HOUR_MS;
+    Some(rows::AutoPairs {
+        next_scan_at: before
+            .next_scan_at
+            .filter(|_| same)
+            .map(|at| at.min(soonest)),
+        failures: before.failures,
+        leaving: before.leaving.clone(),
+        problem: before.problem.clone(),
+        ..next
+    })
+}
+fn apply_input(agent: &mut rows::Agent, input: AgentInput) -> Result<(), ApiError> {
+    let auto_pairs = scans_after(agent, &input, unix_ms());
+    if auto_pairs.is_none() {
+        agent.set_pairs(input.pairs());
+    } else if agent.account_id != input.account_id {
+        agent.set_pairs(Vec::new());
+    }
+    agent.auto_pairs = auto_pairs;
+    agent.name = input.name;
+    agent.provider_id = input.provider_id;
+    agent.model = input.model;
+    agent.timeframe = timeframe_text(input.timeframe);
     agent.strategy = input.strategy;
     agent.account_id = input.account_id;
     agent.risk = to_raw_value(&input.risk).map_err(|e| ApiError::bad_request(e.to_string()))?;

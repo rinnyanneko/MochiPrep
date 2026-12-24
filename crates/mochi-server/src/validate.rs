@@ -23,7 +23,7 @@ use crate::runtime::MAX_REPLAY_PAIRS;
 mod ai;
 mod exchange;
 mod vault;
-pub use ai::{AgentInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
+pub use ai::{AgentInput, AutoPairsInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
 pub use exchange::{
     credential_refusal, exchange_connect, ArmInput, ExchangeConnectInput, OkxConnectInput,
     PluginApproveInput, PluginInstallInput,

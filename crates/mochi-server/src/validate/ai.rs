@@ -52,6 +52,18 @@ pub struct AgentInput {
     pub allow_trailing_stop: bool,
     #[serde(default)]
     pub learn_from_trades: bool,
+    /// Set: the agent chooses its own pairs, and `symbols` is not used.
+    #[serde(default)]
+    pub auto_pairs: Option<AutoPairsInput>,
+}
+/// What the owner sets of an agent's [`mochi_store::rows::AutoPairs`]. Where its scans stand is
+/// the runtime's to say.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPairsInput {
+    pub max_pairs: u32,
+    pub scan_hours: u32,
+    pub exclude: Vec<String>,
 }
 const POSITIVE: NumberRule = NumberRule {
     int: false,
@@ -270,8 +282,11 @@ pub(super) fn agent_input(input: Input) -> Checked {
     f.required("name", |v| check_string(v, &StringRule::trimmed(60)));
     f.required("providerId", nonempty);
     f.required("model", |v| check_string(v, &StringRule::trimmed(120)));
-    // `symbols` is the list; a body without it is checked as Node's one-pair `symbol`.
-    if f.input.contains_key("symbols") {
+    let auto = f.input.get("autoPairs");
+    if auto.is_some_and(|settings| !settings.is_null()) {
+        f.optional("symbols", |v| maybe_empty(v, agent_symbols));
+    } else if f.input.contains_key("symbols") {
+        // The list; a body without it is checked as Node's one-pair `symbol`.
         f.required("symbols", agent_symbols);
     } else {
         f.required("symbol", |v| check_string(v, &SYMBOL));
@@ -280,12 +295,42 @@ pub(super) fn agent_input(input: Input) -> Checked {
     f.required("strategy", strategy);
     f.required("accountId", nonempty);
     agent_settings(&mut f);
+    f.nullish("autoPairs", auto_pairs);
     f.strict()
 }
+/// The most pairs an agent can be told never to choose.
+const MAX_EXCLUDED: usize = 100;
+fn auto_pairs(input: Input) -> Checked {
+    let mut f = Fields::new(input)?;
+    f.required("maxPairs", |v| {
+        check_number(v, &NumberRule::int(1.0, MAX_AGENT_SYMBOLS as f64))
+    });
+    f.required("scanHours", |v| match v {
+        Some(Value::Number(n)) if n.as_u64().is_some_and(|h| [1, 4, 12, 24].contains(&h)) => {
+            Ok(json!(n))
+        }
+        _ => Err(vec![Issue::new("expected 1, 4, 12 or 24")]),
+    });
+    f.defaulted("exclude", json!([]), |v| {
+        let too_many = format!("at most {MAX_EXCLUDED} pairs can be left out");
+        maybe_empty(v, |v| pair_list(v, MAX_EXCLUDED, &too_many))
+    });
+    f.strict()
+}
+/// An empty list, or one `check` accepts.
+fn maybe_empty(input: Input, check: impl Fn(Input) -> Checked) -> Checked {
+    match input {
+        Some(Value::Array(items)) if items.is_empty() => Ok(json!([])),
+        other => check(other),
+    }
+}
 impl AgentInput {
-    /// The pairs to trade: the validated list, or the one pair of an older client.
+    /// The pairs to trade: the validated list, or the one pair of an older client. None for an
+    /// agent that chooses its own.
     pub fn pairs(&self) -> Vec<String> {
-        if self.symbols.is_empty() {
+        if self.auto_pairs.is_some() {
+            Vec::new()
+        } else if self.symbols.is_empty() {
             self.symbol.iter().cloned().collect()
         } else {
             self.symbols.clone()
