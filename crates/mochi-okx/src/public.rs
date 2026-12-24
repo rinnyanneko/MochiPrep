@@ -9,12 +9,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use mochi_decimal::Dec;
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{Candle, DataSource, InstrumentSpecification, Quote, Timeframe};
-use mochi_plugin_sdk::feed::{js_number, js_to_string, whole_ms, FeedProtocol, Merge, Rest};
+use mochi_domain::{Candle, DataSource, InstrumentSpecification, MarketSummary, Quote, Timeframe};
+use mochi_plugin_sdk::feed::{
+    js_number, js_to_string, summary_row, whole_ms, FeedProtocol, Merge, Rest, SummaryFields,
+};
 use serde_json::{json, Value};
 
-use crate::instrument_parse::parse_okx_instruments;
+use crate::instrument_parse::{parse_okx_instrument, parse_okx_instruments};
 
 pub use mochi_plugin_sdk::feed::{
     backoff, BoxFuture, Connection, HttpReply, NetTransport, Partial, Transport, CANDLE_CACHE,
@@ -119,6 +122,25 @@ fn with_ticker(current: Partial, row: &Value) -> Partial {
         ts: Some(js_number(row.get("ts"))),
         ..current
     }
+}
+
+/// A contract's row in the market summary, from its ticker. OKX gives a swap's turnover in coins
+/// (`volCcy24h`), so it is priced at the last trade.
+fn summary_of(symbol: String, contract: &Value, ticker: &Value) -> Option<MarketSummary> {
+    let last = text_field(ticker, "last")?;
+    let coins = Dec::parse(&text_field(ticker, "volCcy24h")?).ok()?;
+    let turnover = coins.mul(&Dec::parse(&last).ok()?).to_fixed();
+    let fields = SummaryFields {
+        last: Some(last),
+        bid: text_field(ticker, "bidPx"),
+        ask: text_field(ticker, "askPx"),
+        open: text_field(ticker, "open24h"),
+        high: text_field(ticker, "high24h"),
+        low: text_field(ticker, "low24h"),
+        turnover: Some(turnover),
+        listed_at: whole_ms(js_number(contract.get("listTime"))).filter(|ms| *ms > 0),
+    };
+    summary_row(symbol, fields)
 }
 
 /// `${value}` in a JS template, for the parts of an OKX error envelope.
@@ -264,6 +286,30 @@ impl FeedProtocol for OkxFeed {
     async fn instruments(&self, rest: &Rest) -> Result<Vec<InstrumentSpecification>, String> {
         let rows = get(rest, "/api/v5/public/instruments?instType=SWAP").await?;
         parse_okx_instruments(&rows).map_err(|e| e.to_string())
+    }
+
+    /// Sorted by symbol. No spec comes from this answer, so a contract that cannot be read is
+    /// left out here, where `instruments` fails.
+    async fn market_summary(&self, rest: &Rest) -> Result<Vec<MarketSummary>, String> {
+        let (tickers, contracts) = tokio::join!(
+            get(rest, "/api/v5/market/tickers?instType=SWAP"),
+            get(rest, "/api/v5/public/instruments?instType=SWAP"),
+        );
+        let (tickers, contracts) = (tickers?, contracts?);
+        let by_id: HashMap<&str, &Value> = tickers
+            .iter()
+            .filter_map(|row| Some((row.get("instId")?.as_str()?, row)))
+            .collect();
+        let mut rows: Vec<_> = contracts
+            .iter()
+            .filter_map(|contract| {
+                let spec = parse_okx_instrument(contract).ok()??;
+                let ticker = by_id.get(contract.get("instId")?.as_str()?)?;
+                summary_of(spec.symbol, contract, ticker)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        Ok(rows)
     }
 
     /// OKX answers at most [`HISTORY_PAGE`] bars a request, newest first, so this pages back
