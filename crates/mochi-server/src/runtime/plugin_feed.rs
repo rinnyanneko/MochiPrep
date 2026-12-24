@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use mochi_domain::{
-    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
+    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, MarketSummary, Quote,
+    Timeframe,
 };
 use mochi_exchange::venue::VenueError;
 use mochi_plugin_host::{CallError, HostError, PluginLink, Supervisor};
@@ -59,6 +60,8 @@ struct Inner {
     /// The plugin's name, for the texts it is named in.
     name: String,
     history_page: usize,
+    /// The plugin's manifest declares `market_summary`.
+    market_summary: bool,
     state: Mutex<State>,
     quotes: mpsc::Sender<Quote>,
     statuses: mpsc::UnboundedSender<FeedStatus>,
@@ -170,6 +173,7 @@ impl PluginFeed {
             supervisor,
             name: manifest.name.clone(),
             history_page: feed.history_page,
+            market_summary: feed.market_summary,
             state: Mutex::new(state),
             quotes,
             statuses,
@@ -428,6 +432,20 @@ impl LiveFeed for PluginFeed {
     fn history_page(&self) -> Option<usize> {
         (self.inner.history_page > 0).then_some(self.inner.history_page)
     }
+
+    fn has_market_summary(&self) -> bool {
+        self.inner.market_summary
+    }
+
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
+        if !self.inner.market_summary {
+            let name = &self.inner.name;
+            let refusal =
+                format!("Update the {name} plugin: this version cannot list the whole market");
+            return Box::pin(async { Err(refusal) });
+        }
+        Box::pin(self.request(Request::MarketSummary, None))
+    }
 }
 
 #[cfg(test)]
@@ -441,6 +459,10 @@ mod tests {
             starts.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {})
         }));
+        feed_on(source, manifest)
+    }
+
+    fn feed_on(source: mochi_plugin_host::PluginSource, manifest: &Manifest) -> PluginFeed {
         let supervisor = Arc::new(Supervisor::new(
             source,
             Arc::new(|text: &str| text.to_string()),
@@ -479,6 +501,117 @@ mod tests {
         let refused = bybit.list_instruments(true).await;
         assert!(refused.is_err());
         assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    /// A plugin from before the request existed would answer it as invalid; the owner is told
+    /// what to do instead, and the plugin is not started for it.
+    #[tokio::test]
+    async fn an_older_plugin_is_never_asked_for_its_market() {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let mut manifest = mochi_exchange_bybit::manifest();
+        assert!(feed(&manifest, starts.clone()).has_market_summary());
+        manifest.feed.as_mut().unwrap().market_summary = false;
+        let older = feed(&manifest, starts.clone());
+        assert!(!older.has_market_summary());
+        assert_eq!(
+            older.market_summary().await.unwrap_err(),
+            "Update the Bybit plugin: this version cannot list the whole market"
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn every_feed_says_why_it_has_no_market_summary() {
+        use super::super::live_feed::{NeedsPluginFeed, OfflineFeed, SwitchFeed, OFFLINE_TEXT};
+        let offline = OfflineFeed;
+        assert!(!offline.has_market_summary());
+        assert_eq!(offline.market_summary().await.unwrap_err(), OFFLINE_TEXT);
+        let stuck = NeedsPluginFeed::cannot_start("no".into());
+        assert!(!stuck.has_market_summary());
+        assert_eq!(stuck.market_summary().await.unwrap_err(), "no");
+
+        // The runtime holds OKX's feed behind a switch, which must pass both on.
+        let bybit = feed(&mochi_exchange_bybit::manifest(), Arc::default());
+        let switch = SwitchFeed::new(Arc::new(bybit));
+        assert!(switch.has_market_summary());
+        switch.replace(Arc::new(OfflineFeed));
+        assert!(!switch.has_market_summary());
+        assert_eq!(switch.market_summary().await.unwrap_err(), OFFLINE_TEXT);
+    }
+
+    /// Bybit's public REST with one contract.
+    struct OneContract;
+
+    impl mochi_exchange_bybit::mochi_bybit::public::Transport for OneContract {
+        fn get(
+            &self,
+            url: String,
+        ) -> mochi_plugin_sdk::feed::BoxFuture<
+            'static,
+            Result<mochi_plugin_sdk::feed::HttpReply, String>,
+        > {
+            let row = if url.contains("/v5/market/tickers") {
+                serde_json::json!({
+                    "symbol": "SOLUSDT", "lastPrice": "100", "bid1Price": "99.9",
+                    "ask1Price": "100.1", "prevPrice24h": "90", "highPrice24h": "110",
+                    "lowPrice24h": "80", "turnover24h": "2500000.5"
+                })
+            } else {
+                serde_json::json!({
+                    "symbol": "SOLUSDT", "contractType": "LinearPerpetual", "status": "Trading",
+                    "quoteCoin": "USDT", "settleCoin": "USDT", "launchTime": "1634000000000",
+                    "lotSizeFilter": { "qtyStep": "0.1", "minOrderQty": "0.1" },
+                    "priceFilter": { "tickSize": "0.01" }, "leverageFilter": { "maxLeverage": "50" }
+                })
+            };
+            let body = serde_json::json!({
+                "retCode": 0, "retMsg": "OK", "result": { "list": [row] }, "time": 1
+            });
+            Box::pin(async move {
+                Ok(mochi_plugin_sdk::feed::HttpReply {
+                    status: 200,
+                    body: body.to_string().into_bytes(),
+                })
+            })
+        }
+
+        fn dial(
+            &self,
+            _url: String,
+        ) -> mochi_plugin_sdk::feed::BoxFuture<
+            'static,
+            std::io::Result<Box<dyn mochi_plugin_sdk::feed::Connection>>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// The whole way: this feed, the plugin's own program, and the exchange behind it.
+    #[tokio::test]
+    async fn a_plugins_market_summary_reaches_the_core() {
+        let source = mochi_plugin_host::PluginSource::InProcess(Arc::new(|input, output| {
+            let options = mochi_exchange_bybit::BybitPluginOptions {
+                feed_transport: Some(Arc::new(OneContract)),
+                ..Default::default()
+            };
+            let input = tokio::io::BufReader::new(input);
+            Box::pin(mochi_exchange_bybit::serve(input, output, options))
+        }));
+        let bybit = feed_on(source, &mochi_exchange_bybit::manifest());
+        assert_eq!(
+            bybit.market_summary().await.unwrap(),
+            [MarketSummary {
+                symbol: "SOLUSDT".into(),
+                last: "100".into(),
+                bid: "99.9".into(),
+                ask: "100.1".into(),
+                open_24h: "90".into(),
+                high_24h: "110".into(),
+                low_24h: "80".into(),
+                turnover_24h: "2500000.5".into(),
+                listed_at: Some(1_634_000_000_000),
+            }]
+        );
     }
 
     /// A quote on its way when its pair was removed is dropped: kept, it would look current

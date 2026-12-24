@@ -344,6 +344,17 @@ async fn quotes_stream_as_events() {
     plugin.finish().await;
 }
 
+/// The core asks only a plugin that declares it, so the manifest and the answer go together.
+#[tokio::test]
+async fn market_summary_is_declared_and_answered() {
+    assert!(manifest().feed.unwrap().market_summary);
+    let mut plugin = start();
+    let rows = plugin.ok(2, Request::MarketSummary).await;
+    // This OKX lists nothing.
+    assert_eq!(rows, json!([]));
+    plugin.finish().await;
+}
+
 #[tokio::test]
 async fn history_bars_reports_progress() {
     let mut plugin = start();

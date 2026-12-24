@@ -64,6 +64,8 @@ pub enum Request {
         start: i64,
         minutes: usize,
     },
+    /// Sent only to a plugin whose manifest declares `feed.market_summary`.
+    MarketSummary,
 }
 
 /// One call per async `VenueAdapter` method, with the same parameter names. The sync methods

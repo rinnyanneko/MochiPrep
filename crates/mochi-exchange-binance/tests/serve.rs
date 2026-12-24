@@ -63,6 +63,8 @@ impl public::Transport for PublicBinance {
                 ]])
                 .to_string(),
             )
+        } else if url.contains("/fapi/v1/exchangeInfo") {
+            json_reply(json!({ "symbols": [] }).to_string())
         } else {
             json_reply(json!([]).to_string())
         }
@@ -321,6 +323,17 @@ async fn quotes_stream_from_both_sockets() {
     );
     assert_eq!((quote.mark.as_str(), quote.mark_estimated), ("0.2", true));
     assert_eq!(plugin.ok(3, Request::FeedStop).await, Value::Null);
+    plugin.finish().await;
+}
+
+/// The core asks only a plugin that declares it, so the manifest and the answer go together.
+#[tokio::test]
+async fn market_summary_is_declared_and_answered() {
+    assert!(manifest().feed.unwrap().market_summary);
+    let (mut plugin, _dialled) = start();
+    let rows = plugin.ok(2, Request::MarketSummary).await;
+    // This Binance lists nothing.
+    assert_eq!(rows, json!([]));
     plugin.finish().await;
 }
 

@@ -124,6 +124,10 @@ pub struct FeedInfo {
     /// not tradable, until a bracket read completes it. Absent is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instruments_partial: bool,
+    /// The feed answers `market_summary`: prices, 24-hour turnover and listing time of every
+    /// tradable contract at once. Absent is false, and the core then never asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub market_summary: bool,
 }
 
 /// How the exchange's own instrument id follows from a symbol. The engine asks synchronously, so

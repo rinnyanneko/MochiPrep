@@ -23,7 +23,7 @@ pub use accounting::{
 pub use instruments::{
     default_instrument, default_instruments, AssetKind, InstrumentSpecification, DEFAULT_SYMBOLS,
 };
-pub use market::{Candle, DataSource, Quote, Timeframe};
+pub use market::{Candle, DataSource, MarketSummary, Quote, Timeframe};
 pub use server::{
     FeedState, FeedStatus, NewsItem, NewsSource, ReplayPair, ReplayState, ServerEvent, ToastLevel,
     Topic, VaultStatus,

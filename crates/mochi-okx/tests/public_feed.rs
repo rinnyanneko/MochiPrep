@@ -541,6 +541,81 @@ async fn candle_cache_3s() {
     assert_eq!(list_hits(), 3);
 }
 
+/// The rows come from OKX's tickers and its contract list together.
+#[tokio::test(start_paused = true)]
+async fn market_summary_joins_tickers_and_contracts() {
+    fn contract(base: &str, contract_value: &str) -> Value {
+        json!({
+            "instId": format!("{base}-USDT-SWAP"), "settleCcy": "USDT", "ctType": "linear",
+            "state": "live", "ruleType": "normal", "instCategory": "1", "ctValCcy": base,
+            "ctVal": contract_value, "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.00001",
+            "lever": "75", "listTime": "1600000000000"
+        })
+    }
+    fn ticker(inst_id: &str, ask: &str) -> Value {
+        json!({
+            "instId": inst_id, "last": "0.1", "bidPx": "0.0999", "askPx": ask, "open24h": "0.09",
+            "high24h": "0.11", "low24h": "0.08", "volCcy24h": "1000000", "vol24h": "1000"
+        })
+    }
+    let rest = Router::new().fallback(|uri: Uri| async move {
+        let data = if uri.path().ends_with("/market/tickers") {
+            json!([
+                ticker("XRP-USDT-SWAP", "0.1001"),
+                ticker("DOGE-USDT-SWAP", "0.1001"),
+                // Nobody offers it now.
+                ticker("PEPE-USDT-SWAP", ""),
+                ticker("BAD-USDT-SWAP", "0.1001"),
+                // Not contracts MochiPrep trades: no contract row, and a coin-margined one.
+                ticker("EUR-USDT-SWAP", "0.1001"),
+                ticker("DOGE-USD-SWAP", "0.1001"),
+            ])
+        } else {
+            json!([
+                contract("XRP", "100"),
+                contract("DOGE", "1000"),
+                contract("PEPE", "1000"),
+                // One contract OKX describes badly takes only itself out.
+                contract("BAD", "x"),
+            ])
+        };
+        axum::Json(json!({ "code": "0", "msg": "", "data": data })).into_response()
+    });
+    let (fake, _sockets) = FakeOkx::new(rest);
+    let feed = OkxPublicFeed::with_transport(REST, WS, fake.clone());
+    let rows = feed.market_summary().await.unwrap();
+    let symbols: Vec<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
+    assert_eq!(symbols, ["DOGEUSDT", "XRPUSDT"]);
+    assert_eq!(
+        serde_json::to_value(&rows[0]).unwrap(),
+        json!({
+            "symbol": "DOGEUSDT", "last": "0.1", "bid": "0.0999", "ask": "0.1001",
+            "open24h": "0.09", "high24h": "0.11", "low24h": "0.08",
+            // Coins times price: OKX gives a swap's turnover in coins only.
+            "turnover24h": "100000",
+            "listedAt": 1_600_000_000_000i64
+        })
+    );
+    assert_eq!(fake.gets_matching("/market/tickers?instType=SWAP").len(), 1);
+}
+
+/// Half a market would look like a whole one with fewer pairs.
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_fails_the_market_summary() {
+    for failing in ["/market/tickers", "/public/instruments"] {
+        let rest = Router::new().fallback(move |uri: Uri| async move {
+            if uri.path().ends_with(failing) {
+                return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            axum::Json(json!({ "code": "0", "msg": "", "data": [] })).into_response()
+        });
+        let (fake, _sockets) = FakeOkx::new(rest);
+        let feed = OkxPublicFeed::with_transport(REST, WS, fake);
+        let error = feed.market_summary().await.unwrap_err();
+        assert_eq!(error, "OKX HTTP 503", "{failing}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn rest_failures_and_timeouts_have_nodes_texts() {
     let (fake, _sockets) = FakeOkx::new(

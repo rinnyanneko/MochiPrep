@@ -2843,6 +2843,7 @@ name = "mochi-plugin-sdk"
 version = "0.3.0"
 dependencies = [
  "futures-util",
+ "mochi-decimal",
  "mochi-domain",
  "mochi-exchange",
  "mochi-plugin-protocol",

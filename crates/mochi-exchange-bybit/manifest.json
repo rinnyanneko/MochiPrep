@@ -27,6 +27,6 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "Bybit public", "history_page": 1000 },
+  "feed": { "provider": "Bybit public", "history_page": 1000, "market_summary": true },
   "ip_refusal_codes": ["10010"]
 }

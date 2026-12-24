@@ -329,6 +329,14 @@ impl<E: Exchange> Server<E> {
                 });
                 return;
             }
+            Request::MarketSummary => {
+                let (feed, out) = (feed.clone(), self.out.clone());
+                self.feed_tasks.spawn(async move {
+                    let rows = feed.market_summary().await;
+                    out.reply(id, feed_result(rows)).await;
+                });
+                return;
+            }
             Request::HistoryBars {
                 symbol,
                 start,
