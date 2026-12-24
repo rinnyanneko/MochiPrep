@@ -48,6 +48,7 @@ Not decided and in no fixed order, apart from the first in each group being the 
 - **Long only.** A switch that makes the risk checks refuse every SHORT. Today only the strategy text can ask for it, which a model may ignore. With 1x leverage it comes close to spot, apart from funding, and spot would need it anyway.
 - **A baseline in the Arena.** Show buy-and-hold and doing nothing next to the agents, over the same period and after fees, so a rising market does not pass for a good agent.
 - **How confidence turned out.** The model's stated confidence is uncalibrated. Show, per agent, how trades did at each level, so **Min confidence** can be set from a record instead of a guess. Say when there are too few trades to tell.
+- **AUTO on Demo and real accounts.** An agent can choose its own pairs only on live paper accounts. Two things come first: the order-book-aware limits, since a scan can reach thin pairs, and Arena results over every pair an agent has traded, since an exchange agent's row reads only the pairs it has now.
 - **Closed results on Bybit and Binance.** The Arena counts open positions only there, since neither exchange keeps a record that rebuilds a closed position. Look into rebuilding them from the fills MochiPrep has read.
 
 ### Signals from other programs
@@ -84,6 +85,7 @@ Not decided and in no fixed order, apart from the first in each group being the 
 - Editing stops on open positions, and several trailing stops at once on paper, replay and OKX accounts.
 - The exchanges' private WebSocket streams, which bring the next sync forward when an order, position or balance changes. The REST sync stays the one way the account is read.
 - The desktop app: a tray launcher with installers for Windows, macOS and Linux (see [the launcher guide](../LAUNCHER.md)).
+- Agents that choose their own pairs (**AUTO**), on live paper accounts. See the [design](../superpowers/specs/2026-12-24-agent-auto-pairs-design.md).
 - Discord and Telegram bots, a Discord webhook and an RSS feed for notifications. The bots have only run against a simulated Discord and Telegram.
 
 ## What every exchange adapter must meet
