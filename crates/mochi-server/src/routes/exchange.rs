@@ -5,7 +5,8 @@
 //! Every exchange has the same routes under its lowercase id: `/api/exchange/{exchange}/...`.
 //! OKX's keep their exact request shapes: a connect there takes Node's body (`apiKey`,
 //! `secretKey`, `passphrase`), and the other exchanges take `{ name, environment, fields, limits,
-//! remember }` with exactly their plugin's credential fields.
+//! remember }` with exactly their plugin's credential fields. Either may name the account it
+//! reconnects as `accountId`; a key for any other account is then refused.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -112,7 +113,7 @@ async fn connect(
     };
     let connected = state
         .runtime
-        .connect(ExchangeConnect::from(&input), None)
+        .connect(ExchangeConnect::from(&input), input.account_id.clone())
         .await?;
     answer(&state, connected).await
 }
@@ -157,8 +158,9 @@ async fn connect_generic(
         limits: input.limits.clone(),
         remember: input.remember,
     };
+    let account_id = input.account_id.clone();
     drop(input);
-    let connected = state.runtime.connect(connect, None).await?;
+    let connected = state.runtime.connect(connect, account_id).await?;
     answer(state, connected).await
 }
 
@@ -207,7 +209,7 @@ async fn arm_from(
     call(&state, move |r| {
         require_account_on(r, &id, &owner)?;
         let input: ArmInput = validate::parse_input(Schema::Arm, body.as_ref())?;
-        r.arm(&id, &input.confirmation)
+        r.arm(&id, &input.confirmation, input.session_id.as_deref())
     })
     .await?;
     Ok(Json(json!({ "ok": true })))

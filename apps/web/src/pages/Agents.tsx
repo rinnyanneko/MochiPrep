@@ -233,7 +233,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         </div>
       </div>
       <div className="mt-3">
-        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} />
+        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} ceilings={selectedAccount?.liveLimits} />
       </div>
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {stagesDropped && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-dropped">{t('This agent exits in stages, which this account cannot do now. Saving turns that off.')}</p>}

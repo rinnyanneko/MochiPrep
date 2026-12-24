@@ -80,6 +80,10 @@ pub struct ExchangeStatus {
     /// none, which is always so on OKX and Bybit, whose stops come with the entry.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unprotected_fills: Vec<UnprotectedFillView>,
+    /// The connected session, which arming names so that it applies to the `limits` shown with
+    /// it (see `SessionLink::id`). Absent while disconnected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// One of [`ExchangeStatus::unprotected_fills`]: the pair, the side of its position, why its stop
@@ -293,6 +297,17 @@ fn key_warnings(config: &VenueAccountConfig, name: &str) -> Vec<String> {
     warnings
 }
 
+/// The account a connect must turn out to be for. A key for any other is refused before an
+/// account, its ceilings, its session or its saved key changes.
+pub(super) enum BoundTo {
+    /// The account a saved key was saved for, as an unlock reconnects it. It never replaces a
+    /// session: one that is open is the owner's, and so is its arming.
+    SavedKey(String),
+    /// The account the owner chose to reconnect by hand. It replaces that account's session, as
+    /// any connect by hand does.
+    Chosen(String),
+}
+
 /// A connect that registered its session, with what the owner should be told about the key.
 pub struct Connected {
     pub account: PaperAccount,
@@ -375,15 +390,15 @@ async fn contract_refusal(
 
 impl RuntimeHandle {
     /// Node's `connectOkx`: verifies a key before anything can trade on it, then registers the
-    /// session. `expected_account_id` is set when reconnecting saved credentials, which must
-    /// still belong to that account. Runs as its own task, so a client that goes away cannot
-    /// stop it between writing the account and registering its session.
+    /// session. `account_id` is the account the owner chose to reconnect, whose key it must be;
+    /// `None` connects whichever account the key belongs to. Runs as its own task, so a client
+    /// that goes away cannot stop it between writing the account and registering its session.
     pub async fn connect_okx(
         &self,
         input: OkxConnectInput,
-        expected_account_id: Option<String>,
+        account_id: Option<String>,
     ) -> Result<PaperAccount, ApiError> {
-        self.connect_exchange(ExchangeConnect::from(&input), expected_account_id)
+        self.connect_exchange(ExchangeConnect::from(&input), account_id)
             .await
     }
 
@@ -391,9 +406,9 @@ impl RuntimeHandle {
     pub async fn connect_exchange(
         &self,
         input: ExchangeConnect,
-        expected_account_id: Option<String>,
+        account_id: Option<String>,
     ) -> Result<PaperAccount, ApiError> {
-        self.connect(input, expected_account_id)
+        self.connect(input, account_id)
             .await
             .map(|connected| connected.account)
     }
@@ -402,10 +417,11 @@ impl RuntimeHandle {
     pub async fn connect(
         &self,
         input: ExchangeConnect,
-        expected_account_id: Option<String>,
+        account_id: Option<String>,
     ) -> Result<Connected, ApiError> {
         let handle = self.clone();
-        tokio::spawn(async move { handle.connect_now(input, expected_account_id, None).await })
+        let bound_to = account_id.map(BoundTo::Chosen);
+        tokio::spawn(async move { handle.connect_now(input, bound_to, None).await })
             .await
             .unwrap_or_else(|_| Err(internal_error()))
     }
@@ -416,7 +432,7 @@ impl RuntimeHandle {
     pub(super) async fn connect_now(
         &self,
         input: ExchangeConnect,
-        expected_account_id: Option<String>,
+        bound_to: Option<BoundTo>,
         epoch: Option<u64>,
     ) -> Result<Connected, ApiError> {
         let (exchange, _) = exchange_of(&input.environment)
@@ -425,10 +441,10 @@ impl RuntimeHandle {
         // stopped as idle under a connect, and its idle time counts from when the last connect
         // ended. OKX's plugin is never stopped, so its connects are as they were.
         if exchange == ExchangeId::okx() {
-            return self.connect_steps(input, expected_account_id, epoch).await;
+            return self.connect_steps(input, bound_to, epoch).await;
         }
         let _connecting = self.use_plugin(&exchange).await?;
-        self.connect_steps(input, expected_account_id, epoch).await
+        self.connect_steps(input, bound_to, epoch).await
     }
 
     /// Keeps `exchange`'s plugin from being stopped as idle while the guard lives.
@@ -448,21 +464,28 @@ impl RuntimeHandle {
     async fn connect_steps(
         &self,
         input: ExchangeConnect,
-        expected_account_id: Option<String>,
+        bound_to: Option<BoundTo>,
         epoch: Option<u64>,
     ) -> Result<Connected, ApiError> {
         let (exchange, environment) = exchange_of(&input.environment)
             .ok_or_else(|| ApiError::bad_request("Not an exchange environment"))?;
         let remember = input.remember;
         let is_okx = exchange == ExchangeId::okx();
-        // 1. Before any network call: the plugin, then the vault. The quotes the engine checks
-        // orders against are the exchange's own: OKX's live feed, or the feed of the exchange's
-        // plugin, started here with it.
+        // 1. Before any network call: the account the owner chose, the plugin, then the vault. The
+        // quotes the engine checks orders against are the exchange's own: OKX's live feed, or the
+        // feed of the exchange's plugin, started here with it.
         let (gate, plugin, now, live, specs, epoch, vault) = self
             .call({
                 let exchange = exchange.clone();
                 let fields = input.fields.clone();
+                let chosen = match &bound_to {
+                    Some(BoundTo::Chosen(id)) => Some((id.clone(), input.environment.clone())),
+                    _ => None,
+                };
                 move |r| {
+                    if let Some((id, environment)) = chosen {
+                        r.chosen_account(&id, &environment)?;
+                    }
                     let plugin = r.plugins.venue(&exchange)?;
                     if remember && r.vault_status()? != VaultStatus::Unlocked {
                         return Err(ApiError::bad_request(format!(
@@ -589,14 +612,13 @@ impl RuntimeHandle {
             input.environment.clone(),
             input.limits.clone(),
         );
-        let reconnect = expected_account_id.is_some();
+        let from_saved_key = matches!(bound_to, Some(BoundTo::SavedKey(_)));
         let account = self
             .call(move |r| {
-                let account =
-                    r.okx_account(name, venue, uid, master_uid, limits, expected_account_id)?;
+                let account = r.okx_account(name, venue, uid, master_uid, limits, bound_to)?;
                 // Checked before the first sync too, so a connect that will be refused does not
                 // reconcile an account the owner has just disconnected or connected anew.
-                r.registration_refusal(&account, reconnect, epoch)?;
+                r.registration_refusal(&account, from_saved_key, epoch)?;
                 r.restore_retired_order(&account.id)
                     .map_err(|error| r.api_error(error))?;
                 Ok::<_, ApiError>(account)
@@ -627,7 +649,10 @@ impl RuntimeHandle {
                 // A sync whose writes were refused because the account changed meanwhile says why.
                 let changed = account.clone();
                 let refusal = self
-                    .call(move |r| r.registration_refusal(&changed, reconnect, epoch).err())
+                    .call(move |r| {
+                        r.registration_refusal(&changed, from_saved_key, epoch)
+                            .err()
+                    })
                     .await?;
                 return Err(match refusal {
                     Some(refusal) => refusal,
@@ -654,7 +679,7 @@ impl RuntimeHandle {
         self.call(move |r| {
             let account_id = account.id.clone();
             let registered =
-                r.register_session(account, session, remember, &saved, reconnect, epoch);
+                r.register_session(account, session, remember, &saved, from_saved_key, epoch);
             if sync.is_err() {
                 // A failed sync settles nothing, so its pass number does not matter. A connect
                 // whose first sync fails is no brief drop: its agents pause at once.
@@ -710,8 +735,23 @@ impl Drop for Connecting {
 }
 
 impl Runtime {
+    /// The account the owner chose to reconnect on `environment`. One on another exchange or
+    /// environment answers as an unknown one, as on the other account routes.
+    fn chosen_account(
+        &self,
+        id: &str,
+        environment: &AccountVenue,
+    ) -> Result<PaperAccount, ApiError> {
+        let account = self.require_account(id)?;
+        if account.venue != *environment {
+            return Err(ApiError::not_found("Unknown account"));
+        }
+        Ok(account)
+    }
+
     /// Step 7: the account this key belongs to, by venue and OKX uid, or a new one. An existing
-    /// account's limits are written at registration.
+    /// account's limits are written at registration. A key for another account than `bound_to`
+    /// names is refused, and nothing is written.
     fn okx_account(
         &mut self,
         name: String,
@@ -719,7 +759,7 @@ impl Runtime {
         uid: String,
         master_uid: Option<String>,
         limits: RiskSettings,
-        expected_account_id: Option<String>,
+        bound_to: Option<BoundTo>,
     ) -> Result<PaperAccount, ApiError> {
         let store = self.engine().store();
         let existing = store
@@ -727,13 +767,23 @@ impl Runtime {
             .map_err(|e| self.api_error(e))?
             .into_iter()
             .find(|a| a.venue == environment && a.exchange_uid.as_deref() == Some(uid.as_str()));
-        if let Some(expected) = &expected_account_id {
-            if existing.as_ref().map(|a| &a.id) != Some(expected) {
+        let is_for = |id: &String| existing.as_ref().is_some_and(|a| a.id == *id);
+        match &bound_to {
+            Some(BoundTo::SavedKey(id)) if !is_for(id) => {
                 return Err(ApiError::bad_request(format!(
                     "The saved API key now belongs to a different {} account. Reconnect it by hand.",
                     venue_name(&environment)
                 )));
             }
+            Some(BoundTo::Chosen(id)) if !is_for(id) => {
+                // Read again: it may have been deleted while the exchange was answering.
+                let chosen = self.chosen_account(id, &environment)?.name;
+                return Err(ApiError::bad_request(format!(
+                    "This API key belongs to a different {} account than {chosen}, so nothing was changed. Enter a key made on {chosen}, or connect the other account separately.",
+                    venue_name(&environment)
+                )));
+            }
+            _ => {}
         }
         match existing {
             Some(mut account) => {
@@ -791,12 +841,12 @@ impl Runtime {
     }
 
     /// Why a connect counting from `epoch` may not register: its account changed meanwhile, or,
-    /// for an unlock reconnect, the account is already connected (by hand, so the owner's session
-    /// and arming stand).
+    /// for a saved key's reconnect, the account is already connected (by hand, so the owner's
+    /// session and arming stand).
     fn registration_refusal(
         &self,
         account: &PaperAccount,
-        reconnect: bool,
+        from_saved_key: bool,
         epoch: u64,
     ) -> Result<(), ApiError> {
         if self.session_changed_since(&account.id, epoch) {
@@ -819,7 +869,7 @@ impl Runtime {
                 )));
             }
         }
-        if reconnect && self.exchanges.contains_key(&account.id) {
+        if from_saved_key && self.exchanges.contains_key(&account.id) {
             return Err(ApiError::bad_request(format!(
                 "{} is already connected.",
                 account.name
@@ -838,10 +888,10 @@ impl Runtime {
         session: ExchangeSession,
         remember: Option<u64>,
         saved: &str,
-        reconnect: bool,
+        from_saved_key: bool,
         epoch: u64,
     ) -> Result<PaperAccount, ApiError> {
-        if let Err(error) = self.registration_refusal(&account, reconnect, epoch) {
+        if let Err(error) = self.registration_refusal(&account, from_saved_key, epoch) {
             let _ = session.engine.retire();
             return Err(error);
         }
@@ -975,13 +1025,31 @@ impl Runtime {
         finalized.map_err(|error| self.api_error(error))
     }
 
-    /// Node's `arm`, its checks in Node's order.
-    pub fn arm(&mut self, account_id: &str, confirmation: &str) -> Result<(), ApiError> {
+    /// Node's `arm`, its checks in Node's order, and then that the owner typed the phrase for the
+    /// session there is now: `session_id` is the one whose ceilings they were shown
+    /// ([`ExchangeStatus::session_id`]). A request without it is refused too, since it could be
+    /// about any ceilings; nothing but new risk waits on arming, so a refusal is the safe answer.
+    pub fn arm(
+        &mut self,
+        account_id: &str,
+        confirmation: &str,
+        session_id: Option<&str>,
+    ) -> Result<(), ApiError> {
         let Some(session) = self.exchanges.get(account_id) else {
             return Err(ApiError::bad_request("Connect this account first"));
         };
         if confirmation != ARM_PHRASE {
             return Err(ApiError::bad_request(format!("Type exactly: {ARM_PHRASE}")));
+        }
+        let Some(session_id) = session_id else {
+            return Err(ApiError::bad_request(
+                "This request does not say which connection to arm. Reload the page and try again, or send the account's sessionId from /api/exchange/status.",
+            ));
+        };
+        if session_id != session.link.id {
+            return Err(ApiError::conflict(
+                "This account was connected again after its ceilings were shown to you. Check the ceilings it has now, then type the phrase again.",
+            ));
         }
         if !session.engine.healthy() {
             return Err(ApiError::bad_request(format!(
@@ -1168,6 +1236,7 @@ impl Runtime {
                             .collect()
                     })
                     .unwrap_or_default(),
+                session_id: session.map(|s| s.link.id.clone()),
             });
         }
         Ok(statuses)

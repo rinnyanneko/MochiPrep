@@ -101,16 +101,23 @@ function connectShape(target: ConnectTarget) {
   };
 }
 
-/** Sends a connect. OKX keeps the request it always sent; the others post the generic body with `fields`. */
+/**
+ * Sends a connect. OKX keeps the request it always sent; the others post the generic body with
+ * `fields`. A reconnect names its account, so the server refuses the key of any other one.
+ */
 export function postConnect(
   target: ConnectTarget,
-  input: { name: string; venue: AccountVenue; values: Record<string, string>; limits: RiskSettings; remember: boolean },
+  input: { name: string; venue: AccountVenue; values: Record<string, string>; limits: RiskSettings; remember: boolean; accountId?: string },
 ) {
-  const { name, venue, values, limits, remember } = input;
-  const body =
-    target.id === 'okx'
-      ? { name, environment: venue, ...values, limits, remember }
-      : { name, environment: venue, fields: values, limits, remember };
+  const { name, venue, values, limits, remember, accountId } = input;
+  const body = {
+    name,
+    environment: venue,
+    ...(target.id === 'okx' ? values : { fields: values }),
+    limits,
+    remember,
+    ...(accountId && { accountId }),
+  };
   return api.post<{ warnings?: string[] }>(`/exchange/${target.id}/connect`, body);
 }
 
@@ -129,7 +136,7 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
 
   const connect = async () => {
     setBusy(true);
-    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked }));
+    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked, accountId: preset?.accountId }));
     setBusy(false);
     if (answer) {
       toast('info', t('Connected to {name}.', { name: target.name }));
@@ -138,8 +145,8 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
     }
   };
 
-  const limit = (label: string, key: 'maxNotional' | 'maxLeverage' | 'maxDailyLossPct' | 'maxOpenPositions') => (
-    <Field label={label}>
+  const limit = (label: string, key: 'maxNotional' | 'maxLeverage' | 'maxDailyLossPct' | 'maxOpenPositions' | 'maxRiskPerTradePct', about?: { hint: string; className: string }) => (
+    <Field label={label} {...about}>
       <Input type="number" min={0} step="any" value={limits[key]} onChange={(e) => setLimits({ ...limits, [key]: Number(e.target.value) })} />
     </Field>
   );
@@ -177,11 +184,12 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
         </label>
       </div>
       <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Account ceilings')}</h3>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {limit(t('Max per order (USDT)'), 'maxNotional')}
         {limit(t('Max leverage (x)'), 'maxLeverage')}
         {limit(t('Max daily loss (%)'), 'maxDailyLossPct')}
         {limit(t('Max positions'), 'maxOpenPositions')}
+        {limit(t('Risk per trade (%)'), 'maxRiskPerTradePct', { hint: t('Agents only: how much of the equity a trade may lose at its stop loss. It decides how large their positions are.'), className: 'col-span-2' })}
       </div>
       <p className="mt-3 text-xs text-ink-3">
         {t('Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused.')}
@@ -213,9 +221,45 @@ function ConnectDialog({ target, preset, onClose }: { target: ConnectTarget; pre
   );
 }
 
-/** `reason` says what is waiting on the arm, such as starting an agent; `onArmed` then does it. */
-export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ status: ExchangeStatus; onClose(): void; onArmed?(): void; reason?: string }>) {
-  const [phrase, setPhrase] = useState('');
+/** The account's ceilings, as the arm dialog restates them before real orders are allowed. */
+export function ArmLimits({ limits }: Readonly<{ limits: RiskSettings }>) {
+  return (
+    <ul className="mb-3 space-y-1 text-[13px] text-ink-2">
+      <li>{t('Up to {maxNotional} USDT per order, {maxLeverage}x leverage', { maxNotional: limits.maxNotional, maxLeverage: limits.maxLeverage })}</li>
+      <li>{t('Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss', { maxOpenPositions: limits.maxOpenPositions, maxDailyLossPct: limits.maxDailyLossPct })}</li>
+      <li>{t('Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss', { maxRiskPerTradePct: limits.maxRiskPerTradePct })}</li>
+    </ul>
+  );
+}
+
+/**
+ * Arms the session in `status`, whose ceilings were on screen. When the server refuses, the
+ * account may have been connected again since, so its status is read anew before the refusal is
+ * passed on.
+ */
+export async function postArm(status: ExchangeStatus, confirmation: string) {
+  try {
+    return await api.post<{ ok: true }>(`/exchange/${exchangeIdOf(status.venue)}/${status.accountId}/arm`, { confirmation, sessionId: status.sessionId });
+  } catch (error) {
+    await useApp.getState().refresh(['exchange']);
+    throw error;
+  }
+}
+
+/** What was typed, unless it was typed under the ceilings of another session than `status` has. */
+export const phraseFor = (typed: { phrase: string; sessionId?: string }, status: ExchangeStatus): string =>
+  typed.sessionId === status.sessionId ? typed.phrase : '';
+
+/**
+ * `reason` says what is waiting on the arm, such as starting an agent; `onArmed` then does it.
+ * `opened` is the account as the owner clicked it. The dialog follows the account from there: once
+ * it is connected again its ceilings may differ, so they are shown anew and the phrase starts over.
+ */
+export function ArmDialog({ status: opened, onClose, onArmed, reason }: Readonly<{ status: ExchangeStatus; onClose(): void; onArmed?(): void; reason?: string }>) {
+  const status = useApp((s) => s.exchange.find((e) => e.accountId === opened.accountId)) ?? opened;
+  const [openedSession] = useState(opened.sessionId);
+  const [typed, setTyped] = useState<{ phrase: string; sessionId?: string }>({ phrase: '' });
+  const phrase = phraseFor(typed, status);
   const [busy, setBusy] = useState(false);
   // Cancelling while the arm request is in flight must not start what was waiting on it, such
   // as an Auto agent on real money. The account may still end up armed: the server decides.
@@ -231,7 +275,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
     const current = cancellable();
     request.current = current;
     setBusy(true);
-    const ok = await attempt(() => api.post(`/exchange/${exchangeIdOf(status.venue)}/${status.accountId}/arm`, { confirmation: phrase }));
+    const ok = await attempt(() => postArm(status, phrase));
     current.live(() => {
       setBusy(false);
       if (ok) {
@@ -243,13 +287,15 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   return (
     <Dialog open onOpenChange={close} title={t('Arm {name}?', { name: status.name })} description={t('Arming allows real orders from you and from running agents. It ends at Stop All, Disarm, or a backend restart, even when the key is saved.')}>
       {reason && <p className="mb-3 text-[13px] text-ink-2" data-testid="arm-reason">{reason}</p>}
-      <ul className="mb-3 space-y-1 text-[13px] text-ink-2">
-        <li>{t('Up to {maxNotional} USDT per order, {maxLeverage}x leverage', { maxNotional: status.limits.maxNotional, maxLeverage: status.limits.maxLeverage })}</li>
-        <li>{t('Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss', { maxOpenPositions: status.limits.maxOpenPositions, maxDailyLossPct: status.limits.maxDailyLossPct })}</li>
-      </ul>
+      {status.sessionId !== openedSession && (
+        <p role="alert" className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="arm-changed">
+          {t("This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.")}
+        </p>
+      )}
+      <ArmLimits limits={status.limits} />
       <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="arm-dyor">{t(DYOR_NOTICE)}</p>
       <Field label={t('Type {phrase} to confirm', { phrase: ARM_PHRASE })}>
-        <Input autoComplete="off" value={phrase} onChange={(e) => setPhrase(e.target.value)} aria-label={t('Arm confirmation')} />
+        <Input autoComplete="off" value={phrase} onChange={(e) => setTyped({ phrase: e.target.value, sessionId: status.sessionId })} aria-label={t('Arm confirmation')} />
       </Field>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={close}>{t('Cancel')}</Button>

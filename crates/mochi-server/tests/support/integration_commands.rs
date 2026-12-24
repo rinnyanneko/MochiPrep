@@ -13,11 +13,11 @@ use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_K
 use mochi_plugin_protocol::integration::{Answer, Choice, Origin};
 use mochi_server::operation_log::OperationLog;
 use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime, ARM_PHRASE};
+use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime};
 use mochi_server::validate::{self, Schema};
 use mochi_store::rows;
 
-use super::exchange_harness::{add_agent, cycle, decision, wall_clock, Model, OkxFeed};
+use super::exchange_harness::{add_agent, arm_now, cycle, decision, wall_clock, Model, OkxFeed};
 use super::*;
 
 const ALL: &[&str] = &[
@@ -231,7 +231,7 @@ impl Chat {
 
     async fn arm(&self, account: &str) {
         let id = account.to_string();
-        let armed = self.rt().call(move |r| r.arm(&id, ARM_PHRASE)).await;
+        let armed = self.rt().call(move |r| arm_now(r, &id)).await;
         armed.unwrap().unwrap();
     }
 
@@ -1163,7 +1163,7 @@ async fn arming_meanwhile_asks_for_confirmation() {
     add_agent(c.rt(), &account, &["BTCUSDT"], "AUTO").await;
     let id = account.clone();
     // Disarmed when the command arrives, armed before it is looked at.
-    let (resume, armed) = c.busy_until(move |r| r.arm(&id, ARM_PHRASE).unwrap()).await;
+    let (resume, armed) = c.busy_until(move |r| arm_now(r, &id).unwrap()).await;
     let told = c.origin();
     c.send(&told, "tell agent buy more");
     tokio::time::sleep(Duration::from_millis(200)).await;

@@ -845,6 +845,8 @@ export interface ExchangeStatus {
   permissionsUnverified?: boolean;
   /** Positions with a fill whose exchange-held stop could not be placed yet (Binance). Absent when none. */
   unprotectedFills?: UnprotectedFill[];
+  /** The connected session. Arming sends it back, so it applies only to the `limits` shown with it. Absent while disconnected. */
+  sessionId?: string;
 }
 
 /** A fill left without its exchange-held stop: the pair, its position's side, why (redacted), and since when (ms). */
