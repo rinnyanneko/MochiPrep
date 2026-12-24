@@ -134,6 +134,7 @@ async fn openai_family_paths_reserved_headers_json_modes_and_tokens() {
         ProviderKind::OpenaiCompatible,
         ProviderKind::Deepseek,
         ProviderKind::Opencode,
+        ProviderKind::Openrouter,
     ] {
         let (base, captured, task) = serve(vec![success()]).await;
         let p =

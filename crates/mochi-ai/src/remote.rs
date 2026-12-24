@@ -91,10 +91,12 @@ impl RemoteProvider {
             ProviderKind::Openai
             | ProviderKind::OpenaiCompatible
             | ProviderKind::Deepseek
-            | ProviderKind::Opencode => {
+            | ProviderKind::Opencode
+            | ProviderKind::Openrouter => {
                 let default = match self.config.kind {
                     ProviderKind::Deepseek => "https://api.deepseek.com",
                     ProviderKind::Opencode => "https://opencode.ai/inference/openai/v1",
+                    ProviderKind::Openrouter => "https://openrouter.ai/api/v1",
                     _ => "https://api.openai.com/v1",
                 };
                 let mut body = json!({"model":request.model,"messages":[{"role":"system","content":request.system},{"role":"user","content":request.user}]});
@@ -340,6 +342,10 @@ mod tests {
             (
                 ProviderKind::Opencode,
                 "https://opencode.ai/inference/openai/v1/chat/completions",
+            ),
+            (
+                ProviderKind::Openrouter,
+                "https://openrouter.ai/api/v1/chat/completions",
             ),
             (
                 ProviderKind::Anthropic,
