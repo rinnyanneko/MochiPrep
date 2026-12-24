@@ -1,8 +1,9 @@
 import { TriangleAlert } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ARM_PHRASE, type ExchangeStatus, type RiskSettings } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { raisesCeiling, type CeilingKey } from '@/lib/ceilings';
+import { finishSave, trackOpen } from '@/lib/dialogSave';
 import { t } from '@/lib/i18n';
 import { isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, type AccountView } from '@/store';
@@ -115,15 +116,17 @@ export function CeilingsDialog({ status: opened, onClose }: Readonly<{ status: E
     setTyped(edit);
     setResets(resets + 1);
   }
-  const save = async () => {
-    setBusy(true);
-    const saved = await attempt(() => putCeilings(status, edit));
-    setBusy(false);
-    if (saved) onClose();
+  // A save that finishes after this dialog closed must not close the next one the owner opened.
+  const open = useRef(true);
+  useEffect(() => trackOpen(open), []);
+  const close = () => {
+    open.current = false;
+    onClose();
   };
+  const save = () => finishSave(open, () => attempt(() => putCeilings(status, edit)), setBusy, close);
   return (
-    <Dialog open onOpenChange={onClose} title={t('Ceilings of {name}', { name: status.name })} description={t('Enforced on every order from you or any agent, from the next one on. Open positions and orders stay as they are.')} wide>
-      <CeilingsForm status={status} edit={edit} resets={resets} busy={busy} onEdit={setTyped} onSave={save} onClose={onClose} />
+    <Dialog open onOpenChange={close} title={t('Ceilings of {name}', { name: status.name })} description={t('Enforced on every order from you or any agent, from the next one on. Open positions and orders stay as they are.')} wide>
+      <CeilingsForm status={status} edit={edit} resets={resets} busy={busy} onEdit={setTyped} onSave={save} onClose={close} />
     </Dialog>
   );
 }

@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type InstalledExchangePlugin, type PendingExchangePlugin } from '@mochiprep/shared';
-import { StatusGroups, StatusRow, finishSave, saveGroup, trackOpen } from '../src/components/ExchangeCard';
+import { StatusGroups, StatusRow, saveGroup } from '../src/components/ExchangeCard';
+import { finishSave, trackOpen } from '../src/lib/dialogSave';
 import { GroupedAccountOptions } from '../src/components/trading';
 import { api } from '../src/lib/api';
 import type { AccountView } from '../src/store';
