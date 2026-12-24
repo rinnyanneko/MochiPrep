@@ -254,7 +254,8 @@ impl Runtime {
         a.status_detail = None;
         a.consecutive_errors = 0;
         self.save_agent(&a)?;
-        if self.is_agent_busy(id) {
+        // A scan goes on: it only chooses the pairs the agent now starts with.
+        if self.is_agent_busy(id) && !self.is_scanning(id) {
             *self.agents.generations.entry(id.into()).or_default() += 1;
         }
         Ok(())

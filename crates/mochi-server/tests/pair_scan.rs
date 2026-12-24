@@ -51,7 +51,9 @@ struct Gate {
 
 impl Gate {
     async fn pass(&self, step: &str) {
-        assert_ne!(*self.panics.lock().unwrap(), step, "told to panic");
+        // Read first: a panic that holds the lock would break every later request too.
+        let panics = *self.panics.lock().unwrap();
+        assert_ne!(panics, step, "told to panic");
         if *self.held.lock().unwrap() == step {
             self.waiting.fetch_add(1, Ordering::SeqCst);
             self.go.notified().await;
@@ -1065,6 +1067,32 @@ async fn a_pair_that_becomes_held_during_the_call_stays() {
     w.rt().shutdown().await;
 }
 
+/// The owner's own entry order may still fill, so the agent does not let go of its pair.
+#[tokio::test]
+async fn a_pair_with_an_open_entry_stays() {
+    for during in [false, true] {
+        let w = World::new().await;
+        w.has(&["SUIUSDT", "TONUSDT"]).await;
+        w.model.picks(&["NEARUSDT"]);
+        w.gate.hold("model");
+        let entry = || w.order("TONUSDT", Some("60000"), None);
+        if !during {
+            entry().await;
+        }
+        let (ran, ()) = tokio::join!(w.run(), async {
+            w.gate.reached(1).await;
+            if during {
+                entry().await;
+            }
+            w.gate.open();
+        });
+        ran.unwrap();
+        assert_eq!(w.pairs().await, ["TONUSDT", "NEARUSDT"], "{during}");
+        assert_eq!(w.auto().await.leaving, ["TONUSDT"]);
+        w.rt().shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn entries_are_cancelled_first() {
     let w = World::new().await;
@@ -1142,7 +1170,7 @@ async fn a_scan_is_as_busy_as_a_cycle() {
 #[tokio::test]
 async fn a_failed_scan_keeps_the_pairs_and_the_cycle_runs() {
     type Break = fn(&World);
-    let cases: [(&str, Break, &str); 7] = [
+    let cases: [(&str, Break, &str); 10] = [
         (
             "the market",
             |w| *w.market.rows.lock().unwrap() = Err("timed out".into()),
@@ -1167,6 +1195,35 @@ async fn a_failed_scan_keeps_the_pairs_and_the_cycle_runs() {
                 }
             },
             "Could not load candles: timed out",
+        ),
+        (
+            // It would be dropped, or left, without the model having seen it.
+            "a pair of its own",
+            |w| {
+                let mut candles = w.market.candles.lock().unwrap();
+                candles.insert("TONUSDT".into(), Err("timed out".into()));
+            },
+            "Could not load candles: timed out",
+        ),
+        (
+            "three candles in a row",
+            |w| {
+                let mut candles = w.market.candles.lock().unwrap();
+                for symbol in ["NEARUSDT", "APTUSDT", "BTCUSDT"] {
+                    candles.insert(symbol.into(), Err("timed out".into()));
+                }
+            },
+            "Could not load candles: timed out",
+        ),
+        (
+            "too few candles",
+            |w| {
+                let mut candles = w.market.candles.lock().unwrap();
+                for symbol in PAIRS.into_iter().chain(["BTCUSDT"]) {
+                    candles.insert(symbol.into(), Ok(29));
+                }
+            },
+            "No pair has 30 closed candles",
         ),
         (
             "the reply",
@@ -1200,7 +1257,8 @@ async fn a_failed_scan_keeps_the_pairs_and_the_cycle_runs() {
         let (scans, cycles) = w.model.asked();
         assert!(scans <= 1, "{name}");
         // Without any candles that cycle has nothing to ask about either.
-        assert_eq!(cycles, usize::from(name != "every candle"), "{name}");
+        let nothing = ["every candle", "too few candles"].contains(&name);
+        assert_eq!(cycles, usize::from(!nothing), "{name}");
         let scan = &w.scans().await[0];
         assert_eq!(scan["outcome"], "FAILED", "{name}");
         assert_eq!(scan["detail"], why, "{name}");
@@ -1216,12 +1274,12 @@ async fn a_pair_without_candles_is_left_out() {
     w.has(&["SUIUSDT", "TONUSDT"]).await;
     {
         let mut candles = w.market.candles.lock().unwrap();
-        candles.insert("SUIUSDT".into(), Err("timed out".into()));
         candles.insert("TONUSDT".into(), Ok(29));
         candles.insert("NEARUSDT".into(), Ok(30));
+        candles.insert("APTUSDT".into(), Err("timed out".into()));
     }
     w.run().await.unwrap();
-    assert_eq!(w.pairs().await, ["NEARUSDT", "APTUSDT"]);
+    assert_eq!(w.pairs().await, ["SUIUSDT", "NEARUSDT"]);
     let scan = &w.scans().await[0];
     assert_eq!((&scan["passed"], &scan["looked"]), (&json!(5), &json!(3)));
     let why = |symbol: &str| {
@@ -1229,8 +1287,20 @@ async fn a_pair_without_candles_is_left_out() {
         let of = changes.filter(|c| c["symbol"] == symbol && c["change"] == "DROPPED");
         of.map(|c| c["reason"].clone()).collect::<Vec<_>>()
     };
-    assert_eq!(why("SUIUSDT"), ["Its candles could not be loaded"]);
     assert_eq!(why("TONUSDT"), ["Only 29 closed candles, need 30"]);
+    w.rt().shutdown().await;
+}
+
+/// Nothing could be read, which is not that nothing suits.
+#[tokio::test]
+async fn the_only_pair_without_candles_fails_the_scan() {
+    let w = World::new().await;
+    w.market.only(&["NEARUSDT"]);
+    let unread = ("NEARUSDT".into(), Err("timed out".into()));
+    *w.market.candles.lock().unwrap() = HashMap::from([unread]);
+    let scan = w.ok("POST", SCAN, None).await;
+    assert_eq!(scan["outcome"], "FAILED");
+    assert_eq!(scan["detail"], "Could not load candles: timed out");
     w.rt().shutdown().await;
 }
 
@@ -1756,6 +1826,25 @@ async fn scan_now_only_scans() {
     };
     let told = tokio::time::timeout(Duration::from_secs(5), told).await;
     assert!(told.is_ok(), "not told about {left:?}");
+    w.rt().shutdown().await;
+}
+
+/// Starting it does not stop the scan it is in.
+#[tokio::test]
+async fn an_agent_can_be_started_while_it_scans() {
+    let w = World::new().await;
+    w.has(&["TONUSDT"]).await;
+    w.model.picks(&["SUIUSDT"]);
+    w.gate.hold("model");
+    let (scan, ()) = tokio::join!(w.ok("POST", SCAN, None), async {
+        w.gate.reached(1).await;
+        w.ok("POST", "/api/agents/agent/start", None).await;
+        w.gate.open();
+    });
+    assert_eq!(scan["outcome"], "PICKED");
+    assert_eq!(w.pairs().await, ["SUIUSDT"]);
+    until("its first cycle", async || w.model.asked() == (1, 1)).await;
+    assert!(w.agent().await.running);
     w.rt().shutdown().await;
 }
 

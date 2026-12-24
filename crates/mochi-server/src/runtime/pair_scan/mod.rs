@@ -43,8 +43,13 @@ const SPARES: usize = 5;
 /// As many bars as a cycle reads, and as few closed ones as it accepts.
 const BARS: usize = 200;
 const MIN_CLOSED: usize = 30;
+/// After this many pairs in a row without candles a scan gives up: with the network down, every
+/// further request would only wait for its timeout.
+const UNREAD_BEFORE_FAILURE: usize = 3;
 /// After this many failed scans in a row, the next waits as long as after one that worked.
 const FAILURES_BEFORE_WAIT: u32 = 3;
+/// What a scan's id starts with. While it runs, that id holds the agent's busy slot.
+const SCAN_ID: &str = "scan_";
 const REASON_MAX: usize = 200;
 const REPLY_MAX: usize = 8000;
 
@@ -63,8 +68,6 @@ pub(super) struct Scan {
     timeframe: Timeframe,
     generation: u64,
     secrets: Vec<String>,
-    /// Pairs whose unfilled entry could not be cancelled: they count as held.
-    stuck: Vec<String>,
     /// The pairs the model may pick, each with its exchange's own contract.
     offered: Vec<InstrumentSpecification>,
     /// Why a pair the agent has was not among them.
@@ -78,7 +81,7 @@ type Market = (Vec<MarketSummary>, Vec<InstrumentSpecification>);
 /// What came back from outside the actor.
 pub(super) enum ScanStep {
     Market(Result<Market, String>),
-    Candles(Vec<(Candidate, Result<Vec<Candle>, String>)>),
+    Candles(Result<Vec<(Candidate, Vec<Candle>)>, String>),
     Model(Result<AiResponse, ProviderError>),
 }
 
@@ -161,6 +164,12 @@ impl Runtime {
         settings.is_some_and(|auto| auto.next_scan_at.is_none_or(|at| at <= unix_ms()))
     }
 
+    /// Whether what keeps `id` busy is a scan.
+    pub(super) fn is_scanning(&self, id: &str) -> bool {
+        let token = self.agents.active.get(id);
+        token.is_some_and(|token| token.starts_with(SCAN_ID))
+    }
+
     pub(super) fn begin_scan(
         &mut self,
         mut agent: rows::Agent,
@@ -176,7 +185,7 @@ impl Runtime {
         agent.status = "ANALYZING".into();
         agent.status_detail = None;
         self.save_agent(&agent)?;
-        let id = format!("scan_{}", uuid::Uuid::new_v4());
+        let id = format!("{SCAN_ID}{}", uuid::Uuid::new_v4());
         let mut scan = Scan {
             record: json!({
                 "id": id, "agentId": agent.id, "ts": unix_ms(), "trigger": trigger,
@@ -190,7 +199,6 @@ impl Runtime {
             timeframe,
             generation: *self.agents.generations.get(&agent.id).unwrap_or(&0),
             secrets: self.secrets(),
-            stuck: Vec::new(),
             offered: Vec::new(),
             unfit: HashMap::new(),
             then,
@@ -244,12 +252,7 @@ impl Runtime {
                 Completion::Scan(Box::new(scan), ScanStep::Market(answer))
             }),
             Next::Candles(feed, pairs) => Box::pin(async move {
-                let mut read = Vec::new();
-                for pair in pairs {
-                    let candles = async { feed.candles(&pair.symbol, scan.timeframe, BARS).await };
-                    let candles = guarded(candles).await;
-                    read.push((pair, candles));
-                }
+                let read = read_candles(&*feed, &scan, pairs).await;
                 Completion::Scan(Box::new(scan), ScanStep::Candles(read))
             }),
             Next::Model(provider, config, request) => Box::pin(async move {
@@ -278,11 +281,11 @@ impl Runtime {
                 continue;
             }
             if let Err(error) = self.engine.cancel_order(&order.id) {
+                // Still open, so its pair counts as held.
                 tracing::warn!("could not cancel an entry before a scan: {error}");
-                scan.stuck.push(order.symbol);
             }
         }
-        if self.held_pairs(scan)?.len() >= scan.max() {
+        if self.held_pairs(&scan.agent)?.len() >= scan.max() {
             return Ok(Next::End(self.drop_the_rest(scan, "NO_SLOTS")?));
         }
         Ok(match self.market_feed(account) {
@@ -361,21 +364,16 @@ impl Runtime {
     fn ask_the_model(
         &mut self,
         scan: &mut Scan,
-        read: Vec<(Candidate, Result<Vec<Candle>, String>)>,
+        read: Result<Vec<(Candidate, Vec<Candle>)>, String>,
     ) -> Result<Next, ApiError> {
-        let held = self.held_pairs(scan)?;
-        let mut unread = None;
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => return Ok(failed(format!("Could not load candles: {error}"))),
+        };
+        let held = self.held_pairs(&scan.agent)?;
         let mut pairs = Vec::new();
         for (pair, candles) in read {
-            let closed: Vec<Candle> = match candles {
-                Ok(candles) => candles.into_iter().filter(|c| c.closed).collect(),
-                Err(error) => {
-                    let why = "Its candles could not be loaded".to_string();
-                    scan.unfit.insert(pair.symbol, why);
-                    unread.get_or_insert(error);
-                    continue;
-                }
-            };
+            let closed: Vec<Candle> = candles.into_iter().filter(|c| c.closed).collect();
             if closed.len() < MIN_CLOSED {
                 let why = format!("Only {} closed candles, need {MIN_CLOSED}", closed.len());
                 scan.unfit.insert(pair.symbol, why);
@@ -397,10 +395,7 @@ impl Runtime {
         scan.record["looked"] = json!(pairs.len());
         if pairs.is_empty() {
             // Not that nothing suits: nothing could be looked at.
-            return Ok(match unread {
-                Some(error) => failed(format!("Could not load candles: {error}")),
-                None => Next::End(self.drop_the_rest(scan, "NO_PAIRS")?),
-            });
+            return Ok(failed(format!("No pair has {MIN_CLOSED} closed candles")));
         }
         scan.offered
             .retain(|spec| pairs.iter().any(|pair| pair.symbol == spec.symbol));
@@ -452,7 +447,7 @@ impl Runtime {
             })
             .collect();
         // Both again: a position may have opened, or another agent taken a pair, during the call.
-        let held = self.held_pairs(scan)?;
+        let held = self.held_pairs(&scan.agent)?;
         let conflicts = self.conflicts(&scan.agent)?;
         let current = scan.agent.symbols.clone();
         let mut settled = settle(&current, &held, &ranked, scan.max(), |symbol| {
@@ -482,7 +477,7 @@ impl Runtime {
 
     /// The end of a scan with nothing to pick from: only what the agent holds stays.
     fn drop_the_rest(&self, scan: &Scan, outcome: &'static str) -> Result<End, ApiError> {
-        let held = self.held_pairs(scan)?;
+        let held = self.held_pairs(&scan.agent)?;
         let mut settled = settle(&scan.agent.symbols, &held, &[], 0, |_| Ok(()));
         if outcome == "NO_SLOTS" {
             // Nothing was looked at, so nothing speaks against a pair it holds.
@@ -500,18 +495,25 @@ impl Runtime {
 
     // ---- what a pair may be --------------------------------------------------------------------
 
-    /// The pairs of the agent it must keep managing: those with a position, whoever opened it, or
-    /// with an entry that would not cancel.
-    fn held_pairs(&self, scan: &Scan) -> Result<Vec<String>, ApiError> {
-        let open = self
-            .engine
-            .store()
-            .list_open_positions(&scan.agent.account_id)
-            .map_err(|e| self.api_error(e))?;
-        let held = |symbol: &&String| {
-            scan.stuck.contains(symbol) || open.iter().any(|p| p.symbol == **symbol)
-        };
-        Ok(scan.agent.symbols.iter().filter(held).cloned().collect())
+    /// The pairs of `agent` it must keep managing: those with a position, or with an entry that may
+    /// still fill, whoever placed it.
+    fn held_pairs(&self, agent: &rows::Agent) -> Result<Vec<String>, ApiError> {
+        let open = self.open_pairs(&agent.account_id)?;
+        let mut held = agent.symbols.clone();
+        held.retain(|symbol| open.contains(symbol));
+        Ok(held)
+    }
+
+    /// The pairs `account` has a position on, or an order that could open one.
+    fn open_pairs(&self, account: &str) -> Result<HashSet<String>, ApiError> {
+        let store = self.engine.store();
+        let positions = store.list_open_positions(account);
+        let positions = positions.map_err(|e| self.api_error(e))?;
+        let orders = store.list_open_orders(account);
+        let orders = orders.map_err(|e| self.api_error(e))?;
+        let entries = orders.into_iter().filter(|order| !order.reduce_only);
+        let open = positions.into_iter().map(|p| p.symbol);
+        Ok(open.chain(entries.map(|order| order.symbol)).collect())
     }
 
     /// The pairs this agent cannot have on its account, each with why: another agent has it,
@@ -700,16 +702,11 @@ impl Runtime {
         let Some(auto) = agent.auto_pairs.as_mut().filter(|a| !a.leaving.is_empty()) else {
             return Ok(());
         };
-        let store = self.engine.store();
-        let positions = store.list_open_positions(&agent.account_id);
-        let positions = positions.map_err(|e| self.api_error(e))?;
-        let orders = store.list_open_orders(&agent.account_id);
-        let orders = orders.map_err(|e| self.api_error(e))?;
-        let open = |symbol: &String| {
-            positions.iter().any(|p| p.symbol == *symbol)
-                || orders.iter().any(|o| o.symbol == *symbol && !o.reduce_only)
-        };
-        let (stay, gone): (Vec<_>, Vec<_>) = auto.leaving.drain(..).partition(open);
+        let open = self.open_pairs(&agent.account_id)?;
+        let (stay, gone): (Vec<_>, Vec<_>) = auto
+            .leaving
+            .drain(..)
+            .partition(|symbol| open.contains(symbol));
         auto.leaving = stay;
         if gone.is_empty() {
             return Ok(());
@@ -783,6 +780,38 @@ fn provider_failed(error: ProviderError) -> Next {
     } else {
         End::Failed(error.message)
     })
+}
+
+/// The candles of `pairs`, one request after another. A pair whose candles cannot be read is left
+/// out, unless the agent has it: it would be dropped without the model having seen it.
+async fn read_candles(
+    feed: &dyn LiveFeed,
+    scan: &Scan,
+    pairs: Vec<Candidate>,
+) -> Result<Vec<(Candidate, Vec<Candle>)>, String> {
+    let mut read = Vec::new();
+    let mut unread = 0;
+    let mut last = None;
+    for pair in pairs {
+        let candles = async { feed.candles(&pair.symbol, scan.timeframe, BARS).await };
+        match guarded(candles).await {
+            Ok(candles) => {
+                unread = 0;
+                read.push((pair, candles));
+            }
+            Err(error) => {
+                unread += 1;
+                if unread == UNREAD_BEFORE_FAILURE || scan.agent.symbols.contains(&pair.symbol) {
+                    return Err(error);
+                }
+                last = Some(error);
+            }
+        }
+    }
+    match last {
+        Some(error) if read.is_empty() => Err(error),
+        _ => Ok(read),
+    }
 }
 
 /// Market data that panics is an answer that failed, not a crash.

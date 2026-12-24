@@ -238,13 +238,13 @@ impl Runtime {
             self.forget_mark(exchange, symbol);
             return Ok(());
         }
-        let list = self.pair_list(exchange);
-        if !list.iter().any(|s| s == symbol) {
+        // Not the list as shown: a pair the exchange delisted has to be able to leave too.
+        if !self.offers_on(exchange, symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair"
             )));
         }
-        if list.len() <= 1 {
+        if self.pair_list(exchange).iter().all(|s| s == symbol) {
             return Err(ApiError::bad_request("Keep at least one pair"));
         }
         self.assert_unused_on(exchange, symbol)?;

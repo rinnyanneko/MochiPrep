@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use mochi_domain::{ExchangeId, InstrumentSpecification, Topic};
+use mochi_core::paper::PaperStore;
+use mochi_domain::{AccountVenue, ExchangeId, InstrumentSpecification, PaperAccount, Topic};
 use mochi_store::{get_setting, set_setting};
 use tokio::time::Instant;
 
@@ -95,12 +96,32 @@ impl Runtime {
             let Some(exchange) = ExchangeId::new(&id) else {
                 continue;
             };
+            if self.may_hold_unseen(&exchange) {
+                continue;
+            }
             for symbol in symbols {
                 if !self.offers_on(&exchange, &symbol) {
                     self.forget_mark(&exchange, &symbol);
                 } else {
                     let _ = self.remove_exchange_pair(&exchange, &symbol);
                 }
+            }
+        }
+    }
+
+    /// Whether an account on `exchange` may hold something only its session could tell. A position
+    /// on a pair that left the list would not be shown when the account connects again.
+    fn may_hold_unseen(&self, exchange: &ExchangeId) -> bool {
+        let unseen = |account: &PaperAccount| {
+            account.venue != AccountVenue::Paper
+                && account.market() == *exchange
+                && self.exchange_session(&account.id).is_none()
+        };
+        match self.engine.store().list_accounts() {
+            Ok(accounts) => accounts.iter().any(unseen),
+            Err(error) => {
+                tracing::warn!("could not read the accounts: {error}");
+                true
             }
         }
     }
@@ -212,6 +233,64 @@ mod tests {
             .unwrap();
             rt.shutdown().await;
         }
+    }
+
+    /// Without its session nothing tells what an exchange account holds.
+    #[tokio::test]
+    async fn a_pair_stays_while_an_exchange_account_is_disconnected() {
+        for (id, venue) in [("okx", "OKX_LIVE"), ("bybit", "BYBIT_DEMO")] {
+            let rt = runtime();
+            rt.call(move |r| {
+                let exchange = ExchangeId::new(id).unwrap();
+                let other = ExchangeId::new(if id == "okx" { "bybit" } else { "okx" }).unwrap();
+                let account = CreateAccountArgs {
+                    name: "A".into(),
+                    source: DataSource::Live,
+                    market_exchange: Some(exchange.clone()),
+                    initial_balance: None,
+                    is_demo: None,
+                    config: None,
+                };
+                let account = r.engine_mut().create_account(account).unwrap().id;
+                let sql = "UPDATE accounts SET venue=? WHERE id=?";
+                r.connection().execute(sql, [venue, &account]).unwrap();
+                r.take_pair(&exchange, &sui()).unwrap();
+                r.take_pair(&other, &sui()).unwrap();
+                r.drop_unused_agent_pairs();
+                assert!(r.offers_on(&exchange, "SUIUSDT"), "{id}");
+                assert_eq!(r.agent_added(&exchange), ["SUIUSDT"], "{id}");
+                // It says nothing of another exchange's pairs.
+                assert!(!r.offers_on(&other, "SUIUSDT"), "{id}");
+
+                let sql = "UPDATE accounts SET venue='PAPER' WHERE id=?";
+                r.connection().execute(sql, [&account]).unwrap();
+                r.drop_unused_agent_pairs();
+                assert!(!r.offers_on(&exchange, "SUIUSDT"), "{id}");
+            })
+            .await
+            .unwrap();
+            rt.shutdown().await;
+        }
+    }
+
+    /// The exchange does not list it any more, so the shown list leaves it out already.
+    #[tokio::test]
+    async fn a_delisted_pair_leaves_too() {
+        let rt = runtime();
+        rt.call(|r| {
+            let bybit = ExchangeId::new("bybit").unwrap();
+            r.take_pair(&bybit, &sui()).unwrap();
+            let listed = vec![default_instrument("BTCUSDT").unwrap()];
+            r.exchange_listings.insert(bybit.clone(), listed);
+            r.drop_unused_agent_pairs();
+            assert!(!r.offers_on(&bybit, "SUIUSDT"));
+            assert!(r.agent_added(&bybit).is_empty());
+            // The last pair that can be traded stays.
+            assert!(r.remove_exchange_pair(&bybit, "BTCUSDT").is_err());
+        })
+        .await
+        .unwrap();
+        rt.shutdown().await;
     }
 
     #[tokio::test]
