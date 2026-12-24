@@ -4,64 +4,64 @@
     {
       "id": "discord",
       "name": "Discord",
-      "version": "0.3.1-dev.58",
+      "version": "0.3.1-dev.67",
       "protocol_version": 1,
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-x86_64-pc-windows-msvc.mochiplugin",
-          "sha256": "4ae9882087d341ca35eabda247e8a135a1e390ff6b675abe30e6b811b07d9ae7"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "92cc478485ce3abfd58bf24479e7fdcae88b9ad8bd4d3ba1605821a218c6451c"
         },
         "aarch64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-aarch64-pc-windows-msvc.mochiplugin",
-          "sha256": "87278c0c1eae5d857555a46c110837eb2f72bac0b0d9377729acf8959eb27b45"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "6a5261f55beb85cc3633f798d7eede7dc0e96d1ed3eb13a2c710fb1cea725fbd"
         },
         "x86_64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-x86_64-apple-darwin.mochiplugin",
-          "sha256": "54c3b0eaa0f0f61b56880ec1f02ec84c71248c9d1eabfd535e45ee08eb28d771"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-x86_64-apple-darwin.mochiplugin",
+          "sha256": "f9bec5955ef29032353d0f77d3360759e023e909f6619053caa26c105238a3fb"
         },
         "aarch64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-aarch64-apple-darwin.mochiplugin",
-          "sha256": "7b856065cba308550da4a583b340311d85fc2a91d5182f7066b14a12b9e53f03"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-aarch64-apple-darwin.mochiplugin",
+          "sha256": "9353722e92fd48b7e1c5939765003834d64b06593cb3214a521144c891a70e96"
         },
         "x86_64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-x86_64-unknown-linux-gnu.mochiplugin",
-          "sha256": "84b253d8fa5008b41d15983b588ab859d4cb946e42b655bdc03d90e8642cb01c"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "04f1b4908189225ddedffd84a9a496d5f1d4c5de209c2ec6f02cca1ce238a00b"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/discord-aarch64-unknown-linux-gnu.mochiplugin",
-          "sha256": "4d3d58de4cc2cb5c68d7acb30ea7caeb106cc1c65fe270154859f5fba2ee34a3"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/discord-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "0e7bdac64fcbf16b1002c75ab8dee09629a6debd9390393ebae7a318b9b1c0bc"
         }
       }
     },
     {
       "id": "telegram",
       "name": "Telegram",
-      "version": "0.3.1-dev.58",
+      "version": "0.3.1-dev.67",
       "protocol_version": 1,
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-x86_64-pc-windows-msvc.mochiplugin",
-          "sha256": "c5b0d25861fb676d47f94477b8b0fd03cf00e9186aeb71ea29ebd4fdcf540132"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-x86_64-pc-windows-msvc.mochiplugin",
+          "sha256": "5a548e0238d8b64c37b648474bc36dc8703a3d0ea6371bb66b9456fa58a5afc1"
         },
         "aarch64-pc-windows-msvc": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-aarch64-pc-windows-msvc.mochiplugin",
-          "sha256": "35e1b808324b893a1fe28e2e7d0549703afd817a2cea4d87f6fabbe574a6d423"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-aarch64-pc-windows-msvc.mochiplugin",
+          "sha256": "dca89721863e50572a4d547791095272d22de3d18a0e159b21cbbdcc88497442"
         },
         "x86_64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-x86_64-apple-darwin.mochiplugin",
-          "sha256": "2422c0ca708ad54a2bf35dfa11dd36b562bed3a421b5b2cb938f2eeadb411016"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-x86_64-apple-darwin.mochiplugin",
+          "sha256": "d863d170285bf6e1936f3e99f28b02d09c6199b0a299fd3f1e4f9ce3687d3c1a"
         },
         "aarch64-apple-darwin": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-aarch64-apple-darwin.mochiplugin",
-          "sha256": "40fc8f410c227f7474784222edac00809222c9d3b853daa7747e047fdec1a937"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-aarch64-apple-darwin.mochiplugin",
+          "sha256": "be4bcb2720506855d2f47ec1a1cc7cd1691c461c2700e68d8df8a5f39a9f47ab"
         },
         "x86_64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-x86_64-unknown-linux-gnu.mochiplugin",
-          "sha256": "f6946bd56e516159d7bb985763aa6ccf34517b89bfadc7c81cfb5fcda1039b41"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-x86_64-unknown-linux-gnu.mochiplugin",
+          "sha256": "e778118525d9b0ba08c75bda9633317b8d062082ea1b5a0c662bb636b08de7b0"
         },
         "aarch64-unknown-linux-gnu": {
-          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.58-61bd6f6c2f4e0449e857e42d9b9f00c2e8d49ccb-r1/telegram-aarch64-unknown-linux-gnu.mochiplugin",
-          "sha256": "33cba2779ce2a2322057d1425a3d6b3510af420f0f8d619a8f18f286b13e8c3c"
+          "url": "https://code.mirukuneko.cc/api/packages/mirukuneko/generic/mochiprep-dev/0.3.1-dev.67-5ce8532ca5e0b940e52ace978e3efceba5259754-r1/telegram-aarch64-unknown-linux-gnu.mochiplugin",
+          "sha256": "54085a9ce4c246f74d912ae601d05ba9ae50c1eba4c0b9dfc77b6a8466d8027d"
         }
       }
     }
