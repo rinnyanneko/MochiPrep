@@ -17,11 +17,12 @@ fn ai_validation_matches_node() {
         };
         let actual = validate::check(schema, case.get("input"));
         if let Some(expected) = case.get("error") {
-            assert_eq!(
-                actual.unwrap_err().message(),
-                expected.as_str().unwrap(),
-                "{case}"
-            );
+            // The frozen text lists the providers Node knew; OpenRouter came after it.
+            let expected = expected
+                .as_str()
+                .unwrap()
+                .replace(r#"|"OPENCODE""#, r#"|"OPENCODE"|"OPENROUTER""#);
+            assert_eq!(actual.unwrap_err().message(), expected, "{case}");
         } else {
             assert_eq!(
                 serde_json::to_string(&actual.unwrap()).unwrap(),
@@ -37,6 +38,14 @@ fn ai_validation_matches_node() {
         };
         assert_eq!(result, case["result"], "{case}");
     }
+}
+
+#[test]
+fn openrouter_is_a_provider_type() {
+    let input = json!({"name":"Router","kind":"OPENROUTER","baseUrl":null,"defaultModel":"author/model","inputPricePerMTok":null,"outputPricePerMTok":null});
+    let saved: validate::ProviderInput =
+        validate::parse_body(Schema::ProviderInput, &input).unwrap();
+    assert_eq!(serde_json::to_value(saved.kind).unwrap(), "OPENROUTER");
 }
 
 #[test]

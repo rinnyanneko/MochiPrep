@@ -17,6 +17,7 @@ pub enum ProviderKind {
     Gemini,
     Deepseek,
     Opencode,
+    Openrouter,
 }
 
 // Header values can contain credentials, so this type intentionally has no Debug implementation.
