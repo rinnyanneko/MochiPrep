@@ -1,6 +1,7 @@
 # Agents that choose their own pairs
 
-Status: approved by the owner on 2026-12-24. Nothing here is built yet.
+Status: approved by the owner on 2026-12-24. The plugin request (phase 1) is built; nothing uses it
+yet, and the rest is not built.
 
 **Why:** the owner saw a post about agents that find their own coins, and wants that part in
 MochiPrep. Today the owner picks up to ten pairs per agent and the model only decides whether to
@@ -70,7 +71,8 @@ Stopping or pausing the agent, or Stop All, during a scan throws its result away
 8. **Parse strictly.** Anything but the one expected shape fails the scan. A symbol that was not on
    the list, or appears twice, is skipped and recorded.
 9. **Apply.** Held pairs stay. Then walk the ranked list, checking each pair for conflicts again,
-   since another agent may have taken it during the call. Take the next one on a conflict, and stop
+   since another agent may have taken it during the call. Checking and saving are one step of the
+   runtime, so two scans cannot take the same pair. Take the next one on a conflict, and stop
    at the maximum. If the list runs out, the agent has fewer pairs.
 10. **Go on with the normal cycle** on the pairs it has now.
 
@@ -93,7 +95,8 @@ not kept for later.
 
 A held pair that was not picked is **leaving**. The agent keeps managing it: it may hold, protect or
 close, and code refuses anything that opens or adds. The refusal is in code, not only in the prompt.
-Once the position is gone, the pair leaves at the start of the next cycle. If a later scan picks it
+Once the position is gone and no entry order on it is still open, the pair leaves at the start of the
+next cycle. If a later scan picks it
 again, it is a normal pair again. A leaving pair uses a slot, so there are never more than the
 maximum.
 
@@ -117,7 +120,7 @@ it once flat.
 
 ## When a scan fails
 
-No market data, a refused reply or a model error: keep the pairs the agent had and go on with the
+No market data (an answer with no rows at all included), a refused reply or a model error: keep the pairs the agent had and go on with the
 normal cycle. The card shows why. The scan is tried again at the next scheduled cycle, and after
 three failures in a row it waits a full scan interval, so a broken scan cannot cost a model call
 every cycle. A critical provider error, such as a missing key, pauses the agent as it does in a cycle.
@@ -194,7 +197,7 @@ the protocol stays at version 1. With a plugin that lacks it, the form says to u
 
 | | Prices and turnover | Listing time |
 | --- | --- | --- |
-| OKX | `/api/v5/market/tickers?instType=SWAP`; turnover is `volCcy24h` × `last` | `listTime` |
+| OKX | `/api/v5/market/tickers?instType=SWAP`; turnover is `volCcy24h` × `last`, an estimate, since OKX counts it only in coins | `listTime` |
 | Bybit | `/v5/market/tickers?category=linear`; `turnover24h` | `launchTime` |
 | Binance | `/fapi/v1/ticker/24hr`, `/fapi/v1/ticker/bookTicker`; `quoteVolume` | `onboardDate` |
 

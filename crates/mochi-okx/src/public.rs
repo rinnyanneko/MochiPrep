@@ -124,8 +124,8 @@ fn with_ticker(current: Partial, row: &Value) -> Partial {
     }
 }
 
-/// A contract's row in the market summary, from its ticker. OKX gives a swap's turnover in coins
-/// (`volCcy24h`), so it is priced at the last trade.
+/// A contract's row in the market summary, from its ticker. OKX gives a swap's turnover only in
+/// coins (`volCcy24h`), so this one is an estimate: those coins at the last price.
 fn summary_of(symbol: String, contract: &Value, ticker: &Value) -> Option<MarketSummary> {
     let last = text_field(ticker, "last")?;
     let coins = Dec::parse(&text_field(ticker, "volCcy24h")?).ok()?;

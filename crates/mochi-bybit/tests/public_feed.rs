@@ -398,6 +398,22 @@ async fn market_summary_reads_every_page_of_contracts() {
     );
 }
 
+/// Half a market would look like a whole one with fewer pairs.
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_fails_the_market_summary() {
+    for (answered, result) in [
+        ("/v5/market/instruments-info", json!({ "list": [] })),
+        ("/v5/market/tickers", json!({ "list": [] })),
+    ] {
+        let (fake, _sockets) = FakeBybit::new();
+        // The other request has no route: the fake answers 404.
+        fake.route(answered, result);
+        let feed = BybitPublicFeed::with_transport(REST, WS, fake);
+        let error = feed.market_summary().await.unwrap_err();
+        assert_eq!(error, "Bybit HTTP 404", "only {answered} answered");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn rest_error_codes_are_reported() {
     let (fake, _sockets) = FakeBybit::new();

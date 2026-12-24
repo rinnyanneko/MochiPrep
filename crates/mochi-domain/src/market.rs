@@ -90,7 +90,8 @@ pub struct MarketSummary {
     pub open_24h: String,
     pub high_24h: String,
     pub low_24h: String,
-    /// The last 24 hours' trading, in USDT.
+    /// The last 24 hours' trading, in USDT. An estimate from an exchange that counts only coins
+    /// (OKX): good for ranking pairs, not for accounts.
     pub turnover_24h: String,
     /// When the exchange listed the contract, ms. Absent when it does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -77,8 +77,8 @@ pub trait LiveFeed: Send + Sync {
     fn history_page(&self) -> Option<usize> {
         None
     }
-    /// Whether [`LiveFeed::market_summary`] can answer: false for a plugin from before the
-    /// request existed.
+    /// Whether [`LiveFeed::market_summary`] can answer. When false (a plugin from before the
+    /// request existed, no plugin, or offline), that call gives the reason and sends nothing.
     fn has_market_summary(&self) -> bool {
         false
     }

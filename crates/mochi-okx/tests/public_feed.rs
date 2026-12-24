@@ -599,6 +599,23 @@ async fn market_summary_joins_tickers_and_contracts() {
     assert_eq!(fake.gets_matching("/market/tickers?instType=SWAP").len(), 1);
 }
 
+/// Half a market would look like a whole one with fewer pairs.
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_fails_the_market_summary() {
+    for failing in ["/market/tickers", "/public/instruments"] {
+        let rest = Router::new().fallback(move |uri: Uri| async move {
+            if uri.path().ends_with(failing) {
+                return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            axum::Json(json!({ "code": "0", "msg": "", "data": [] })).into_response()
+        });
+        let (fake, _sockets) = FakeOkx::new(rest);
+        let feed = OkxPublicFeed::with_transport(REST, WS, fake);
+        let error = feed.market_summary().await.unwrap_err();
+        assert_eq!(error, "OKX HTTP 503", "{failing}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn rest_failures_and_timeouts_have_nodes_texts() {
     let (fake, _sockets) = FakeOkx::new(

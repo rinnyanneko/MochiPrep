@@ -431,10 +431,12 @@ struct Shared<P> {
     ws_url: String,
     tls: Arc<rustls::ClientConfig>,
     state: Mutex<State>,
-    /// Apart from `state`, whose lock is never held across an await: this one is, so whoever
-    /// asks during a read waits for it and shares its rows.
-    market_summary: tokio::sync::Mutex<Option<(Instant, Vec<MarketSummary>)>>,
+    /// The last read and when it ended. Apart from `state`, whose lock is never held across an
+    /// await: this one is, so whoever asks during a read waits for it and shares its answer.
+    market_summary: tokio::sync::Mutex<Option<(Instant, SummaryAnswer)>>,
 }
+
+type SummaryAnswer = Result<Vec<MarketSummary>, String>;
 
 /// The data behind a poisoned lock is still consistent: no update panics halfway.
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -659,18 +661,20 @@ impl<P: FeedProtocol> PublicFeed<P> {
         Ok(specs)
     }
 
-    /// One row per contract MochiPrep could trade, cached for a minute. A failure is not kept.
+    /// One row per contract MochiPrep could trade, cached for a minute. A failure goes only to
+    /// those who were already waiting for that read; the next to ask reads again.
     pub async fn market_summary(&self) -> Result<Vec<MarketSummary>, String> {
+        let asked = Instant::now();
         let shared = &self.shared;
         let mut cache = shared.market_summary.lock().await;
-        if let Some((at, rows)) = &*cache {
-            if at.elapsed() < MARKET_SUMMARY_CACHE {
-                return Ok(rows.clone());
-            }
+        match &*cache {
+            Some((at, Ok(rows))) if at.elapsed() < MARKET_SUMMARY_CACHE => return Ok(rows.clone()),
+            Some((at, Err(text))) if *at > asked => return Err(text.clone()),
+            _ => {}
         }
-        let rows = shared.protocol.market_summary(&shared.rest).await?;
-        *cache = Some((Instant::now(), rows.clone()));
-        Ok(rows)
+        let answer = shared.protocol.market_summary(&shared.rest).await;
+        *cache = Some((Instant::now(), answer.clone()));
+        answer
     }
 }
 
@@ -1207,6 +1211,25 @@ mod tests {
         );
         assert_eq!(feed.market_summary().await.unwrap().len(), 1);
         assert_eq!(feed.shared.protocol.reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// Whoever waited for a read that failed hears why at once. Reading again for each of them
+    /// would load an exchange that is already refusing, and outlast the core's timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_market_summary_is_shared_with_those_who_waited() {
+        let feed = counting(1);
+        let started = Instant::now();
+        let (first, second, third) = tokio::join!(
+            feed.market_summary(),
+            feed.market_summary(),
+            feed.market_summary()
+        );
+        for answer in [first, second, third] {
+            assert_eq!(answer.unwrap_err(), "counting HTTP 503");
+        }
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
+        assert_eq!(feed.shared.protocol.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(feed.market_summary().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

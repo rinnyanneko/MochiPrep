@@ -556,11 +556,25 @@ async fn a_pair_without_a_book_is_left_out_of_the_market_summary() {
 /// Half a market would look like a whole one with fewer pairs.
 #[tokio::test(start_paused = true)]
 async fn a_failed_request_fails_the_market_summary() {
-    let (fake, _dialled) = FakeBinance::new();
-    // No other route: the fake answers 404.
-    fake.route("/fapi/v1/ticker/24hr", json!([]));
-    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
-    assert_eq!(feed.market_summary().await.unwrap_err(), "Binance HTTP 404");
+    for failing in [
+        "/fapi/v1/ticker/24hr",
+        "/fapi/v1/ticker/bookTicker",
+        "/fapi/v1/exchangeInfo",
+    ] {
+        let (fake, _dialled) = FakeBinance::new();
+        route_market(&fake, &["ETHUSDT", "ADAUSDT"]);
+        // Without its route the fake answers 404.
+        fake.routes
+            .lock()
+            .unwrap()
+            .retain(|(path, _)| path != failing);
+        let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+        assert_eq!(
+            feed.market_summary().await.unwrap_err(),
+            "Binance HTTP 404",
+            "{failing}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
