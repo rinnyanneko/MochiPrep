@@ -40,6 +40,7 @@ pub mod notify_message;
 pub mod notify_routing;
 pub mod plugin_feed;
 pub mod plugins;
+mod position_alert;
 pub mod redact;
 mod removed_pairs;
 pub mod replay_clock;

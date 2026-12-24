@@ -273,3 +273,42 @@ pub async fn wait_for_plugin(
         plugin_state(rt, exchange).await
     );
 }
+
+/// The launcher's note of `title`, once there is one.
+async fn note_titled(rt: &RuntimeHandle, title: &'static str) -> String {
+    for _ in 0..200 {
+        let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+        if let Some(note) = notes.into_iter().find(|note| note.title == title) {
+            return note.body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    panic!("no note titled {title}: {notes:?}");
+}
+
+/// The launcher's notes saying an exchange refused the key's IP: (title, body).
+pub async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
+    rt.call(|r| r.desktop_notes(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.contains("refused the key's IP"))
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+/// Waits longer than a close must be from the position's last change to count as its close.
+pub async fn let_a_close_count() {
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+}
+
+/// The alert of the account's BTC long, which `close` closes on the exchange after a sync has
+/// seen it.
+pub async fn close_alert(rt: &RuntimeHandle, close: impl FnOnce()) -> String {
+    rt.sync_exchanges().await.unwrap();
+    let_a_close_count().await;
+    close();
+    rt.sync_exchanges().await.unwrap();
+    note_titled(rt, "CLOSE LONG BTCUSDT").await
+}

@@ -7,6 +7,8 @@
 //! piece of work at a time against the store (in the server, on the runtime task), so network calls
 //! never hold the store and the store never waits on the network.
 
+mod closes;
+pub use closes::{CloseKind, GonePosition, PositionClose};
 mod history;
 pub use history::OpenPositionResult;
 mod protection;
@@ -1585,6 +1587,12 @@ impl ExchangeEngine {
         tokio::spawn(async move {
             let _ = engine.sync_position_history().await;
         });
+    }
+
+    /// [`Self::positions`] and [`Self::open_results`] of one and the same sync.
+    pub fn positions_and_results(&self) -> (Vec<PositionView>, Vec<OpenPositionResult>) {
+        let state = self.state();
+        (state.positions.clone(), state.open_results.clone())
     }
 
     /// What each open position has made so far, as of the last sync.

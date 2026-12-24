@@ -2,22 +2,9 @@
 //! says stay as they are.
 
 use super::parse::Kind;
-use crate::runtime::notify_message::Language;
+use crate::runtime::notify_message::{word_table, Language};
 
-/// One text a row, in the order of [`words`]: a language left out does not compile.
-macro_rules! words {
-    ($($name:ident: $en:literal, $zh_hant:literal, $zh_hans:literal, $ja:literal;)*) => {
-        pub(super) struct Words {
-            $(pub(super) $name: &'static str,)*
-        }
-        static EN: Words = Words { $($name: $en,)* };
-        static ZH_HANT: Words = Words { $($name: $zh_hant,)* };
-        static ZH_HANS: Words = Words { $($name: $zh_hans,)* };
-        static JA: Words = Words { $($name: $ja,)* };
-    };
-}
-
-words! {
+word_table! {
     command_list:
         "Commands",
         "指令",
@@ -502,15 +489,6 @@ impl Words {
             Kind::Agent => self.not_found_agent,
             Kind::Signal => self.not_found_signal,
         }
-    }
-}
-
-pub(super) fn words(language: Language) -> &'static Words {
-    match language {
-        Language::En => &EN,
-        Language::ZhHant => &ZH_HANT,
-        Language::ZhHans => &ZH_HANS,
-        Language::Ja => &JA,
     }
 }
 

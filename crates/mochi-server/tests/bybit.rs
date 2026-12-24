@@ -34,7 +34,10 @@ use tokio::sync::broadcast;
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
 
-use exchange_harness::{decision, okx_quote, wall_clock, Model, FIFTEEN_MINUTES, OKX_PRICE};
+use exchange_harness::{
+    close_alert, decision, ip_refusals, let_a_close_count, okx_quote, wall_clock, Model,
+    FIFTEEN_MINUTES, OKX_PRICE,
+};
 
 const REST: &str = "https://bybit.test";
 const MINUTE: i64 = 60_000;
@@ -2181,15 +2184,62 @@ async fn a_delisted_paper_pair_can_only_be_closed() {
     w.rt.shutdown().await;
 }
 
-/// The launcher's notes saying an exchange refused the key's IP: (title, body).
-async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
-    rt.call(|r| r.desktop_notes(0))
+/// A Demo account with a long of 0.001 BTC at 75,000, synced only when the test says so.
+async fn with_a_long() -> World {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w
+}
+
+/// Bybit's closed PnL is one row per closing order. The alert adds up the rows of the position
+/// that is gone, and leaves out the ones of a part closed before.
+#[tokio::test]
+async fn bybit_close_alert_carries_its_closed_pnl() {
+    let w = with_a_long().await;
+    w.bybit.outside_trade("BTCUSDT", "Buy", "0.001");
+    w.rt.sync_exchanges().await.unwrap();
+    let_a_close_count().await;
+    w.bybit.outside_trade("BTCUSDT", "Sell", "0.001");
+    let body = close_alert(&w.rt, || {
+        w.bybit.set_price("BTCUSDT", "76000");
+        w.bybit.system_close("BTCUSDT", "BustTrade");
+    })
+    .await;
+    // 0.001 BTC from 75,000 to 76,000, less 0.055% of what it closed at.
+    assert!(
+        body.starts_with(
+            "Realized PnL (after fees): +0.9582 USDT · Result: Liquidated · Account: "
+        ),
+        "{body}"
+    );
+    assert!(body.contains(" · Size: 0.001 · "), "{body}");
+    assert!(body.contains(" · Exit price: 76,000 · "), "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The position grew and was closed in two orders before the next sync, and Bybit has listed only
+/// the first. That one alone is all the position was last seen to hold, but not all it closed.
+#[tokio::test]
+async fn bybit_close_alert_does_not_take_a_part_for_the_whole() {
+    let w = with_a_long().await;
+    w.rt.call(|r| r.set_close_lookups_for_test(vec![Duration::ZERO, Duration::from_millis(20)]))
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|n| n.title.contains("refused the key's IP"))
-        .map(|n| (n.title, n.body))
-        .collect()
+        .unwrap();
+    let body = close_alert(&w.rt, || {
+        for side in ["Buy", "Sell", "Sell"] {
+            w.bybit.outside_trade("BTCUSDT", side, "0.001");
+        }
+        w.bybit.state().closed_rows_late = 1;
+    })
+    .await;
+    assert!(
+        body.ends_with("Could not get the realized PnL from Bybit."),
+        "{body}"
+    );
+    w.rt.shutdown().await;
 }
 
 #[tokio::test]

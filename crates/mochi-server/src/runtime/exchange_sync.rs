@@ -472,30 +472,7 @@ impl Runtime {
         self.invalidate(SYNCED);
     }
 
-    /// Tells the owner's channels what changed in the account's positions since the last good
-    /// sync. The first sync of a session only records them: they were not opened just now.
-    fn notify_position_changes(&mut self, account_id: &str, engine: &Arc<ExchangeEngine>) {
-        let current = super::notify::positions_seen(&engine.positions());
-        let Some(session) = self.exchanges.get_mut(account_id) else {
-            return;
-        };
-        let Some(before) = session.positions_seen.replace(current.clone()) else {
-            return;
-        };
-        let changes = super::notify::position_changes(&before, &current);
-        if changes.is_empty() {
-            return;
-        }
-        let exchange = self.exchange_name_of(account_id);
-        let account = self.account_name(account_id);
-        for (symbol, change) in &changes {
-            self.notify(super::notify::NotifyKind::PositionChanged, |words, at| {
-                Message::position(words, &account, &exchange, symbol, change, at)
-            });
-        }
-    }
-
-    fn account_name(&self, account_id: &str) -> String {
+    pub(super) fn account_name(&self, account_id: &str) -> String {
         self.engine()
             .store()
             .get_account(account_id)

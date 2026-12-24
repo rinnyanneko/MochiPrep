@@ -334,7 +334,7 @@ fn execution_from(trade_id: &str, fill_time: &str) -> Option<(String, i64)> {
 }
 
 /// A whole number of milliseconds from a neutral time field.
-fn venue_time(field: &Option<VenueField>) -> Option<i64> {
+pub(super) fn venue_time(field: &Option<VenueField>) -> Option<i64> {
     whole_ms(venue::js_number(field))
 }
 
@@ -368,7 +368,7 @@ fn has_details(record: &ExchangePositionRecord) -> bool {
 }
 
 /// One history row, kept whether or not its pair is in the registry.
-fn record_of(
+pub(super) fn record_of(
     venue: &dyn VenueAdapter,
     row: &VenueClosedPosition,
     account_id: &str,
