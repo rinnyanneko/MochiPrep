@@ -218,6 +218,22 @@ script cannot follow (a build script, a Rust module outside the crates, or a com
 does not know). The workflow run
 shows a notice for each plugin with the reason, and a warning when it could not be compared.
 
+A published package that is there but cannot be downloaded says nothing about the plugin, so it is not
+published again for that. The `plugins` job tries four times, with waits of 10, 30 and 60 seconds, then
+fails and nothing is published.
+
+#### When the package host refuses a request
+
+Cloudflare or the host sometimes answers a runner with HTTP 403, for public downloads too. The
+publisher tries a file again the same way, also after a broken connection or a server error, then
+fails and leaves the feed as it was. Every attempt of a job comes from the same machine, so trying
+again does not help where its address is what is refused. Choose **Re-run failed jobs** then: it takes
+other machines, and does not build again.
+
+The log names the Cloudflare ray of each refusal. Search for it in Cloudflare under **Security** >
+**Analytics** > **Events**, where **Service** says what refused the request. Without an event there,
+the answer most likely came from the host itself.
+
 The publisher uploads only the new packages. It downloads each kept one and compares it with the
 package the signed list names. A kept entry must also still be the one in the feed when the feed is
 replaced. If either fails, nothing is published: run **all** jobs of the workflow again.

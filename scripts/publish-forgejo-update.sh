@@ -68,24 +68,52 @@ asset_url=$(jq -er '.platforms["windows-x86_64-nsis"].url' publication/latest.js
 asset_base=${asset_url%/*}
 [[ "$asset_base" == "${PACKAGE_BASE%/}/"* ]]
 
-# What anyone downloads from the URL must be the file's bytes. One command, since `set -e` does not
-# stop a function that is called as a condition: `cmp` would then read an earlier download.
+# Runs curl for `name`, and leaves the HTTP status in `http_status`, 000 without a whole answer, and
+# what to say of it in `answer`. What may pass is tried again: a refusal, a broken connection or a
+# server error. dev-catalogs.mjs waits as long. The host is behind Cloudflare, whose event log finds
+# a refusal by its ray.
+request() {
+  local name=$1 seconds result ray
+  shift
+  for seconds in 10 30 60 ''; do
+    result=$(curl --proto '=https' --silent --show-error --write-out '%{http_code} %header{cf-ray}' "$@") || result=000
+    read -r http_status ray <<< "$result"
+    answer="HTTP $http_status${ray:+, Cloudflare ray $ray}"
+    case "$http_status" in
+      000|403|408|429|5??) ;;
+      *) return 0 ;;
+    esac
+    if [[ -n "$seconds" ]]; then
+      echo "::notice::Trying $name again in $seconds seconds ($answer)."
+      sleep "$seconds"
+    fi
+  done
+}
+
+# What anyone downloads from the URL must be the file's bytes. False when it is not, or when there is
+# nothing. Not being able to tell stops the script.
 compare_public() {
-  local item=$1 url=$2
-  curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --retry 3 --output existing "$url" &&
-    cmp "$item" existing
+  local item=$1 url=$2 name=${2##*/}
+  request "$name" --proto-redir '=https' --location --output existing "$url"
+  case "$http_status" in
+    200) cmp "$item" existing ;;
+    404|410) return 1 ;;
+    *) echo "::error::Could not read $name back ($answer). Run the failed jobs of this workflow again."; exit 1 ;;
+  esac
 }
 
 # Files already there are from an earlier attempt, and must be the same bytes.
 upload() {
-  local item=$1 url=$2 name=${1##*/} status
-  status=$(curl --proto '=https' --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    --user "$FORGEJO_USERNAME:$FORGEJO_PACKAGE_TOKEN" --upload-file "$item" "$url")
-  case "$status" in
+  local item=$1 url=$2 name=${1##*/}
+  request "$name" --output /dev/null --user "$FORGEJO_USERNAME:$FORGEJO_PACKAGE_TOKEN" --upload-file "$item" "$url"
+  case "$http_status" in
     201|409) ;;
-    *) echo "::error::Forgejo rejected $name (HTTP $status)."; exit 1 ;;
+    *) echo "::error::The package host did not take $name ($answer). Run the failed jobs of this workflow again."; exit 1 ;;
   esac
-  compare_public "$item" "$url"
+  if ! compare_public "$item" "$url"; then
+    echo "::error::The public $name is not the file of this build."
+    exit 1
+  fi
 }
 
 for item in publication/*; do

@@ -1,7 +1,7 @@
 // A Dev feed for the tests of dev-catalogs.mjs. Test support only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeDevCatalogs } from './dev-catalogs.mjs';
+import { fetchPackage, writeDevCatalogs } from './dev-catalogs.mjs';
 import { buildFolder } from './dev-update.mjs';
 import { generateKey, publicKeyText, sign } from './minisign.mjs';
 import { pluginInputs } from './plugin-inputs.mjs';
@@ -56,21 +56,21 @@ export function world(t) {
     return packages;
   };
 
-  /** What the `plugins` job lists for a build of `commit`: each plugin's version, and the report. */
-  const build = async (commit, version, { repository = repo.dir, broken, ...options } = {}) => {
+  /**
+   * What the `plugins` job lists for a build of `commit`: each plugin's version, and the report.
+   * `answer` may give the host's answer to a download in place of the package served there.
+   */
+  const build = async (commit, version, { repository = repo.dir, broken, answer = () => undefined, lines = [], ...options } = {}) => {
     run += 1;
     const directory = join(repo.dir, `packages-${run}`);
     mkdirSync(directory);
     const packages = packagesAt(version, options);
     if (broken) packages[broken][WIN] = Buffer.from('broken');
     for (const id of IDS) for (const target of KNOWN_TRIPLES) writeFileSync(join(directory, packageAssetName(target, id)), packages[id][target]);
-    const lines = [];
+    const get = async (url) => answer(url) ?? (served.has(url) ? { status: 200, body: served.get(url) } : { status: 404 });
     await writeDevCatalogs({
       repo: repository, version, commit, attempt: '1', baseUrl: BASE, directory, officialKey: OFFICIAL_KEY, readInputs,
-      download: async (url) => {
-        if (!served.has(url)) throw new Error('the server answered 404');
-        return served.get(url);
-      },
+      download: (url) => fetchPackage(url, { get, wait: async () => {} }),
       report: (line) => lines.push(line),
     });
     const catalogs = Object.values(CATALOG_FILES).map((file) => JSON.parse(readFileSync(join(directory, file), 'utf8')));

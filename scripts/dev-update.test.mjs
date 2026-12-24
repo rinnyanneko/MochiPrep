@@ -219,7 +219,10 @@ const bash = process.platform === 'win32'
   ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
   : 'bash';
 
-function publish(t, scenario, expectedStatus = 0) {
+/** What `publishRun` did, for a test that does not read what it said. */
+const publish = (...args) => publishRun(...args)?.trace ?? null;
+
+function publishRun(t, scenario, expectedStatus = 0) {
   if (process.platform === 'win32' && !existsSync(bash)) {
     t.skip('Requires Git Bash on Windows');
     return null;
@@ -286,17 +289,29 @@ jq() {
     *) printf '%s/package-version-r2/artifact\\n' "$PACKAGE_BASE" ;;
   esac
 }
+sleep() { echo "sleep $1" >> trace; }
 curl() {
   case "$*" in
     *--upload-file*)
       echo "upload \${*: -1}" >> trace
-      if [[ "$SCENARIO" = retry || "$SCENARIO" = different-bytes ]]; then printf 409; else printf 201; fi ;;
+      case "$SCENARIO $(grep -c '^upload' trace)" in
+        retry*|different-bytes*) printf 409 ;;
+        refused*) printf '403 abc-LAX' ;;
+        'recovers 1') printf '403 abc-LAX' ;;
+        'recovers 2') printf 000; return 56 ;;
+        'recovers 3') printf 520 ;;
+        unauthorized*) printf 401 ;;
+        *) printf 201 ;;
+      esac ;;
     *'--output existing'*)
       echo "public-read \${*: -1}" >> trace
-      case "$SCENARIO \${*: -1}" in
-        kept-gone*/kept) return 22 ;;
-        different-bytes*|kept-changed*/kept) printf wrong > existing ;;
-        *) printf bundle > existing ;;
+      case "$SCENARIO \${*: -1} $(grep -c '^public-read' trace)" in
+        kept-gone*/kept*) printf 'not found' > existing; printf 404 ;;
+        kept-refused*/kept*) printf refused > existing; printf '403 abc-LAX' ;;
+        different-bytes*|kept-changed*/kept*) printf wrong > existing; printf 200 ;;
+        # A transfer that broke off after its status line.
+        'recovers '*' 1') printf bun > existing; printf 200; return 18 ;;
+        *) printf bundle > existing; printf 200 ;;
       esac ;;
   esac
 }
@@ -312,7 +327,7 @@ curl() {
       MOCHIPREP_DEV_UPDATER_PUBKEY: Buffer.from(publicKeyText(key.publicKey, key.keyId)).toString('base64'), GITHUB_REPOSITORY: 'test/project', GITHUB_SHA: commit, GITHUB_RUN_ATTEMPT: '2' },
   });
   assert.equal(result.status, expectedStatus, result.stderr || result.error?.message);
-  return readFileSync(join(cwd, 'trace'), 'utf8');
+  return { trace: readFileSync(join(cwd, 'trace'), 'utf8'), output: result.stdout };
 }
 
 test('a stale tip cannot publish before build verification or after upload', (t) => {
@@ -350,6 +365,41 @@ test('a kept plugin that is gone, changed or no longer in the feed stops the upd
     if (scenario === 'feed-moved') assert.doesNotMatch(trace, /upload/);
     else assert.match(trace, /public-read .*\/kept/);
   }
+});
+
+test('a request that fails is made again before the update is given up', (t) => {
+  const run = publishRun(t, 'recovers');
+  if (run === null) return;
+  const { trace, output } = run;
+  assert.match(trace, / push /);
+  // The first file: refused, cut off and a server error, then taken. Its first reading broke off.
+  const first = trace.match(/upload \S+\/artifact\n|sleep \d+\n|public-read \S+\/artifact\n/g).map((line) => line.split(' ')[0]);
+  assert.deepEqual(first, ['upload', 'sleep', 'upload', 'sleep', 'upload', 'sleep', 'upload', 'public-read', 'sleep', 'public-read']);
+  assert.match(output, /artifact.*HTTP 403, Cloudflare ray abc-LAX/);
+});
+
+test('a host that keeps refusing stops the update, and the log names the refusal', (t) => {
+  const run = publishRun(t, 'refused', 1);
+  if (run === null) return;
+  assert.doesNotMatch(run.trace, / push |public-read/);
+  assert.equal(run.trace.match(/^upload /gm).length, run.trace.match(/^sleep /gm).length + 1);
+  assert.match(run.output, /::error::.*artifact.*HTTP 403, Cloudflare ray abc-LAX.*failed jobs/);
+  // Bad credentials stay bad.
+  const unauthorized = publishRun(t, 'unauthorized', 1);
+  assert.doesNotMatch(unauthorized.trace, /sleep|public-read/);
+  assert.match(unauthorized.output, /::error::.*artifact.*HTTP 401/);
+});
+
+test('a kept plugin that cannot be read is not called gone', (t) => {
+  const refused = publishRun(t, 'kept-refused', 1);
+  if (refused === null) return;
+  assert.doesNotMatch(refused.trace, / push /);
+  assert.match(refused.output, /::error::.*kept.*HTTP 403.*failed jobs/);
+  assert.doesNotMatch(refused.output, /gone or has changed/);
+  // Only a new comparison can replace one that is gone.
+  const gone = publishRun(t, 'kept-gone', 1);
+  assert.match(gone.output, /::error::.*kept is gone or has changed.*all jobs/);
+  assert.doesNotMatch(gone.trace, /sleep/);
 });
 
 test('a Dev update without its plugins is not published', (t) => {
