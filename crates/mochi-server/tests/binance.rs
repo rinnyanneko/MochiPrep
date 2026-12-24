@@ -670,13 +670,7 @@ async fn binance_live_pair_waits_for_a_live_bracket_read() {
     assert_eq!(status, 200, "{live}");
     let live = live["id"].as_str().unwrap().to_string();
     assert_eq!(
-        w.send(
-            "POST",
-            &format!("/api/exchange/binance/{live}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" }))
-        )
-        .await
-        .0,
+        exchange_harness::arm(&w.state, "binance", &live).await.0,
         200
     );
     w.binance.state().brackets.insert(
@@ -1567,13 +1561,7 @@ async fn binance_saved_key_reconnects_disarmed() {
             r#"{{"apiKey":"{API_KEY}","secretKey":"{SECRET_KEY}","environment":"BINANCE_LIVE"}}"#
         )
     );
-    let (status, _) = w
-        .send(
-            "POST",
-            &format!("/api/exchange/binance/{id}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
-        )
-        .await;
+    let (status, _) = exchange_harness::arm(&w.state, "binance", &id).await;
     assert_eq!(status, 200);
     assert_eq!(w.statuses().await[0]["armed"], true);
 

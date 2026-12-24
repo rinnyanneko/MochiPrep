@@ -124,6 +124,7 @@
   "Up to {maxNotional} USDT per order, {maxLeverage}x leverage": "每笔订单最多 {maxNotional} USDT，杠杆 {maxLeverage}x",
   "Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss": "最多 {maxOpenPositions} 个持仓，单日亏损达 {maxDailyLossPct}% 后停止新订单",
   "Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss": "代理会按止损计算仓位，每笔触及止损时最多亏损权益的 {maxRiskPerTradePct}%",
+  "This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.": "此窗口打开期间，该账户的连接已变更。以下是它现在的上限，请确认后重新输入。",
   "Type {phrase} to confirm": "输入 {phrase} 以确认",
   "Arm confirmation": "启用下单确认",
   "Arm real orders": "启用真实下单",

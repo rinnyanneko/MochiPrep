@@ -124,6 +124,7 @@
   "Up to {maxNotional} USDT per order, {maxLeverage}x leverage": "1 注文あたり最大 {maxNotional} USDT、レバレッジ {maxLeverage}x",
   "Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss": "最大 {maxOpenPositions} ポジション。日次損失が {maxDailyLossPct}% に達すると新規注文を停止します",
   "Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss": "エージェントは、損切り時の損失が純資産の {maxRiskPerTradePct}% 以内になるように数量を決めます",
+  "This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.": "この画面を開いている間に、口座の接続が変わりました。下に表示しているのは現在の上限です。確認してから、もう一度入力してください。",
   "Type {phrase} to confirm": "確認のため {phrase} と入力してください",
   "Arm confirmation": "発注の有効化の確認",
   "Arm real orders": "実注文を有効にする",

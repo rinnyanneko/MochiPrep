@@ -170,6 +170,11 @@ pub(super) struct ExchangeSession {
 /// once registered, only while it is still the account's session. So a sync or order still out
 /// on OKX when its session is replaced or removed never writes over its successor's rows.
 pub(super) struct SessionLink {
+    /// Names the session to the web app, which sends it back to arm: an account's ceilings are
+    /// only ever written as a session registers, so the same id means the same ceilings too.
+    /// Random rather than `epoch`, which counts from zero again after a restart, when a page left
+    /// open could name a session that is gone and match the one that took its place.
+    pub id: String,
     pub account_id: String,
     pub epoch: u64,
     pub registered: AtomicBool,
@@ -179,6 +184,7 @@ pub(super) struct SessionLink {
 impl SessionLink {
     pub(super) fn new(account_id: &str, epoch: u64) -> Arc<Self> {
         Arc::new(SessionLink {
+            id: uuid::Uuid::new_v4().to_string(),
             account_id: account_id.to_string(),
             epoch,
             registered: AtomicBool::new(false),

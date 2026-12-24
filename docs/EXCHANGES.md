@@ -89,8 +89,8 @@ Go through these steps in order, and stop at the first surprise.
 
 | Layer | What it does |
 | --- | --- |
-| Connect | Refuses a key that can withdraw or cannot trade, and refuses accounts in hedge mode or Spot mode. Contract specifications must match what was read when the pair was added. |
-| Arm | Real orders stay off until you type `TRADE REAL MONEY`. Demo accounts do not need arming. |
+| Connect | Refuses a key that can withdraw or cannot trade, and refuses accounts in hedge mode or Spot mode. Contract specifications must match what was read when the pair was added. **Reconnect** is for the account you picked: a key that belongs to any other account is refused, and neither account's limits, connection or saved key change. |
+| Arm | Real orders stay off until you type `TRADE REAL MONEY`. Demo accounts do not need arming. The phrase counts only for the connection and the limits shown with it. If the account was connected again after you opened the dialog, for example from another window, arming is refused, and the dialog shows the limits the account has now and asks for the phrase again. |
 | Account limits | Order size, leverage, number of positions and daily loss, checked on every order from you or an agent. The default maximum is 100 USDT per order. The risk per trade, 0.5% of the equity by default, applies to agents only: it sizes their positions from the stop loss. Where the account and the agent both set a limit, the stricter one applies, and the agent form names the account's when it wins. You set the account's limits when you connect or reconnect it. |
 | Stop loss | Required on every new position. It is sent to OKX as an attached order, so it keeps working if MochiPrep stops. |
 | Sync | Balance, positions and orders refresh every 5 seconds. The plugin also listens to the exchange's private WebSocket for the account; when it reports an order, position or balance change, the next sync runs within about a second instead of at the 5-second mark. The stream only brings the sync forward: what the account holds is still read over REST, and while the stream is down nothing else changes. New positions are refused while a sync is failing, or once the last good sync is more than 30 seconds old. Agents pause when syncs have kept failing for the grace period set in Settings under Exchange sync (60 seconds unless you change it; 0 pauses them at the first failed sync), and stay paused until you resume them. While syncs are failing, running agents start no cycles, scheduled or for a position change; a cycle that falls due meanwhile runs once a sync succeeds. The operation log records when a run of failed syncs starts and its cause, each change of cause within the run, the pause, and the recovery; repeated failures with the same cause are not logged again. |
@@ -102,6 +102,8 @@ Go through these steps in order, and stop at the first surprise.
 Closing isolated net positions is available while disarmed. The close request identifies the selected row; MochiPrep checks that identity and size against OKX before sizing and again before submission. OKX accepts an instrument and margin mode on its order endpoint, so this check cannot lock the position against trades happening after the last read. Close cross-margin positions in OKX.
 
 This changed the API in v0.1.1: on an OKX account, `POST /api/positions/{accountId}/{symbol}/close` now requires the `positionId` of the row to close, and answers 400 without it. Paper accounts do not need it. A script, or a web page cached from an earlier version, that closes OKX positions without it must send it.
+
+After v0.3.0, arming over the API changed in the same way: `POST /api/exchange/{exchange}/{accountId}/arm` requires, beside the typed `confirmation`, the `sessionId` that `GET /api/exchange/status` gives for the account with its limits. It answers 400 without it, and 409 when the account has been connected again since that answer. A script, or a web page cached from an earlier version, that arms without it must send it. A reconnect may name its account as `accountId`, as the web app does; a connect without one still connects whichever account the key belongs to.
 
 To reduce an isolated position by a specified quantity, select **Reduce only** on the trading ticket, choose the position, then choose Market or Limit. The ticket sends the selected `positionId` with `reduceOnly: true` to `POST /api/orders`. MochiPrep verifies that the order reduces that position and the requested quantity fits. OKX handles the matching and lifetime of a resting reduce-only limit order.
 
@@ -192,7 +194,7 @@ Stock, ETF and commodity contracts (OKX `instCategory` 3 and 4) can be added too
 
 ### Restarts
 
-By default, OKX keys are held only in memory. After a restart, the account stays listed but is disconnected and disarmed, and its agents are paused. Your positions and stop losses remain on OKX. Reconnect in **Settings**, then arm again.
+By default, OKX keys are held only in memory. After a restart, the account stays listed but is disconnected and disarmed, and its agents are paused. Your positions and stop losses remain on OKX. Reconnect in **Settings** with a key of that same account, then arm again.
 
 With a master password set, you can tick **Save encrypted with my master password** when you connect. The key is then stored encrypted, and it reconnects when you unlock after a restart. Reconnecting runs every check a manual connect does. A real account always comes back **disarmed**, so you must arm it again yourself. Disconnecting an account, or turning off the master password, deletes the saved key.
 

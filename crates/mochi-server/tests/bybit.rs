@@ -12,7 +12,7 @@ use std::time::Duration;
 use mochi_bybit::fake::{FakeBybit, API_KEY, SECRET_KEY};
 use mochi_bybit::public::{self, BoxFuture, Connection};
 use mochi_bybit::{HttpReply, HttpRequest, Transport};
-use mochi_core::paper::CreateAccountArgs;
+use mochi_core::paper::{CreateAccountArgs, PaperStore};
 use mochi_domain::{
     default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus,
     InstrumentSpecification, Quote, ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus,
@@ -897,13 +897,7 @@ async fn bybit_saved_key_reconnects_disarmed() {
             r#"{{"apiKey":"{API_KEY}","secretKey":"{SECRET_KEY}","environment":"BYBIT_LIVE"}}"#
         )
     );
-    let (status, _) = w
-        .send(
-            "POST",
-            &format!("/api/exchange/bybit/{id}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
-        )
-        .await;
+    let (status, _) = exchange_harness::arm(&w.state, "bybit", &id).await;
     assert_eq!(status, 200);
     assert_eq!(w.statuses().await[0]["armed"], true);
 
@@ -1859,6 +1853,100 @@ async fn generic_routes_check_the_exchange() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The generic connect route keeps a reconnect to the account it names: another account's key
+/// changes neither account.
+#[tokio::test]
+async fn a_bybit_reconnect_with_another_accounts_key_changes_nothing() {
+    let w = World::new().await;
+    let (status, own) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200, "{own}");
+    let id = own["id"].as_str().unwrap().to_string();
+    w.rt.call(move |r| {
+        let store = r.engine().store();
+        let mut picked = store.get_account(&id).unwrap().unwrap();
+        picked.id = "acct_picked".into();
+        picked.name = "Picked".into();
+        picked.exchange_uid = Some("2002".into());
+        store.insert_account(&picked).unwrap();
+    })
+    .await
+    .unwrap();
+    let settled = |mut statuses: Vec<Value>| {
+        for status in &mut statuses {
+            status["lastSyncAt"] = Value::Null;
+        }
+        statuses
+    };
+    let before = settled(w.statuses().await);
+    let reconnect = |account: &str| {
+        Some(json!({
+            "accountId": account, "name": "Bybit", "environment": "BYBIT_LIVE",
+            "fields": { "api_key": API_KEY, "secret_key": SECRET_KEY },
+            "limits": {"maxLeverage":20,"maxRiskPerTradePct":5,"maxDailyLossPct":50,"maxOpenPositions":9,
+                       "requireStopLoss":true,"maxQuoteAgeSec":10,"maxNotional":90000},
+        }))
+    };
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/exchange/bybit/connect",
+            reconnect("acct_picked"),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({"error": "This API key belongs to a different Bybit account than Picked, so nothing was changed. Enter a key made on Picked, or connect the other account separately."})
+        )
+    );
+    assert_eq!(settled(w.statuses().await), before);
+    // Its own key reconnects it, session open or not, with the ceilings it brought.
+    let own = own["id"].as_str().unwrap();
+    let (status, answer) = w
+        .send("POST", "/api/exchange/bybit/connect", reconnect(own))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["id"], own);
+    assert_eq!(answer["liveLimits"]["maxNotional"], 90000);
+    w.rt.shutdown().await;
+}
+
+/// The generic arm route arms only the session whose ceilings the owner was shown.
+#[tokio::test]
+async fn bybit_arming_is_refused_for_a_session_the_owner_was_not_shown() {
+    let w = World::new().await;
+    let (status, account) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200, "{account}");
+    let path = format!(
+        "/api/exchange/bybit/{}/arm",
+        account["id"].as_str().unwrap()
+    );
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": "TRADE REAL MONEY", "sessionId": status["sessionId"] }))
+    };
+    let shown = w.statuses().await[0].clone();
+    assert!(shown["sessionId"].is_string(), "{shown}");
+    let (status, _) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200);
+    let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+    assert_eq!(status, 409, "{answer}");
+    let (status, answer) = w
+        .send(
+            "POST",
+            &path,
+            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
+        )
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    let now = w.statuses().await[0].clone();
+    assert_eq!(now["armed"], false);
+    let (status, answer) = w.send("POST", &path, arm(&now)).await;
+    assert_eq!((status, answer), (200, json!({ "ok": true })));
+    assert_eq!(w.statuses().await[0]["armed"], true);
     w.rt.shutdown().await;
 }
 

@@ -17,7 +17,7 @@ use mochi_vault::{exchange_context, open, DataKey};
 use serde::Deserialize;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::exchange::{saved_name, ExchangeConnect};
+use super::exchange::{saved_name, BoundTo, ExchangeConnect};
 use super::execution::{exchange_of, ExchangeSession, SyncFailing, WeakRuntimeHandle};
 use super::notify_message::Message;
 use super::plugins::display_name;
@@ -281,7 +281,8 @@ impl RuntimeHandle {
                                 .unwrap_or_else(default_live_limits),
                             remember: true,
                         };
-                        self.connect_now(input, Some(account_id.clone()), Some(epoch))
+                        let account = BoundTo::SavedKey(account_id.clone());
+                        self.connect_now(input, Some(account), Some(epoch))
                             .await
                             .map(|_| ())
                     }

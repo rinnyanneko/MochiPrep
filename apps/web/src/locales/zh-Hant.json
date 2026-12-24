@@ -124,6 +124,7 @@
   "Up to {maxNotional} USDT per order, {maxLeverage}x leverage": "每筆訂單最多 {maxNotional} USDT，槓桿 {maxLeverage}x",
   "Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss": "最多 {maxOpenPositions} 個持倉，單日虧損達 {maxDailyLossPct}% 後停止新訂單",
   "Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss": "代理會依停損計算倉位，每筆觸及停損時最多虧損權益的 {maxRiskPerTradePct}%",
+  "This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.": "此視窗開啟期間，這個帳戶的連接已變更。以下是它現在的上限，請確認後重新輸入。",
   "Type {phrase} to confirm": "輸入 {phrase} 以確認",
   "Arm confirmation": "啟用下單確認",
   "Arm real orders": "啟用真實下單",
