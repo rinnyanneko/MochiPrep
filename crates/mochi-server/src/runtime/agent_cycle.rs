@@ -371,8 +371,17 @@ impl Runtime {
             }
             return Ok(());
         }
-        // A cycle on a replay gets as far as its prompt in here. One that panics is over.
-        let begun = std::panic::AssertUnwindSafe(|| self.start_cycle(id, trigger, reply));
+        self.or_abandon(id, |r| r.start_cycle(id, trigger, reply))
+    }
+
+    /// Begins `work` of agent `id`. A cycle on a replay gets as far as its prompt in here. One
+    /// that panics is over.
+    pub(super) fn or_abandon(
+        &mut self,
+        id: &str,
+        work: impl FnOnce(&mut Runtime) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        let begun = std::panic::AssertUnwindSafe(|| work(self));
         std::panic::catch_unwind(begun).unwrap_or_else(|panic| {
             self.abandon_cycle(id);
             std::panic::resume_unwind(panic)

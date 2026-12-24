@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::Request;
 use mochi_ai::{
     AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderError, ProviderErrorCode,
     ProviderKind,
@@ -12,17 +14,18 @@ use mochi_ai::{
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{
     default_instrument, default_risk_settings, AssetKind, Candle, DataSource, ExchangeId,
-    FeedStatus, InstrumentSpecification, MarketSummary, Quote, Timeframe,
+    FeedStatus, InstrumentSpecification, MarketSummary, Quote, ServerEvent, Timeframe, Topic,
 };
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::config_from;
 use mochi_server::runtime::agents::CycleTrigger;
 use mochi_server::runtime::live_feed::FeedResult;
 use mochi_server::runtime::LiveFeed;
-use mochi_server::{AppState, RuntimeHandle, RuntimeOptions};
+use mochi_server::{app, AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::rows::{self, AutoPairs};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
+use tower::ServiceExt;
 
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
@@ -1714,5 +1717,167 @@ async fn the_last_pair_leaves() {
     assert_eq!((agent.status.as_str(), agent.running), ("WAITING", true));
     assert_eq!(agent.next_run_at, auto.next_scan_at);
     assert_eq!(w.model.asked(), (0, 1));
+    w.rt().shutdown().await;
+}
+
+// ---- Scan now, and the list of scans ------------------------------------------------------------
+
+const SCAN: &str = "/api/agents/agent/scan";
+const SCANS: &str = "/api/agents/agent/scans";
+
+#[tokio::test]
+async fn scan_now_only_scans() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT", "TONUSDT"], &[]).await;
+    w.order("SUIUSDT", None, None).await;
+    w.model.picks(&["NEARUSDT"]);
+    let mut events = w.rt().subscribe();
+    let scan = w.ok("POST", SCAN, None).await;
+    assert_eq!(scan["trigger"], "SCAN_NOW");
+    assert_eq!(scan["outcome"], "PICKED");
+    assert_eq!(w.scans().await, vec![scan]);
+    assert_eq!(w.pairs().await, ["SUIUSDT", "NEARUSDT"]);
+    let agent = w.agent().await;
+    let auto = agent.auto_pairs.unwrap();
+    // Counted from now, though none was due.
+    assert!(is_in(auto.next_scan_at, 4 * HOUR));
+    assert_eq!((agent.status.as_str(), agent.running), ("IDLE", false));
+    assert_eq!((agent.next_run_at, agent.last_run_at), (None, None));
+    assert_eq!(w.model.asked(), (1, 0));
+    assert_eq!(w.ok("GET", "/api/decisions", None).await, json!([]));
+    // The web app is told to read again what changed.
+    let mut left = vec![Topic::Agents, Topic::Decisions, Topic::Arena];
+    let told = async {
+        while !left.is_empty() {
+            if let Ok(ServerEvent::Invalidate { topics }) = events.recv().await {
+                left.retain(|topic| !topics.contains(topic));
+            }
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+    assert!(told.is_ok(), "not told about {left:?}");
+    w.rt().shutdown().await;
+}
+
+/// It waited for its next scan, which came early.
+#[tokio::test]
+async fn scan_now_wakes_an_agent_that_had_no_pairs() {
+    for finds in [true, false] {
+        let w = World::new().await;
+        w.model.picks(&[]);
+        w.start().await;
+        assert!(is_in(w.agent().await.next_run_at, 4 * HOUR));
+        if finds {
+            w.model.picks(&["SUIUSDT"]);
+        }
+        w.ok("POST", SCAN, None).await;
+        if finds {
+            until("a cycle on the new pair", async || {
+                w.model.asked() == (2, 1)
+            })
+            .await;
+        } else {
+            let agent = w.agent().await;
+            assert_eq!((agent.status.as_str(), agent.running), ("WAITING", true));
+            assert_eq!(agent.next_run_at, agent.auto_pairs.unwrap().next_scan_at);
+        }
+        w.rt().shutdown().await;
+    }
+
+    // One that has pairs keeps its next cycle.
+    let w = World::new().await;
+    w.start().await;
+    let due = w.agent().await.next_run_at;
+    w.ok("POST", SCAN, None).await;
+    let agent = w.agent().await;
+    assert_eq!((agent.next_run_at, agent.status.as_str()), (due, "WAITING"));
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn scan_now_is_refused() {
+    let w = World::new().await;
+    let post = |path: &'static str| send(&w.state, "POST", path, None);
+    let error = |status: u16, text: &str| (status, json!({ "error": text }));
+    let unknown = error(404, "Unknown agent");
+    assert_eq!(post("/api/agents/nobody/scan").await, unknown);
+    w.gate.hold("model");
+    let (ran, ()) = tokio::join!(w.run(), async {
+        w.gate.reached(1).await;
+        let busy = error(409, "A cycle is already running for this agent");
+        assert_eq!(post(SCAN).await, busy);
+        w.gate.open();
+    });
+    ran.unwrap();
+    w.edit(|agent| agent.auto_pairs = None).await;
+    let chosen = error(400, "This agent's pairs are chosen by you");
+    assert_eq!(post(SCAN).await, chosen);
+    assert_eq!(w.model.asked().0, 1);
+    w.rt().shutdown().await;
+}
+
+/// Its answer is the scan's record too, which says what went wrong.
+#[tokio::test]
+async fn scan_now_answers_when_it_fails_or_is_stopped() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT"]).await;
+    *w.model.picks.lock().unwrap() = Ok("no".into());
+    let scan = w.ok("POST", SCAN, None).await;
+    assert_eq!(scan["outcome"], "FAILED");
+    assert_eq!(scan["detail"], "Response is not valid JSON");
+    assert_eq!(w.agent().await.status, "IDLE");
+
+    w.gate.hold("model");
+    let (scan, ()) = tokio::join!(w.ok("POST", SCAN, None), async {
+        w.gate.reached(1).await;
+        w.rt()
+            .call(|r| r.stop_agent("agent").unwrap())
+            .await
+            .unwrap();
+        w.gate.open();
+    });
+    assert_eq!(scan["outcome"], "STOPPED");
+    assert!(!w.busy().await);
+
+    // The key, which a provider may repeat, reaches neither the record nor the refusal.
+    let error = ProviderError::new(ProviderErrorCode::Auth, format!("Bad key {KEY}"));
+    *w.model.picks.lock().unwrap() = Err(error);
+    let scan = w.ok("POST", SCAN, None).await;
+    assert_eq!(scan["outcome"], "FAILED");
+    let agent = w.agent().await;
+    assert_eq!(agent.status, "PAUSED");
+    let refused = w.run().await.unwrap_err();
+    for text in [scan.to_string(), agent.status_detail.unwrap(), refused] {
+        assert!(text.contains("Bad key") && !text.contains(KEY), "{text}");
+    }
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn scans_are_listed_newest_first() {
+    let w = World::new().await;
+    assert_eq!(w.ok("GET", SCANS, None).await, json!([]));
+    let first = w.ok("POST", SCAN, None).await;
+    // Two in the same millisecond would have no order.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = w.ok("POST", SCAN, None).await;
+    assert_eq!(w.ok("GET", SCANS, None).await, json!([second, first]));
+    let unknown = (404, json!({ "error": "Unknown agent" }));
+    let nobody = "/api/agents/nobody/scans";
+    assert_eq!(send(&w.state, "GET", nobody, None).await, unknown);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn both_need_the_session() {
+    let w = World::new().await;
+    for (method, path) in [("POST", SCAN), ("GET", SCANS)] {
+        let request = Request::builder().method(method).uri(path);
+        let request = request.header("host", exchange_harness::HOST);
+        let request = request.body(Body::empty()).unwrap();
+        let answer = app(w.state.clone()).oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), 401, "{method}");
+    }
+    assert_eq!(w.model.asked(), (0, 0));
     w.rt().shutdown().await;
 }

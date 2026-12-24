@@ -18,10 +18,11 @@ use mochi_ai::{
 };
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
-    Candle, ExchangeId, InstrumentSpecification, MarketSummary, PaperAccount, Timeframe,
+    Candle, ExchangeId, InstrumentSpecification, MarketSummary, PaperAccount, Timeframe, Topic,
 };
 use mochi_store::rows;
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 
 use super::agent_cycle::{
     add_usage, ask, is_stale_entry, truncate_utf16, Completion, SaveFailure, NO_FEED,
@@ -32,7 +33,7 @@ use super::ai_api::HOUR_MS;
 use super::execution::ExecutionTarget;
 use super::live_feed::LiveFeed;
 use super::plugins::display_name;
-use super::{complete_spec, incomplete, unix_ms, Runtime};
+use super::{complete_spec, incomplete, unix_ms, Runtime, RuntimeHandle};
 use crate::agent_parse::{parse_picks, Pick};
 use crate::error::ApiError;
 use shortlist::{settle, shortlist, Candidate, Change, PairChange, Settled, NOT_PICKED};
@@ -51,6 +52,8 @@ const REPLY_MAX: usize = 8000;
 pub(super) enum Then {
     /// The cycle that found the scan due.
     Cycle(CycleTrigger, Option<CycleReply>),
+    /// Nothing: the owner asked for a scan alone, and gets its record.
+    Answer(oneshot::Sender<Result<Value, ApiError>>),
 }
 
 pub(super) struct Scan {
@@ -128,6 +131,29 @@ impl Scan {
     }
 }
 
+impl RuntimeHandle {
+    /// Has an agent look for pairs now, and answers with the record of that.
+    pub async fn scan_pairs(&self, id: String) -> Result<Value, ApiError> {
+        let (reply, done) = oneshot::channel();
+        self.call(move |r| {
+            let agent = r.api_agent(&id)?;
+            if agent.auto_pairs.is_none() {
+                return Err(ApiError::bad_request(
+                    "This agent's pairs are chosen by you",
+                ));
+            }
+            if r.is_agent_busy(&id) {
+                return Err(ApiError::conflict(
+                    "A cycle is already running for this agent",
+                ));
+            }
+            r.or_abandon(&id, |r| r.begin_scan(agent, Then::Answer(reply)))
+        })
+        .await??;
+        done.await.map_err(|_| self.reply_error())?
+    }
+}
+
 impl Runtime {
     /// Whether `agent`'s next cycle starts with a scan.
     pub(super) fn scan_is_due(agent: &rows::Agent) -> bool {
@@ -145,6 +171,7 @@ impl Runtime {
             serde_json::from_value(json!(agent.timeframe)).map_err(|e| self.api_error(e))?;
         let trigger = match &then {
             Then::Cycle(trigger, _) => json!(trigger),
+            Then::Answer(_) => json!("SCAN_NOW"),
         };
         agent.status = "ANALYZING".into();
         agent.status_detail = None;
@@ -555,6 +582,12 @@ impl Runtime {
 
     fn finish_scan(&mut self, mut scan: Scan, end: End) {
         let id = scan.agent.id.clone();
+        // Before it goes anywhere: a provider may repeat the key in its error.
+        let end = match end {
+            End::Failed(why) => End::Failed(scan.clean(&why)),
+            End::Critical(why) => End::Critical(scan.clean(&why)),
+            end => end,
+        };
         let saved = self.save_scan(&mut scan, &end);
         self.agents.active.remove(&id);
         if saved.is_err() {
@@ -590,7 +623,16 @@ impl Runtime {
                     (Ok(()), _) => {}
                 }
             }
+            Then::Answer(reply) => {
+                // A paused agent and a stopped one have the status they should.
+                let rested = saved.and_then(|()| match end {
+                    End::Settled(..) | End::Failed(_) => self.rest_agent(&id),
+                    End::Critical(_) | End::Stopped => Ok(()),
+                });
+                let _ = reply.send(rested.map(|()| scan.record));
+            }
         }
+        self.invalidate(&[Topic::Agents]);
         self.invalidate_cycle();
     }
 
@@ -598,6 +640,7 @@ impl Runtime {
     /// agent, and is kept because its model call may have cost money.
     fn save_scan(&mut self, scan: &mut Scan, end: &End) -> Result<(), ApiError> {
         let mut agent = self.require_agent(&scan.agent.id)?;
+        let had_none = agent.symbols.is_empty();
         let now = unix_ms();
         if let Some(auto) = &mut agent.auto_pairs {
             let next = now + i64::from(auto.scan_hours) * HOUR_MS;
@@ -610,7 +653,7 @@ impl Runtime {
                 }
                 End::Failed(why) | End::Critical(why) => {
                     auto.failures = auto.failures.saturating_add(1);
-                    auto.problem = Some(scan.clean(why));
+                    auto.problem = Some(why.clone());
                     if auto.failures >= FAILURES_BEFORE_WAIT {
                         auto.next_scan_at = Some(next);
                     }
@@ -622,6 +665,10 @@ impl Runtime {
         let (outcome, detail) = match end {
             End::Settled(outcome, settled) => {
                 agent.set_pairs(settled.symbols.clone());
+                // It was waiting for this.
+                if agent.running && had_none && !agent.symbols.is_empty() {
+                    agent.next_run_at = Some(now);
+                }
                 let mut changes = settled.changes.clone();
                 for change in changes.iter_mut().filter(|c| c.reason == NOT_PICKED) {
                     if let Some(why) = scan.unfit.get(&change.symbol) {
@@ -631,7 +678,7 @@ impl Runtime {
                 scan.record["changes"] = json!(changes);
                 (*outcome, None)
             }
-            End::Failed(why) | End::Critical(why) => ("FAILED", Some(scan.clean(why))),
+            End::Failed(why) | End::Critical(why) => ("FAILED", Some(why.clone())),
             End::Stopped => ("STOPPED", None),
         };
         scan.record["outcome"] = json!(outcome);
@@ -706,7 +753,7 @@ impl Runtime {
             })
             .map_err(|e| e.text(self))?;
         self.forget_pairs(&agent.id, &dropped);
-        self.invalidate(&[mochi_domain::Topic::Agents, mochi_domain::Topic::Decisions]);
+        self.invalidate(&[Topic::Agents, Topic::Decisions]);
         Ok(())
     }
 
