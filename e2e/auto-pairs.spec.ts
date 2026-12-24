@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { seed } from './seed';
 
 // Sorts after agents.spec, which counts the accounts. The e2e backend is offline, so it can neither
@@ -30,6 +30,19 @@ const stubAgent = async (page: Page) => {
   });
   await page.route('**/api/agents', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: [agent] }) : route.fallback()));
 };
+/** What the core answers for one scan and one decision of that agent. */
+const cost = { latencyMs: 40, inputTokens: 900, outputTokens: 80, estimatedCost: '0.01' };
+const scan = (id: string, ts: number, patch: object = {}) => ({
+  id, agentId: 'auto-1', ts, trigger: 'SCHEDULE', outcome: 'PICKED', detail: null, market: 288, passed: 33, looked: 24, maxPairs: 3,
+  changes: [{ symbol: 'SUIUSDT', change: 'ADDED', reason: '1h breakout' }, { symbol: 'SOLUSDT', change: 'LEAVING', reason: 'Not picked' }],
+  nextScanAt: null, providerKind: 'OPENAI', model: 'momentum', rawResponse: '{"pairs":[]}', ...cost, ...patch,
+});
+const decision = (ts: number) => ({
+  id: 'd1', agentId: 'auto-1', agentName: 'Scout Mochi', accountId: 'live-paper', source: 'LIVE', venue: 'PAPER', ts, trigger: 'SCHEDULE',
+  providerKind: 'OPENAI', model: 'momentum', symbol: 'SUIUSDT', timeframe: '15m', snapshot: null, indicators: null, decision: null, rawResponse: null,
+  validationError: null, risk: null, outcome: 'HOLD', outcomeDetail: 'Nothing to do', news: null, newsError: null, signalExpiresAt: null, orderId: null,
+  fillIds: [], isMock: false, ...cost,
+});
 const openLive = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('group', { name: 'Data source' }).getByRole('button', { name: 'Live OKX' }).click();
@@ -173,21 +186,9 @@ test('a scan is an entry among the decisions', async ({ page, request }) => {
   await seed(request);
   await stubLists(page);
   await stubAgent(page);
-  const cost = { latencyMs: 40, inputTokens: 900, outputTokens: 80, estimatedCost: '0.01' };
-  const scan = (id: string, ts: number, patch: object = {}) => ({
-    id, agentId: 'auto-1', ts, trigger: 'SCHEDULE', outcome: 'PICKED', detail: null, market: 288, passed: 33, looked: 24, maxPairs: 3,
-    changes: [{ symbol: 'SUIUSDT', change: 'ADDED', reason: '1h breakout' }, { symbol: 'SOLUSDT', change: 'LEAVING', reason: 'Not picked' }],
-    nextScanAt: null, providerKind: 'OPENAI', model: 'momentum', rawResponse: '{"pairs":[]}', ...cost, ...patch,
-  });
   const at = Date.now() - 3_600_000;
   const scans = [scan('s2', at + 2_000), scan('s1', at, { outcome: 'NO_PAIRS', changes: [] })];
-  const decision = {
-    id: 'd1', agentId: 'auto-1', agentName: 'Scout Mochi', accountId: 'live-paper', source: 'LIVE', venue: 'PAPER', ts: at + 1_000, trigger: 'SCHEDULE',
-    providerKind: 'OPENAI', model: 'momentum', symbol: 'SUIUSDT', timeframe: '15m', snapshot: null, indicators: null, decision: null, rawResponse: null,
-    validationError: null, risk: null, outcome: 'HOLD', outcomeDetail: 'Nothing to do', news: null, newsError: null, signalExpiresAt: null, orderId: null,
-    fillIds: [], isMock: false, ...cost,
-  };
-  await page.route('**/api/decisions?agentId=auto-1**', (route) => route.fulfill({ json: [decision] }));
+  await page.route('**/api/decisions?agentId=auto-1**', (route) => route.fulfill({ json: [decision(at + 1_000)] }));
   await page.route('**/api/agents/auto-1/scans', (route) => route.fulfill({ json: scans }));
   let asked = 0;
   await page.route('**/api/agents/auto-1/scan', (route) => {
@@ -251,4 +252,31 @@ test("another agent's scans never show under this one, and a long reason stays i
   await expect(page.getByTestId('scan-detail')).toHaveCount(0);
   answer();
   await expect(page.getByText('No decisions yet. The first cycle chooses the pairs.')).toBeVisible();
+});
+
+test('decisions stay in view when the scans cannot be read, and either can be read again', async ({ page, request }) => {
+  await seed(request);
+  await stubLists(page);
+  await stubAgent(page);
+  const at = Date.now() - 3_600_000;
+  let broken = '';
+  const answer = (name: string, json: object[]) => (route: Route) =>
+    broken === name ? route.fulfill({ status: 500, json: { error: 'Out of order' } }) : route.fulfill({ json });
+  await page.route('**/api/decisions?agentId=auto-1**', answer('decisions', [decision(at + 1_000)]));
+  await page.route('**/api/agents/auto-1/scans', answer('scans', [scan('s1', at)]));
+  broken = 'scans';
+  await openLive(page);
+  await expect(page.getByTestId('decision-row')).toHaveCount(1);
+  await expect(page.getByText('Pair scans could not be loaded: Out of order')).toBeVisible();
+  broken = '';
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByTestId('scan-row')).toHaveCount(1);
+  await expect(page.getByText('Out of order')).toHaveCount(0);
+
+  broken = 'decisions';
+  await openLive(page);
+  await expect(page.getByText('Decisions could not be loaded: Out of order')).toBeVisible();
+  broken = '';
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByTestId('decision-row')).toHaveCount(1);
 });

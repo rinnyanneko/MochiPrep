@@ -388,18 +388,24 @@ export function AgentsPage() {
   const [managingTemplates, setManagingTemplates] = useState(false);
 
   const selected = agents.find((a) => a.id === selectedId) ?? agents[0];
-  const { data, reload } = useQuery(
+  const { data, error, reload } = useQuery(
     async () => {
       if (!selected) return null;
       const { id } = selected;
-      const [decisions, scans] = await Promise.all([api.get<DecisionRecord[]>(`/decisions?agentId=${id}&limit=${LISTED}`), api.get<PairScan[]>(`/agents/${id}/scans`)]);
-      return { id, entries: agentEntries(decisions, scans, LISTED) };
+      const [decisions, scans] = await Promise.all([
+        api.get<DecisionRecord[]>(`/decisions?agentId=${id}&limit=${LISTED}`),
+        // The decisions stay in view without them.
+        api.get<PairScan[]>(`/agents/${id}/scans`).then((list) => ({ list, error: null }), (e: Error) => ({ list: [], error: e.message })),
+      ]);
+      return { id, entries: agentEntries(decisions, scans.list, LISTED), scansError: scans.error };
     },
     [selected?.id],
     ['decisions'],
   );
   // The last answer stays while another agent's loads, and must not show under that one's name.
-  const entries = data && data.id === selected?.id ? data.entries : undefined;
+  const shown = data && data.id === selected?.id ? data : undefined;
+  const entries = shown?.entries;
+  const unread = error ? t('Decisions could not be loaded: {error}', { error }) : shown?.scansError && t('Pair scans could not be loaded: {error}', { error: shown.scansError });
   const entry = entries?.find((e) => entryId(e) === entryPicked) ?? entries?.[0];
 
   return (
@@ -432,6 +438,7 @@ export function AgentsPage() {
           <Card className="flex max-h-[720px] flex-col self-start">
             <CardHeader title={t('Decisions')} description={selected?.name} />
             <div className="min-h-0 flex-1 overflow-y-auto">
+              {unread && <p className="px-5 pb-3 text-xs wrap-anywhere text-down" role="alert">{unread} <Button size="sm" onClick={reload}>{t('Retry')}</Button></p>}
               {selected && entries && (
                 <AgentEntryList
                   entries={entries}

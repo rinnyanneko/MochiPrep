@@ -657,6 +657,8 @@
   "An agent asks your AI model for a decision on a schedule and trades through the risk limits you set.": "エージェントはスケジュールに沿って AI モデルに判断を求め、設定したリスク上限の範囲で取引します。",
   "Decisions": "判断",
   "No decisions yet. Try Analyze now.": "判断はまだありません。「今すぐ分析」をお試しください。",
+  "Decisions could not be loaded: {error}": "判断を読み込めませんでした：{error}",
+  "Pair scans could not be loaded: {error}": "ペアの探索を読み込めませんでした：{error}",
   "No decisions yet. The first cycle chooses the pairs.": "判断はまだありません。最初のサイクルでペアを選びます。",
   "Decision detail": "判断の詳細",
   "Pair scan": "ペアの探索",

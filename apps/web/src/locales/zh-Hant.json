@@ -657,6 +657,8 @@
   "An agent asks your AI model for a decision on a schedule and trades through the risk limits you set.": "代理會依排程請你的 AI 模型做決策，並在你設定的風險上限內交易。",
   "Decisions": "決策",
   "No decisions yet. Try Analyze now.": "還沒有決策。試試「立即分析」。",
+  "Decisions could not be loaded: {error}": "無法載入決策：{error}",
+  "Pair scans could not be loaded: {error}": "無法載入交易對掃描：{error}",
   "No decisions yet. The first cycle chooses the pairs.": "還沒有決策。第一個週期會先選交易對。",
   "Decision detail": "決策詳情",
   "Pair scan": "交易對掃描",
