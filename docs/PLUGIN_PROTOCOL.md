@@ -22,6 +22,7 @@ Both directions use JSON Lines: one JSON object per line, UTF-8.
 | `candles` | Recent candles for a symbol and timeframe. |
 | `list_instruments` | The exchange's tradable contracts. `fresh` asks for a new read rather than a cached one. |
 | `history_bars` | Recorded one-minute bars from a start time, for replay. |
+| `market_summary` | Optional: one row per tradable contract, all in one answer. See below. |
 
 The `venue` calls follow the exchange-neutral `VenueAdapter` in `crates/mochi-exchange`: `account_config`, `contract`, `balance`, `positions`, `positions_history`, `execution_history`, `recent_fills`, `set_leverage`, `place_order`, `get_order`, `cancel_order`, `place_algo`, `pending_algos`, `get_algo`, `cancel_algos`. The calls that need no network (the exchange's name, client order ids, instrument ids and page sizes) are answered from the manifest instead.
 
@@ -39,6 +40,8 @@ MochiPrep masks the session's credentials and anything shaped like a key in ever
 
 Money, prices and sizes in `venue` calls and answers are decimal strings, never JSON floats. Candles (`candles`, `history_bars`) are the exception: their prices and volume are JSON numbers, as the charts and the replay use them.
 
+**The market summary.** MochiPrep asks for `market_summary` only when the manifest declares it. The answer is a list with one row for each contract the plugin's `list_instruments` would offer: `symbol`, `last`, `bid`, `ask`, `open24h` (the price 24 hours ago), `high24h`, `low24h` and `turnover24h` (in USDT, not in coins or contracts), all decimal strings, and `listedAt`, when the exchange listed it, in milliseconds. Leave out a contract with a price or a turnover the exchange did not give, and leave `listedAt` out of a row when it is not known; never fill in a guess. The SDK's `mochi_plugin_sdk::feed::summary_row` applies these rules, and `PublicFeed` keeps the answer for a minute.
+
 ## The manifest
 
 The `hello` answer is the plugin's manifest: `id` (lowercase), `name`, `version`, `protocol_version`, `environments`, `credential_fields` (each with `name`, `label` and `secret`), `capabilities`, `domains` (the sites the plugin says it connects to, shown to the owner), `instrument_ids` (a rule that turns a symbol into the exchange's own id, so MochiPrep needs no call to ask), `pages` (the page size of each paged call) and an optional `feed`. See `crates/mochi-exchange-okx/manifest.json`.
@@ -53,6 +56,7 @@ More optional fields, each left out when at its default, so a plugin that does n
 - `capabilities.native_protection.trailing_spread` (default `true`): the exchange's trailing stop can take its callback as a price distance (a spread), not only as a ratio. `false` means it cannot (Binance's callbackRate is a percentage only).
 - `capabilities.native_protection.trailing_stages` (default `false`): the exchange holds several trailing stops on one position at once. Each is an algo of its own with its own `size` and `activation_price`, and none of them may ever do more than close the position. Without it, the core refuses staged trailing stops before anything is sent. OKX declares it.
 - `feed.instruments_partial` (default `false`): the feed's instrument specs may lack fields (maximum leverage, maintenance margin rate) that only a signed per-account read supplies. The core then holds such a pair as pending, not tradable, until a bracket read completes it.
+- `feed.market_summary` (default `false`): the plugin answers `market_summary`. Without it the core never sends that request, and tells the owner to update the plugin where it needs one.
 - `ip_refusal_codes` (default empty): the exchange's refusal codes that mean the caller's IP is not on the key's allowlist. When a sync or the automatic reconnect of a saved key is refused with one of them, the core tells the owner, with the IP when the refusal's text contains one; a connect the owner starts by hand returns the error instead. OKX declares `50110`, Bybit `10010` and Binance `-2015`.
 - `side`, `size`, `entry_price`, `exit_price`, `gross_pnl`, `fees_paid` and `funding_paid` on a closed position (`positions_history`): what the History page shows beside the result. A missing one is shown as unknown. `side` is `long` or `short`, and is for a row whose `direction` must stay out because it is not a whole position; without it the core shows `direction`. `size` is in contracts: the most the position held or, where the exchange reports one row per closing order, what that order closed. `gross_pnl` leaves out fees and funding. `fees_paid` and `funding_paid` are positive when paid and negative when received. The core reads the recorded history again once when any of these amounts first appears.
 - `max_leverage` (a whole number) and `maintenance_margin_rate` (a decimal string ratio) in the `contract` answer, both absent when the exchange does not report them.

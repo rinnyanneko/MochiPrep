@@ -292,6 +292,19 @@
           "method",
           "params"
         ]
+      },
+      {
+        "description": "Sent only to a plugin whose manifest declares `feed.market_summary`.",
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "market_summary"
+          }
+        },
+        "required": [
+          "method"
+        ]
       }
     ],
     "$defs": {
@@ -1337,6 +1350,10 @@
           },
           "instruments_partial": {
             "description": "The feed's instrument specs may lack fields (maximum leverage, maintenance margin rate)\nthat only a signed per-account read supplies. The core then holds such a pair as pending,\nnot tradable, until a bracket read completes it. Absent is false.",
+            "type": "boolean"
+          },
+          "market_summary": {
+            "description": "The feed answers `market_summary`: prices, 24-hour turnover and listing time of every\ntradable contract at once. Absent is false, and the core then never asks.",
             "type": "boolean"
           }
         },

@@ -76,3 +76,23 @@ pub struct Quote {
     /// Market timestamp of this quote, ms.
     pub ts: i64,
 }
+
+/// One tradable perpetual in an exchange's answer about its whole market. Prices and turnover
+/// are the exchange's decimal text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketSummary {
+    pub symbol: String,
+    pub last: String,
+    pub bid: String,
+    pub ask: String,
+    /// The price 24 hours ago.
+    pub open_24h: String,
+    pub high_24h: String,
+    pub low_24h: String,
+    /// The last 24 hours' trading, in USDT.
+    pub turnover_24h: String,
+    /// When the exchange listed the contract, ms. Absent when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_at: Option<i64>,
+}
