@@ -647,6 +647,38 @@ async fn an_agents_card_matches_the_arena() {
     c.end().await;
 }
 
+/// An empty field would make Discord refuse the whole answer.
+#[tokio::test]
+async fn an_agent_that_chooses_its_pairs_is_shown_as_auto() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for (pairs, shown) in [
+        (vec![], "AUTO"),
+        (vec!["BTCUSDT", "ETHUSDT"], "AUTO: BTCUSDT, ETHUSDT"),
+    ] {
+        c.rt()
+            .call(move |r| {
+                let mut agent = r.require_agent("agent").unwrap();
+                agent.auto_pairs =
+                    serde_json::from_value(json!({"maxPairs": 3, "scanHours": 4, "exclude": []}))
+                        .unwrap();
+                agent.set_pairs(pairs.into_iter().map(str::to_string).collect());
+                rows::save_agent(r.connection(), &agent).unwrap();
+            })
+            .await
+            .unwrap();
+        let list = said(&c.ask("agents").await);
+        assert!(list.contains(&format!("agent: {shown} · SIGNAL")), "{list}");
+        for command in ["agent agent", "start agent", "mode agent auto"] {
+            let card = c.ask(command).await;
+            let text = said(&card);
+            assert!(text.contains(&format!(": {shown}\n")), "{command}: {text}");
+            assert!(card.fields.iter().all(|f| !f.value.is_empty()), "{card:?}");
+        }
+    }
+    c.end().await;
+}
+
 #[tokio::test]
 async fn answers_use_the_saved_language_and_terms() {
     let c = Chat::new(ALL).await;
@@ -1123,6 +1155,34 @@ async fn a_paper_agent_is_told_at_once() {
     let log = c.logged().await;
     assert!(log.contains("tell (27 characters) -> HOLD"), "{log}");
     assert!(!log.contains("news tonight"), "{log}");
+    c.end().await;
+}
+
+/// It looks for pairs at its next scan, not because someone told it something.
+#[tokio::test]
+async fn an_agent_without_pairs_is_not_told() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for pairs in [vec![], vec!["BTCUSDT".to_string()]] {
+        let none = pairs.is_empty();
+        let mut agent = c.agent().await;
+        // A scan is due.
+        let auto = json!({"maxPairs": 3, "scanHours": 4, "exclude": []});
+        agent.auto_pairs = serde_json::from_value(auto).unwrap();
+        agent.set_pairs(pairs);
+        c.w.db(move |conn| rows::save_agent(conn, &agent).unwrap())
+            .await;
+        let card = c.ask("tell agent hello").await;
+        if none {
+            let why = "This agent has no pairs now. It looks for some at its next scan.";
+            assert!(said(&card).contains(why), "{card:?}");
+        } else {
+            assert_eq!(card.title, "agent answered");
+        }
+        assert_eq!(c.model.model.prompts().len(), usize::from(!none));
+        let auto = c.agent().await.auto_pairs.unwrap();
+        assert_eq!((auto.failures, auto.problem), (0, None));
+    }
     c.end().await;
 }
 

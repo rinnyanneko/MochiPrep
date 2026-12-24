@@ -9,6 +9,7 @@
 
 mod agent_cycle;
 mod agent_execution;
+mod agent_pairs;
 pub(crate) mod arena;
 pub(crate) mod attribution;
 mod candles;
@@ -38,6 +39,7 @@ pub mod news;
 pub mod notify;
 pub mod notify_message;
 pub mod notify_routing;
+mod pair_scan;
 pub mod plugin_feed;
 pub mod plugins;
 mod position_alert;
@@ -577,6 +579,7 @@ pub struct Runtime {
     /// The built-in pairs the owner removed (see [`removed_pairs`]).
     removed_pairs: Vec<&'static str>,
     exchange_pairs: exchange_pairs::ExchangePairs,
+    agent_pairs: agent_pairs::AgentPairs,
     /// The replay plays recorded OKX history rather than the synthetic tape.
     replay_history: bool,
     replay_download: Option<replay_data::Download>,
@@ -821,6 +824,7 @@ impl Runtime {
             builtin,
             removed_pairs: Vec::new(),
             exchange_pairs: Default::default(),
+            agent_pairs: Default::default(),
             replay_history: false,
             replay_download: None,
             replay_error: None,
@@ -884,6 +888,7 @@ impl Runtime {
         }
         runtime.load_removed_pairs()?;
         runtime.load_exchange_pairs()?;
+        runtime.load_agent_pairs();
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;

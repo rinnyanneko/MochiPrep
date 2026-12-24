@@ -1,7 +1,9 @@
 # Agents that choose their own pairs
 
-Status: approved by the owner on 2026-12-24. The plugin request (phase 1) is built; nothing uses it
-yet, and the rest is not built.
+Status: approved by the owner on 2026-12-24. The plugin request (phase 1) and the scan in the core
+(phase 2) are built. AUTO is not in the app yet: its form, card and list entry are phase 3, so for now
+only the API can turn it on. On Binance a scan chooses only among the pairs whose leverage limits a
+connect has read, which are those on the owner's pair list or in use.
 
 **Why:** the owner saw a post about agents that find their own coins, and wants that part in
 MochiPrep. Today the owner picks up to ten pairs per agent and the model only decides whether to
@@ -48,7 +50,8 @@ Stopping or pausing the agent, or Stop All, during a scan throws its result away
 1. **Cancel the agent's unfilled entries**, as every cycle already does. A pair whose entry cannot
    be cancelled counts as held in this scan.
 2. **Count the free slots:** the agent's maximum minus the pairs it holds, which are those with a
-   position and those step 1 counts as held. With none free, skip the scan until the next one is due.
+   position and those with an entry order still open, whoever placed it. With none free, skip the
+   scan until the next one is due.
 3. **Read the whole market** in one request (see [The plugins](#the-plugins)).
 4. **Filter in code.** A pair stays only if all of these hold:
    - it is crypto, live, and tradable on this account now (on Binance, its leverage limits are known);
@@ -62,7 +65,9 @@ Stopping or pausing the agent, or Stop All, during a scan throws its result away
    range **(proposal)**. The agent's current pairs that pass the filter are added if missing, so the
    model can keep them.
 6. **Read candles** for each, in the agent's timeframe, and compute the indicators agents already
-   get. A pair with fewer than 30 closed candles, or whose candles cannot be read, is left out.
+   get. A pair with fewer than 30 closed candles, or whose candles cannot be read, is left out. The
+   scan fails when one of the agent's own pairs cannot be read, three pairs in a row cannot, or no
+   pair has enough candles: that says something about the connection, not about the pairs.
 7. **Ask the agent's model once.** It gets the strategy, the list as numbers, which pairs it trades
    and holds now, and the free slots. It answers with a ranked list, best first, up to the maximum
    plus five spares, and a short reason for each. It is told that an empty list is a correct answer,
@@ -120,7 +125,7 @@ it once flat.
 
 ## When a scan fails
 
-No market data (an answer with no rows at all included), a refused reply or a model error: keep the pairs the agent had and go on with the
+No market data (an answer with no rows at all included, and candles as in step 6), a refused reply or a model error: keep the pairs the agent had and go on with the
 normal cycle. The card shows why. The scan is tried again at the next scheduled cycle, and after
 three failures in a row it waits a full scan interval, so a broken scan cannot cost a model call
 every cycle. A critical provider error, such as a missing key, pauses the agent as it does in a cycle.
@@ -216,8 +221,9 @@ share it.
   none, everywhere, chat commands and the Arena included.
 - **Pair lists.** Quotes, contract rules and entries work only for pairs on an exchange's list. A
   chosen pair missing from it is added the same way the owner adds one, marked as added by an agent,
-  and shown so in Settings. It is removed again once no agent, position or order uses it. If the owner
-  adds it too, it stays.
+  and shown so in Settings. It is removed again once no agent, position or order uses it, but not while
+  an account on that exchange is disconnected, since it may hold the pair. If the owner adds it too, it
+  stays.
 - **A pair just added has no quote for a moment.** Its first cycle may record "No quote available
   yet", as for any new pair.
 - **Chat confirmations** name the agent's pairs (`Terms`), so one asked before a scan changed them is

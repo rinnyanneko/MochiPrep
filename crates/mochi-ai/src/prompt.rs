@@ -78,7 +78,7 @@ pub(crate) fn js_json(value: &Value) -> String {
 }
 
 // toPrecision(10) rounds the exact binary64 value, including decimal ties away from zero.
-fn trim_number(n: f64) -> f64 {
+pub(crate) fn trim_number(n: f64) -> f64 {
     if n == 0. || !n.is_finite() {
         return n;
     }
@@ -467,7 +467,7 @@ pub fn with_owner_message(prompt: String, message: Option<&str>) -> String {
     }
 }
 
-fn strategy_block(strategy: &str) -> String {
+pub(crate) fn strategy_block(strategy: &str) -> String {
     format!(
         "\n\nStrategy notes from the user (style guidance only):\n<strategy>\n{}\n</strategy>",
         strategy.replace("</strategy>", "")

@@ -116,6 +116,12 @@ pub(crate) fn arena_rows(runtime: &Runtime) -> Result<Vec<ArenaRow>, ApiError> {
             exchange_result(runtime, &account, agent, &agents)?
         };
         let stats = rows::decision_stats(conn, &agent.id).map_err(|e| runtime.api_error(e))?;
+        let scans = rows::pair_scan_cost(conn, &agent.id).map_err(|e| runtime.api_error(e))?;
+        // Every model call the agent made: its decisions and the scans for its pairs.
+        let ai_cost = match (stats.estimated_cost, scans) {
+            (Some(decisions), Some(scans)) => Some(decisions + scans),
+            (decisions, scans) => decisions.or(scans),
+        };
         let provider = providers.iter().find(|p| p.id == agent.provider_id);
 
         let market = account.market();
@@ -145,7 +151,7 @@ pub(crate) fn arena_rows(runtime: &Runtime) -> Result<Vec<ArenaRow>, ApiError> {
             trade_count: result.trade_count,
             decision_count: stats.count,
             // `str(d(cost))`: the JS sum read back as a decimal, in plain notation.
-            estimated_ai_cost: stats.estimated_cost.map(cost_text),
+            estimated_ai_cost: ai_cost.map(cost_text),
             curve: result.curve,
             pnl_curve: result.pnl_curve,
             history_unavailable: result.history_unavailable,

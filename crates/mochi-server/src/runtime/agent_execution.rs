@@ -559,6 +559,28 @@ impl Runtime {
         // Ruling 2: an entry on a pair waiting for its brackets would be sized on a leverage and
         // margin rate nobody reported. Refused before sizing; exits and protection go on.
         if matches!(d.action, AiAction::Long | AiAction::Short) {
+            let refuse = |id: &str, label: &str, detail: String| {
+                let result = RiskResult {
+                    approved: false,
+                    rejection_reasons: vec![format!("{label}: {detail}")],
+                    checks: vec![mochi_domain::RiskCheck {
+                        id: id.into(),
+                        label: label.into(),
+                        passed: false,
+                        detail,
+                    }],
+                    sized: None,
+                };
+                Ok((result, None))
+            };
+            // Its last scan dropped the pair while a position was open on it. The prompt says so
+            // too, but this is what holds.
+            let auto = a.auto_pairs.as_ref();
+            if auto.is_some_and(|auto| auto.leaving.contains(&a.symbol)) {
+                let detail =
+                    "The agent is leaving this pair, so it may only hold, protect or close";
+                return refuse("leaving", "Pair kept", detail.into());
+            }
             let exchange = Self::market_exchange(account);
             let environment =
                 super::execution::exchange_of(&account.venue).map(|(_, environment)| environment);
@@ -568,19 +590,7 @@ impl Runtime {
                 let detail = self
                     .not_tradable_in(&exchange, environment, &a.symbol)
                     .unwrap_or_default();
-                let label = "Pair tradable".to_string();
-                let result = RiskResult {
-                    approved: false,
-                    rejection_reasons: vec![format!("{label}: {detail}")],
-                    checks: vec![mochi_domain::RiskCheck {
-                        id: "tradable".into(),
-                        label,
-                        passed: false,
-                        detail,
-                    }],
-                    sized: None,
-                };
-                return Ok((result, None));
+                return refuse("tradable", "Pair tradable", detail);
             }
         }
         let risk: RiskSettings =
@@ -892,7 +902,7 @@ impl Runtime {
         let expired = if r["accountId"] != account.id || r["source"] != json!(account.source) {
             Some("Account or market source changed since this suggestion")
         } else if !traded {
-            Some("The agent no longer trades this pair")
+            Some(PAIR_GONE)
         } else {
             (r["signalExpiresAt"].as_i64().unwrap_or(0) <= self.market_now(account.source))
                 .then_some("Expired before it was acted on")
@@ -1059,6 +1069,9 @@ impl Runtime {
         ]);
     }
 }
+
+/// Why a suggestion is over once its agent has dropped, or is leaving, its pair.
+pub(super) const PAIR_GONE: &str = "The agent no longer trades this pair";
 
 /// What [`Agents::active`](super::agents::Agents) holds while the suggestion `id` is executed.
 fn executing(id: &str) -> String {

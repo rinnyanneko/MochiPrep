@@ -55,6 +55,9 @@ pub struct PairList {
     pub exchange: ExchangeId,
     pub name: String,
     pub symbols: Vec<String>,
+    /// Those of them an agent added, which leave once nothing uses them.
+    #[serde(rename = "agentAdded", skip_serializing_if = "Vec::is_empty")]
+    pub agent_added: Vec<String>,
 }
 
 fn default_list() -> Vec<String> {
@@ -167,6 +170,7 @@ impl Runtime {
             .map(|exchange| PairList {
                 name: display_name(&exchange),
                 symbols: self.pair_list(&exchange),
+                agent_added: self.agent_added(&exchange).to_vec(),
                 exchange,
             })
             .collect()
@@ -230,19 +234,23 @@ impl Runtime {
         symbol: &str,
     ) -> Result<(), ApiError> {
         if *exchange == ExchangeId::okx() {
-            return self.remove_instrument(symbol);
+            self.remove_instrument(symbol)?;
+            self.forget_mark(exchange, symbol);
+            return Ok(());
         }
-        let list = self.pair_list(exchange);
-        if !list.iter().any(|s| s == symbol) {
+        // Not the list as shown: a pair the exchange delisted has to be able to leave too.
+        if !self.offers_on(exchange, symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair"
             )));
         }
-        if list.len() <= 1 {
+        if self.pair_list(exchange).iter().all(|s| s == symbol) {
             return Err(ApiError::bad_request("Keep at least one pair"));
         }
         self.assert_unused_on(exchange, symbol)?;
-        self.change_list(exchange, symbol, false)
+        self.change_list(exchange, symbol, false)?;
+        self.forget_mark(exchange, symbol);
+        Ok(())
     }
 
     fn change_list(
