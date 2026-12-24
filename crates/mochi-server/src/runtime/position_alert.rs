@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mochi_exchange::engine::{ExchangeEngine, GonePosition, PositionClose};
+use mochi_exchange::engine::{EngineError, ExchangeEngine, GonePosition, PositionClose};
 
 use super::execution::WeakRuntimeHandle;
 use super::notify::{position_changes, positions_seen, NotifyKind};
@@ -25,7 +25,6 @@ pub(super) const LOOKUPS: [Duration; 6] = [
 
 /// What the alerts of one sync share.
 struct About {
-    account_id: String,
     account: String,
     exchange: String,
     /// When the sync saw the change: an alert that waited still says when it happened.
@@ -72,7 +71,6 @@ impl Runtime {
             return;
         }
         let about = About {
-            account_id: account_id.to_string(),
             account: self.account_name(account_id),
             exchange: self.exchange_name_of(account_id),
             at: unix_ms(),
@@ -124,12 +122,6 @@ impl Runtime {
             )
         });
     }
-
-    /// Whether `engine` is still `account_id`'s session.
-    fn is_session(&self, account_id: &str, engine: &Arc<ExchangeEngine>) -> bool {
-        self.exchange_session(account_id)
-            .is_some_and(|session| Arc::ptr_eq(&session.engine, engine))
-    }
 }
 
 /// Looks for what each closed position made, and sends its alert as soon as that is known. It
@@ -151,21 +143,16 @@ async fn look_up(
     };
     for wait in waits {
         tokio::time::sleep(wait).await;
-        let Some(handle) = runtime.upgrade() else {
+        if runtime.upgrade().is_none() {
             return;
-        };
-        // A session the owner has ended is not read again: the plugin would open a new one with
-        // its key.
-        let (id, of) = (about.account_id.clone(), engine.clone());
-        let current = handle.call(move |r| r.is_session(&id, &of)).await;
-        drop(handle);
-        if !current.unwrap_or(false) {
-            break;
         }
         let gone: Vec<_> = waiting.iter().map(|w| w.gone.clone()).collect();
-        // A failed read is only one look that found nothing.
-        let Ok(closes) = engine.closes(&gone).await else {
-            continue;
+        let closes = match engine.closes(&gone).await {
+            Ok(closes) => closes,
+            // The owner disconnected the account, or connected it anew.
+            Err(EngineError::SessionRetired) => break,
+            // A failed read is only one look that found nothing.
+            Err(_) => continue,
         };
         let (known, unknown): (Vec<_>, Vec<_>) = waiting
             .into_iter()

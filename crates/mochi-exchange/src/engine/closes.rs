@@ -6,11 +6,12 @@
 //! `None`, which the caller may ask again: an exchange can write its record a little after the
 //! position is gone.
 
+use mochi_decimal::Dec;
 use mochi_domain::{ExchangePositionRecord, InstrumentSpecification, PositionSide};
 
 use super::history::{record_of, venue_time};
 use super::{dec, zero, EngineError, ExchangeEngine, OpenPositionResult, Registry};
-use crate::venue::{nullish, strict, VenueAdapter, VenueFill};
+use crate::venue::{nullish, strict, VenueFill};
 
 /// A closing order or fill counts only when it is this much later than the position's last change.
 /// The part closed by that change could be stamped a little after it, and would pass for the rest
@@ -42,16 +43,22 @@ impl GonePosition {
             .is_some_and(|(at, changed)| at > changed.saturating_add(AFTER_LAST_CHANGE_MS))
     }
 
-    /// Whether anything was added to it since it was last seen.
-    fn grew(&self, fills: &[VenueFill]) -> bool {
-        let opening = match self.side {
-            PositionSide::Long => "3",
-            PositionSide::Short => "4",
+    /// Whether anything was added to it since it was last seen, or more was closed than it held.
+    fn grew(&self, fills: &[VenueFill], spec: &InstrumentSpecification) -> bool {
+        let (opening, closing) = match self.side {
+            PositionSide::Long => ("3", "5"),
+            PositionSide::Short => ("4", "6"),
         };
-        fills.iter().any(|fill| {
-            strict(&fill.sub_type) == Some(opening)
-                && self.is_since_last_change(venue_time(&fill.fill_ms))
-        })
+        let typed = |sub_type: &'static str| {
+            fills.iter().filter(move |fill| {
+                strict(&fill.sub_type) == Some(sub_type)
+                    && self.is_since_last_change(venue_time(&fill.fill_ms))
+            })
+        };
+        typed(opening).next().is_some()
+            || self
+                .beside_held(typed(closing).map(|fill| nullish(&fill.fill_size)), spec)
+                .is_some_and(|(closed, held)| closed.gt(&held))
     }
 
     /// Whether `sizes`, in contracts, are together exactly what the position held.
@@ -60,11 +67,19 @@ impl GonePosition {
         sizes: impl Iterator<Item = Option<&'a str>>,
         spec: &InstrumentSpecification,
     ) -> bool {
-        let closed = total(sizes).and_then(|total| dec(&total).ok());
-        match (closed, dec(&spec.venue_contract_value), dec(&self.quantity)) {
-            (Some(closed), Ok(contract), Ok(held)) => closed.mul(&contract).eq_value(&held),
-            _ => false,
-        }
+        self.beside_held(sizes, spec)
+            .is_some_and(|(closed, held)| closed.eq_value(&held))
+    }
+
+    /// `sizes`, in contracts, together, and what the position held, both in base units.
+    fn beside_held<'a>(
+        &self,
+        sizes: impl Iterator<Item = Option<&'a str>>,
+        spec: &InstrumentSpecification,
+    ) -> Option<(Dec, Dec)> {
+        let closed = dec(&total(sizes)?).ok()?;
+        let contract_value = dec(&spec.venue_contract_value).ok()?;
+        Some((closed.mul(&contract_value), dec(&self.quantity).ok()?))
     }
 }
 
@@ -96,13 +111,15 @@ pub struct PositionClose {
 
 impl ExchangeEngine {
     /// How each of `gone` closed. Only reads, and takes no part in the order queue, so it never
-    /// holds up an order, an exit or a sync.
+    /// holds up an order, an exit or a sync. A retired session is not read: its plugin would open
+    /// a new one with the owner's key.
     pub async fn closes(
         &self,
         gone: &[GonePosition],
     ) -> Result<Vec<Option<PositionClose>>, EngineError> {
         let venue = self.deps.venue.as_ref();
         let registry = self.rows(|rows| Ok(Registry(rows.instruments()))).await?;
+        self.check_dispatch()?;
         let (mut whole, mut orders) = (Vec::new(), Vec::new());
         for row in &venue.positions_history(None).await? {
             let Ok(record) = record_of(venue, row, "") else {
@@ -128,10 +145,10 @@ impl ExchangeEngine {
             } else if let Some(close) = from_orders(&orders, &inst_id, position, spec) {
                 // The orders cannot show that the position grew first, and so that one of them
                 // may be missing. The fills can.
-                let fills = fills_of(venue, symbol).await?;
-                (!position.grew(&fills)).then_some(close)
+                let fills = self.fills_of(symbol).await?;
+                (!position.grew(&fills, spec)).then_some(close)
             } else if whole.is_empty() && orders.is_empty() {
-                from_fills(&fills_of(venue, symbol).await?, position, spec)
+                from_fills(&self.fills_of(symbol).await?, position, spec)
             } else {
                 None
             };
@@ -139,14 +156,18 @@ impl ExchangeEngine {
         }
         Ok(closes)
     }
-}
 
-/// The pair's recent fills.
-async fn fills_of(venue: &dyn VenueAdapter, symbol: &str) -> Result<Vec<VenueFill>, EngineError> {
-    let inst_id = venue.instrument_id(symbol);
-    let mut fills = venue.recent_fills(symbol).await?;
-    fills.retain(|fill| nullish(&fill.symbol).is_some_and(|id| venue.instrument_id(id) == inst_id));
-    Ok(fills)
+    /// The pair's recent fills, for [`Self::closes`].
+    async fn fills_of(&self, symbol: &str) -> Result<Vec<VenueFill>, EngineError> {
+        self.check_dispatch()?;
+        let venue = self.deps.venue.as_ref();
+        let inst_id = venue.instrument_id(symbol);
+        let mut fills = venue.recent_fills(symbol).await?;
+        fills.retain(|fill| {
+            nullish(&fill.symbol).is_some_and(|id| venue.instrument_id(id) == inst_id)
+        });
+        Ok(fills)
+    }
 }
 
 /// The record of the position itself. One that says it was closed in part is not the end of it.
@@ -465,11 +486,19 @@ mod tests {
             ..fill("buy", "1", "0", "60000", at)
         };
         let (long, short) = (gone(PositionSide::Long), gone(PositionSide::Short));
-        assert!(long.grew(&[typed("5", LATER + 1), typed("3", LATER)]));
-        assert!(short.grew(&[typed("4", LATER)]));
+        assert!(long.grew(&[typed("5", LATER + 1), typed("3", LATER)], &spec()));
+        assert!(short.grew(&[typed("4", LATER)], &spec()));
         // What opened it, what closed it, and the other side opened after it.
-        assert!(!long.grew(&[typed("4", LATER), typed("5", LATER), typed("3", CHANGED)]));
-        assert!(!short.grew(&[typed("3", LATER), typed("6", LATER)]));
+        assert!(!long.grew(
+            &[typed("4", LATER), typed("5", LATER), typed("3", CHANGED)],
+            &spec()
+        ));
+        assert!(!short.grew(&[typed("3", LATER), typed("6", LATER)], &spec()));
+        // Added within the moment left to its last change, but it closed more than it held.
+        let closes = [1, 2, 3, 4].map(|n| typed("5", LATER + n));
+        assert!(!long.grew(&closes[..3], &spec()));
+        assert!(long.grew(&closes, &spec()));
+        assert!(!short.grew(&closes, &spec()));
     }
 
     #[test]

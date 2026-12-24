@@ -29,7 +29,9 @@ use tokio::io::BufReader;
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
 
-use exchange_harness::{decision, wall_clock, Model, OkxFeed, FIFTEEN_MINUTES, OKX_PRICE};
+use exchange_harness::{
+    close_alert, decision, ip_refusals, wall_clock, Model, OkxFeed, FIFTEEN_MINUTES, OKX_PRICE,
+};
 
 const REST: &str = "https://binance.test";
 const WS: &str = "wss://binance.test";
@@ -1671,57 +1673,38 @@ async fn okx_and_bybit_routes_unchanged() {
     w.rt.shutdown().await;
 }
 
-/// The launcher's note of `title`, once there is one.
-async fn note_titled(rt: &RuntimeHandle, title: &'static str) -> String {
-    for _ in 0..200 {
-        let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
-        if let Some(note) = notes.into_iter().find(|note| note.title == title) {
-            return note.body;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
-    panic!("no note titled {title}: {notes:?}");
+/// A Demo account with a long of 0.001 BTC at 75,000, synced only when the test says so.
+async fn with_a_long() -> World {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w
 }
 
 /// Binance keeps no closed positions, but each fill says what it realized. The alert adds up the
 /// closing fills, here two at two prices, and says the fees are not taken off.
 #[tokio::test]
 async fn binance_close_alert_adds_up_the_closing_fills() {
-    let w = World::new().await;
-    let id = w.connect_demo().await;
-    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
-    let (status, answer) = w.order(&id, "entry").await;
-    assert_eq!(status, 200, "{answer}");
+    let w = with_a_long().await;
     w.binance.outside_trade("BTCUSDT", "BUY", "0.001");
-    w.rt.sync_exchanges().await.unwrap();
-    // Longer than a close must be from the position's last change.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-    w.binance.set_price("BTCUSDT", "76000");
-    w.binance.outside_trade("BTCUSDT", "SELL", "0.001");
-    w.binance.set_price("BTCUSDT", "77000");
-    w.binance.outside_trade("BTCUSDT", "SELL", "0.001");
-    w.rt.sync_exchanges().await.unwrap();
-    let body = note_titled(&w.rt, "CLOSE LONG BTCUSDT").await;
-    assert!(
-        body.starts_with("Realized PnL (before fees): +3 USDT · "),
-        "{body}"
-    );
-    assert!(body.contains(" · Size: 0.002 · "), "{body}");
-    assert!(body.contains(" · Exit price: 76,500 · "), "{body}");
-    assert!(body.contains(" · Closing fee: 0."), "{body}");
+    let body = close_alert(&w.rt, || {
+        for price in ["76000", "77000"] {
+            w.binance.set_price("BTCUSDT", price);
+            w.binance.outside_trade("BTCUSDT", "SELL", "0.001");
+        }
+    })
+    .await;
+    for part in [
+        "Realized PnL (before fees): +3 USDT · ",
+        " · Size: 0.002 · ",
+        " · Exit price: 76,500 · ",
+        " · Closing fee: 0.",
+    ] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
     w.rt.shutdown().await;
-}
-
-/// The launcher's notes saying an exchange refused the key's IP: (title, body).
-async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
-    rt.call(|r| r.desktop_notes(0))
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|n| n.title.contains("refused the key's IP"))
-        .map(|n| (n.title, n.body))
-        .collect()
 }
 
 #[tokio::test]

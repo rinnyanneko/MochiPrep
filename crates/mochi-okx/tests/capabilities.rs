@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use mochi_core::paper::PaperStore;
 use mochi_domain::{
     default_live_limits, DataSource, EntryOrderType, OrderRequest, OrderStatus, PaperAccount,
-    Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
+    PositionSide, Protection, Quote, RiskSettings, TrailingKind, TrailingStopSpec,
 };
-use mochi_exchange::engine::{EngineDeps, ExchangeEngine};
+use mochi_exchange::engine::{
+    EngineDeps, EngineError, ExchangeEngine, GonePosition, OpenPositionResult,
+};
 use mochi_exchange::venue::{
-    AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueError, VenueField,
-    VenuePlaceOrder,
+    AlgoKind, AttachedRef, Capabilities, VenueAdapter, VenueAlgo, VenueClosedPosition, VenueError,
+    VenueField, VenuePlaceOrder,
 };
 use mochi_okx::fake::{self, FakeOkx};
 use mochi_okx::{to_cl_ord_id, BoxFuture, OkxAdapter, OkxClient, Venue};
@@ -55,6 +57,8 @@ struct Capped {
     named_parent: Mutex<Vec<(String, String, &'static str)>>,
     /// Lists an attached leg's parent as a number-like scalar instead of a string.
     scalar_parent: AtomicBool,
+    /// Ends this session once its closed positions have been read, as a disconnect then would.
+    retire_after_history: Mutex<Option<Arc<ExchangeEngine>>>,
 }
 
 impl Capped {
@@ -113,11 +117,22 @@ impl VenueAdapter for Capped {
         contract,
         balance,
         positions,
-        positions_history,
         execution_history,
         recent_fills,
         set_leverage,
     );
+    fn positions_history(
+        &self,
+        after: Option<i64>,
+    ) -> BoxFuture<'_, Result<Vec<VenueClosedPosition>, VenueError>> {
+        Box::pin(async move {
+            let rows = self.inner.positions_history(after).await;
+            if let Some(engine) = self.retire_after_history.lock().unwrap().take() {
+                engine.retire();
+            }
+            rows
+        })
+    }
     fn place_order(&self, order: VenuePlaceOrder) -> BoxFuture<'_, Result<String, VenueError>> {
         for leg in order.attached_algos.iter().flatten() {
             let kind = if leg.sl_trigger_price.is_some() {
@@ -250,6 +265,7 @@ async fn connect(capabilities: Capabilities) -> Harness {
         hide_attached: AtomicBool::new(false),
         named_parent: Mutex::new(Vec::new()),
         scalar_parent: AtomicBool::new(false),
+        retire_after_history: Mutex::new(None),
     });
     let ids = Arc::new(AtomicU64::new(0));
     let engine = ExchangeEngine::new(EngineDeps {
@@ -854,4 +870,39 @@ async fn stages_refused_without_native_support() {
     // Asking for none is not asking for a stage.
     set(Vec::new()).await.unwrap();
     assert!(h.posts().is_empty(), "{:?}", h.posts());
+}
+
+/// Looking for what a closed position made takes two reads here. The owner disconnecting between
+/// them ends it: a plugin asked again would open a new session with their key.
+#[tokio::test]
+async fn a_retired_session_is_not_read_for_a_close() {
+    let h = connect(capabilities(|_| {})).await;
+    let was = OpenPositionResult {
+        symbol: "BTCUSDT".into(),
+        pos_id: "p1".into(),
+        opened_at: Some(START),
+        updated_at: Some(START),
+        opening_side: None,
+        realized_pnl: None,
+        unrealized_pnl: None,
+    };
+    let gone = [GonePosition::new(PositionSide::Long, "0.01".into(), was).unwrap()];
+    let reads = |path: &str| {
+        let state = h.okx.state();
+        state.calls.iter().filter(|c| c.contains(path)).count()
+    };
+    assert_eq!(h.engine.closes(&gone).await.unwrap(), [None]);
+    let (history, fills) = (reads("positions-history"), reads("/trade/fills"));
+    assert!(history > 0 && fills > 0, "both are read while connected");
+
+    *h.venue.retire_after_history.lock().unwrap() = Some(h.engine.clone());
+    for _ in 0..2 {
+        let ended = h.engine.closes(&gone).await;
+        assert!(
+            matches!(ended, Err(EngineError::SessionRetired)),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(reads("positions-history"), history + 1);
+    assert_eq!(reads("/trade/fills"), fills);
 }

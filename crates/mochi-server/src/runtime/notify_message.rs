@@ -39,226 +39,243 @@ pub enum Language {
     Ja,
 }
 
-/// The fixed words of a message, in one language.
-struct Words {
-    account: &'static str,
-    exchange: &'static str,
-    agent: &'static str,
-    side: &'static str,
-    size: &'static str,
-    entry: &'static str,
-    exit: &'static str,
-    mark: &'static str,
-    leverage: &'static str,
-    max_size: &'static str,
-    net_pnl: &'static str,
-    gross_pnl: &'static str,
-    fees: &'static str,
-    /// Beside `gross_pnl`: only what the closing fills cost.
-    closing_fee: &'static str,
-    funding: &'static str,
-    held: &'static str,
-    /// Days, hours and minutes, each after its number.
-    units: [&'static str; 3],
-    result: &'static str,
-    liquidated: &'static str,
-    deleveraged: &'static str,
-    no_result: &'static str,
-    changed: &'static str,
-    agent_paused: &'static str,
-    lost_sync: &'static str,
-    all_paused: &'static str,
-    no_reconnect: &'static str,
-    test: &'static str,
-    test_note: &'static str,
-    signal_new: &'static str,
-    execute: &'static str,
-    dismiss: &'static str,
-    symbol: &'static str,
-    action: &'static str,
-    expires: &'static str,
-    ip_refused: &'static str,
-    ip: &'static str,
-    ip_hint: &'static str,
-    ip_hint_binance: &'static str,
-    ip_looked_up: &'static str,
-    ip_hint_looked_up: &'static str,
-}
-
-impl Language {
-    fn words(self) -> Words {
-        match self {
-            Language::En => Words {
-                account: "Account",
-                exchange: "Exchange",
-                agent: "Agent",
-                side: "Side",
-                size: "Size",
-                entry: "Entry price",
-                exit: "Exit price",
-                mark: "Mark price",
-                leverage: "Leverage",
-                max_size: "Max size",
-                net_pnl: "Realized PnL (after fees)",
-                gross_pnl: "Realized PnL (before fees)",
-                fees: "Fees",
-                closing_fee: "Closing fee",
-                funding: "Funding",
-                held: "Held",
-                units: ["d", "h", "m"],
-                result: "Result",
-                liquidated: "Liquidated",
-                deleveraged: "Auto-deleveraged",
-                no_result: "Could not get the realized PnL from {}.",
-                changed: "{} position changed",
-                agent_paused: "Agent paused",
-                lost_sync: "Lost sync with {}",
-                all_paused: "This account's agents are paused.",
-                no_reconnect: "Could not reconnect to {}",
-                test: "Test notification",
-                test_note: "MochiPrep's notifications will arrive here.",
-                signal_new: "New suggestion",
-                execute: "Execute",
-                dismiss: "Dismiss",
-                symbol: "Pair",
-                action: "Action",
-                expires: "Expires",
-                ip_refused: "{} refused the key's IP address",
-                ip: "IP",
-                ip_hint: "Add this IP to the API key's IP allowlist on {}, then reconnect.",
-                ip_hint_binance: "This code also covers a wrong key or a missing permission.",
-                ip_looked_up: "This computer's public IP (looked up)",
-                ip_hint_looked_up: "{} did not name the refused IP. If it is the one looked up here, add it to the key's IP allowlist on {}, then reconnect.",
-            },
-            Language::ZhHant => Words {
-                account: "帳戶",
-                exchange: "交易所",
-                agent: "代理",
-                side: "方向",
-                size: "數量",
-                entry: "開倉價",
-                exit: "平倉價",
-                mark: "標記價格",
-                leverage: "槓桿",
-                max_size: "最大數量",
-                net_pnl: "已實現損益（已扣手續費）",
-                gross_pnl: "已實現損益（未扣手續費）",
-                fees: "手續費",
-                closing_fee: "平倉手續費",
-                funding: "資金費用",
-                held: "持倉時間",
-                units: [" 天", " 小時", " 分"],
-                result: "結果",
-                liquidated: "已強平",
-                deleveraged: "自動減倉",
-                no_result: "無法從 {} 取得已實現損益。",
-                changed: "{} 倉位變更",
-                agent_paused: "代理已暫停",
-                lost_sync: "與 {} 失去同步",
-                all_paused: "此帳戶的代理已暫停。",
-                no_reconnect: "無法重新連線到 {}",
-                test: "測試通知",
-                test_note: "MochiPrep 的通知會送到這裡。",
-                signal_new: "新建議",
-                execute: "執行",
-                dismiss: "略過",
-                symbol: "交易對",
-                action: "動作",
-                expires: "到期",
-                ip_refused: "{} 因 IP 拒絕了金鑰",
-                ip: "IP",
-                ip_hint: "請把這個 IP 加入 {} API 金鑰的 IP 白名單，然後重新連線。",
-                ip_hint_binance: "這個代碼也可能代表金鑰錯誤或缺少權限。",
-                ip_looked_up: "這台電腦的公網 IP（查詢所得）",
-                ip_hint_looked_up: "{} 沒有說明拒絕的是哪個 IP。請先確認這裡查到的 IP 就是它看到的位址，再加入 {} API 金鑰的 IP 白名單，然後重新連線。",
-            },
-            Language::ZhHans => Words {
-                account: "账户",
-                exchange: "交易所",
-                agent: "代理",
-                side: "方向",
-                size: "数量",
-                entry: "开仓价",
-                exit: "平仓价",
-                mark: "标记价格",
-                leverage: "杠杆",
-                max_size: "最大数量",
-                net_pnl: "已实现盈亏（已扣手续费）",
-                gross_pnl: "已实现盈亏（未扣手续费）",
-                fees: "手续费",
-                closing_fee: "平仓手续费",
-                funding: "资金费用",
-                held: "持仓时间",
-                units: [" 天", " 小时", " 分"],
-                result: "结果",
-                liquidated: "已强平",
-                deleveraged: "自动减仓",
-                no_result: "无法从 {} 取得已实现盈亏。",
-                changed: "{} 仓位变更",
-                agent_paused: "代理已暂停",
-                lost_sync: "与 {} 失去同步",
-                all_paused: "此账户的代理已暂停。",
-                no_reconnect: "无法重新连接到 {}",
-                test: "测试通知",
-                test_note: "MochiPrep 的通知会发送到这里。",
-                signal_new: "新建议",
-                execute: "执行",
-                dismiss: "忽略",
-                symbol: "交易对",
-                action: "动作",
-                expires: "到期",
-                ip_refused: "{} 因 IP 拒绝了密钥",
-                ip: "IP",
-                ip_hint: "请把这个 IP 加入 {} API 密钥的 IP 白名单，然后重新连接。",
-                ip_hint_binance: "这个代码也可能代表密钥错误或缺少权限。",
-                ip_looked_up: "这台电脑的公网 IP（查询所得）",
-                ip_hint_looked_up: "{} 没有说明拒绝的是哪个 IP。请先确认这里查到的 IP 就是它看到的地址，再加入 {} API 密钥的 IP 白名单，然后重新连接。",
-            },
-            Language::Ja => Words {
-                account: "口座",
-                exchange: "取引所",
-                agent: "エージェント",
-                side: "売買",
-                size: "数量",
-                entry: "建値",
-                exit: "決済価格",
-                mark: "マーク価格",
-                leverage: "レバレッジ",
-                max_size: "最大数量",
-                net_pnl: "実現損益（手数料控除後）",
-                gross_pnl: "実現損益（手数料控除前）",
-                fees: "手数料",
-                closing_fee: "決済手数料",
-                funding: "資金調達料",
-                held: "保有時間",
-                units: ["日", "時間", "分"],
-                result: "結果",
-                liquidated: "強制決済",
-                deleveraged: "自動デレバレッジ",
-                no_result: "{} から実現損益を取得できませんでした。",
-                changed: "{} ポジション変更",
-                agent_paused: "エージェントを一時停止しました",
-                lost_sync: "{} との同期が切れました",
-                all_paused: "この口座のエージェントは一時停止中です。",
-                no_reconnect: "{} に再接続できませんでした",
-                test: "テスト通知",
-                test_note: "MochiPrep の通知はここに届きます。",
-                signal_new: "新しい提案",
-                execute: "実行",
-                dismiss: "見送る",
-                symbol: "銘柄",
-                action: "アクション",
-                expires: "期限",
-                ip_refused: "{} がキーの IP アドレスを拒否しました",
-                ip: "IP",
-                ip_hint:
-                    "この IP を {} の API キーの IP 許可リストに追加してから、再接続してください。",
-                ip_hint_binance: "このコードはキーの誤りや権限不足の場合にも返されます。",
-                ip_looked_up: "このコンピューターの公開 IP（照会結果）",
-                ip_hint_looked_up: "{} は拒否した IP を示していません。ここで照会した IP が取引所から見えたアドレスであることを確認してから、{} の API キーの IP 許可リストに追加し、再接続してください。",
-            },
+/// The fixed words of one part of the app in every language, one text a row: a language left out
+/// does not compile.
+macro_rules! word_table {
+    ($($(#[$doc:meta])* $name:ident: $en:literal, $zh_hant:literal, $zh_hans:literal, $ja:literal;)*) => {
+        pub(super) struct Words {
+            $($(#[$doc])* pub(super) $name: &'static str,)*
         }
-    }
+        static EN: Words = Words { $($name: $en,)* };
+        static ZH_HANT: Words = Words { $($name: $zh_hant,)* };
+        static ZH_HANS: Words = Words { $($name: $zh_hans,)* };
+        static JA: Words = Words { $($name: $ja,)* };
+
+        pub(super) fn words(language: Language) -> &'static Words {
+            match language {
+                Language::En => &EN,
+                Language::ZhHant => &ZH_HANT,
+                Language::ZhHans => &ZH_HANS,
+                Language::Ja => &JA,
+            }
+        }
+    };
+}
+pub(super) use word_table;
+
+word_table! {
+    account:
+        "Account",
+        "帳戶",
+        "账户",
+        "口座";
+    exchange:
+        "Exchange",
+        "交易所",
+        "交易所",
+        "取引所";
+    agent:
+        "Agent",
+        "代理",
+        "代理",
+        "エージェント";
+    side:
+        "Side",
+        "方向",
+        "方向",
+        "売買";
+    size:
+        "Size",
+        "數量",
+        "数量",
+        "数量";
+    entry:
+        "Entry price",
+        "開倉價",
+        "开仓价",
+        "建値";
+    exit:
+        "Exit price",
+        "平倉價",
+        "平仓价",
+        "決済価格";
+    mark:
+        "Mark price",
+        "標記價格",
+        "标记价格",
+        "マーク価格";
+    leverage:
+        "Leverage",
+        "槓桿",
+        "杠杆",
+        "レバレッジ";
+    max_size:
+        "Max size",
+        "最大數量",
+        "最大数量",
+        "最大数量";
+    net_pnl:
+        "Realized PnL (after fees)",
+        "已實現損益（已扣手續費）",
+        "已实现盈亏（已扣手续费）",
+        "実現損益（手数料控除後）";
+    gross_pnl:
+        "Realized PnL (before fees)",
+        "已實現損益（未扣手續費）",
+        "已实现盈亏（未扣手续费）",
+        "実現損益（手数料控除前）";
+    fees:
+        "Fees",
+        "手續費",
+        "手续费",
+        "手数料";
+    /// Beside `gross_pnl`: only what the closing fills cost.
+    closing_fee:
+        "Closing fee",
+        "平倉手續費",
+        "平仓手续费",
+        "決済手数料";
+    funding:
+        "Funding",
+        "資金費用",
+        "资金费用",
+        "資金調達料";
+    held:
+        "Held",
+        "持倉時間",
+        "持仓时间",
+        "保有時間";
+    /// The units of a time, each after its number.
+    days:
+        "d",
+        " 天",
+        " 天",
+        "日";
+    hours:
+        "h",
+        " 小時",
+        " 小时",
+        "時間";
+    minutes:
+        "m",
+        " 分",
+        " 分",
+        "分";
+    result:
+        "Result",
+        "結果",
+        "结果",
+        "結果";
+    liquidated:
+        "Liquidated",
+        "已強平",
+        "已强平",
+        "強制決済";
+    deleveraged:
+        "Auto-deleveraged",
+        "自動減倉",
+        "自动减仓",
+        "自動デレバレッジ";
+    no_result:
+        "Could not get the realized PnL from {}.",
+        "無法從 {} 取得已實現損益。",
+        "无法从 {} 取得已实现盈亏。",
+        "{} から実現損益を取得できませんでした。";
+    changed:
+        "{} position changed",
+        "{} 倉位變更",
+        "{} 仓位变更",
+        "{} ポジション変更";
+    agent_paused:
+        "Agent paused",
+        "代理已暫停",
+        "代理已暂停",
+        "エージェントを一時停止しました";
+    lost_sync:
+        "Lost sync with {}",
+        "與 {} 失去同步",
+        "与 {} 失去同步",
+        "{} との同期が切れました";
+    all_paused:
+        "This account's agents are paused.",
+        "此帳戶的代理已暫停。",
+        "此账户的代理已暂停。",
+        "この口座のエージェントは一時停止中です。";
+    no_reconnect:
+        "Could not reconnect to {}",
+        "無法重新連線到 {}",
+        "无法重新连接到 {}",
+        "{} に再接続できませんでした";
+    test:
+        "Test notification",
+        "測試通知",
+        "测试通知",
+        "テスト通知";
+    test_note:
+        "MochiPrep's notifications will arrive here.",
+        "MochiPrep 的通知會送到這裡。",
+        "MochiPrep 的通知会发送到这里。",
+        "MochiPrep の通知はここに届きます。";
+    signal_new:
+        "New suggestion",
+        "新建議",
+        "新建议",
+        "新しい提案";
+    execute:
+        "Execute",
+        "執行",
+        "执行",
+        "実行";
+    dismiss:
+        "Dismiss",
+        "略過",
+        "忽略",
+        "見送る";
+    symbol:
+        "Pair",
+        "交易對",
+        "交易对",
+        "銘柄";
+    action:
+        "Action",
+        "動作",
+        "动作",
+        "アクション";
+    expires:
+        "Expires",
+        "到期",
+        "到期",
+        "期限";
+    ip_refused:
+        "{} refused the key's IP address",
+        "{} 因 IP 拒絕了金鑰",
+        "{} 因 IP 拒绝了密钥",
+        "{} がキーの IP アドレスを拒否しました";
+    ip:
+        "IP",
+        "IP",
+        "IP",
+        "IP";
+    ip_hint:
+        "Add this IP to the API key's IP allowlist on {}, then reconnect.",
+        "請把這個 IP 加入 {} API 金鑰的 IP 白名單，然後重新連線。",
+        "请把这个 IP 加入 {} API 密钥的 IP 白名单，然后重新连接。",
+        "この IP を {} の API キーの IP 許可リストに追加してから、再接続してください。";
+    ip_hint_binance:
+        "This code also covers a wrong key or a missing permission.",
+        "這個代碼也可能代表金鑰錯誤或缺少權限。",
+        "这个代码也可能代表密钥错误或缺少权限。",
+        "このコードはキーの誤りや権限不足の場合にも返されます。";
+    ip_looked_up:
+        "This computer's public IP (looked up)",
+        "這台電腦的公網 IP（查詢所得）",
+        "这台电脑的公网 IP（查询所得）",
+        "このコンピューターの公開 IP（照会結果）";
+    ip_hint_looked_up:
+        "{} did not name the refused IP. If it is the one looked up here, add it to the key's IP allowlist on {}, then reconnect.",
+        "{} 沒有說明拒絕的是哪個 IP。請先確認這裡查到的 IP 就是它看到的位址，再加入 {} API 金鑰的 IP 白名單，然後重新連線。",
+        "{} 没有说明拒绝的是哪个 IP。请先确认这里查到的 IP 就是它看到的地址，再加入 {} API 密钥的 IP 白名单，然后重新连接。",
+        "{} は拒否した IP を示していません。ここで照会した IP が取引所から見えたアドレスであることを確認してから、{} の API キーの IP 許可リストに追加し、再接続してください。";
 }
 
 impl Words {
@@ -303,12 +320,11 @@ impl Words {
     /// The two largest units: `3d 4h`, `2h 15m`, `8m`.
     fn duration(&self, ms: i64) -> String {
         let minutes = ms / 60_000;
-        let [days, hours, minute] = self.units;
         let parts = match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
-            (0, 0, 0) => return format!("< 1{minute}"),
-            (0, 0, m) => vec![(m, minute)],
-            (0, h, m) => vec![(h, hours), (m, minute)],
-            (d, h, _) => vec![(d, days), (h, hours)],
+            (0, 0, 0) => return format!("< 1{}", self.minutes),
+            (0, 0, m) => vec![(m, self.minutes)],
+            (0, h, m) => vec![(h, self.hours), (m, self.minutes)],
+            (d, h, _) => vec![(d, self.days), (h, self.hours)],
         };
         parts
             .into_iter()
@@ -457,7 +473,7 @@ impl Message {
         close: Option<&PositionClose>,
         at: i64,
     ) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         let mut fields = Vec::new();
         if let Some(close) = close {
             let name = if close.after_fees {
@@ -538,7 +554,7 @@ impl Message {
     }
 
     pub(super) fn agent_paused(words: &Wording, agent: &str, reason: &str, at: i64) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         Message {
             color: ORANGE,
             mark: "⏸️",
@@ -557,7 +573,7 @@ impl Message {
         reason: &str,
         at: i64,
     ) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         Message {
             color: RED,
             mark: "🚨",
@@ -576,7 +592,7 @@ impl Message {
         reason: &str,
         at: i64,
     ) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         Message {
             color: RED,
             mark: "🚨",
@@ -598,7 +614,7 @@ impl Message {
         binance: bool,
         at: i64,
     ) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         let mut fields = vec![
             (w.account, account.to_string()),
             (w.exchange, exchange.to_string()),
@@ -637,7 +653,7 @@ impl Message {
         expires_at: Option<i64>,
         at: i64,
     ) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         let mut fields = vec![
             (w.agent, agent.to_string()),
             (w.symbol, symbol.to_string()),
@@ -658,7 +674,7 @@ impl Message {
     }
 
     pub fn test(words: &Wording, at: i64) -> Self {
-        let w = words.locale.words();
+        let w = self::words(words.locale);
         Message {
             color: BLUE,
             mark: "🔔",
@@ -1113,7 +1129,7 @@ mod tests {
 
     #[test]
     fn times_and_small_amounts_stay_readable() {
-        let words = Language::En.words();
+        let words = super::words(Language::En);
         for (ms, text) in [
             (0, "< 1m"),
             (59_999, "< 1m"),
