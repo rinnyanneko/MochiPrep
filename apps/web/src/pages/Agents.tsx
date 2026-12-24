@@ -321,8 +321,8 @@ export function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent;
       <button type="button" className="flex w-full items-center gap-3 text-left" onClick={onSelect} aria-pressed={selected}>
         <Mochi mood={status.mood} size={48} />
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="truncate text-[13px] font-semibold">{agent.name}</span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="max-w-full truncate text-[13px] font-semibold">{agent.name}</span>
             <Badge tone={status.tone} data-testid="agent-status">{t(status.label)}</Badge>
             {account && account.venue !== 'PAPER' && <VenueBadge venue={account.venue} />}
             <Badge tone={agent.executionMode === 'AUTO' ? 'accent' : 'info'} data-testid="agent-mode">{agent.executionMode === 'AUTO' ? t('Auto') : t('Suggest')}</Badge>

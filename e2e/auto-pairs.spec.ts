@@ -17,18 +17,21 @@ const stubLists = async (page: Page) => {
 const agent = {
   id: 'auto-1', name: 'Scout Mochi', providerId: 'p1', model: 'momentum', symbol: 'SUIUSDT', symbols: ['SUIUSDT', 'ETHUSDT'], timeframe: '15m', strategy: '',
   accountId: 'live-paper', risk: { maxLeverage: 3, maxRiskPerTradePct: 1, maxDailyLossPct: 3, maxOpenPositions: 2, maxQuoteAgeSec: 30, maxNotional: 1000, requireStopLoss: true },
-  intervalSec: 900, executionMode: 'SIGNAL', useNews: false, allowTrailingStop: false, status: 'IDLE', running: false, nextRunAt: null, lastRunAt: null, statusDetail: null,
+  intervalSec: 900, executionMode: 'SIGNAL', useNews: true, allowTrailingStop: false, status: 'IDLE', running: false, nextRunAt: null, lastRunAt: null, statusDetail: null,
   consecutiveErrors: 0, isDemo: false, createdAt: 1,
   autoPairs: { maxPairs: 3, scanHours: 12, exclude: ['DOGEUSDT'], nextScanAt: null, failures: 0, leaving: [], problem: null },
 };
+/** What the backend answers, read once: a stub that asked it on each request could still be asking when the test ends. */
+const read = async (page: Page, path: string) => {
+  const { token } = (await (await page.request.get('/api/session')).json()) as { token: string };
+  return (await (await page.request.get(`/api${path}`, { headers: { Authorization: `Bearer ${token}` } })).json()) as Record<string, unknown>[];
+};
 /** An AUTO agent on a live paper account, beside a Demo account, on the page's Live view. */
 const stubAgent = async (page: Page) => {
-  await page.route('**/api/accounts', async (route) => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    const real = (await (await route.fetch()).json()) as Record<string, unknown>[];
-    const live = (id: string, name: string, venue: string) => ({ ...real[0], id, name, venue, source: 'LIVE', liveLimits: null });
-    return route.fulfill({ json: [...real, live('live-paper', 'Scout account', 'PAPER'), live('live-demo', 'Demo account', 'OKX_DEMO')] });
-  });
+  const real = await read(page, '/accounts');
+  const live = (id: string, name: string, venue: string) => ({ ...real[0], id, name, venue, source: 'LIVE', liveLimits: null });
+  const accounts = [...real, live('live-paper', 'Scout account', 'PAPER'), live('live-demo', 'Demo account', 'OKX_DEMO')];
+  await page.route('**/api/accounts', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: accounts }) : route.fallback()));
   await page.route('**/api/agents', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: [agent] }) : route.fallback()));
 };
 /** What the core answers for one scan and one decision of that agent. */
@@ -199,10 +202,9 @@ test('an edit keeps AUTO, and an account that cannot do it turns it off and says
 
 test('a pair an agent added is marked in Settings', async ({ page }) => {
   await stubLists(page);
-  await page.route('**/api/instruments', async (route) => {
-    const [first] = (await (await route.fetch()).json()) as Record<string, unknown>[];
-    return route.fulfill({ json: ['BTCUSDT', 'ETHUSDT', 'SUIUSDT'].map((symbol) => ({ ...first, symbol })) });
-  });
+  const [first] = await read(page, '/instruments');
+  const instruments = ['BTCUSDT', 'ETHUSDT', 'SUIUSDT'].map((symbol) => ({ ...first, symbol }));
+  await page.route('**/api/instruments', (route) => route.fulfill({ json: instruments }));
   await page.goto('/#settings');
   await page.getByRole('tab', { name: 'Exchanges' }).click();
   const list = page.getByTestId('pair-list');
