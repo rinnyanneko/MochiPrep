@@ -534,6 +534,33 @@ fn templates_saved_before_the_risk_level_have_none() {
 }
 
 #[test]
+fn an_agent_from_before_auto_pairs_reads_the_same() {
+    let conn = open_in_memory_bare();
+    let auto = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "031_auto_pairs.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..auto]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO providers (id,name,kind,default_model,extra_headers,created_at)
+           VALUES ('p','P','OPENAI','m','{}',1);
+         INSERT INTO accounts (id,name,source,initial_balance,wallet_balance,used_margin,
+             realized_pnl,fees_paid,funding_paid,config,created_at)
+           VALUES ('acct','A','LIVE','0','0','0','0','0','0','{}',1);
+         INSERT INTO agents (id,name,provider_id,model,symbol,symbols,timeframe,strategy,
+             account_id,risk,interval_sec,execution_mode,use_news,allow_trailing_stop,
+             learn_from_trades,status,running,consecutive_errors,is_demo,created_at)
+           VALUES ('a','Mine','p','m','BTCUSDT','[\"BTCUSDT\",\"ETHUSDT\"]','5m','Buy dips',
+             'acct','{}',300,'AUTO',0,0,0,'IDLE',0,0,0,1);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let kept = mochi_store::rows::get_agent(&conn, "a").unwrap().unwrap();
+    assert_eq!(kept.symbols, ["BTCUSDT", "ETHUSDT"]);
+    assert_eq!(kept.auto_pairs, None);
+}
+
+#[test]
 fn the_built_in_telegram_channel_is_deleted_and_discord_kept() {
     let conn = open_in_memory_bare();
     let removal = MIGRATIONS

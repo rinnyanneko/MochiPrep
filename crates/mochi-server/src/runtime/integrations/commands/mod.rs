@@ -660,6 +660,17 @@ fn account_label(words: &Words, account: &PaperAccount) -> String {
     format!("{} ({})", account.name, money_kind(words, account))
 }
 
+/// The agent's pairs. One that chooses its own says so, and may have none yet: a chat platform
+/// refuses an answer with an empty field.
+fn pairs_text(agent: &rows::Agent) -> String {
+    let pairs = agent.symbols.join(", ");
+    match (&agent.auto_pairs, pairs.is_empty()) {
+        (None, _) => pairs,
+        (Some(_), true) => "AUTO".to_string(),
+        (Some(_), false) => format!("AUTO: {pairs}"),
+    }
+}
+
 /// A JSON string's text, and nothing for anything else.
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()

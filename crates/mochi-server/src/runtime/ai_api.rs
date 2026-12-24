@@ -78,6 +78,7 @@ impl Runtime {
             use_news: input.use_news,
             allow_trailing_stop: input.allow_trailing_stop,
             learn_from_trades: input.learn_from_trades,
+            auto_pairs: None,
             status: "IDLE".into(),
             running: false,
             next_run_at: None,

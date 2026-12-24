@@ -137,9 +137,10 @@ fn sql_snapshot(conn: &rusqlite::Connection) -> Value {
             .query_map([], |row| {
                 let mut object = serde_json::Map::new();
                 for (index, name) in names.iter().enumerate() {
-                    // Added after the Node recording: every agent's list of pairs, and whether
-                    // it sees its own past trades.
-                    if table == "agents" && (name == "symbols" || name == "learn_from_trades") {
+                    // Added after the Node recording: every agent's list of pairs, whether it sees
+                    // its own past trades, and how it chooses its pairs.
+                    let added = ["symbols", "learn_from_trades", "auto_pairs"];
+                    if table == "agents" && added.contains(&name.as_str()) {
                         continue;
                     }
                     use rusqlite::types::ValueRef;

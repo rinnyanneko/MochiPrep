@@ -3,6 +3,7 @@
 
 mod ai;
 mod integrations;
+mod pair_scans;
 mod paper;
 mod plugins;
 mod replay_bars;
@@ -167,6 +168,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "030_template_risk_level.sql",
         include_str!("../migrations/030_template_risk_level.sql"),
+    ),
+    (
+        "031_auto_pairs.sql",
+        include_str!("../migrations/031_auto_pairs.sql"),
     ),
 ];
 

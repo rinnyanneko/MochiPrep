@@ -647,6 +647,38 @@ async fn an_agents_card_matches_the_arena() {
     c.end().await;
 }
 
+/// An empty field would make Discord refuse the whole answer.
+#[tokio::test]
+async fn an_agent_that_chooses_its_pairs_is_shown_as_auto() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for (pairs, shown) in [
+        (vec![], "AUTO"),
+        (vec!["BTCUSDT", "ETHUSDT"], "AUTO: BTCUSDT, ETHUSDT"),
+    ] {
+        c.rt()
+            .call(move |r| {
+                let mut agent = r.require_agent("agent").unwrap();
+                agent.auto_pairs =
+                    serde_json::from_value(json!({"maxPairs": 3, "scanHours": 4, "exclude": []}))
+                        .unwrap();
+                agent.set_pairs(pairs.into_iter().map(str::to_string).collect());
+                rows::save_agent(r.connection(), &agent).unwrap();
+            })
+            .await
+            .unwrap();
+        let list = said(&c.ask("agents").await);
+        assert!(list.contains(&format!("agent: {shown} · SIGNAL")), "{list}");
+        for command in ["agent agent", "start agent", "mode agent auto"] {
+            let card = c.ask(command).await;
+            let text = said(&card);
+            assert!(text.contains(&format!(": {shown}\n")), "{command}: {text}");
+            assert!(card.fields.iter().all(|f| !f.value.is_empty()), "{card:?}");
+        }
+    }
+    c.end().await;
+}
+
 #[tokio::test]
 async fn answers_use_the_saved_language_and_terms() {
     let c = Chat::new(ALL).await;
