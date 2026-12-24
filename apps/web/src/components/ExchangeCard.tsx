@@ -2,7 +2,6 @@ import { Link2, ShieldAlert, ShieldOff, SlidersHorizontal, Tags, TriangleAlert, 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ARM_PHRASE,
-  DEFAULT_LIVE_LIMITS,
   type AccountVenue,
   type ExchangePluginConnect,
   type ExchangePluginList,
@@ -20,7 +19,7 @@ import { DYOR_NOTICE } from '@/lib/notices';
 import { directionTerm } from '@/lib/terms';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, useDateTime, useQuery } from '@/store';
-import { CeilingFields, CeilingsDialog } from './CeilingsDialog';
+import { CeilingFields, CeilingsChanged, CeilingsDialog, useCeilingEdit } from './CeilingsDialog';
 import { MissingPluginNotice } from './ExchangesCard';
 import { VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
@@ -129,8 +128,9 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
   const [environment, setEnvironment] = useState<'demo' | 'live'>(preset && isLiveVenue(preset.venue) ? 'live' : 'demo');
   const [name, setName] = useState(preset?.name ?? '');
   const [values, setValues] = useState<Record<string, string>>({});
-  const [limits, setLimits] = useState<RiskSettings>(preset?.limits ?? DEFAULT_LIVE_LIMITS);
   const [busy, setBusy] = useState(false);
+  // Follows the account, so reconnecting it cannot undo ceilings set while this was open.
+  const { edit, setEdit, resets } = useCeilingEdit(preset, busy);
   const toast = useApp((s) => s.toast);
   const unlocked = useApp((s) => s.vault === 'UNLOCKED');
   const [remember, setRemember] = useState(preset?.saved ?? false);
@@ -138,13 +138,11 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
 
   const connect = async () => {
     setBusy(true);
-    const answer = await attempt(() => postConnect(target, { name, venue, values, limits, remember: remember && unlocked, accountId: preset?.accountId }));
-    setBusy(false);
-    if (answer) {
-      toast('info', t('Connected to {name}.', { name: target.name }));
-      for (const warning of answer.warnings ?? []) toast('warn', warning);
-      onClose();
-    }
+    const answer = await attempt(() => postConnect(target, { name, venue, values, limits: edit.limits, remember: remember && unlocked, accountId: preset?.accountId }));
+    if (!answer) return setBusy(false);
+    toast('info', t('Connected to {name}.', { name: target.name }));
+    for (const warning of answer.warnings ?? []) toast('warn', warning);
+    onClose();
   };
 
   return (
@@ -180,7 +178,8 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
         </label>
       </div>
       <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Account ceilings')}</h3>
-      <CeilingFields limits={limits} onChange={setLimits} />
+      <CeilingsChanged resets={resets} />
+      <CeilingFields limits={edit.limits} disabled={busy} onChange={(limits) => setEdit({ ...edit, limits })} />
       <p className="mt-3 text-xs text-ink-3">
         {t('Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused.')}
         {okx && ` ${t('The OKX account must use one-way position mode.')}`}

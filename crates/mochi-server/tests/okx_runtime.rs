@@ -1180,6 +1180,15 @@ async fn the_ceilings_route_checks_the_account_and_the_values() {
             json!({ "error": "Only exchange accounts have ceilings." })
         )
     );
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "requireStopLoss": false }), None).await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "New positions on an exchange account always need a stop loss." })
+        )
+    );
     for change in [
         json!({ "maxNotional": 0 }),
         json!({ "maxLeverage": 101 }),
@@ -2211,6 +2220,31 @@ async fn a_suggestion_accepted_on_a_real_account_still_passes_account_ceilings()
         .parse()
         .unwrap();
     assert!(notional <= 100.0);
+    w.rt.shutdown().await;
+}
+
+/// An agent's entry is sized by the risk per trade. Lowered while the entry is on its way, that
+/// size is too large, so it is not sent; the agent judges the market anew in its next cycle.
+#[tokio::test]
+async fn an_agents_entry_is_not_sent_once_the_risk_per_trade_it_was_sized_for_is_lowered() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = w.agent_on(&account.id, "AUTO").await;
+    let hold = w.okx.hold_next("POST", "/account/set-leverage");
+    let (record, ()) = tokio::join!(w.cycle(&agent, CycleTrigger::RunOnce), async {
+        tokio::time::timeout(Duration::from_secs(10), hold.reached())
+            .await
+            .expect("the entry is on its way");
+        let lower = json!({ "maxRiskPerTradePct": 0.01 });
+        let (status, answer) = save_ceilings(&w, &account.id, lower, None).await;
+        assert_eq!(status, 200, "{answer}");
+        hold.release();
+    });
+    assert_eq!(record["outcome"], "ORDER_REJECTED", "{record}");
+    let detail = record["outcomeDetail"].as_str().unwrap();
+    assert!(detail.starts_with("LIMIT_RISK: "), "{detail}");
+    assert!(w.okx.state().placed.is_empty());
     w.rt.shutdown().await;
 }
 

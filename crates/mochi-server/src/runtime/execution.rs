@@ -70,6 +70,13 @@ pub struct ClosePosition {
 /// refusal is a 400 with its reason, secrets removed.
 pub trait ExecutionEngine: Send + Sync {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
+    /// An agent's entry, whose quantity was worked out to lose at most `risk_pct` percent of the
+    /// equity at its stop loss.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
     fn reduce_position(
         &self,
         _request: OrderRequest,
@@ -556,6 +563,15 @@ impl ExecutionEngine for PaperExecution {
         })
     }
 
+    /// A paper account has no ceilings that could change under the order.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        _risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        self.place_order(request)
+    }
+
     fn cancel_order(&self, order_id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             self.runtime
@@ -801,6 +817,21 @@ impl ExecutionEngine for ExchangeExecution {
                 self.allow_stages(&request.account_id).await?;
             }
             self.submit(self.engine.place_order(request)).await
+        })
+    }
+
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        Box::pin(async move {
+            // As in `place_order`.
+            if !request.trailing_stages.is_empty() {
+                self.allow_stages(&request.account_id).await?;
+            }
+            self.submit(self.engine.place_sized_order(request, risk_pct))
+                .await
         })
     }
 

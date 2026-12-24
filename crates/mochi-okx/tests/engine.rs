@@ -1057,48 +1057,84 @@ async fn re_reads_live_limits_from_the_account_row_on_every_call() {
 /// sent, so it must fit the ones in force by then, and one that still does goes on.
 #[tokio::test]
 async fn ceilings_changed_while_the_leverage_is_being_set_apply_to_the_order() {
-    let h = connect_default().await;
-    h.arm();
-    let cap_orders_at = |max_notional: f64| {
-        let limits = RiskSettings {
-            max_notional,
-            ..default_live_limits()
-        };
-        h.store(|s| {
-            s.connection()
-                .execute(
-                    "UPDATE accounts SET live_limits=? WHERE id=?",
-                    (serde_json::to_string(&limits).unwrap(), ACCOUNT.to_string()),
-                )
-                .unwrap()
-        });
+    let notional = |max_notional: f64| RiskSettings {
+        max_notional,
+        ..default_live_limits()
     };
-    for (id, changed_to, refusal) in [
+    let risk = |max_risk_per_trade_pct: f64| RiskSettings {
+        max_risk_per_trade_pct,
+        ..default_live_limits()
+    };
+    for (id, sized_risk_pct, changed_to, refusal) in [
         // The order is 75.001 USDT.
         (
             "tighter",
-            50.0,
+            None,
+            notional(50.0),
             Some("LIMIT_NOTIONAL: 75.00 USDT exceeds 50 USDT"),
         ),
-        ("still-fits", 80.0, None),
+        ("still-fits", None, notional(80.0), None),
+        // The size of an agent's entry was worked out from the risk per trade.
+        (
+            "sized-for-more",
+            Some(0.5),
+            risk(0.2),
+            Some("LIMIT_RISK: sized to risk 0.5% of the equity, and the account now allows 0.2% per trade"),
+        ),
+        ("sized-for-less", Some(0.2), risk(0.3), None),
+        // The owner typed the size of this one.
+        ("by-hand", None, risk(0.2), None),
     ] {
-        cap_orders_at(100.0);
+        let h = connect_default().await;
+        h.arm();
         let hold = h.okx.hold_next("POST", "/account/set-leverage");
         let placing = {
             let engine = h.engine.clone();
             let mut request = order();
             request.client_order_id = id.into();
-            tokio::spawn(async move { engine.place_order(request).await })
+            tokio::spawn(async move {
+                match sized_risk_pct {
+                    Some(pct) => engine.place_sized_order(request, pct).await,
+                    None => engine.place_order(request).await,
+                }
+            })
         };
         tokio::time::timeout(std::time::Duration::from_secs(10), hold.reached())
             .await
             .expect("the order passes the first check");
-        cap_orders_at(changed_to);
+        h.store(|s| {
+            s.connection()
+                .execute(
+                    "UPDATE accounts SET live_limits=? WHERE id=?",
+                    (
+                        serde_json::to_string(&changed_to).unwrap(),
+                        ACCOUNT.to_string(),
+                    ),
+                )
+                .unwrap()
+        });
         hold.release();
         let result = placing.await.unwrap().unwrap();
         assert_eq!(result.order.reject_reason.as_deref(), refusal, "{id}");
         assert_eq!(h.placed().len(), usize::from(refusal.is_none()), "{id}");
     }
+}
+
+/// The owner can lower the risk per trade after an agent's entry was sized, before the engine
+/// gets to it: it may wait for another order.
+#[tokio::test]
+async fn an_entry_sized_for_more_risk_than_the_account_allows_is_not_sent() {
+    let h = connect_default().await;
+    h.arm();
+    let refused = h.engine.place_sized_order(order(), 0.6).await.unwrap();
+    assert_eq!(
+        reason(&refused),
+        "LIMIT_RISK: sized to risk 0.6% of the equity, and the account now allows 0.5% per trade"
+    );
+    assert!(h.placed().is_empty());
+    let sent = h.engine.place_sized_order(order(), 0.5).await.unwrap();
+    assert_eq!(reason(&sent), "");
+    assert_eq!(h.placed().len(), 1);
 }
 
 // ---- closed-position history -------------------------------------------------------------------

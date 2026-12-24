@@ -51,6 +51,23 @@ describe('Account ceilings in the connect form', () => {
     expect(field(connect(preset), 'Risk per trade (%)')).toContain('value="1.25"');
   });
 
+  it("starts over from the account's ceilings when they changed since it was opened", () => {
+    const preset = { accountId: 'a1', name: 'Main', venue: 'OKX_LIVE', limits: DEFAULT_LIVE_LIMITS } as ExchangeStatus;
+    const initial = useApp.getInitialState();
+    const before = initial.exchange;
+    const CHANGED = 'data-testid="ceilings-changed"';
+    try {
+      Object.assign(initial, { exchange: [{ ...preset, limits: { ...DEFAULT_LIVE_LIMITS } }] });
+      expect(connect(preset)).not.toContain(CHANGED);
+      Object.assign(initial, { exchange: [{ ...preset, limits: { ...DEFAULT_LIVE_LIMITS, maxNotional: 20 } }] });
+      const html = connect(preset);
+      expect(field(html, 'Max per order (USDT)')).toContain('value="20"');
+      expect(html).toContain(CHANGED);
+    } finally {
+      Object.assign(initial, { exchange: before });
+    }
+  });
+
   it('says it sizes agents only, since an order you place yourself keeps the size you typed', () => {
     expect(field(connect(null), 'Risk per trade (%)')).toContain('Agents only');
   });
@@ -86,6 +103,14 @@ describe('Changing the ceilings of an account', () => {
     expect(html).toContain(PHRASE);
     expect(saveIsOff(html)).toBe(true);
     expect(saveIsOff(form(armed, edit({ maxNotional: 500 }, ARM_PHRASE)))).toBe(false);
+  });
+
+  it('takes no edit while a save is out, since closing after it would drop them', () => {
+    const raised = edit({ maxNotional: 500 }, ARM_PHRASE);
+    const inputs = (busy: boolean) => renderToStaticMarkup(<CeilingsForm status={armed} edit={raised} busy={busy} onEdit={noop} onSave={noop} onClose={noop} />).match(/<input[^>]*>/g)!;
+    expect(inputs(false)).toHaveLength(7);
+    expect(inputs(false).filter((input) => input.includes('disabled=""'))).toEqual([]);
+    expect(inputs(true).filter((input) => !input.includes('disabled=""'))).toEqual([]);
   });
 
   it('takes no phrase to lower one, or while disarmed, or on demo funds', () => {

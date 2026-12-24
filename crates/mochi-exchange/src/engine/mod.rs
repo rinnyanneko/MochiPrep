@@ -785,6 +785,15 @@ struct Prepared {
     equity: Vec<EquityPoint>,
 }
 
+/// What an order was found to fit before it is sent.
+struct Checked<'a> {
+    limits: &'a RiskSettings,
+    /// The side of the position held on its pair then.
+    held_side: Option<PositionSide>,
+    /// See [`ExchangeEngine::place_sized_order`].
+    sized_risk_pct: Option<f64>,
+}
+
 struct SelectedClose {
     id: String,
     side: PositionSide,
@@ -1097,6 +1106,25 @@ impl ExchangeEngine {
         self: &Arc<Self>,
         request: OrderRequest,
     ) -> Result<OrderResult, EngineError> {
+        self.place_request(request, None).await
+    }
+
+    /// [`Self::place_order`] for an agent's entry, whose quantity was worked out to lose at most
+    /// `risk_pct` percent of the equity at its stop. The owner can lower the account's risk per
+    /// trade after that, and the quantity is then too large, so the order is refused.
+    pub async fn place_sized_order(
+        self: &Arc<Self>,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> Result<OrderResult, EngineError> {
+        self.place_request(request, Some(risk_pct)).await
+    }
+
+    async fn place_request(
+        self: &Arc<Self>,
+        request: OrderRequest,
+        sized_risk_pct: Option<f64>,
+    ) -> Result<OrderResult, EngineError> {
         self.queued(DeferredRestore::Required, move |engine| {
             Box::pin(async move {
                 let mut prepared = engine
@@ -1126,7 +1154,7 @@ impl ExchangeEngine {
                         engine.deps.venue.name()
                     )));
                 }
-                engine.submit(request, None, prepared).await
+                engine.submit(request, None, prepared, sized_risk_pct).await
             })
         })
         .await
@@ -1224,7 +1252,7 @@ impl ExchangeEngine {
                     ));
                 }
                 request.leverage = leverage;
-                engine.submit(request, Some(position), prepared).await
+                engine.submit(request, Some(position), prepared, None).await
             })
         })
         .await
@@ -1393,7 +1421,7 @@ impl ExchangeEngine {
                 }
                 request.agent_id = agent_id;
                 request.decision_id = decision_id;
-                engine.submit(request, Some(position), prepared).await
+                engine.submit(request, Some(position), prepared, None).await
             })
         })
         .await
@@ -1643,6 +1671,7 @@ impl ExchangeEngine {
         request: OrderRequest,
         fresh_position: Option<SelectedClose>,
         prepared: Prepared,
+        sized_risk_pct: Option<f64>,
     ) -> Result<OrderResult, EngineError> {
         let venue = self.deps.venue.as_ref();
         let close_selection = fresh_position
@@ -1667,7 +1696,9 @@ impl ExchangeEngine {
         }
 
         let held_side = position.map(|(side, _)| side);
-        let refusal = self.pre_trade_refusal(&order, held_side, &prepared)?;
+        let refusal = self
+            .pre_trade_refusal(&order, held_side, &prepared)?
+            .or_else(|| refusal::sizing_refusal(sized_risk_pct, &prepared.limits));
         let contracts = to_contracts(&order, registry)?;
         let spec = registry.get(&order.symbol)?;
         let executable_quantity = contracts.mul(&dec(&spec.venue_contract_value)?);
@@ -1718,8 +1749,12 @@ impl ExchangeEngine {
                 return Err(error);
             }
         }
-        let sent = self.send(&mut order, body, held_side, &prepared.limits);
-        match sent.await {
+        let checked = Checked {
+            limits: &prepared.limits,
+            held_side,
+            sized_risk_pct,
+        };
+        match self.send(&mut order, body, checked).await {
             Ok(()) => {}
             Err(error @ EngineError::SessionRetired) => return Err(error),
             Err(
@@ -1771,13 +1806,11 @@ impl ExchangeEngine {
     }
 
     /// Node's `try` block: leverage for an opening order, the order, and the saved ordId.
-    /// `checked` are the ceilings the order was found to fit, and `held_side` the position then.
     async fn send(
         &self,
         order: &mut Order,
         body: VenuePlaceOrder,
-        held_side: Option<PositionSide>,
-        checked: &RiskSettings,
+        checked: Checked<'_>,
     ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         if !order.reduce_only {
@@ -1790,7 +1823,7 @@ impl ExchangeEngine {
                 .set_leverage(&order.symbol, order.leverage)
                 .await
                 .map_err(EngineError::LeverageSetup)?;
-            self.recheck_ceilings(order, held_side, checked).await?;
+            self.recheck_ceilings(order, checked).await?;
         }
         // Stop All can disarm this account while the leverage request is in flight.
         self.handoff_order(order)?;
@@ -1804,8 +1837,7 @@ impl ExchangeEngine {
     async fn recheck_ceilings(
         &self,
         order: &Order,
-        held_side: Option<PositionSide>,
-        checked: &RiskSettings,
+        checked: Checked<'_>,
     ) -> Result<(), EngineError> {
         let refused = |error: EngineError| match error {
             EngineError::SessionRetired => error,
@@ -1816,15 +1848,16 @@ impl ExchangeEngine {
             .prepare(&order.account_id, &order.client_order_id)
             .await
             .map_err(refused)?;
-        if now.limits == *checked {
+        if now.limits == *checked.limits {
             return Ok(());
         }
         // Its own row is written by now, and does not count against it.
         now.open_orders.retain(|open| open.id != order.id);
-        match self
-            .pre_trade_refusal(order, held_side, &now)
+        let refusal = self
+            .pre_trade_refusal(order, checked.held_side, &now)
             .map_err(refused)?
-        {
+            .or_else(|| refusal::sizing_refusal(checked.sized_risk_pct, &now.limits));
+        match refusal {
             Some(reason) => Err(EngineError::Ceilings(reason)),
             None => Ok(()),
         }

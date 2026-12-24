@@ -1102,6 +1102,11 @@ impl Runtime {
         if limits == current {
             return Ok(());
         }
+        if current.require_stop_loss && !limits.require_stop_loss {
+            return Err(ApiError::bad_request(
+                "New positions on an exchange account always need a stop loss.",
+            ));
+        }
         if account.venue.is_live()
             && self.is_armed(account_id)
             && loosens(&current, &limits)
