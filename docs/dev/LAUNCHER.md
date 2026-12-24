@@ -219,8 +219,8 @@ does not know). The workflow run
 shows a notice for each plugin with the reason, and a warning when it could not be compared.
 
 A published package that is there but cannot be downloaded says nothing about the plugin, so it is not
-published again for that. The `plugins` job tries four times in 100 seconds, then fails and nothing is
-published.
+published again for that. The `plugins` job tries four times, with waits of 10, 30 and 60 seconds, then
+fails and nothing is published.
 
 #### When the package host refuses a request
 
