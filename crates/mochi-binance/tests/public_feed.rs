@@ -507,6 +507,7 @@ fn route_market(fake: &FakeBinance, books: &[&str]) {
     fake.route("/fapi/v1/ticker/24hr", json!(rows));
     let rows: Vec<Value> = books.iter().map(book).collect();
     fake.route("/fapi/v1/ticker/bookTicker", json!(rows));
+    fake.route("/fapi/v1/fundingInfo", json!([]));
     let mut eth = symbol("ETHUSDT", "ETH", "PERPETUAL", "TRADING", "USDT");
     eth["onboardDate"] = json!(1_569_398_400_000i64);
     fake.route(
@@ -553,6 +554,25 @@ async fn a_pair_without_a_book_is_left_out_of_the_market_summary() {
     assert_eq!(symbols, ["ADAUSDT"]);
 }
 
+/// A pair the contract list leaves out cannot be traded, so it must not be offered here either.
+#[tokio::test(start_paused = true)]
+async fn the_market_summary_has_only_pairs_the_contract_list_has() {
+    let (fake, _dialled) = FakeBinance::new();
+    // The first matching route answers, so this one stands for `route_market`'s.
+    fake.route(
+        "/fapi/v1/fundingInfo",
+        json!([{ "symbol": "ADAUSDT", "fundingIntervalHours": 0.5 }]),
+    );
+    route_market(&fake, &["ETHUSDT", "ADAUSDT"]);
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let rows = feed.market_summary().await.unwrap();
+    let specs = feed.list_instruments(true).await.unwrap();
+    let rows: Vec<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
+    let specs: Vec<&str> = specs.iter().map(|s| s.symbol.as_str()).collect();
+    assert_eq!(specs, ["ETHUSDT"]);
+    assert_eq!(rows, specs);
+}
+
 /// Half a market would look like a whole one with fewer pairs.
 #[tokio::test(start_paused = true)]
 async fn a_failed_request_fails_the_market_summary() {
@@ -560,6 +580,7 @@ async fn a_failed_request_fails_the_market_summary() {
         "/fapi/v1/ticker/24hr",
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/exchangeInfo",
+        "/fapi/v1/fundingInfo",
     ] {
         let (fake, _dialled) = FakeBinance::new();
         route_market(&fake, &["ETHUSDT", "ADAUSDT"]);

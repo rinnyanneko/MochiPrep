@@ -271,6 +271,16 @@ pub fn parse_instrument(
     })
 }
 
+/// The funding interval of each symbol in a `fundingInfo` answer, `None` where it is not usable.
+fn funding_hours(info: Value) -> Result<HashMap<String, Option<u32>>, String> {
+    let rows = array_of(info, "funding intervals")?;
+    let hours = rows.iter().filter_map(|row| {
+        let symbol = text_field(row, "symbol")?;
+        Some((symbol, whole_hours(row.get("fundingIntervalHours"))))
+    });
+    Ok(hours.collect())
+}
+
 /// The contracts in an `exchangeInfo` answer.
 fn contract_rows(info: &Value) -> Result<&Vec<Value>, String> {
     info.get("symbols")
@@ -493,16 +503,7 @@ impl FeedProtocol for BinanceFeed {
             rest.get_json("/fapi/v1/fundingInfo", "Binance"),
         );
         let info = info?;
-        let funding = array_of(funding?, "funding intervals")?;
-        let funding_hours: HashMap<String, Option<u32>> = funding
-            .iter()
-            .filter_map(|row| {
-                Some((
-                    text_field(row, "symbol")?,
-                    whole_hours(row.get("fundingIntervalHours")),
-                ))
-            })
-            .collect();
+        let funding_hours = funding_hours(funding?)?;
         let mut specs: Vec<_> = contract_rows(&info)?
             .iter()
             .filter_map(|row| parse_instrument(row, &funding_hours))
@@ -511,23 +512,24 @@ impl FeedProtocol for BinanceFeed {
         Ok(specs)
     }
 
-    /// Sorted by symbol. The three requests cost 46 of the 2400 request weight Binance allows an
-    /// IP each minute (measured on 2026-12-24).
+    /// Sorted by symbol. The four requests cost 46 of the 2400 request weight Binance allows an
+    /// IP each minute (measured on 2026-12-24; `fundingInfo` adds none).
     async fn market_summary(&self, rest: &Rest) -> Result<Vec<MarketSummary>, String> {
-        let (days, books, info) = tokio::join!(
+        let (days, books, info, funding) = tokio::join!(
             rest.get_json("/fapi/v1/ticker/24hr", "Binance"),
             rest.get_json("/fapi/v1/ticker/bookTicker", "Binance"),
             rest.get_json("/fapi/v1/exchangeInfo", "Binance"),
+            rest.get_json("/fapi/v1/fundingInfo", "Binance"),
         );
         let days = array_of(days?, "24-hour prices")?;
         let books = array_of(books?, "bids and asks")?;
         let (days, books) = (by_symbol(&days), by_symbol(&books));
-        // No spec comes from this answer, so the funding intervals are not read for it.
-        let no_funding = HashMap::new();
+        // A contract without a usable interval is not in `instruments`, so it is not here either.
+        let funding_hours = funding_hours(funding?)?;
         let mut rows: Vec<_> = contract_rows(&info?)?
             .iter()
             .filter_map(|contract| {
-                let symbol = parse_instrument(contract, &no_funding)?.symbol;
+                let symbol = parse_instrument(contract, &funding_hours)?.symbol;
                 let day = days.get(symbol.as_str())?;
                 let book = books.get(symbol.as_str())?;
                 summary_of(symbol, contract, day, book)

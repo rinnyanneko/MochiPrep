@@ -168,12 +168,16 @@ pub struct SummaryFields {
     pub listed_at: Option<i64>,
 }
 
+/// The longest price or turnover a row may hold. The core stops a plugin whose answer is too long
+/// for one line, and with it every other request in flight, so no number may grow without end.
+const MAX_NUMBER_TEXT: usize = 64;
+
 /// A row of the market summary, or `None` when a price or the turnover is missing or unusable,
 /// or the prices contradict each other: a contract is left out rather than given a guess. A
 /// turnover of zero is a contract nobody traded, and is kept.
 pub fn summary_row(symbol: String, fields: SummaryFields) -> Option<MarketSummary> {
     let read = |text: Option<String>| {
-        let text = text?;
+        let text = text.filter(|t| t.len() <= MAX_NUMBER_TEXT)?;
         let value = Dec::parse(&text).ok().filter(|v| !v.is_negative())?;
         Some((text, value))
     };
@@ -1082,6 +1086,24 @@ mod tests {
         };
         let row = summary_row("BTCUSDT".into(), listed).unwrap();
         assert_eq!(row.listed_at, Some(1_600_000_000_000));
+    }
+
+    /// One absurd number, such as a turnover worked out from "1e100000", must not make the whole
+    /// answer too long to send.
+    #[test]
+    fn a_summary_row_with_an_endless_number_is_left_out() {
+        let with_turnover = |digits: usize| {
+            let turnover = Some("1".repeat(digits));
+            summary_row(
+                "BTCUSDT".into(),
+                SummaryFields {
+                    turnover,
+                    ..full_row()
+                },
+            )
+        };
+        assert!(with_turnover(MAX_NUMBER_TEXT).is_some());
+        assert!(with_turnover(MAX_NUMBER_TEXT + 1).is_none());
     }
 
     /// Guessing any of these would put a made-up number in front of whoever ranks the pairs.

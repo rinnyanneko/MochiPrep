@@ -229,14 +229,13 @@ async fn instrument_rows(rest: &Rest) -> Result<Vec<Value>, String> {
         }
         let result = get(rest, &path).await?;
         rows.extend(list_of(&result)?);
-        cursor = result
-            .get("nextPageCursor")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        if cursor.is_empty() {
-            return Ok(rows);
-        }
+        cursor = match result.get("nextPageCursor") {
+            None | Some(Value::Null) => return Ok(rows),
+            Some(Value::String(next)) if next.is_empty() => return Ok(rows),
+            Some(Value::String(next)) => next.clone(),
+            // The pages after it stay unread, so the rows so far are not the whole list.
+            Some(_) => return Err("Bybit sent an unreadable page cursor".to_string()),
+        };
     }
     Err("Bybit's instrument list did not end".to_string())
 }

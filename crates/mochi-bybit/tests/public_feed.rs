@@ -414,6 +414,24 @@ async fn a_failed_request_fails_the_market_summary() {
     }
 }
 
+/// A cursor that cannot be followed hides the pages after it, so the pairs read so far are not
+/// the exchange's list.
+#[tokio::test(start_paused = true)]
+async fn a_cursor_that_cannot_be_followed_fails_the_contract_list() {
+    let (fake, _sockets) = FakeBybit::new();
+    fake.route(
+        "/v5/market/instruments-info",
+        json!({ "nextPageCursor": 7, "list": [
+            instrument("BTCUSDT", "Trading", "LinearPerpetual", "USDT"),
+        ]}),
+    );
+    fake.route("/v5/market/tickers", json!({ "list": [] }));
+    let feed = BybitPublicFeed::with_transport(REST, WS, fake);
+    let expected = "Bybit sent an unreadable page cursor";
+    assert_eq!(feed.market_summary().await.unwrap_err(), expected);
+    assert_eq!(feed.list_instruments(true).await.unwrap_err(), expected);
+}
+
 #[tokio::test(start_paused = true)]
 async fn rest_error_codes_are_reported() {
     let (fake, _sockets) = FakeBybit::new();

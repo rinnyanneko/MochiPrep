@@ -47,8 +47,8 @@ Stopping or pausing the agent, or Stop All, during a scan throws its result away
 
 1. **Cancel the agent's unfilled entries**, as every cycle already does. A pair whose entry cannot
    be cancelled counts as held in this scan.
-2. **Count the free slots:** the agent's maximum minus the pairs it holds a position on. With none
-   free, skip the scan until the next one is due.
+2. **Count the free slots:** the agent's maximum minus the pairs it holds, which are those with a
+   position and those step 1 counts as held. With none free, skip the scan until the next one is due.
 3. **Read the whole market** in one request (see [The plugins](#the-plugins)).
 4. **Filter in code.** A pair stays only if all of these hold:
    - it is crypto, live, and tradable on this account now (on Binance, its leverage limits are known);

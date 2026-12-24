@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | OKX | `market/tickers`, `public/instruments` | tickers: 20 per 2 s per IP (OKX's docs) |
 | Bybit | `market/tickers`, `market/instruments-info` (paged) | 600 per 5 s per IP over everything (Bybit's docs) |
-| Binance | `ticker/24hr`, `ticker/bookTicker`, `exchangeInfo` | weight 40, 5 and 1 of 2,400 a minute (measured from `x-mbx-used-weight-1m`) |
+| Binance | `ticker/24hr`, `ticker/bookTicker`, `exchangeInfo`, `fundingInfo` | weight 40, 5, 1 and 0 of 2,400 a minute (measured from `x-mbx-used-weight-1m`) |
 
 At most once a minute, all three are far inside the limits.
 
@@ -98,7 +98,7 @@ Expected: does not compile, `MarketSummary` not found
 
 - [ ] **Step 4: Implement the interfaces above**
 
-The cache is a `tokio::sync::Mutex<Option<(Instant, Vec<MarketSummary>)>>` in `Shared`, held across the read, so a second caller waits for the first and gets its rows. It is not in `State`, whose lock is never held across an await. In `serve.rs` the request runs as a feed task like `ListInstruments`, so a slow read does not hold up other requests.
+The cache is a `tokio::sync::Mutex<Option<(Instant, Result<Vec<MarketSummary>, String>)>>` in `Shared`, held across the read, so a second caller waits for the first and gets its rows, or its error. A later caller never gets an old error: it reads again. It is not in `State`, whose lock is never held across an await. In `serve.rs` the request runs as a feed task like `ListInstruments`, so a slow read does not hold up other requests.
 
 - [ ] **Step 5: Write the schema and the guide**
 
