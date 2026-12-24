@@ -1053,6 +1053,54 @@ async fn re_reads_live_limits_from_the_account_row_on_every_call() {
     assert_eq!(reason(&result), "LIMIT_LEVERAGE: 3x exceeds 2x");
 }
 
+/// The owner can change the ceilings while the leverage request is out. The order has not been
+/// sent, so it must fit the ones in force by then, and one that still does goes on.
+#[tokio::test]
+async fn ceilings_changed_while_the_leverage_is_being_set_apply_to_the_order() {
+    let h = connect_default().await;
+    h.arm();
+    let cap_orders_at = |max_notional: f64| {
+        let limits = RiskSettings {
+            max_notional,
+            ..default_live_limits()
+        };
+        h.store(|s| {
+            s.connection()
+                .execute(
+                    "UPDATE accounts SET live_limits=? WHERE id=?",
+                    (serde_json::to_string(&limits).unwrap(), ACCOUNT.to_string()),
+                )
+                .unwrap()
+        });
+    };
+    for (id, changed_to, refusal) in [
+        // The order is 75.001 USDT.
+        (
+            "tighter",
+            50.0,
+            Some("LIMIT_NOTIONAL: 75.00 USDT exceeds 50 USDT"),
+        ),
+        ("still-fits", 80.0, None),
+    ] {
+        cap_orders_at(100.0);
+        let hold = h.okx.hold_next("POST", "/account/set-leverage");
+        let placing = {
+            let engine = h.engine.clone();
+            let mut request = order();
+            request.client_order_id = id.into();
+            tokio::spawn(async move { engine.place_order(request).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), hold.reached())
+            .await
+            .expect("the order passes the first check");
+        cap_orders_at(changed_to);
+        hold.release();
+        let result = placing.await.unwrap().unwrap();
+        assert_eq!(result.order.reject_reason.as_deref(), refusal, "{id}");
+        assert_eq!(h.placed().len(), usize::from(refusal.is_none()), "{id}");
+    }
+}
+
 // ---- closed-position history -------------------------------------------------------------------
 
 fn closed(

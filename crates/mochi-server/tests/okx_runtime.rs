@@ -964,7 +964,7 @@ async fn a_reconnect_by_hand_with_the_accounts_own_key_replaces_its_session() {
     w.rt.shutdown().await;
 }
 
-const ANOTHER_SESSION: &str = "This account was connected again after its ceilings were shown to you. Check the ceilings it has now, then type the phrase again.";
+const ANOTHER_SESSION: &str = "This account was connected again, or its ceilings were changed, after they were shown to you. Check the ceilings it has now, then type the phrase again.";
 
 /// Arming names the session whose ceilings the owner read. Connected again meanwhile, with other
 /// ceilings or the same ones, the account stays disarmed until the owner reads them anew.
@@ -991,6 +991,266 @@ async fn arming_is_refused_for_a_session_the_owner_was_not_shown() {
         assert_eq!((status, answer), (200, json!({"ok": true})));
         assert_eq!(w.statuses().await[0]["armed"], true);
     }
+    w.rt.shutdown().await;
+}
+
+/// Saves `change` over the ceilings the account shows now, as the web app's dialog does.
+async fn save_ceilings(w: &World, id: &str, change: Value, phrase: Option<&str>) -> (u16, Value) {
+    let statuses = w.statuses().await;
+    let shown = &statuses.iter().find(|s| s["accountId"] == id).unwrap()["limits"];
+    let mut limits = shown.clone();
+    limits
+        .as_object_mut()
+        .unwrap()
+        .extend(change.as_object().unwrap().clone());
+    let mut body = json!({ "limits": limits, "shown": shown });
+    if let Some(phrase) = phrase {
+        body["confirmation"] = json!(phrase);
+    }
+    w.send("PUT", &format!("/api/accounts/{id}/limits"), Some(body))
+        .await
+}
+
+/// The owner sets the ceilings of a connected account without its key: the session stays, and
+/// the next order meets the new ones.
+#[tokio::test]
+async fn the_owner_changes_an_accounts_ceilings_while_it_stays_connected() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    // `place` orders 75 USDT.
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 50 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["liveLimits"]["maxNotional"], 50);
+    let refused = w.place(&account.id).await;
+    assert!(
+        refused["order"]["rejectReason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("LIMIT_NOTIONAL")),
+        "{refused}"
+    );
+    // Demo funds need no phrase, whichever way a ceiling moves.
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 5000 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let placed = w.place(&account.id).await;
+    assert_eq!(placed["order"]["status"], "FILLED", "{placed}");
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["armed"], true);
+    assert_eq!(status["limits"]["maxNotional"], 5000);
+    // The rest stay as they were.
+    assert_eq!(status["limits"]["maxLeverage"], 3);
+    w.rt.shutdown().await;
+}
+
+/// The phrase was typed for the ceilings shown with it, so a higher one takes it again; a lower
+/// one does not. The account stays armed throughout, and its agents keep running.
+#[tokio::test]
+async fn raising_a_ceiling_of_an_armed_account_takes_the_phrase() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    // Disarmed, it takes none: the phrase that arms is typed under the new ceilings.
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 200 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+
+    for phrase in [None, Some("trade real money")] {
+        let (status, answer) =
+            save_ceilings(&w, &account.id, json!({ "maxNotional": 300 }), phrase).await;
+        assert_eq!(
+            (status, answer),
+            (
+                400,
+                json!({"error": "This account is armed, so raising a ceiling takes the phrase. Type exactly: TRADE REAL MONEY"})
+            )
+        );
+        assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 200);
+    }
+    let (status, answer) = save_ceilings(
+        &w,
+        &account.id,
+        json!({ "maxNotional": 300 }),
+        Some(ARM_PHRASE),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 150 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    // One raised is enough, whatever the others do.
+    let (status, _) = save_ceilings(
+        &w,
+        &account.id,
+        json!({ "maxNotional": 100, "maxLeverage": 5 }),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["armed"], true);
+    assert_eq!(status["limits"]["maxNotional"], 150);
+    w.rt.shutdown().await;
+}
+
+/// An arm dialog left open shows the old ceilings, so its phrase arms nothing once they changed.
+#[tokio::test]
+async fn arming_is_refused_for_ceilings_changed_after_they_were_shown() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": ARM_PHRASE, "sessionId": status["sessionId"] }))
+    };
+    let shown = w.statuses().await[0].clone();
+    // Saved as they were: what was shown still holds.
+    let (status, answer) = save_ceilings(&w, &account.id, json!({}), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(w.statuses().await[0]["sessionId"], shown["sessionId"]);
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxLeverage": 9 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+    assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+    let now = w.statuses().await[0].clone();
+    assert_eq!(now["armed"], false);
+    let (status, answer) = w.send("POST", &path, arm(&now)).await;
+    assert_eq!((status, answer), (200, json!({ "ok": true })));
+    w.rt.shutdown().await;
+}
+
+/// A save from a page that shows older ceilings would undo the newer ones unseen.
+#[tokio::test]
+async fn ceilings_changed_after_they_were_shown_are_not_overwritten() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    let path = format!("/api/accounts/{}/limits", account.id);
+    let shown = w.statuses().await[0]["limits"].clone();
+    let (status, _) = save_ceilings(&w, &account.id, json!({ "maxNotional": 20 }), None).await;
+    assert_eq!(status, 200);
+    let mut limits = shown.clone();
+    limits["maxLeverage"] = json!(2);
+    let (status, answer) = w
+        .send(
+            "PUT",
+            &path,
+            Some(json!({ "limits": limits, "shown": shown })),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            409,
+            json!({"error": "This account's ceilings were changed after they were shown to you. Check the ceilings it has now, then make your change again."})
+        )
+    );
+    let now = &w.statuses().await[0]["limits"];
+    assert_eq!(now["maxNotional"], 20);
+    assert_eq!(now["maxLeverage"], 3);
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_ceilings_route_checks_the_account_and_the_values() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    let shown = w.statuses().await[0]["limits"].clone();
+    let body = json!({ "limits": shown, "shown": shown });
+    let (status, answer) = w
+        .send("PUT", "/api/accounts/nope/limits", Some(body.clone()))
+        .await;
+    assert_eq!(
+        (status, answer),
+        (404, json!({ "error": "Unknown account" }))
+    );
+    let (status, paper) = w
+        .send(
+            "POST",
+            "/api/accounts",
+            Some(json!({ "name": "Paper", "source": "LIVE", "initialBalance": "10000" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{paper}");
+    let path = format!("/api/accounts/{}/limits", paper["id"].as_str().unwrap());
+    let (status, answer) = w.send("PUT", &path, Some(body)).await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "Only exchange accounts have ceilings." })
+        )
+    );
+    for change in [
+        json!({ "maxNotional": 0 }),
+        json!({ "maxLeverage": 101 }),
+        json!({ "maxOpenPositions": 1.5 }),
+        json!({ "maxDailyLossPct": 101 }),
+        json!({ "maxRiskPerTradePct": 0 }),
+        json!({ "maxQuoteAgeSec": 0 }),
+    ] {
+        let (status, answer) = save_ceilings(&w, &account.id, change, None).await;
+        assert_eq!(status, 400, "{answer}");
+    }
+    assert_eq!(w.statuses().await[0]["limits"], shown);
+    w.rt.shutdown().await;
+}
+
+/// Ceilings changed while the account is disconnected, or while an unlock is reconnecting it,
+/// are the ones it reconnects with: a saved key brings none of its own.
+#[tokio::test]
+async fn an_unlock_reconnects_with_the_ceilings_the_owner_set_meanwhile() {
+    let mut w = World::new().await;
+    enable(&w).await;
+    let account = w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.restart().await;
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 40 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let (reached, release) = w.rt.hold_next_connect_for_test().await.unwrap();
+    let unlocking = tokio::spawn({
+        let rt = w.rt.clone();
+        async move { rt.unlock(PASSWORD.into()).await }
+    });
+    reached.await.unwrap();
+    assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 40);
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 30 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    release.send(()).unwrap();
+    let outcome = unlocking.await.unwrap().unwrap();
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["armed"], false);
+    assert_eq!(status["limits"]["maxNotional"], 30);
+    w.rt.shutdown().await;
+}
+
+/// Ceilings saved while a reconnect by hand is out are newer than the ones it brought.
+#[tokio::test]
+async fn a_reconnect_keeps_ceilings_the_owner_set_while_it_was_out() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let (reached, release) = w.rt.hold_next_connect_for_test().await.unwrap();
+    let connecting = tokio::spawn({
+        let rt = w.rt.clone();
+        let id = account.id.clone();
+        async move {
+            rt.connect_okx(connect_input("OKX_LIVE", false), Some(id))
+                .await
+        }
+    });
+    reached.await.unwrap();
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 30 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let shown = w.statuses().await[0]["sessionId"].clone();
+    release.send(()).unwrap();
+    let connected = connecting.await.unwrap().unwrap();
+    assert_eq!(connected.live_limits.unwrap().max_notional, 30.0);
+    let status = &w.statuses().await[0];
+    assert_ne!(status["sessionId"], shown, "the reconnect registered");
+    assert_eq!(status["limits"]["maxNotional"], 30);
+    // A later reconnect brings its own again.
+    w.connect("OKX_LIVE").await;
+    assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 100);
     w.rt.shutdown().await;
 }
 

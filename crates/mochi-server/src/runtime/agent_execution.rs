@@ -126,6 +126,17 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
     }
 }
 
+/// Whether an account's `new` ceilings let through anything its `old` ones held back: whether the
+/// old ones still tighten the new. The staged exit is left out, since it is no ceiling and hides
+/// the trailing rule.
+pub(super) fn loosens(old: &RiskSettings, new: &RiskSettings) -> bool {
+    let new = RiskSettings {
+        staged_trailing_exit: None,
+        ..new.clone()
+    };
+    effective_risk(&new, Some(old)) != new
+}
+
 /// What an approved decision sends to its engine.
 pub(super) enum Act {
     Place(OrderRequest),
@@ -1070,6 +1081,54 @@ mod tests {
     use super::super::execution::ClosePosition;
     use super::*;
     use futures_util::future::BoxFuture;
+    use mochi_domain::default_live_limits;
+
+    /// Each way a ceiling can let more through counts, and no tightening does.
+    #[test]
+    fn a_ceiling_loosens_whichever_field_lets_more_through() {
+        let old = RiskSettings {
+            min_confidence: 0.5,
+            trail_instead_of_take_profit: true,
+            ..default_live_limits()
+        };
+        assert!(!loosens(&old, &old));
+        let with = |change: fn(&mut RiskSettings)| {
+            let mut new = old.clone();
+            change(&mut new);
+            loosens(&old, &new)
+        };
+        let looser: [fn(&mut RiskSettings); 9] = [
+            |r| r.max_leverage += 1.0,
+            |r| r.max_risk_per_trade_pct += 0.1,
+            |r| r.max_daily_loss_pct += 0.1,
+            |r| r.max_open_positions += 1.0,
+            |r| r.max_quote_age_sec += 1.0,
+            |r| r.max_notional += 1.0,
+            |r| r.require_stop_loss = false,
+            |r| r.min_confidence = 0.4,
+            |r| r.trail_instead_of_take_profit = false,
+        ];
+        for (index, change) in looser.into_iter().enumerate() {
+            assert!(with(change), "field {index}");
+        }
+        assert!(!with(|r| {
+            r.max_leverage = 1.0;
+            r.max_risk_per_trade_pct = 0.1;
+            r.max_daily_loss_pct = 1.0;
+            r.max_open_positions = 1.0;
+            r.max_quote_age_sec = 5.0;
+            r.max_notional = 10.0;
+            r.min_confidence = 0.9;
+        }));
+        // How an agent exits is no ceiling, and must not hide that a rule was dropped.
+        assert!(with(|r| {
+            r.trail_instead_of_take_profit = false;
+            r.staged_trailing_exit = Some(StagedExit {
+                count: 2,
+                exact: true,
+            });
+        }));
+    }
 
     #[test]
     fn an_account_trailing_rule_yields_to_stages() {

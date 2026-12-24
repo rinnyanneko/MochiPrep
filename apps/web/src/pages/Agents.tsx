@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type AgentTemplate, type DecisionRecord, type ExchangePluginList, type SymbolId } from '@mochiprep/shared';
 import { AgentSettingsFields, TemplatesDialog, useAgentTemplates } from '@/components/AgentTemplates';
 import { AgentMessage } from '@/components/AgentMessage';
+import { CeilingsDialog } from '@/components/CeilingsDialog';
 import { ArmDialog } from '@/components/ExchangeCard';
 import { MAX_AGENT_PAIRS, PairPicker } from '@/components/PairPicker';
 import { Mochi, type MochiMood } from '@/components/Mochi';
@@ -81,6 +82,8 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   };
   const provider = providers.find((p) => p.id === form.providerId);
   const selectedAccount = accounts.find((a) => a.id === form.accountId);
+  const exchangeAccount = useApp((s) => s.exchange.find((e) => e.accountId === form.accountId));
+  const [limiting, setLimiting] = useState(false);
   // A Bybit account trades only what Bybit lists, from its own instruments route.
   // `NEW:bybit` makes the new paper account on Bybit; plain `NEW` on OKX.
   const newOn = form.accountId.startsWith('NEW:') ? form.accountId.slice(4) : undefined;
@@ -233,8 +236,9 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         </div>
       </div>
       <div className="mt-3">
-        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} ceilings={selectedAccount?.liveLimits} />
+        <AgentSettingsFields value={form} onChange={set} source={source} trailing={canTrail} stages={canStage} ceilings={selectedAccount?.liveLimits} onEditCeilings={exchangeAccount && (() => setLimiting(true))} />
       </div>
+      {limiting && exchangeAccount && <CeilingsDialog status={exchangeAccount} onClose={() => setLimiting(false)} />}
       {stopGap && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stop-gap-note">{stopGap}</p>}
       {stagesDropped && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-dropped">{t('This agent exits in stages, which this account cannot do now. Saving turns that off.')}</p>}
       {stagesMissing && <p className="mt-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="stages-missing">{t("This template's instructions are for an agent that exits in stages, which is off here, so its trades may be refused. Turn on Staged trailing exit, or pick another template.")}</p>}

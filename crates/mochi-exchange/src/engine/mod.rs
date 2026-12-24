@@ -406,6 +406,10 @@ pub enum EngineError {
     OpeningDisarmed,
     #[error(transparent)]
     LeverageSetup(VenueError),
+    /// An opening order that no longer fits its account's ceilings, or whose ceilings could not
+    /// be read again, just before it would have been sent.
+    #[error("{0}")]
+    Ceilings(String),
     /// A selected-position reduction refused before anything reached OKX, with any
     /// staged row already recorded as rejected. The caller may correct and resubmit
     /// under a new client order ID.
@@ -1662,7 +1666,8 @@ impl ExchangeEngine {
             }
         }
 
-        let refusal = self.pre_trade_refusal(&order, position.map(|(side, _)| side), &prepared)?;
+        let held_side = position.map(|(side, _)| side);
+        let refusal = self.pre_trade_refusal(&order, held_side, &prepared)?;
         let contracts = to_contracts(&order, registry)?;
         let spec = registry.get(&order.symbol)?;
         let executable_quantity = contracts.mul(&dec(&spec.venue_contract_value)?);
@@ -1713,10 +1718,15 @@ impl ExchangeEngine {
                 return Err(error);
             }
         }
-        match self.send(&mut order, body).await {
+        let sent = self.send(&mut order, body, held_side, &prepared.limits);
+        match sent.await {
             Ok(()) => {}
             Err(error @ EngineError::SessionRetired) => return Err(error),
-            Err(error @ (EngineError::OpeningDisarmed | EngineError::LeverageSetup(_))) => {
+            Err(
+                error @ (EngineError::OpeningDisarmed
+                | EngineError::LeverageSetup(_)
+                | EngineError::Ceilings(_)),
+            ) => {
                 return self.finish_unsent(order, error.to_string()).await;
             }
             Err(EngineError::Venue(rejection @ VenueError::Rejection { .. })) => {
@@ -1761,7 +1771,14 @@ impl ExchangeEngine {
     }
 
     /// Node's `try` block: leverage for an opening order, the order, and the saved ordId.
-    async fn send(&self, order: &mut Order, body: VenuePlaceOrder) -> Result<(), EngineError> {
+    /// `checked` are the ceilings the order was found to fit, and `held_side` the position then.
+    async fn send(
+        &self,
+        order: &mut Order,
+        body: VenuePlaceOrder,
+        held_side: Option<PositionSide>,
+        checked: &RiskSettings,
+    ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         if !order.reduce_only {
             self.check_dispatch()?;
@@ -1773,12 +1790,44 @@ impl ExchangeEngine {
                 .set_leverage(&order.symbol, order.leverage)
                 .await
                 .map_err(EngineError::LeverageSetup)?;
+            self.recheck_ceilings(order, held_side, checked).await?;
         }
         // Stop All can disarm this account while the leverage request is in flight.
         self.handoff_order(order)?;
         order.exchange_order_id = Some(venue.place_order(body).await?);
         let row = order.clone();
         self.rows(move |rows| Ok(rows.save_order(&row)?)).await
+    }
+
+    /// The owner can change the account's ceilings while the leverage request is in flight. The
+    /// order must then pass the whole check again under the ones in force.
+    async fn recheck_ceilings(
+        &self,
+        order: &Order,
+        held_side: Option<PositionSide>,
+        checked: &RiskSettings,
+    ) -> Result<(), EngineError> {
+        let refused = |error: EngineError| match error {
+            EngineError::SessionRetired => error,
+            // Nothing was sent, which any other error would leave in doubt.
+            error => EngineError::Ceilings(error.to_string()),
+        };
+        let mut now = self
+            .prepare(&order.account_id, &order.client_order_id)
+            .await
+            .map_err(refused)?;
+        if now.limits == *checked {
+            return Ok(());
+        }
+        // Its own row is written by now, and does not count against it.
+        now.open_orders.retain(|open| open.id != order.id);
+        match self
+            .pre_trade_refusal(order, held_side, &now)
+            .map_err(refused)?
+        {
+            Some(reason) => Err(EngineError::Ceilings(reason)),
+            None => Ok(()),
+        }
     }
 
     fn build_order(&self, request: &OrderRequest) -> Order {

@@ -27,9 +27,10 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+use super::agent_execution::loosens;
 use super::exchange_sync::{Grace, SyncFailure};
 use super::execution::{
-    exchange_engine, exchange_of, ExchangeSession, SessionLink, WeakRuntimeHandle,
+    exchange_engine, exchange_of, new_shown_id, ExchangeSession, SessionLink, WeakRuntimeHandle,
 };
 use super::plugins::{display_name, PluginStateView};
 use super::redact::redact_secrets;
@@ -81,7 +82,7 @@ pub struct ExchangeStatus {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unprotected_fills: Vec<UnprotectedFillView>,
     /// The connected session, which arming names so that it applies to the `limits` shown with
-    /// it (see `SessionLink::id`). Absent while disconnected.
+    /// it (see `ExchangeSession::shown_id`). Absent while disconnected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }
@@ -669,6 +670,7 @@ impl RuntimeHandle {
             exchange,
             environment,
             armed,
+            shown_id: new_shown_id(),
             secrets,
             link,
             can_transfer,
@@ -909,6 +911,14 @@ impl Runtime {
                 return Err(error);
             }
         };
+        // The owner set others while this connect was out: those are the newer ones.
+        let set_meanwhile = self
+            .ceilings_changed_at
+            .get(&account.id)
+            .is_some_and(|&at| at > epoch);
+        if let (true, Some(previous)) = (set_meanwhile, &previous) {
+            account.live_limits = previous.live_limits.clone();
+        }
         if let Err(error) = self.engine().store().save_account_profile(&account) {
             let _ = session.engine.retire();
             return Err(self.api_error(error));
@@ -1046,9 +1056,9 @@ impl Runtime {
                 "This request does not say which connection to arm. Reload the page and try again, or send the account's sessionId from /api/exchange/status.",
             ));
         };
-        if session_id != session.link.id {
+        if session_id != session.shown_id {
             return Err(ApiError::conflict(
-                "This account was connected again after its ceilings were shown to you. Check the ceilings it has now, then type the phrase again.",
+                "This account was connected again, or its ceilings were changed, after they were shown to you. Check the ceilings it has now, then type the phrase again.",
             ));
         }
         if !session.engine.healthy() {
@@ -1059,6 +1069,61 @@ impl Runtime {
         }
         session.armed.store(true, Ordering::SeqCst);
         self.invalidate(&[Topic::Exchange]);
+        Ok(())
+    }
+
+    /// Writes the ceilings the owner set for an exchange account, connected or not. `shown` are
+    /// the ones the owner changed them from: when the account has others by now, nothing is
+    /// written, so a page left open cannot undo a change it never showed.
+    ///
+    /// The phrase that armed a real account was typed for the ceilings of that moment, so while it
+    /// is armed, letting more through takes the phrase again. Tightening never does. Every order
+    /// reads the ceilings anew, so the next one meets these; orders and positions already on the
+    /// exchange stay as they are.
+    pub fn set_account_limits(
+        &mut self,
+        account_id: &str,
+        limits: RiskSettings,
+        shown: &RiskSettings,
+        confirmation: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let mut account = self.require_account(account_id)?;
+        if account.venue == AccountVenue::Paper {
+            return Err(ApiError::bad_request(
+                "Only exchange accounts have ceilings.",
+            ));
+        }
+        let current = account.live_limits.unwrap_or_else(default_live_limits);
+        if current != *shown {
+            return Err(ApiError::conflict(
+                "This account's ceilings were changed after they were shown to you. Check the ceilings it has now, then make your change again.",
+            ));
+        }
+        if limits == current {
+            return Ok(());
+        }
+        if account.venue.is_live()
+            && self.is_armed(account_id)
+            && loosens(&current, &limits)
+            && confirmation != Some(ARM_PHRASE)
+        {
+            return Err(ApiError::bad_request(format!(
+                "This account is armed, so raising a ceiling takes the phrase. Type exactly: {ARM_PHRASE}"
+            )));
+        }
+        account.live_limits = Some(limits);
+        self.engine()
+            .store()
+            .save_account_profile(&account)
+            .map_err(|e| self.api_error(e))?;
+        self.session_seq += 1;
+        self.ceilings_changed_at
+            .insert(account_id.to_string(), self.session_seq);
+        // An arm dialog still open shows the old ceilings, so its phrase must not count for these.
+        if let Some(session) = self.exchanges.get_mut(account_id) {
+            session.shown_id = new_shown_id();
+        }
+        self.invalidate(&[Topic::Accounts, Topic::Exchange]);
         Ok(())
     }
 
@@ -1236,7 +1301,7 @@ impl Runtime {
                             .collect()
                     })
                     .unwrap_or_default(),
-                session_id: session.map(|s| s.link.id.clone()),
+                session_id: session.map(|s| s.shown_id.clone()),
             });
         }
         Ok(statuses)

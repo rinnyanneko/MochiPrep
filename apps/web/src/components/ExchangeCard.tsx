@@ -1,4 +1,4 @@
-import { Link2, ShieldAlert, ShieldOff, Tags, TriangleAlert, Unplug } from 'lucide-react';
+import { Link2, ShieldAlert, ShieldOff, SlidersHorizontal, Tags, TriangleAlert, Unplug } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ARM_PHRASE,
@@ -19,6 +19,7 @@ import { DYOR_NOTICE } from '@/lib/notices';
 import { directionTerm } from '@/lib/terms';
 import { exchangeIdOf, exchangeName, isLiveVenue } from '@/lib/venue';
 import { attempt, useApp, useDateTime, useQuery } from '@/store';
+import { CeilingFields, CeilingsDialog } from './CeilingsDialog';
 import { MissingPluginNotice } from './ExchangesCard';
 import { VenueBadge } from './trading';
 import { Badge, Button, Card, CardHeader, Dialog, Field, Input, Select } from './ui';
@@ -145,12 +146,6 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
     }
   };
 
-  const limit = (label: string, key: 'maxNotional' | 'maxLeverage' | 'maxDailyLossPct' | 'maxOpenPositions' | 'maxRiskPerTradePct', about?: { hint: string; className: string }) => (
-    <Field label={label} {...about}>
-      <Input type="number" min={0} step="any" value={limits[key]} onChange={(e) => setLimits({ ...limits, [key]: Number(e.target.value) })} />
-    </Field>
-  );
-
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -184,13 +179,7 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
         </label>
       </div>
       <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Account ceilings')}</h3>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {limit(t('Max per order (USDT)'), 'maxNotional')}
-        {limit(t('Max leverage (x)'), 'maxLeverage')}
-        {limit(t('Max daily loss (%)'), 'maxDailyLossPct')}
-        {limit(t('Max positions'), 'maxOpenPositions')}
-        {limit(t('Risk per trade (%)'), 'maxRiskPerTradePct', { hint: t('Agents only: how much of the equity a trade may lose at its stop loss. It decides how large their positions are.'), className: 'col-span-2' })}
-      </div>
+      <CeilingFields limits={limits} onChange={setLimits} />
       <p className="mt-3 text-xs text-ink-3">
         {t('Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused.')}
         {okx && ` ${t('The OKX account must use one-way position mode.')}`}
@@ -228,6 +217,7 @@ export function ArmLimits({ limits }: Readonly<{ limits: RiskSettings }>) {
       <li>{t('Up to {maxNotional} USDT per order, {maxLeverage}x leverage', { maxNotional: limits.maxNotional, maxLeverage: limits.maxLeverage })}</li>
       <li>{t('Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss', { maxOpenPositions: limits.maxOpenPositions, maxDailyLossPct: limits.maxDailyLossPct })}</li>
       <li>{t('Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss', { maxRiskPerTradePct: limits.maxRiskPerTradePct })}</li>
+      <li>{t('No new positions on prices older than {maxQuoteAgeSec} seconds', { maxQuoteAgeSec: limits.maxQuoteAgeSec })}</li>
     </ul>
   );
 }
@@ -246,14 +236,14 @@ export async function postArm(status: ExchangeStatus, confirmation: string) {
   }
 }
 
-/** What was typed, unless it was typed under the ceilings of another session than `status` has. */
+/** What was typed, unless it was typed under other ceilings than `status` has: the server gives the session a new id when they change. */
 export const phraseFor = (typed: { phrase: string; sessionId?: string }, status: ExchangeStatus): string =>
   typed.sessionId === status.sessionId ? typed.phrase : '';
 
 /**
  * `reason` says what is waiting on the arm, such as starting an agent; `onArmed` then does it.
  * `opened` is the account as the owner clicked it. The dialog follows the account from there: once
- * it is connected again its ceilings may differ, so they are shown anew and the phrase starts over.
+ * it is connected again, or its ceilings are changed, they are shown anew and the phrase starts over.
  */
 export function ArmDialog({ status: opened, onClose, onArmed, reason }: Readonly<{ status: ExchangeStatus; onClose(): void; onArmed?(): void; reason?: string }>) {
   const status = useApp((s) => s.exchange.find((e) => e.accountId === opened.accountId)) ?? opened;
@@ -289,7 +279,7 @@ export function ArmDialog({ status: opened, onClose, onArmed, reason }: Readonly
       {reason && <p className="mb-3 text-[13px] text-ink-2" data-testid="arm-reason">{reason}</p>}
       {status.sessionId !== openedSession && (
         <p role="alert" className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-[13px] text-warn" data-testid="arm-changed">
-          {t("This account's connection changed while this was open. These are its ceilings now. Check them, then type the phrase again.")}
+          {t("This account was connected again or its ceilings changed while this was open. These are its ceilings now. Check them, then type the phrase again.")}
         </p>
       )}
       <ArmLimits limits={status.limits} />
@@ -378,6 +368,7 @@ export function groupStatuses(statuses: ExchangeStatus[], accounts: PaperAccount
 export function StatusRow({ status, account, onReconnect, onArm, reconnectReady = true }: Readonly<{ status: ExchangeStatus; account?: PaperAccount; onReconnect(): void; onArm(): void; reconnectReady?: boolean }>) {
   const dateTime = useDateTime();
   const [naming, setNaming] = useState(false);
+  const [limiting, setLimiting] = useState(false);
   const real = isLiveVenue(status.venue);
   const exchange = exchangeIdOf(status.venue) ?? 'okx';
   const missing = status.plugin.state === 'missing';
@@ -406,6 +397,7 @@ export function StatusRow({ status, account, onReconnect, onArm, reconnectReady 
           )
         )}
         {/* Until the account loads its row sits in the untitled group, and regrouping it would drop an open editor. */}
+        <Button size="sm" variant="ghost" disabled={!account} title={account ? undefined : t('Loading the account…')} onClick={() => setLimiting(true)}><SlidersHorizontal /> {t('Ceilings')}</Button>
         <Button size="sm" variant="ghost" disabled={!account} title={account ? undefined : t('Loading the account…')} onClick={() => setNaming(true)}><Tags /> {t('Group')}</Button>
         {status.connected && real && !status.armed && <Button size="sm" variant="danger" onClick={onArm}><ShieldAlert /> {t('Arm')}</Button>}
         {status.connected && real && status.armed && (
@@ -428,6 +420,7 @@ export function StatusRow({ status, account, onReconnect, onArm, reconnectReady 
         </p>
       ))}
       {missing && <MissingPluginNotice name={exchangeName(exchange)} hasPositions />}
+      {limiting && <CeilingsDialog status={status} onClose={() => setLimiting(false)} />}
       {naming && <GroupDialog status={status} current={account?.groupLabel ?? ''} onClose={() => setNaming(false)} />}
     </div>
   );

@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 use super::effect;
 use crate::error::ApiError;
 use crate::runtime::Runtime;
-use crate::validate::{self, CreateAccountInput, GroupLabelInput, LimitQuery, Schema};
+use crate::validate::{
+    self, AccountLimitsInput, CreateAccountInput, GroupLabelInput, LimitQuery, Schema,
+};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -26,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/accounts/{id}", delete(remove))
         .route("/api/accounts/{id}/reset", post(reset))
         .route("/api/accounts/{id}/group", put(set_group))
+        .route("/api/accounts/{id}/limits", put(set_limits))
         .route("/api/accounts/{id}/positions", get(positions))
         .route("/api/accounts/{id}/closed-positions", get(closed_positions))
         .route("/api/accounts/{id}/orders", get(orders))
@@ -211,6 +214,30 @@ async fn set_group(
                 .set_account_group_label(&id, label.as_deref())
                 .map_err(|e| runtime.api_error(e))?;
             runtime.invalidate(&[Topic::Accounts]);
+            runtime.account_view(&id)
+        })
+        .await??;
+    Ok(Json(view))
+}
+
+/// The owner's ceilings for an exchange account ([`Runtime::set_account_limits`]).
+async fn set_limits(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = validate::read_body(&headers, &body)?;
+    let view = state
+        .runtime
+        .call(move |runtime| {
+            runtime.require_account(&id)?;
+            let AccountLimitsInput {
+                limits,
+                shown,
+                confirmation,
+            } = validate::parse_input(Schema::AccountLimits, body.as_ref())?;
+            runtime.set_account_limits(&id, limits, &shown, confirmation.as_deref())?;
             runtime.account_view(&id)
         })
         .await??;

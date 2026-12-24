@@ -4525,7 +4525,8 @@ impl ExchangeEngine {
         {
             return Ok(());
         }
-        match self.send(row, body).await {
+        let sent = self.send(row, body, Some(side), &prepared.limits);
+        match sent.await {
             Err(error @ EngineError::SessionRetired) => return Err(error),
             Err(error @ EngineError::Venue(VenueError::Rejection { .. })) => {
                 row.status = OrderStatus::Rejected;
