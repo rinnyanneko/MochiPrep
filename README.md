@@ -193,7 +193,7 @@ An agent normally starts every decision from nothing. Turn on **Learn from past 
 
 ## Trading on OKX
 
-Connect an account in **Settings > Exchanges**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md).
+Connect an account in **Settings > Exchanges**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md). The account's own limits cap every order from you or an agent, starting at 100 USDT per order. Change them at any time with **Ceilings** on the account's row, or from the form of an agent on that account.
 
 ## Trading on Bybit
 

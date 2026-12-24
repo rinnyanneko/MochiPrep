@@ -201,6 +201,24 @@ pub(super) fn arm(input: Input) -> Checked {
     fields.strict()
 }
 
+/// `PUT /api/accounts/{id}/limits`.
+#[derive(Debug, Deserialize)]
+pub struct AccountLimitsInput {
+    pub limits: RiskSettings,
+    /// The ceilings the owner changed `limits` from, as `ExchangeStatus::limits` showed them.
+    pub shown: RiskSettings,
+    /// The arming phrase, needed only to let more through on an armed real account.
+    pub confirmation: Option<String>,
+}
+
+pub(super) fn account_limits(input: Input) -> Checked {
+    let mut fields = Fields::new(input)?;
+    fields.required("limits", ai::risk);
+    fields.required("shown", ai::risk);
+    fields.optional("confirmation", |v| check_string(v, &CONFIRMATION));
+    fields.strict()
+}
+
 /// The token a third-party upload was held under, and the typed `TRUST <KEYID>`.
 #[derive(Debug, Deserialize)]
 pub struct PluginApproveInput {

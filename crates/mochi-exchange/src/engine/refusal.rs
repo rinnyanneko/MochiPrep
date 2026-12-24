@@ -8,7 +8,8 @@ use mochi_core::staged;
 use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_to_fixed};
 use mochi_domain::{
-    Order, OrderSide, OrderStatus, OrderType, PaperAccountConfig, PositionSide, TrailingKind,
+    Order, OrderSide, OrderStatus, OrderType, PaperAccountConfig, PositionSide, RiskSettings,
+    TrailingKind,
 };
 
 use crate::venue::VenueAdapter;
@@ -244,6 +245,21 @@ impl ExchangeEngine {
         }
         Ok(None)
     }
+}
+
+/// Why an agent's entry is refused for its size, or None. `sized_risk_pct` is the risk per trade the
+/// quantity was worked out from, and None for a quantity the owner typed. Working the loss out
+/// again here instead would refuse sound entries whenever the price moved a little in between.
+pub(super) fn sizing_refusal(sized_risk_pct: Option<f64>, limits: &RiskSettings) -> Option<String> {
+    let sized = sized_risk_pct?;
+    let allowed = limits.max_risk_per_trade_pct;
+    (allowed < sized).then(|| {
+        format!(
+            "LIMIT_RISK: sized to risk {}% of the equity, and the account now allows {}% per trade",
+            js_number_string(sized),
+            js_number_string(allowed)
+        )
+    })
 }
 
 /// Why the trailing stages an entry asks for are refused, or None. `reference` stands in for the

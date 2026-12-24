@@ -70,6 +70,13 @@ pub struct ClosePosition {
 /// refusal is a 400 with its reason, secrets removed.
 pub trait ExecutionEngine: Send + Sync {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
+    /// An agent's entry, whose quantity was worked out to lose at most `risk_pct` percent of the
+    /// equity at its stop loss.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
     fn reduce_position(
         &self,
         _request: OrderRequest,
@@ -142,6 +149,12 @@ pub(super) struct ExchangeSession {
     pub exchange: ExchangeId,
     pub environment: Environment,
     pub armed: Arc<AtomicBool>,
+    /// Names the session and its ceilings to the web app, which sends it back to arm: a new
+    /// session has a new one, and so has a session whose ceilings changed, so the same id always
+    /// means the ceilings shown with it. Random rather than counted: a count starts from zero
+    /// again after a restart, when a page left open could name a session that is gone and match
+    /// the one that took its place.
+    pub shown_id: String,
     /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
     /// every text that leaves the runtime has them removed. Wiped when the session goes.
     pub secrets: Vec<Zeroizing<String>>,
@@ -170,11 +183,6 @@ pub(super) struct ExchangeSession {
 /// once registered, only while it is still the account's session. So a sync or order still out
 /// on OKX when its session is replaced or removed never writes over its successor's rows.
 pub(super) struct SessionLink {
-    /// Names the session to the web app, which sends it back to arm: an account's ceilings are
-    /// only ever written as a session registers, so the same id means the same ceilings too.
-    /// Random rather than `epoch`, which counts from zero again after a restart, when a page left
-    /// open could name a session that is gone and match the one that took its place.
-    pub id: String,
     pub account_id: String,
     pub epoch: u64,
     pub registered: AtomicBool,
@@ -184,13 +192,17 @@ pub(super) struct SessionLink {
 impl SessionLink {
     pub(super) fn new(account_id: &str, epoch: u64) -> Arc<Self> {
         Arc::new(SessionLink {
-            id: uuid::Uuid::new_v4().to_string(),
             account_id: account_id.to_string(),
             epoch,
             registered: AtomicBool::new(false),
             refused: AtomicBool::new(false),
         })
     }
+}
+
+/// A new [`ExchangeSession::shown_id`].
+pub(super) fn new_shown_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 impl ExchangeSession {
@@ -551,6 +563,15 @@ impl ExecutionEngine for PaperExecution {
         })
     }
 
+    /// A paper account has no ceilings that could change under the order.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        _risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        self.place_order(request)
+    }
+
     fn cancel_order(&self, order_id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             self.runtime
@@ -799,6 +820,21 @@ impl ExecutionEngine for ExchangeExecution {
         })
     }
 
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        Box::pin(async move {
+            // As in `place_order`.
+            if !request.trailing_stages.is_empty() {
+                self.allow_stages(&request.account_id).await?;
+            }
+            self.submit(self.engine.place_sized_order(request, risk_pct))
+                .await
+        })
+    }
+
     fn reduce_position(
         &self,
         request: OrderRequest,
@@ -1018,6 +1054,7 @@ impl RuntimeHandle {
                 exchange,
                 environment,
                 armed: flag,
+                shown_id: new_shown_id(),
                 secrets,
                 was_healthy: true,
                 failing: None,

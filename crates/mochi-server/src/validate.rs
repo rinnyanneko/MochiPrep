@@ -25,8 +25,8 @@ mod exchange;
 mod vault;
 pub use ai::{AgentInput, AutoPairsInput, ProviderInput, ProviderKeyInput, ProviderTestInput};
 pub use exchange::{
-    credential_refusal, exchange_connect, ArmInput, ExchangeConnectInput, OkxConnectInput,
-    PluginApproveInput, PluginInstallInput,
+    credential_refusal, exchange_connect, AccountLimitsInput, ArmInput, ExchangeConnectInput,
+    OkxConnectInput, PluginApproveInput, PluginInstallInput,
 };
 pub use vault::{VaultChangeInput, VaultCreateInput, VaultPasswordInput, VaultResetInput};
 
@@ -86,6 +86,8 @@ pub enum Schema {
     CreateAccount,
     /// `PUT /api/accounts/{id}/group`: `{groupLabel: string | null}`. No Node counterpart.
     GroupLabel,
+    /// `PUT /api/accounts/{id}/limits`. No Node counterpart.
+    AccountLimits,
     PlaceOrder,
     ClosePosition,
     Protection,
@@ -275,6 +277,7 @@ pub fn check(schema: Schema, input: Option<&Value>) -> Result<Value, ApiError> {
         Schema::AgentTemplateInput => ai::agent_template_input(input),
         Schema::CreateAccount => create_account(input),
         Schema::GroupLabel => group_label(input),
+        Schema::AccountLimits => exchange::account_limits(input),
         Schema::PlaceOrder => place_order(input),
         Schema::ClosePosition => close_position(input),
         Schema::Protection => protection(input),

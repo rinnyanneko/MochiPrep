@@ -608,6 +608,9 @@ pub struct Runtime {
     session_seq: u64,
     /// The `session_seq` of each account's last change.
     session_changed_at: std::collections::HashMap<String, u64>,
+    /// The `session_seq` of each account's last change of ceilings outside a connect, so a
+    /// connect that began before it keeps them rather than writing the ones it brought.
+    ceilings_changed_at: std::collections::HashMap<String, u64>,
     /// Accounts owing a lost-sync pause that did not complete. Kept per account, not per
     /// session, so a reconnect does not drop it: retried on every sync until it succeeds, and
     /// until then the account's agents are not scheduled.
@@ -840,6 +843,7 @@ impl Runtime {
             retired_unsent_orders: Default::default(),
             session_seq: 0,
             session_changed_at: Default::default(),
+            ceilings_changed_at: Default::default(),
             pause_owed: Default::default(),
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,

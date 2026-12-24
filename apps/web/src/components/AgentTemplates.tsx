@@ -1,4 +1,4 @@
-import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskLevel, type RiskSettings, type Timeframe } from '@mochiprep/shared';
 import { ExportDialog } from '@/components/ExportDialog';
@@ -29,8 +29,8 @@ function trailingNote(trails: boolean, allowed: boolean, staged: boolean): strin
   return t('Off: this agent cannot set, change or remove trailing stops.');
 }
 
-/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. `ceilings` are the limits of the agent's account: each one stricter than the agent's own is named under its control, since it is the one that applies. */
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true, ceilings }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean; ceilings?: RiskSettings | null }>) {
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. `ceilings` are the limits of the agent's account: each one stricter than the agent's own is named under its control, since it is the one that applies. `onEditCeilings` opens where the owner changes them. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true, ceilings, onEditCeilings }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean; ceilings?: RiskSettings | null; onEditCeilings?(): void }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
   const staged = stages ? value.risk.stagedTrailingExit : undefined;
@@ -93,7 +93,10 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           <Textarea value={value.strategy} onChange={(e) => onChange({ strategy: e.target.value })} placeholder={t('Trade pullbacks in the direction of the 1h trend...')} />
         </Field>
       </div>
-      <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Risk limits')}</h3>
+      <div className="mt-4 mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{t('Risk limits')}</h3>
+        {onEditCeilings && <Button size="sm" onClick={onEditCeilings}><SlidersHorizontal /> {t("Change the account's ceilings")}</Button>}
+      </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {number(t('Max leverage (x)'), 'maxLeverage')}
         {number(t('Risk per trade (%)'), 'maxRiskPerTradePct')}

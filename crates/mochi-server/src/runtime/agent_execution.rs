@@ -126,9 +126,25 @@ pub fn effective_risk(a: &RiskSettings, c: Option<&RiskSettings>) -> RiskSetting
     }
 }
 
+/// Whether an account's `new` ceilings let through anything its `old` ones held back: whether the
+/// old ones still tighten the new. The staged exit is left out, since it is no ceiling and hides
+/// the trailing rule.
+pub(super) fn loosens(old: &RiskSettings, new: &RiskSettings) -> bool {
+    let new = RiskSettings {
+        staged_trailing_exit: None,
+        ..new.clone()
+    };
+    effective_risk(&new, Some(old)) != new
+}
+
 /// What an approved decision sends to its engine.
 pub(super) enum Act {
-    Place(OrderRequest),
+    /// An entry, or a paper account's exit.
+    Place {
+        request: OrderRequest,
+        /// The risk per trade, in percent of the equity, that an entry was sized under.
+        risk_pct: Option<f64>,
+    },
     CloseOkx {
         request: OrderRequest,
         position_id: String,
@@ -172,7 +188,13 @@ impl Act {
 
     async fn send(self, engine: Arc<dyn ExecutionEngine>) -> Acted {
         match self {
-            Act::Place(request) => Acted::Placed(engine.place_order(request).await.map(Box::new)),
+            Act::Place { request, risk_pct } => {
+                let placed = match risk_pct {
+                    Some(risk_pct) => engine.place_sized_order(request, risk_pct).await,
+                    None => engine.place_order(request).await,
+                };
+                Acted::Placed(placed.map(Box::new))
+            }
             Act::CloseOkx {
                 request,
                 position_id,
@@ -780,6 +802,7 @@ impl Runtime {
             agent_id: Some(a.id.clone()),
             decision_id,
         };
+        let mut risk_pct = None;
         if d.action == AiAction::Close {
             let p = self
                 .position_target(a, target, r["closePositionId"].as_str())?
@@ -818,8 +841,14 @@ impl Runtime {
             if sized.stop_loss.is_some() {
                 request.stop_loss = sized.stop_loss;
             }
+            // The limits the entry was just judged under: both happen in one step of the runtime.
+            let own: RiskSettings =
+                serde_json::from_str(a.risk.get()).map_err(|e| self.api_error(e))?;
+            let account = self.require_account(&a.account_id)?;
+            let limits = effective_risk(&own, account.live_limits.as_ref());
+            risk_pct = Some(limits.max_risk_per_trade_pct);
         }
-        Ok(Act::Place(request))
+        Ok(Act::Place { request, risk_pct })
     }
 
     /// A paper act, on the task.
@@ -836,7 +865,7 @@ impl Runtime {
                     super::plugins::article(&name)
                 ))))
             }
-            Act::Place(request) => {
+            Act::Place { request, .. } => {
                 let result = self.engine.place_order(request);
                 Acted::Placed(result.map(Box::new).map_err(|e| self.api_error(e)))
             }
@@ -1083,6 +1112,54 @@ mod tests {
     use super::super::execution::ClosePosition;
     use super::*;
     use futures_util::future::BoxFuture;
+    use mochi_domain::default_live_limits;
+
+    /// Each way a ceiling can let more through counts, and no tightening does.
+    #[test]
+    fn a_ceiling_loosens_whichever_field_lets_more_through() {
+        let old = RiskSettings {
+            min_confidence: 0.5,
+            trail_instead_of_take_profit: true,
+            ..default_live_limits()
+        };
+        assert!(!loosens(&old, &old));
+        let with = |change: fn(&mut RiskSettings)| {
+            let mut new = old.clone();
+            change(&mut new);
+            loosens(&old, &new)
+        };
+        let looser: [fn(&mut RiskSettings); 9] = [
+            |r| r.max_leverage += 1.0,
+            |r| r.max_risk_per_trade_pct += 0.1,
+            |r| r.max_daily_loss_pct += 0.1,
+            |r| r.max_open_positions += 1.0,
+            |r| r.max_quote_age_sec += 1.0,
+            |r| r.max_notional += 1.0,
+            |r| r.require_stop_loss = false,
+            |r| r.min_confidence = 0.4,
+            |r| r.trail_instead_of_take_profit = false,
+        ];
+        for (index, change) in looser.into_iter().enumerate() {
+            assert!(with(change), "field {index}");
+        }
+        assert!(!with(|r| {
+            r.max_leverage = 1.0;
+            r.max_risk_per_trade_pct = 0.1;
+            r.max_daily_loss_pct = 1.0;
+            r.max_open_positions = 1.0;
+            r.max_quote_age_sec = 5.0;
+            r.max_notional = 10.0;
+            r.min_confidence = 0.9;
+        }));
+        // How an agent exits is no ceiling, and must not hide that a rule was dropped.
+        assert!(with(|r| {
+            r.trail_instead_of_take_profit = false;
+            r.staged_trailing_exit = Some(StagedExit {
+                count: 2,
+                exact: true,
+            });
+        }));
+    }
 
     #[test]
     fn an_account_trailing_rule_yields_to_stages() {
@@ -1113,6 +1190,13 @@ mod tests {
     impl ExecutionEngine for Panics {
         fn place_order(&self, _: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
             Box::pin(async { panic!("place_order") })
+        }
+        fn place_sized_order(
+            &self,
+            _: OrderRequest,
+            _: f64,
+        ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+            Box::pin(async { panic!("place_sized_order") })
         }
         fn cancel_order(&self, _: String) -> BoxFuture<'_, Result<(), ApiError>> {
             Box::pin(async { panic!("cancel_order") })
@@ -1167,7 +1251,11 @@ mod tests {
         }))
         .unwrap();
         let mut record = json!({});
-        settle_acted(&mut record, Act::Place(request).run(Arc::new(Panics)).await);
+        let act = Act::Place {
+            request,
+            risk_pct: Some(0.5),
+        };
+        settle_acted(&mut record, act.run(Arc::new(Panics)).await);
         assert_eq!(record["outcome"], "ORDER_REJECTED");
         assert!(record["outcomeDetail"]
             .as_str()

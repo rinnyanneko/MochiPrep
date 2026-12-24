@@ -31,7 +31,7 @@ use mochi_domain::{
 
 use super::sync::{isolated_net, PositionSnapshot, VenueWrites};
 use super::{
-    align, align_stages, align_trailing, dec, is_leg, side_text, to_body, to_contracts,
+    align, align_stages, align_trailing, dec, is_leg, side_text, to_body, to_contracts, Checked,
     EngineError, ExchangeEngine, LiveRows, Registry, FILL_STOP_REPLACE_AFTER_MS,
     NEVER_ARRIVED_AFTER_MS,
 };
@@ -4525,7 +4525,12 @@ impl ExchangeEngine {
         {
             return Ok(());
         }
-        match self.send(row, body).await {
+        let checked = Checked {
+            limits: &prepared.limits,
+            held_side: Some(side),
+            sized_risk_pct: None,
+        };
+        match self.send(row, body, checked).await {
             Err(error @ EngineError::SessionRetired) => return Err(error),
             Err(error @ EngineError::Venue(VenueError::Rejection { .. })) => {
                 row.status = OrderStatus::Rejected;
