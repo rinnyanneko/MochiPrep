@@ -4,6 +4,7 @@ mod mock;
 mod prompt;
 mod redact;
 mod remote;
+mod scan_prompt;
 mod types;
 
 pub use indicators::indicator_snapshot;
@@ -15,4 +16,7 @@ pub use prompt::{
 };
 pub use redact::redact_secrets;
 pub use remote::{RemoteOptions, RemoteProvider};
+pub use scan_prompt::{
+    build_scan_system_prompt, build_scan_user_prompt, with_leaving_pairs, ScanPair,
+};
 pub use types::*;

@@ -39,6 +39,7 @@ pub mod news;
 pub mod notify;
 pub mod notify_message;
 pub mod notify_routing;
+mod pair_scan;
 pub mod plugin_feed;
 pub mod plugins;
 mod position_alert;

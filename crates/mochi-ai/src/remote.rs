@@ -117,7 +117,7 @@ impl RemoteProvider {
                 (
                     "https://api.anthropic.com",
                     "/v1/messages".into(),
-                    json!({"model":request.model,"max_tokens":2048,"system":request.system,"messages":[{"role":"user","content":request.user}]}),
+                    json!({"model":request.model,"max_tokens":4096,"system":request.system,"messages":[{"role":"user","content":request.user}]}),
                 )
             }
             ProviderKind::Gemini => {
