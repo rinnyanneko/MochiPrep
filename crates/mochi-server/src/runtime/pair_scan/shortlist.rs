@@ -23,7 +23,7 @@ const WIDEST: usize = 10;
 
 /// A pair the model may pick. Percentages have two decimals; `turnover_24h` is whole USDT.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Candidate {
+pub(in crate::runtime) struct Candidate {
     pub symbol: String,
     pub last: String,
     pub spread_pct: String,
@@ -153,6 +153,9 @@ pub(super) struct Settled {
     pub changes: Vec<PairChange>,
 }
 
+/// The reason of a pair the model could have kept. The scan knows better about one it left out.
+pub(super) const NOT_PICKED: &str = "Not picked";
+
 /// The agent's pairs after a scan: what it holds stays, and the picks fill the slots left, best
 /// first. `take` is asked for each pick about to be used, held ones included: `Err` is why it
 /// cannot be, and the next pick is tried.
@@ -219,7 +222,7 @@ pub(super) fn settle(
             } else {
                 Change::Dropped
             };
-            change(symbol, kind, "Not picked");
+            change(symbol, kind, NOT_PICKED);
         }
     }
     settled.leaving = held

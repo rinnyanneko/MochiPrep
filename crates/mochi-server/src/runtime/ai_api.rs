@@ -10,7 +10,7 @@ use mochi_domain::{AccountVenue, DataSource, ExchangeId, PaperAccount, Timeframe
 use mochi_store::{delete_setting, rows};
 use serde_json::{value::to_raw_value, Value};
 
-const HOUR_MS: i64 = 3_600_000;
+pub(super) const HOUR_MS: i64 = 3_600_000;
 
 impl Runtime {
     /// Why an agent on `account` cannot choose its own pairs. A replay holds only pairs the owner

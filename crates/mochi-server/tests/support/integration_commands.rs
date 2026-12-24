@@ -1158,6 +1158,34 @@ async fn a_paper_agent_is_told_at_once() {
     c.end().await;
 }
 
+/// It looks for pairs at its next scan, not because someone told it something.
+#[tokio::test]
+async fn an_agent_without_pairs_is_not_told() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for pairs in [vec![], vec!["BTCUSDT".to_string()]] {
+        let none = pairs.is_empty();
+        let mut agent = c.agent().await;
+        // A scan is due.
+        let auto = json!({"maxPairs": 3, "scanHours": 4, "exclude": []});
+        agent.auto_pairs = serde_json::from_value(auto).unwrap();
+        agent.set_pairs(pairs);
+        c.w.db(move |conn| rows::save_agent(conn, &agent).unwrap())
+            .await;
+        let card = c.ask("tell agent hello").await;
+        if none {
+            let why = "This agent has no pairs now. It looks for some at its next scan.";
+            assert!(said(&card).contains(why), "{card:?}");
+        } else {
+            assert_eq!(card.title, "agent answered");
+        }
+        assert_eq!(c.model.model.prompts().len(), usize::from(!none));
+        let auto = c.agent().await.auto_pairs.unwrap();
+        assert_eq!((auto.failures, auto.problem), (0, None));
+    }
+    c.end().await;
+}
+
 #[tokio::test]
 async fn an_armed_auto_agent_needs_confirmation() {
     let c = Chat::new(ALL).await;

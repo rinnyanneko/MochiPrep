@@ -1,38 +1,145 @@
 //! Agents that choose their own pairs (AUTO).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use mochi_ai::{
+    AiProvider, AiRequest, AiResponse, CompletionFuture, ProviderError, ProviderErrorCode,
+    ProviderKind,
+};
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{
-    default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus,
-    InstrumentSpecification, Quote, Timeframe,
+    default_instrument, default_risk_settings, AssetKind, Candle, DataSource, ExchangeId,
+    FeedStatus, InstrumentSpecification, MarketSummary, Quote, Timeframe,
 };
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::config_from;
+use mochi_server::runtime::agents::CycleTrigger;
 use mochi_server::runtime::live_feed::FeedResult;
 use mochi_server::runtime::LiveFeed;
 use mochi_server::{AppState, RuntimeHandle, RuntimeOptions};
 use mochi_store::rows::{self, AutoPairs};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
 
-use exchange_harness::{add_agent, decision, send, wall_clock, Model, OkxFeed};
+use exchange_harness::{add_agent, decision, send, wall_clock, OkxFeed};
 
 const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+/// The agent's saved key, as `add_agent` saves it.
+const KEY: &str = "agent-provider-key";
 
-/// OKX's live data, which can be asked for the whole market.
+/// The requests a scan sends, in order.
+const STEPS: [&str; 3] = ["market", "candles", "model"];
+
+/// Holds or breaks one of [`STEPS`].
+#[derive(Default)]
+struct Gate {
+    held: Mutex<&'static str>,
+    panics: Mutex<&'static str>,
+    waiting: AtomicUsize,
+    go: Notify,
+}
+
+impl Gate {
+    async fn pass(&self, step: &str) {
+        assert_ne!(*self.panics.lock().unwrap(), step, "told to panic");
+        if *self.held.lock().unwrap() == step {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            self.go.notified().await;
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn hold(&self, step: &'static str) {
+        *self.held.lock().unwrap() = step;
+    }
+
+    /// Waits until `n` requests are held.
+    async fn reached(&self, n: usize) {
+        until("a request to be held", async || {
+            self.waiting.load(Ordering::SeqCst) == n
+        })
+        .await;
+    }
+
+    /// Lets the held requests go, and every later one.
+    fn open(&self) {
+        self.hold("");
+        self.go.notify_waiters();
+    }
+}
+
+async fn until(what: &str, ready: impl AsyncFn() -> bool) {
+    for _ in 0..1_000 {
+        if ready().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("waited too long for {what}");
+}
+
+type Told<T> = Mutex<Result<Vec<T>, String>>;
+
+/// OKX's live data, which can be asked for the whole market. Every pair has [`OkxFeed`]'s price.
 struct Market {
+    gate: Arc<Gate>,
     whole: AtomicBool,
+    rows: Told<MarketSummary>,
+    contracts: Told<InstrumentSpecification>,
+    /// How many closed candles a pair has, or why it has none. 60 when not here.
+    candles: Mutex<HashMap<String, Result<usize, String>>>,
+}
+
+/// The pairs the market has, the most traded first. None of them is built in.
+const PAIRS: [&str; 4] = ["SUIUSDT", "TONUSDT", "NEARUSDT", "APTUSDT"];
+
+/// A row that passes the filter.
+fn row(symbol: &str) -> MarketSummary {
+    MarketSummary {
+        symbol: symbol.into(),
+        last: "70000".into(),
+        bid: "69999".into(),
+        ask: "70001".into(),
+        open_24h: "68000".into(),
+        high_24h: "71000".into(),
+        low_24h: "67000".into(),
+        turnover_24h: "50000000".into(),
+        listed_at: Some(wall_clock() - 400 * DAY),
+    }
 }
 
 impl Market {
-    fn new() -> Market {
+    fn new(gate: Arc<Gate>) -> Market {
+        let pairs = || PAIRS.into_iter().chain(["BTCUSDT"]);
         Market {
+            gate,
             whole: AtomicBool::new(true),
+            rows: Mutex::new(Ok(pairs().map(row).collect())),
+            contracts: Mutex::new(Ok(pairs().map(spec).collect())),
+            candles: Mutex::default(),
         }
+    }
+
+    /// Only these pairs pass the filter.
+    fn only(&self, pairs: &[&str]) {
+        *self.rows.lock().unwrap() = Ok(PAIRS
+            .iter()
+            .chain(&["BTCUSDT"])
+            .map(|symbol| {
+                let mut row = row(symbol);
+                if !pairs.contains(symbol) {
+                    row.turnover_24h = "1".into();
+                }
+                row
+            })
+            .collect());
     }
 }
 
@@ -51,14 +158,114 @@ impl LiveFeed for Market {
         timeframe: Timeframe,
         limit: usize,
     ) -> FeedResult<'a, Vec<Candle>> {
-        OkxFeed.candles(symbol, timeframe, limit)
+        Box::pin(async move {
+            self.gate.pass("candles").await;
+            let told = self.candles.lock().unwrap().get(symbol).cloned();
+            let count = told.unwrap_or(Ok(60))?;
+            let mut candles = OkxFeed.candles(symbol, timeframe, limit).await?;
+            // The newest one is still open.
+            let mut open = candles[59].clone();
+            open.time += 15 * 60_000;
+            open.closed = false;
+            candles.drain(..60 - count);
+            candles.push(open);
+            Ok(candles)
+        })
     }
     fn list_instruments(&self, _: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
-        Box::pin(async { Ok(vec![spec("BTCUSDT"), spec("SUIUSDT")]) })
+        Box::pin(async { self.contracts.lock().unwrap().clone() })
     }
     fn has_market_summary(&self) -> bool {
         self.whole.load(Ordering::SeqCst)
     }
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
+        Box::pin(async {
+            self.gate.pass("market").await;
+            self.rows.lock().unwrap().clone()
+        })
+    }
+}
+
+/// The agents' model: `picks` to a scan, and HOLD to a cycle on every pair it is asked about.
+struct Model {
+    gate: Arc<Gate>,
+    picks: Mutex<Result<String, ProviderError>>,
+    /// Decisions other than HOLD, by pair.
+    decisions: Mutex<HashMap<String, Value>>,
+    scans: Mutex<Vec<AiRequest>>,
+    cycles: Mutex<Vec<AiRequest>>,
+}
+
+impl Model {
+    fn new(gate: Arc<Gate>) -> Model {
+        Model {
+            gate,
+            picks: Mutex::new(Ok(picks(&["SUIUSDT", "TONUSDT", "NEARUSDT", "APTUSDT"]))),
+            decisions: Mutex::default(),
+            scans: Mutex::default(),
+            cycles: Mutex::default(),
+        }
+    }
+
+    fn picks(&self, symbols: &[&str]) {
+        *self.picks.lock().unwrap() = Ok(picks(symbols));
+    }
+
+    /// How many scans and how many cycles asked it.
+    fn asked(&self) -> (usize, usize) {
+        let count = |list: &Mutex<Vec<AiRequest>>| list.lock().unwrap().len();
+        (count(&self.scans), count(&self.cycles))
+    }
+}
+
+/// An answer to a scan, best first.
+fn picks(symbols: &[&str]) -> String {
+    let picks: Vec<Value> = symbols
+        .iter()
+        .map(|symbol| json!({"symbol": symbol, "reason": format!("{symbol} suits")}))
+        .collect();
+    json!({ "picks": picks }).to_string()
+}
+
+impl AiProvider for Model {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Openai
+    }
+    fn complete<'a>(&'a self, request: &'a AiRequest) -> CompletionFuture<'a> {
+        Box::pin(async move {
+            let text = if request.system.contains("\"picks\"") {
+                self.scans.lock().unwrap().push(request.clone());
+                self.gate.pass("model").await;
+                self.picks.lock().unwrap().clone()?
+            } else {
+                self.cycles.lock().unwrap().push(request.clone());
+                let decisions = self.decisions.lock().unwrap().clone();
+                let hold = |symbol: &str| decision(symbol, "HOLD", None, None);
+                let answers: Vec<Value> = asked_about(&request.user)
+                    .into_iter()
+                    .map(|s| decisions.get(&s).cloned().unwrap_or_else(|| hold(&s)))
+                    .collect();
+                if request.system.contains("\"decisions\"") {
+                    json!({ "decisions": answers }).to_string()
+                } else {
+                    answers[0].to_string()
+                }
+            };
+            Ok(AiResponse {
+                text,
+                input_tokens: Some(1_000.),
+                output_tokens: Some(100.),
+            })
+        })
+    }
+}
+
+/// The pairs a cycle's prompt has market data of.
+fn asked_about(prompt: &str) -> Vec<String> {
+    let entries = prompt.split("{\"symbol\":\"").skip(1);
+    entries
+        .map(|entry| entry.split('"').next().unwrap().to_string())
+        .collect()
 }
 
 /// A contract with SOLUSDT's rules.
@@ -71,6 +278,9 @@ fn spec(symbol: &str) -> InstrumentSpecification {
 struct World {
     state: AppState,
     account: String,
+    gate: Arc<Gate>,
+    market: Arc<Market>,
+    model: Arc<Model>,
 }
 
 fn auto() -> AutoPairs {
@@ -93,12 +303,13 @@ impl World {
     }
 
     async fn with(tweak: impl FnOnce(&mut RuntimeOptions)) -> World {
-        let model = Arc::new(Model::answering(
-            decision("BTCUSDT", "HOLD", None, None).to_string(),
-        ));
+        let gate = Arc::new(Gate::default());
+        let model = Arc::new(Model::new(gate.clone()));
+        let market = Arc::new(Market::new(gate.clone()));
         let mut options = RuntimeOptions::new(mochi_store::open_in_memory().unwrap());
-        options.live = Arc::new(Market::new());
-        options.provider_factory = Some(Arc::new(move |_, _| Ok(model.clone())));
+        options.live = market.clone();
+        let provider = model.clone();
+        options.provider_factory = Some(Arc::new(move |_, _| Ok(provider.clone())));
         tweak(&mut options);
         let rt = RuntimeHandle::start(options).unwrap();
         let mut config = config_from(|_| None);
@@ -106,6 +317,9 @@ impl World {
         let mut w = World {
             state: AppState::new(Arc::new(config), rt),
             account: String::new(),
+            gate,
+            market,
+            model,
         };
         w.account = w.new_account("Main", DataSource::Live, None).await;
         add_agent(w.rt(), &w.account, &["BTCUSDT"], "AUTO").await;
@@ -171,6 +385,117 @@ impl World {
         answer
     }
 
+    /// The agent's pairs.
+    async fn pairs(&self) -> Vec<String> {
+        self.agent().await.symbols
+    }
+
+    /// A second agent, on `account`, that also chooses its own pairs and has `pairs`.
+    async fn second_agent(&self, account: &str, pairs: &[&str]) {
+        let account = account.to_string();
+        let pairs: Vec<String> = pairs.iter().map(|s| s.to_string()).collect();
+        self.rt()
+            .call(move |r| {
+                let mut agent = r.require_agent("agent").unwrap();
+                agent.id = "second".into();
+                agent.name = "Second".into();
+                agent.account_id = account;
+                agent.set_pairs(pairs);
+                rows::insert_agent(r.connection(), &agent).unwrap();
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Runs the agent once by hand: its first decision, or why there is none.
+    async fn run(&self) -> Result<Value, String> {
+        self.trigger(CycleTrigger::RunOnce).await
+    }
+
+    async fn trigger(&self, trigger: CycleTrigger) -> Result<Value, String> {
+        let ran = self.rt().run_cycle("agent", trigger).await;
+        ran.map(|record| record.unwrap())
+            .map_err(|e| e.message().to_string())
+    }
+
+    /// Starts the agent, whose first cycle comes with the next tick, and waits for its end.
+    async fn start(&self) {
+        self.rt()
+            .call(|r| r.start_agent("agent"))
+            .await
+            .unwrap()
+            .unwrap();
+        until("the agent's first cycle", async || {
+            let due = self.agent().await.next_run_at.unwrap();
+            due > wall_clock() && !self.busy().await
+        })
+        .await;
+    }
+
+    async fn busy(&self) -> bool {
+        self.rt().call(|r| r.is_agent_busy("agent")).await.unwrap()
+    }
+
+    /// The agent's scans, newest first.
+    async fn scans(&self) -> Vec<Value> {
+        self.rt()
+            .call(|r| rows::list_pair_scans(r.connection(), "agent", 50).unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|body| serde_json::from_str(body.get()).unwrap())
+            .collect()
+    }
+
+    /// OKX's pairs that an agent added, and whether each is on the list.
+    async fn added(&self) -> Vec<String> {
+        self.rt()
+            .call(|r| {
+                let okx = ExchangeId::okx();
+                let added = r.agent_added(&okx).to_vec();
+                assert!(added.iter().all(|symbol| r.offers_on(&okx, symbol)));
+                added
+            })
+            .await
+            .unwrap()
+    }
+
+    /// An order of the owner's, or of `agent`: at the market, or resting at `price`.
+    async fn order(&self, symbol: &str, price: Option<&str>, agent: Option<&'static str>) {
+        let body = json!({
+            "accountId": self.account, "clientOrderId": format!("{symbol}-{price:?}"),
+            "symbol": symbol, "side": "BUY",
+            "type": if price.is_some() { "LIMIT" } else { "MARKET" },
+            "quantity": "0.01", "price": price, "leverage": 2,
+        });
+        let placed = self.ok("POST", "/api/orders", Some(body)).await;
+        if let Some(agent) = agent {
+            let id = placed["order"]["id"].as_str().unwrap().to_string();
+            self.rt()
+                .call(move |r| {
+                    let sql = "UPDATE orders SET agent_id=? WHERE id=?";
+                    r.connection().execute(sql, [agent, id.as_str()]).unwrap();
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Gives the agent `pairs`, each on OKX's list as the agent's own addition.
+    async fn has(&self, pairs: &'static [&'static str]) {
+        self.rt()
+            .call(move |r| {
+                let mut agent = r.require_agent("agent").unwrap();
+                agent.set_pairs(pairs.iter().map(|s| s.to_string()).collect());
+                rows::save_agent(r.connection(), &agent).unwrap();
+                for symbol in pairs {
+                    r.take_pair(&ExchangeId::okx(), &spec(symbol)).unwrap();
+                }
+            })
+            .await
+            .unwrap();
+    }
+
     /// The agent form's body for an agent on `account` that chooses its own pairs.
     fn form(&self, account: &str) -> Value {
         json!({
@@ -228,16 +553,16 @@ async fn a_pair_an_agent_added_can_still_be_added() {
     let lists = w.ok("GET", "/api/instruments/lists", None).await;
     assert_eq!(lists[0]["agentAdded"], json!(["SUIUSDT"]));
     let there = "/api/instruments/available";
-    let left = w.ok("GET", there, None).await;
-    assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
-    assert_eq!(left[0]["symbol"], "SUIUSDT");
+    let left = w.ok("GET", there, None).await.to_string();
+    assert!(left.contains("SUIUSDT"), "{left}");
 
     let add = || Some(json!({"symbol": "SUIUSDT"}));
     let added = w.ok("POST", "/api/instruments", add()).await;
     assert_eq!(added, serde_json::to_value(spec("SUIUSDT")).unwrap());
     let lists = w.ok("GET", "/api/instruments/lists", None).await;
     assert!(lists[0].get("agentAdded").is_none(), "{lists}");
-    assert_eq!(w.ok("GET", there, None).await, json!([]));
+    let left = w.ok("GET", there, None).await.to_string();
+    assert!(!left.contains("SUIUSDT"), "{left}");
     assert_eq!(
         send(&w.state, "POST", "/api/instruments", add()).await,
         (400, json!({"error": "SUIUSDT is already added"}))
@@ -454,5 +779,683 @@ async fn auto_is_refused_where_it_cannot_work() {
         .new_account("Bybit", DataSource::Live, Some("bybit"))
         .await;
     w.ok("POST", "/api/agents", Some(w.form(&bybit))).await;
+    w.rt().shutdown().await;
+}
+
+// ---- a scan -------------------------------------------------------------------------------------
+
+/// Each change of a scan's record, as `symbol change`.
+fn changes(scan: &Value) -> Vec<String> {
+    let changes = scan["changes"].as_array().unwrap().iter();
+    changes
+        .map(|c| {
+            assert!(!c["reason"].as_str().unwrap().is_empty(), "{c}");
+            format!(
+                "{} {}",
+                c["symbol"].as_str().unwrap(),
+                c["change"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+/// `at` is `wait` from now, give or take the test's own time.
+fn is_in(at: Option<i64>, wait: i64) -> bool {
+    at.is_some_and(|at| (at - wall_clock() - wait).abs() < 20_000)
+}
+
+#[tokio::test]
+async fn a_due_scan_picks_then_the_cycle_runs() {
+    let w = World::new().await;
+    w.start().await;
+    let wanted = ["SUIUSDT", "TONUSDT", "NEARUSDT"];
+    assert_eq!(w.pairs().await, wanted);
+    assert_eq!(w.model.asked(), (1, 1));
+    let auto = w.auto().await;
+    assert!(is_in(auto.next_scan_at, 4 * HOUR), "{auto:?}");
+    assert_eq!((auto.failures, auto.problem), (0, None));
+    assert_eq!(w.added().await, wanted);
+
+    let scans = w.scans().await;
+    assert_eq!(scans.len(), 1);
+    let scan = &scans[0];
+    let expected = json!({
+        "agentId": "agent", "trigger": "SCHEDULE", "outcome": "PICKED", "detail": null,
+        "market": 5, "passed": 5, "looked": 5, "maxPairs": 3, "nextScanAt": auto.next_scan_at,
+        "providerKind": "OPENAI", "model": "test", "inputTokens": 1000.0, "outputTokens": 100.0,
+        "estimatedCost": "0.001200",
+    });
+    for (key, value) in expected.as_object().unwrap() {
+        assert_eq!(scan[key], *value, "{key}");
+    }
+    assert!(scan["id"].as_str().unwrap().starts_with("scan_"));
+    assert!(scan["latencyMs"].is_u64() && scan["ts"].is_i64());
+    assert_eq!(
+        changes(scan),
+        ["SUIUSDT ADDED", "TONUSDT ADDED", "NEARUSDT ADDED"]
+    );
+    assert_eq!(scan["changes"][0]["reason"], "SUIUSDT suits");
+    assert!(scan["rawResponse"].as_str().unwrap().contains("\"picks\""));
+
+    // The model saw the market as numbers, the strategy, and how many it may name.
+    let asked = w.model.scans.lock().unwrap()[0].clone();
+    assert!(asked.system.contains("at most 8 pairs"));
+    assert!(asked.user.contains("Free slots: 3.") && asked.user.contains("<strategy>\ntest\n"));
+    assert!(asked.user.contains("\"turnover24h\":\"50000000\""));
+
+    // The cycle that followed decided on the new pairs, and only it is a decision.
+    let decisions = w.ok("GET", "/api/decisions", None).await;
+    let mut decided: Vec<&str> = decisions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            assert_eq!(d["outcome"], "HOLD", "{d}");
+            d["symbol"].as_str().unwrap()
+        })
+        .collect();
+    decided.sort();
+    assert_eq!(decided, ["NEARUSDT", "SUIUSDT", "TONUSDT"]);
+    let agent = w.agent().await;
+    assert_eq!(agent.status, "WAITING");
+    assert!(is_in(agent.next_run_at, 900_000));
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn only_a_schedule_or_run_once_scans() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT"]).await;
+    for trigger in [CycleTrigger::Analyze, CycleTrigger::PositionChange] {
+        let record = w.trigger(trigger).await.unwrap();
+        assert_eq!(record["symbol"], "SUIUSDT", "{trigger:?}");
+    }
+    let said = w.rt().message_agent("agent", "Look again".into()).await;
+    let said = said.unwrap().unwrap();
+    assert_eq!(said["ownerMessage"], "Look again");
+    // Recorded as it was before scans.
+    assert_eq!(said["trigger"], "RUN_ONCE");
+    assert_eq!(w.model.asked(), (0, 3));
+    assert!(w.scans().await.is_empty());
+    assert_eq!(w.auto().await.next_scan_at, None);
+
+    let record = w.run().await.unwrap();
+    assert_eq!(record["trigger"], "RUN_ONCE");
+    assert_eq!(w.model.asked(), (1, 4));
+    assert_eq!(w.scans().await[0]["trigger"], "RUN_ONCE");
+    // Not due again: only the cycle.
+    w.run().await.unwrap();
+    assert_eq!(w.model.asked(), (1, 5));
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn nothing_suitable_drops_what_is_not_held() {
+    // The model names none, then no pair passes the filter and it is not asked.
+    for passes in [true, false] {
+        let w = World::new().await;
+        w.has(&["SUIUSDT", "TONUSDT"]).await;
+        w.order("SUIUSDT", None, None).await;
+        if passes {
+            w.model.picks(&[]);
+        } else {
+            w.market.only(&[]);
+        }
+        let record = w.run().await.unwrap();
+        assert_eq!(record["symbol"], "SUIUSDT");
+        assert_eq!(w.pairs().await, ["SUIUSDT"]);
+        assert_eq!(w.auto().await.leaving, ["SUIUSDT"]);
+        assert_eq!(w.model.asked(), (usize::from(passes), 1));
+        let scan = &w.scans().await[0];
+        assert_eq!(scan["outcome"], "NO_PAIRS");
+        assert_eq!(changes(scan), ["SUIUSDT LEAVING", "TONUSDT DROPPED"]);
+        let why = if passes {
+            "Not picked"
+        } else {
+            "It does not pass the filter"
+        };
+        assert_eq!(scan["changes"][1]["reason"], why);
+        assert!(is_in(w.auto().await.next_scan_at, 4 * HOUR));
+        // The dropped one left the pair list too.
+        assert_eq!(w.added().await, ["SUIUSDT"]);
+        w.rt().shutdown().await;
+    }
+}
+
+/// Which pairs a scan leaves out before the model sees them.
+#[tokio::test]
+async fn a_pair_the_agent_cannot_have_is_not_shown() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT"]).await;
+    w.edit(|agent| {
+        let auto = agent.auto_pairs.as_mut().unwrap();
+        auto.exclude = vec!["TONUSDT".into()];
+    })
+    .await;
+    // Near is a stock here, and BTC is a built-in pair the owner took off the list.
+    let mut contracts: Vec<_> = PAIRS.into_iter().chain(["BTCUSDT"]).map(spec).collect();
+    contracts[2].asset_kind = AssetKind::Equity;
+    *w.market.contracts.lock().unwrap() = Ok(contracts);
+    w.ok("DELETE", "/api/instruments/BTCUSDT", None).await;
+    w.run().await.unwrap();
+    let asked = w.model.scans.lock().unwrap()[0].user.clone();
+    assert_eq!(asked_about(&asked), ["APTUSDT", "SUIUSDT"]);
+    assert!(asked.contains("\"trading\":true,\"holding\":false"));
+    let scan = &w.scans().await[0];
+    assert_eq!((&scan["market"], &scan["passed"]), (&json!(5), &json!(2)));
+    // The model named the two others all the same.
+    assert_eq!(w.pairs().await, ["SUIUSDT", "APTUSDT"]);
+    let changes = changes(scan);
+    for skipped in ["TONUSDT SKIPPED", "NEARUSDT SKIPPED"] {
+        assert!(changes.contains(&skipped.to_string()), "{changes:?}");
+    }
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pair_taken_during_the_call_gives_way_to_the_next_pick() {
+    // Two agents on one account ask at the same time, and are told the same.
+    let w = World::new().await;
+    let one = |agent: &mut rows::Agent| agent.auto_pairs.as_mut().unwrap().max_pairs = 1;
+    w.edit(one).await;
+    w.second_agent(&w.account, &[]).await;
+    let elsewhere = w.new_account("Elsewhere", DataSource::Live, None).await;
+    w.model.picks(&["SUIUSDT", "TONUSDT"]);
+    w.gate.hold("model");
+    let run = |id: &'static str| w.rt().run_cycle(id, CycleTrigger::RunOnce);
+    let (first, second, ()) = tokio::join!(run("agent"), run("second"), async {
+        w.gate.reached(2).await;
+        w.gate.open();
+    });
+    let got = |record: Result<Option<Value>, _>| {
+        let record: Value = record.map_err(|_| "refused").unwrap().unwrap();
+        record["symbol"].as_str().unwrap().to_string()
+    };
+    let mut got = [got(first), got(second)];
+    got.sort();
+    assert_eq!(got, ["SUIUSDT", "TONUSDT"]);
+
+    // On another account the same pair is no conflict.
+    w.rt()
+        .call(move |r| {
+            let mut second = r.require_agent("second").unwrap();
+            second.account_id = elsewhere;
+            second.set_pairs(vec![]);
+            second.auto_pairs.as_mut().unwrap().next_scan_at = None;
+            rows::save_agent(r.connection(), &second).unwrap();
+        })
+        .await
+        .unwrap();
+    let there = run("second").await.unwrap().unwrap();
+    assert_eq!(there["symbol"], "SUIUSDT");
+    w.rt().shutdown().await;
+}
+
+/// Whoever took it, and before the scan or during its call.
+#[tokio::test]
+async fn a_conflicting_pair_is_passed_over() {
+    for during in [false, true] {
+        for by_agent in [false, true] {
+            let name = format!("during {during}, by an agent {by_agent}");
+            let w = World::new().await;
+            let take = async || {
+                if by_agent {
+                    // Stopped, with nothing open.
+                    w.second_agent(&w.account, &["SUIUSDT"]).await;
+                } else {
+                    let list = Some(json!({"symbol": "SUIUSDT"}));
+                    w.ok("POST", "/api/instruments", list).await;
+                    w.order("SUIUSDT", None, None).await;
+                }
+            };
+            if during {
+                w.gate.hold("model");
+                let (ran, ()) = tokio::join!(w.run(), async {
+                    w.gate.reached(1).await;
+                    take().await;
+                    w.gate.open();
+                });
+                ran.unwrap();
+            } else {
+                take().await;
+                w.run().await.unwrap();
+            }
+            assert_eq!(
+                w.pairs().await,
+                ["TONUSDT", "NEARUSDT", "APTUSDT"],
+                "{name}"
+            );
+            let scan = &w.scans().await[0];
+            let asked = w.model.scans.lock().unwrap()[0].user.clone();
+            assert_eq!(asked.contains("SUIUSDT"), during, "{name}");
+            if during {
+                assert_eq!(changes(scan)[0], "SUIUSDT SKIPPED", "{name}");
+                let why = if by_agent {
+                    "Second already trades it"
+                } else {
+                    "This account already has a position or an order on it"
+                };
+                assert_eq!(scan["changes"][0]["reason"], why);
+            }
+            w.rt().shutdown().await;
+        }
+    }
+}
+
+/// A position that opens during the call keeps its pair, or nobody would manage it.
+#[tokio::test]
+async fn a_pair_that_becomes_held_during_the_call_stays() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT", "TONUSDT"]).await;
+    w.model.picks(&["NEARUSDT", "APTUSDT", "BTCUSDT"]);
+    w.gate.hold("model");
+    let (ran, ()) = tokio::join!(w.run(), async {
+        w.gate.reached(1).await;
+        w.order("TONUSDT", None, None).await;
+        w.gate.open();
+    });
+    ran.unwrap();
+    assert_eq!(w.pairs().await, ["TONUSDT", "NEARUSDT", "APTUSDT"]);
+    assert_eq!(w.auto().await.leaving, ["TONUSDT"]);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn entries_are_cancelled_first() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT", "TONUSDT"]).await;
+    w.order("SUIUSDT", Some("60000"), Some("agent")).await;
+    w.model.picks(&["NEARUSDT"]);
+    w.run().await.unwrap();
+    assert_eq!(w.pairs().await, ["NEARUSDT"]);
+    let path = format!("/api/accounts/{}/orders", w.account);
+    let orders = w.ok("GET", &path, None).await;
+    assert_eq!(orders[0]["status"], "CANCELED", "{orders}");
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn full_slots_need_no_model() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT", "TONUSDT", "NEARUSDT"]).await;
+    w.edit(|agent| {
+        let auto = agent.auto_pairs.as_mut().unwrap();
+        auto.max_pairs = 2;
+        auto.leaving = vec!["TONUSDT".into()];
+        auto.failures = 2;
+        auto.problem = Some("Old".into());
+    })
+    .await;
+    w.order("SUIUSDT", None, None).await;
+    w.order("TONUSDT", None, None).await;
+    w.run().await.unwrap();
+    assert_eq!(w.model.asked(), (0, 1));
+    assert_eq!(w.pairs().await, ["SUIUSDT", "TONUSDT"]);
+    let auto = w.auto().await;
+    // Held is not dropped: only the one that was leaving still is.
+    assert_eq!(auto.leaving, ["TONUSDT"]);
+    assert!(is_in(auto.next_scan_at, 4 * HOUR));
+    assert_eq!((auto.failures, auto.problem), (0, None));
+    let scan = &w.scans().await[0];
+    assert_eq!(scan["outcome"], "NO_SLOTS");
+    assert_eq!(
+        changes(scan),
+        ["SUIUSDT KEPT", "TONUSDT LEAVING", "NEARUSDT DROPPED"]
+    );
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn a_scan_is_as_busy_as_a_cycle() {
+    let w = World::new().await;
+    w.gate.hold("model");
+    let (ran, ()) = tokio::join!(w.run(), async {
+        w.gate.reached(1).await;
+        assert_eq!(w.agent().await.status, "ANALYZING");
+        let running = "A cycle is already running for this agent";
+        let edited = "A cycle is already running for this agent; try again after it settles";
+        for (method, path, body, text) in [
+            ("PUT", "/api/agents/agent", Some(w.form(&w.account)), edited),
+            ("DELETE", "/api/agents/agent", None, edited),
+            ("POST", "/api/agents/agent/run", None, running),
+        ] {
+            assert_eq!(
+                send(&w.state, method, path, body).await,
+                (409, json!({ "error": text })),
+                "{method} {path}"
+            );
+        }
+        w.gate.open();
+    });
+    ran.unwrap();
+    assert_eq!(w.model.asked(), (1, 1));
+    w.rt().shutdown().await;
+}
+
+// ---- a scan that fails --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_failed_scan_keeps_the_pairs_and_the_cycle_runs() {
+    type Break = fn(&World);
+    let cases: [(&str, Break, &str); 7] = [
+        (
+            "the market",
+            |w| *w.market.rows.lock().unwrap() = Err("timed out".into()),
+            "Could not read the market: timed out",
+        ),
+        (
+            "no rows",
+            |w| *w.market.rows.lock().unwrap() = Ok(vec![]),
+            "OKX answered with no pairs",
+        ),
+        (
+            "the contracts",
+            |w| *w.market.contracts.lock().unwrap() = Err("timed out".into()),
+            "Could not read the market: timed out",
+        ),
+        (
+            "every candle",
+            |w| {
+                let mut candles = w.market.candles.lock().unwrap();
+                for symbol in PAIRS.into_iter().chain(["BTCUSDT"]) {
+                    candles.insert(symbol.into(), Err("timed out".into()));
+                }
+            },
+            "Could not load candles: timed out",
+        ),
+        (
+            "the reply",
+            |w| *w.model.picks.lock().unwrap() = Ok("SUIUSDT".into()),
+            "Response is not valid JSON",
+        ),
+        (
+            "the model",
+            |w| {
+                let error = ProviderError::new(ProviderErrorCode::RateLimit, "Slow down");
+                *w.model.picks.lock().unwrap() = Err(error);
+            },
+            "Slow down",
+        ),
+        (
+            "the plugin",
+            |w| w.market.whole.store(false, Ordering::SeqCst),
+            "AUTO pairs need live market data, which is turned off (MOCHIPREP_OFFLINE=1)",
+        ),
+    ];
+    for (name, break_it, why) in cases {
+        let w = World::new().await;
+        w.has(&["SUIUSDT", "TONUSDT"]).await;
+        break_it(&w);
+        w.run().await.unwrap();
+        assert_eq!(w.pairs().await, ["SUIUSDT", "TONUSDT"], "{name}");
+        let auto = w.auto().await;
+        assert_eq!(auto.problem.as_deref(), Some(why), "{name}");
+        // Still due: it is tried again with the next cycle, and not before.
+        assert_eq!((auto.failures, auto.next_scan_at), (1, None), "{name}");
+        let (scans, cycles) = w.model.asked();
+        assert!(scans <= 1, "{name}");
+        // Without any candles that cycle has nothing to ask about either.
+        assert_eq!(cycles, usize::from(name != "every candle"), "{name}");
+        let scan = &w.scans().await[0];
+        assert_eq!(scan["outcome"], "FAILED", "{name}");
+        assert_eq!(scan["detail"], why, "{name}");
+        assert_eq!(scan["changes"], json!([]), "{name}");
+        assert_eq!(w.agent().await.consecutive_errors, 0, "{name}");
+        w.rt().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_pair_without_candles_is_left_out() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT", "TONUSDT"]).await;
+    {
+        let mut candles = w.market.candles.lock().unwrap();
+        candles.insert("SUIUSDT".into(), Err("timed out".into()));
+        candles.insert("TONUSDT".into(), Ok(29));
+        candles.insert("NEARUSDT".into(), Ok(30));
+    }
+    w.run().await.unwrap();
+    assert_eq!(w.pairs().await, ["NEARUSDT", "APTUSDT"]);
+    let scan = &w.scans().await[0];
+    assert_eq!((&scan["passed"], &scan["looked"]), (&json!(5), &json!(3)));
+    let why = |symbol: &str| {
+        let changes = scan["changes"].as_array().unwrap().iter();
+        let of = changes.filter(|c| c["symbol"] == symbol && c["change"] == "DROPPED");
+        of.map(|c| c["reason"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(why("SUIUSDT"), ["Its candles could not be loaded"]);
+    assert_eq!(why("TONUSDT"), ["Only 29 closed candles, need 30"]);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn three_failures_wait_an_interval() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT"]).await;
+    *w.model.picks.lock().unwrap() = Ok("no".into());
+    for failures in 1..=4 {
+        w.run().await.unwrap();
+        let auto = w.auto().await;
+        assert_eq!(auto.failures, failures);
+        if failures < 3 {
+            assert_eq!(auto.next_scan_at, None);
+        } else {
+            assert!(is_in(auto.next_scan_at, 4 * HOUR), "{failures}");
+            assert_eq!(w.scans().await[0]["nextScanAt"], json!(auto.next_scan_at));
+            // The time comes.
+            let due = |agent: &mut rows::Agent| {
+                agent.auto_pairs.as_mut().unwrap().next_scan_at = Some(1);
+            };
+            w.edit(due).await;
+        }
+    }
+    w.model.picks(&["TONUSDT"]);
+    w.run().await.unwrap();
+    let auto = w.auto().await;
+    assert_eq!((auto.failures, auto.problem), (0, None));
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn a_missing_key_pauses_the_agent() {
+    let w = World::new().await;
+    w.has(&["SUIUSDT"]).await;
+    w.rt()
+        .call(|r| r.delete_key("provider"))
+        .await
+        .unwrap()
+        .unwrap();
+    let why = "No API key saved for \"test\". Enter it in Settings.";
+    assert_eq!(w.run().await.unwrap_err(), why);
+    let agent = w.agent().await;
+    assert_eq!((agent.status.as_str(), agent.running), ("PAUSED", false));
+    assert_eq!(agent.status_detail, Some(format!("Auto-paused: {why}")));
+    assert_eq!(agent.symbols, ["SUIUSDT"]);
+    assert_eq!(w.model.asked(), (0, 0));
+    assert_eq!(w.scans().await[0]["outcome"], "FAILED");
+    assert!(!w.busy().await);
+
+    // Refused by the provider: the same.
+    let w = World::new().await;
+    let error = ProviderError::new(ProviderErrorCode::Auth, "Key refused");
+    *w.model.picks.lock().unwrap() = Err(error);
+    assert_eq!(w.run().await.unwrap_err(), "Key refused");
+    assert_eq!(w.agent().await.status, "PAUSED");
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stopped_scan_changes_nothing() {
+    for step in STEPS {
+        for started_again in [false, true] {
+            let name = format!("{step}, started again: {started_again}");
+            let w = World::new().await;
+            w.has(&["TONUSDT"]).await;
+            w.gate.hold(step);
+            let (ran, ()) = tokio::join!(w.run(), async {
+                w.gate.reached(1).await;
+                w.rt()
+                    .call(move |r| {
+                        r.stop_agent("agent").unwrap();
+                        if started_again {
+                            r.start_agent("agent").unwrap();
+                            // Not now: this test is about the scan that was stopped.
+                            let mut agent = r.require_agent("agent").unwrap();
+                            agent.next_run_at = Some(wall_clock() + HOUR);
+                            rows::save_agent(r.connection(), &agent).unwrap();
+                        }
+                    })
+                    .await
+                    .unwrap();
+                w.gate.open();
+            });
+            let why = "The agent was stopped while it chose its pairs";
+            assert_eq!(ran.unwrap_err(), why, "{name}");
+            let agent = w.agent().await;
+            assert_eq!(agent.symbols, ["TONUSDT"], "{name}");
+            assert_eq!(agent.auto_pairs, Some(auto()), "{name}");
+            assert_eq!(agent.running, started_again, "{name}");
+            let status = if started_again { "WAITING" } else { "IDLE" };
+            assert_eq!(agent.status, status, "{name}");
+            assert_eq!(w.added().await, ["TONUSDT"], "{name}");
+            assert_eq!(w.model.asked().1, 0, "{name}");
+            assert!(!w.busy().await, "{name}");
+            let scan = &w.scans().await[0];
+            assert_eq!(scan["outcome"], "STOPPED", "{name}");
+            // What the model call cost is not forgotten.
+            let cost = if step == "model" {
+                json!("0.001200")
+            } else {
+                Value::Null
+            };
+            assert_eq!(scan["estimatedCost"], cost, "{name}");
+            w.rt().shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_provider_frees_the_agent() {
+    for step in STEPS {
+        let w = World::new().await;
+        w.has(&["SUIUSDT"]).await;
+        *w.gate.panics.lock().unwrap() = step;
+        w.run().await.unwrap();
+        assert!(!w.busy().await, "{step}");
+        assert_eq!(w.scans().await[0]["outcome"], "FAILED", "{step}");
+        assert_eq!(w.pairs().await, ["SUIUSDT"], "{step}");
+        w.rt().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn no_secret_reaches_a_scan_record() {
+    let w = World::new().await;
+    // Cut at 200 characters, the reason would end in half a key.
+    let long = format!("{}{KEY}", "x".repeat(190));
+    let reply = json!({"picks": [
+        {"symbol": "SUIUSDT", "reason": format!("Uses {KEY}")},
+        {"symbol": "TONUSDT", "reason": long},
+        {"symbol": KEY, "reason": "x"},
+        {"symbol": "Y".repeat(500), "reason": "x"},
+    ]});
+    *w.model.picks.lock().unwrap() = Ok(reply.to_string());
+    w.run().await.unwrap();
+    let scan = w.scans().await[0].clone();
+    assert_eq!(scan["outcome"], "PICKED");
+    let text = scan.to_string();
+    assert!(!text.contains(&KEY[..9]), "{text}");
+    for change in scan["changes"].as_array().unwrap() {
+        for key in ["symbol", "reason"] {
+            assert!(change[key].as_str().unwrap().chars().count() <= 200);
+        }
+    }
+
+    let error = ProviderError::new(ProviderErrorCode::BadResponse, format!("Bad key {KEY}"));
+    *w.model.picks.lock().unwrap() = Err(error);
+    w.edit(|agent| agent.auto_pairs.as_mut().unwrap().next_scan_at = None)
+        .await;
+    w.run().await.unwrap();
+    let (scan, auto) = (w.scans().await[0].to_string(), w.auto().await);
+    assert!(scan.contains("Bad key") && !scan.contains(KEY), "{scan}");
+    assert!(!auto.problem.unwrap().contains(KEY));
+    w.rt().shutdown().await;
+}
+
+// ---- no pairs -----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn without_pairs_it_waits_for_the_next_scan() {
+    let w = World::new().await;
+    w.model.picks(&[]);
+    w.edit(|agent| agent.consecutive_errors = 2).await;
+    w.start().await;
+    let agent = w.agent().await;
+    let auto = agent.auto_pairs.clone().unwrap();
+    assert!(is_in(auto.next_scan_at, 4 * HOUR));
+    assert_eq!(agent.next_run_at, auto.next_scan_at);
+    assert_eq!((agent.status.as_str(), agent.running), ("WAITING", true));
+    assert_eq!(agent.consecutive_errors, 0);
+    assert_eq!(w.model.asked(), (1, 0));
+
+    // Started again before the next scan: it asks nothing and waits on.
+    w.start().await;
+    assert_eq!(w.agent().await.next_run_at, auto.next_scan_at);
+    assert_eq!(w.model.asked(), (1, 0));
+
+    // A scan that failed is tried again after the usual wait, since it is still due.
+    *w.model.picks.lock().unwrap() = Ok("no".into());
+    w.edit(|agent| agent.auto_pairs.as_mut().unwrap().next_scan_at = None)
+        .await;
+    w.start().await;
+    let agent = w.agent().await;
+    assert!(is_in(agent.next_run_at, 900_000), "{agent:?}");
+    assert_eq!(agent.auto_pairs.unwrap().failures, 1);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn asking_an_agent_without_pairs_says_so() {
+    let w = World::new().await;
+    let none = "This agent has no pairs now. It looks for some at its next scan.";
+    let refused = (409, json!({ "error": none }));
+    let later = |agent: &mut rows::Agent| {
+        agent.auto_pairs.as_mut().unwrap().next_scan_at = Some(wall_clock() + HOUR);
+    };
+    w.edit(later).await;
+    for (action, body) in [
+        ("run", None),
+        ("analyze", None),
+        ("message", Some(json!({"text": "Buy"}))),
+    ] {
+        let path = format!("/api/agents/agent/{action}");
+        assert_eq!(
+            send(&w.state, "POST", &path, body).await,
+            refused,
+            "{action}"
+        );
+        assert_eq!(w.agent().await.status, "IDLE");
+    }
+    assert_eq!(w.model.asked(), (0, 0));
+
+    // A scan that finds nothing says the same, and drops a message that came meanwhile.
+    w.edit(|agent| agent.auto_pairs.as_mut().unwrap().next_scan_at = None)
+        .await;
+    w.model.picks(&[]);
+    w.gate.hold("model");
+    let (ran, ()) = tokio::join!(w.run(), async {
+        w.gate.reached(1).await;
+        let waits = w.rt().message_agent("agent", "Stale".into()).await;
+        assert_eq!(waits.unwrap(), None);
+        w.gate.open();
+    });
+    assert_eq!(ran.unwrap_err(), none);
+    assert_eq!(w.agent().await.status, "IDLE");
+
+    // Neither message reaches the next cycle.
+    w.has(&["SUIUSDT"]).await;
+    let record = w.run().await.unwrap();
+    assert_eq!(record["ownerMessage"], Value::Null);
     w.rt().shutdown().await;
 }

@@ -15,6 +15,7 @@ use super::{
     },
     agents::{CycleReply, CycleTrigger},
     execution::ExecutionTarget,
+    pair_scan::{Scan, ScanStep, Then},
     Runtime,
 };
 use crate::{
@@ -30,7 +31,7 @@ use mochi_ai::{
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
-    AiAction, AiDecisionData, Candle, DataSource, NewsItem, OrderType, PaperAccount, Quote,
+    AiAction, AiDecisionData, Candle, DataSource, NewsItem, Order, OrderType, PaperAccount, Quote,
     RiskSettings, ServerEvent, Timeframe, ToastLevel,
 };
 use mochi_store::rows;
@@ -72,6 +73,8 @@ pub(super) enum Completion {
     BatchModel(Batch, Result<AiResponse, ProviderError>),
     /// An exchange answered the order or protection change of leg `.1`.
     BatchActed(Batch, usize, Box<Acted>),
+    /// A step of a scan, in which an agent chooses its own pairs.
+    Scan(Box<Scan>, ScanStep),
 }
 
 /// One cycle of an agent with several pairs. `legs[i]` trades `agent.symbols[i]`; a leg leaves
@@ -108,7 +111,7 @@ const REFUSED_REPLY_MAX: usize = 2000;
 /// Why candles could not load when the account's exchange has no running feed. Its quote is
 /// read first and is missing then too, so a cycle reaching this is a race with its plugin
 /// stopping.
-const NO_FEED: &str = "This exchange's market data is not running";
+pub(super) const NO_FEED: &str = "This exchange's market data is not running";
 
 /// Moves a refused attempt's result into `attempts`, so the record shows both tries, and
 /// clears it for the second.
@@ -163,7 +166,7 @@ fn restore_refusal(record: &mut Value) {
 
 /// Adds one model call's time, tokens and cost to a record, which may already count an earlier
 /// call of the same cycle.
-fn add_usage(
+pub(super) fn add_usage(
     record: &mut Value,
     config: &mochi_ai::ProviderConfig,
     response: &Result<AiResponse, ProviderError>,
@@ -196,7 +199,7 @@ fn add_usage(
 }
 
 /// One model call, with its time in ms. A panicking provider is an error, not a crash.
-async fn ask(
+pub(super) async fn ask(
     provider: Arc<dyn AiProvider>,
     request: &AiRequest,
 ) -> (Result<AiResponse, ProviderError>, u64) {
@@ -256,6 +259,7 @@ impl Cycle {
 impl Completion {
     pub(super) fn identity(&self) -> (String, String) {
         let c = match self {
+            Self::Scan(scan, _) => return scan.identity(),
             Self::Candles(c, _)
             | Self::Cancelled(c, _, _)
             | Self::News(c, _)
@@ -271,7 +275,7 @@ impl Completion {
     }
 }
 /// Why saving a cycle's records failed: a step of the runtime's own, or the transaction.
-enum SaveFailure {
+pub(super) enum SaveFailure {
     Api(ApiError),
     Store(StoreFailure),
 }
@@ -279,6 +283,22 @@ impl From<StoreFailure> for SaveFailure {
     fn from(e: StoreFailure) -> Self {
         SaveFailure::Store(e)
     }
+}
+
+impl SaveFailure {
+    pub(super) fn text(self, runtime: &Runtime) -> ApiError {
+        match self {
+            SaveFailure::Api(e) => e,
+            SaveFailure::Store(e) => runtime.api_error(e),
+        }
+    }
+}
+
+/// An unfilled entry of `agent_id`'s last cycle, which expires at its next.
+pub(super) fn is_stale_entry(order: &Order, agent_id: &str) -> bool {
+    order.agent_id.as_deref() == Some(agent_id)
+        && order.order_type == OrderType::Limit
+        && !order.reduce_only
 }
 
 fn clean_record(record: &mut Value, secrets: &[String]) {
@@ -362,14 +382,41 @@ impl Runtime {
         &mut self,
         id: &str,
         trigger: CycleTrigger,
-        reply: Option<CycleReply>,
+        mut reply: Option<CycleReply>,
+    ) -> Result<(), ApiError> {
+        // Only a cycle of the schedule or the owner's Run once: a position that changed, a message
+        // and an analysis are about the pairs the agent has.
+        if matches!(trigger, CycleTrigger::Schedule | CycleTrigger::RunOnce) {
+            let agent = self.require_agent(id)?;
+            if Self::scan_is_due(&agent) {
+                return self.begin_scan(agent, Then::Cycle(trigger, reply));
+            }
+        }
+        self.run_pairs(id, trigger, &mut reply)
+    }
+
+    /// A cycle on the pairs the agent has, whether or not a scan is due. `reply` is taken once the
+    /// cycle has begun: on an `Err` it is still the caller's to answer.
+    pub(super) fn run_pairs(
+        &mut self,
+        id: &str,
+        trigger: CycleTrigger,
+        reply: &mut Option<CycleReply>,
     ) -> Result<(), ApiError> {
         let mut agent = self.require_agent(id)?;
+        if agent.symbols.is_empty() {
+            if reply.is_some() || self.agents.told.contains_key(id) {
+                return Err(ApiError::conflict(
+                    "This agent has no pairs now. It looks for some at its next scan.",
+                ));
+            }
+            return self.rest_agent(id);
+        }
         let account = self.require_account(&agent.account_id)?;
         let timeframe: Timeframe =
             serde_json::from_value(json!(agent.timeframe)).map_err(|e| self.api_error(e))?;
         if agent.symbols.len() > 1 {
-            return self.begin_batch(agent, account, timeframe, trigger, reply);
+            return self.begin_batch(agent, account, timeframe, trigger, reply.take());
         }
         let now = self.market_now(account.source);
         let record = new_record(&agent, &account, now, trigger);
@@ -383,7 +430,7 @@ impl Runtime {
             record,
             source: account.source,
             timeframe,
-            reply,
+            reply: reply.take(),
             quote: None,
             analyzed_position_id: None,
             stale: false,
@@ -488,6 +535,7 @@ impl Runtime {
                 settle_acted(&mut b.legs[i].record, *acted);
                 self.advance_batch(b, i + 1)
             }
+            Completion::Scan(scan, step) => self.complete_scan(*scan, step),
         }
     }
     fn data_error(&mut self, mut c: Cycle, e: &ApiError) {
@@ -502,11 +550,7 @@ impl Runtime {
         let stale = match self.venue_open_orders(&target, &c.agent.account_id) {
             Ok(orders) => orders
                 .into_iter()
-                .filter(|order| {
-                    order.agent_id.as_deref() == Some(&c.agent.id)
-                        && order.order_type == OrderType::Limit
-                        && !order.reduce_only
-                })
+                .filter(|order| is_stale_entry(order, &c.agent.id))
                 .map(|order| order.id)
                 .collect::<Vec<_>>(),
             Err(e) => return self.data_error(c, &e),
@@ -1046,10 +1090,7 @@ impl Runtime {
                         rows::insert_decision(self.connection(), record)
                             .map_err(|e| SaveFailure::Api(self.api_error(e)))
                     })
-                    .map_err(|e| match e {
-                        SaveFailure::Api(e) => e,
-                        SaveFailure::Store(e) => self.api_error(e),
-                    });
+                    .map_err(|e| e.text(self));
                 match saved {
                     Ok(()) => {
                         replaced |= replaces.is_some();
@@ -1104,18 +1145,7 @@ impl Runtime {
                     .as_deref()
                     .map(|text| legs[0].clean(text))
                     .unwrap_or_else(|| format!("{} failed cycles in a row", a.consecutive_errors));
-                a.running = false;
-                a.status = "PAUSED".into();
-                a.next_run_at = None;
-                a.status_detail = Some(format!("Auto-paused: {detail}"));
-                let message = format!("{} auto-paused: {detail}", a.name);
-                self.notify(super::notify::NotifyKind::AgentPaused, |words, at| {
-                    super::notify_message::Message::agent_paused(words, &a.name, &detail, at)
-                });
-                self.emit(ServerEvent::Toast {
-                    level: ToastLevel::Error,
-                    message,
-                });
+                self.auto_pause(&mut a, &detail);
             } else if failed {
                 a.status = "ERROR".into();
                 a.status_detail = detail;
@@ -1166,6 +1196,21 @@ impl Runtime {
             self.stop_replay_with(e.message());
         }
         self.handle_engine_events();
+    }
+
+    /// Pauses an agent that cannot go on by itself, and tells the owner. The caller saves it.
+    pub(super) fn auto_pause(&mut self, a: &mut rows::Agent, detail: &str) {
+        a.running = false;
+        a.status = "PAUSED".into();
+        a.next_run_at = None;
+        a.status_detail = Some(format!("Auto-paused: {detail}"));
+        self.notify(super::notify::NotifyKind::AgentPaused, |words, at| {
+            super::notify_message::Message::agent_paused(words, &a.name, detail, at)
+        });
+        self.emit(ServerEvent::Toast {
+            level: ToastLevel::Error,
+            message: format!("{} auto-paused: {detail}", a.name),
+        });
     }
 
     // ---- several pairs ------------------------------------------------------------------------
@@ -1316,11 +1361,7 @@ impl Runtime {
         let stale = match self.venue_open_orders(&target, &b.legs[0].agent.account_id) {
             Ok(orders) => orders
                 .into_iter()
-                .filter(|order| {
-                    order.agent_id.as_deref() == Some(&b.legs[0].agent.id)
-                        && order.order_type == OrderType::Limit
-                        && !order.reduce_only
-                })
+                .filter(|order| is_stale_entry(order, &b.legs[0].agent.id))
                 .map(|order| (order.id, order.symbol))
                 .collect::<Vec<_>>(),
             Err(e) => {
@@ -1658,7 +1699,7 @@ fn new_record(
     let token = format!("dec_{}", uuid::Uuid::new_v4());
     json!({"id":token,"agentId":agent.id,"agentName":agent.name,"accountId":agent.account_id,"source":account.source,"venue":account.venue,"ts":now,"trigger":trigger,"providerKind":null,"model":agent.model,"symbol":agent.symbol,"timeframe":agent.timeframe,"snapshot":null,"indicators":null,"decision":null,"rawResponse":null,"validationError":null,"risk":null,"outcome":"DATA_ERROR","outcomeDetail":null,"news":null,"newsError":null,"signalExpiresAt":null,"orderId":null,"fillIds":[],"latencyMs":null,"inputTokens":null,"outputTokens":null,"estimatedCost":null,"isMock":false})
 }
-fn truncate_utf16(text: &str, max: usize) -> String {
+pub(super) fn truncate_utf16(text: &str, max: usize) -> String {
     let mut n = 0;
     text.chars()
         .take_while(|ch| {

@@ -25,6 +25,10 @@ pub enum CycleTrigger {
     Schedule,
     /// A position on one of its pairs changed while the agent waited.
     PositionChange,
+    /// The owner told the agent something. Recorded as a run by hand, as it always was; unlike
+    /// one, it never starts a scan, since the message is about the pairs the agent has.
+    #[serde(rename = "RUN_ONCE", skip_deserializing)]
+    Message,
 }
 pub(super) type CycleReply = oneshot::Sender<Result<Option<Value>, ApiError>>;
 #[derive(Default)]
@@ -139,7 +143,7 @@ impl RuntimeHandle {
                 Ok(number)
             })
             .await??;
-        let result = self.run_cycle(id.clone(), CycleTrigger::RunOnce).await;
+        let result = self.run_cycle(id.clone(), CycleTrigger::Message).await;
         if result.is_err() {
             // Only this request's message: another may have arrived meanwhile and still waits.
             self.call(move |r| {
@@ -186,7 +190,7 @@ impl RuntimeHandle {
                 done,
             };
             r.agents.told.insert(id.clone(), told);
-            if let Err(error) = r.begin_cycle(&id, CycleTrigger::RunOnce, None) {
+            if let Err(error) = r.begin_cycle(&id, CycleTrigger::Message, None) {
                 r.agents.told.remove(&id);
                 return Err(error);
             }
