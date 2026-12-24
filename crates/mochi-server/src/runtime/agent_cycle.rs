@@ -25,9 +25,10 @@ use crate::{
 use futures_util::FutureExt;
 use mochi_ai::{
     build_multi_system_prompt, build_multi_user_prompt, build_system_prompt, build_user_prompt,
-    indicator_snapshot, redact_secrets, with_news, with_no_venue_trailing, with_owner_message,
-    with_past_trades, with_ratio_only_trailing, with_refusal, with_staged_exit, with_trailing_exit,
-    AiProvider, AiRequest, AiResponse, MarketContext, ProviderError, UnprotectedFillNote,
+    indicator_snapshot, redact_secrets, with_leaving_pairs, with_news, with_no_venue_trailing,
+    with_owner_message, with_past_trades, with_ratio_only_trailing, with_refusal, with_staged_exit,
+    with_trailing_exit, AiProvider, AiRequest, AiResponse, MarketContext, ProviderError,
+    UnprotectedFillNote,
 };
 use mochi_core::paper::{PaperStore, StoreFailure};
 use mochi_domain::{
@@ -384,6 +385,7 @@ impl Runtime {
         trigger: CycleTrigger,
         mut reply: Option<CycleReply>,
     ) -> Result<(), ApiError> {
+        self.drop_left_pairs(id)?;
         // Only a cycle of the schedule or the owner's Run once: a position that changed, a message
         // and an analysis are about the pairs the agent has.
         if matches!(trigger, CycleTrigger::Schedule | CycleTrigger::RunOnce) {
@@ -647,6 +649,8 @@ impl Runtime {
         let system = with_no_venue_trailing(system, venue_trails);
         let system = with_ratio_only_trailing(system, spread_ok);
         let system = with_past_trades(system, agent.learn_from_trades, trailing);
+        let auto = agent.auto_pairs.as_ref();
+        let system = with_leaving_pairs(system, auto.map_or(&[], |auto| &auto.leaving));
         (with_news(system, reads_news(agent, source)), trailing)
     }
     fn begin_model(&mut self, mut c: Cycle, context: MarketContext) {

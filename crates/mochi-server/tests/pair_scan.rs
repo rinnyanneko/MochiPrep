@@ -262,7 +262,9 @@ impl AiProvider for Model {
 
 /// The pairs a cycle's prompt has market data of.
 fn asked_about(prompt: &str) -> Vec<String> {
-    let entries = prompt.split("{\"symbol\":\"").skip(1);
+    // A second try quotes the refused reply after the market data.
+    let data = prompt.split("Your previous reply was refused").next();
+    let entries = data.unwrap().split("{\"symbol\":\"").skip(1);
     entries
         .map(|entry| entry.split('"').next().unwrap().to_string())
         .collect()
@@ -1457,5 +1459,260 @@ async fn asking_an_agent_without_pairs_says_so() {
     w.has(&["SUIUSDT"]).await;
     let record = w.run().await.unwrap();
     assert_eq!(record["ownerMessage"], Value::Null);
+    w.rt().shutdown().await;
+}
+
+// ---- leaving pairs ------------------------------------------------------------------------------
+
+impl World {
+    /// Gives the agent `pairs`, of which it is leaving `leaving`, and no scan due.
+    async fn leaves(&self, pairs: &'static [&'static str], leaving: &'static [&'static str]) {
+        self.has(pairs).await;
+        self.edit(|agent| {
+            let auto = agent.auto_pairs.as_mut().unwrap();
+            auto.leaving = leaving.iter().map(|s| s.to_string()).collect();
+            auto.next_scan_at = Some(wall_clock() + HOUR);
+        })
+        .await;
+    }
+
+    /// The owner closes the position on `symbol`.
+    async fn close(&self, symbol: &'static str) {
+        // All of what `order` opened.
+        let order = json!({
+            "accountId": self.account, "clientOrderId": format!("close-{symbol}"),
+            "symbol": symbol, "side": "SELL", "type": "MARKET", "quantity": "0.01",
+            "leverage": 2, "reduceOnly": true,
+        });
+        let closed = self.ok("POST", "/api/orders", Some(order)).await;
+        assert_eq!(closed["order"]["status"], "FILLED", "{closed}");
+    }
+
+    /// What the model answers a cycle about `symbol`.
+    fn decide(&self, symbol: &str, action: &str, stop: Option<f64>, take: Option<f64>) {
+        let decision = decision(symbol, action, stop, take);
+        self.model
+            .decisions
+            .lock()
+            .unwrap()
+            .insert(symbol.into(), decision);
+    }
+
+    /// The suggestions that wait for the owner, as `symbol action`.
+    async fn waiting(&self) -> Vec<String> {
+        let mut waiting: Vec<String> = self
+            .rt()
+            .call(|r| rows::list_pending_signals(r.connection()).unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let row: Value = serde_json::from_str(row.get()).unwrap();
+                let text = |v: &Value| v.as_str().unwrap().to_string();
+                format!(
+                    "{} {}",
+                    text(&row["symbol"]),
+                    text(&row["decision"]["action"])
+                )
+            })
+            .collect();
+        waiting.sort();
+        waiting
+    }
+}
+
+const LEAVING: &str = "The agent is leaving this pair, so it may only hold, protect or close";
+
+#[tokio::test]
+async fn a_leaving_pair_only_closes() {
+    // One pair and several are asked about in two ways.
+    for pairs in [&["SUIUSDT"][..], &["SUIUSDT", "TONUSDT"]] {
+        let w = World::new().await;
+        w.leaves(pairs, &["SUIUSDT"]).await;
+        w.order("SUIUSDT", None, None).await;
+        let quantity = async || {
+            let path = format!("/api/accounts/{}/positions", w.account);
+            let positions = w.ok("GET", &path, None).await;
+            let open = positions.as_array().unwrap().iter();
+            let of = open.filter(|p| p["symbol"] == "SUIUSDT");
+            of.map(|p| p["quantity"].clone()).collect::<Vec<_>>()
+        };
+        for (action, stop, take) in [("LONG", 69000., 72000.), ("SHORT", 71000., 68000.)] {
+            w.decide("SUIUSDT", action, Some(stop), Some(take));
+            let record = w.run().await.unwrap();
+            assert_eq!(record["outcome"], "RISK_REJECTED", "{action}: {record}");
+            let why = json!([format!("Pair kept: {LEAVING}")]);
+            assert_eq!(record["risk"]["rejectionReasons"], why);
+            assert_eq!(record["risk"]["checks"][0]["id"], "leaving");
+            assert_eq!(quantity().await, ["0.01"], "{action}");
+        }
+        let request = w.model.cycles.lock().unwrap()[0].clone();
+        let told = "The agent is leaving these pairs: SUIUSDT.";
+        assert!(request.system.contains(told), "{}", request.system);
+        for (action, stop, outcome) in [
+            ("HOLD", None, "HOLD"),
+            ("PROTECT", Some(69000.), "EXECUTED"),
+            ("CLOSE", None, "EXECUTED"),
+        ] {
+            w.decide("SUIUSDT", action, stop, None);
+            let record = w.run().await.unwrap();
+            assert_eq!(record["outcome"], outcome, "{action}: {record}");
+        }
+        assert!(quantity().await.is_empty());
+        w.rt().shutdown().await;
+    }
+
+    // An agent that leaves nothing reads what it always read.
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT"], &[]).await;
+    w.run().await.unwrap();
+    let request = w.model.cycles.lock().unwrap()[0].clone();
+    assert!(!request.system.contains("leaving"), "{}", request.system);
+    w.rt().shutdown().await;
+}
+
+/// One that waited since before the pair was left, and was not retired.
+#[tokio::test]
+async fn an_older_suggestion_on_a_leaving_pair_is_refused() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT"], &[]).await;
+    w.edit(|agent| agent.execution_mode = "SIGNAL".into()).await;
+    w.decide("SUIUSDT", "LONG", Some(69000.), Some(72000.));
+    let suggestion = w.run().await.unwrap();
+    assert_eq!(suggestion["outcome"], "SIGNAL");
+    w.edit(|agent| agent.auto_pairs.as_mut().unwrap().leaving = agent.symbols.clone())
+        .await;
+    let id = suggestion["id"].as_str().unwrap();
+    let done = w.rt().execute_signal(id).await.unwrap();
+    assert_eq!(done["outcome"], "RISK_REJECTED", "{done}");
+    assert!(done["outcomeDetail"].as_str().unwrap().contains(LEAVING));
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn a_leaving_pair_goes_once_flat() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT", "TONUSDT"], &["SUIUSDT"]).await;
+    w.edit(|agent| agent.execution_mode = "SIGNAL".into()).await;
+    w.order("SUIUSDT", None, None).await;
+    w.decide("SUIUSDT", "CLOSE", None, None);
+    w.run().await.unwrap();
+    assert_eq!(w.pairs().await, ["SUIUSDT", "TONUSDT"]);
+    assert_eq!(w.waiting().await, ["SUIUSDT CLOSE"]);
+
+    w.close("SUIUSDT").await;
+    // Any cycle, not only one that may scan.
+    let record = w.trigger(CycleTrigger::Analyze).await.unwrap();
+    assert_eq!(record["symbol"], "TONUSDT");
+    assert_eq!(w.pairs().await, ["TONUSDT"]);
+    assert!(w.auto().await.leaving.is_empty());
+    assert!(w.waiting().await.is_empty());
+    let asked = w.model.cycles.lock().unwrap().last().unwrap().clone();
+    assert_eq!(asked_about(&asked.user), ["TONUSDT"]);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn it_stays_while_an_entry_is_open() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT", "TONUSDT"], &["SUIUSDT"]).await;
+    w.order("SUIUSDT", Some("60000"), None).await;
+    w.run().await.unwrap();
+    assert_eq!(w.pairs().await, ["SUIUSDT", "TONUSDT"]);
+    assert_eq!(w.auto().await.leaving, ["SUIUSDT"]);
+    // An order that can only close does not bring a position back.
+    w.rt()
+        .call(|r| {
+            let sql = "UPDATE orders SET reduce_only=1";
+            r.connection().execute(sql, []).unwrap();
+        })
+        .await
+        .unwrap();
+    w.run().await.unwrap();
+    assert_eq!(w.pairs().await, ["TONUSDT"]);
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn picked_again_it_is_a_normal_pair() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT"], &["SUIUSDT"]).await;
+    w.order("SUIUSDT", None, None).await;
+    w.edit(|agent| agent.auto_pairs.as_mut().unwrap().next_scan_at = None)
+        .await;
+    w.model.picks(&["SUIUSDT"]);
+    w.decide("SUIUSDT", "LONG", Some(69000.), Some(72000.));
+    let record = w.run().await.unwrap();
+    assert!(w.auto().await.leaving.is_empty());
+    assert_ne!(record["risk"]["checks"][0]["id"], "leaving", "{record}");
+    w.rt().shutdown().await;
+}
+
+#[tokio::test]
+async fn suggestions_on_dropped_pairs_are_retired() {
+    for (held, stays) in [("LONG", false), ("CLOSE", true)] {
+        let w = World::new().await;
+        w.leaves(&["SUIUSDT", "TONUSDT", "NEARUSDT"], &[]).await;
+        w.edit(|agent| agent.execution_mode = "SIGNAL".into()).await;
+        if held == "CLOSE" {
+            w.order("SUIUSDT", None, None).await;
+        }
+        for (symbol, action) in [
+            ("SUIUSDT", held),
+            ("TONUSDT", "LONG"),
+            ("NEARUSDT", "SHORT"),
+        ] {
+            let (stop, take) = match action {
+                "LONG" => (Some(69000.), Some(72000.)),
+                "SHORT" => (Some(71000.), Some(68000.)),
+                _ => (None, None),
+            };
+            w.decide(symbol, action, stop, take);
+        }
+        w.run().await.unwrap();
+        assert_eq!(w.waiting().await.len(), 3, "{held}");
+        if held == "LONG" {
+            // The owner goes in without the suggestion, which waits on.
+            w.order("SUIUSDT", None, None).await;
+        }
+
+        // SUI is held but not picked, TON is gone, NEAR stays.
+        w.model.decisions.lock().unwrap().clear();
+        w.model.picks(&["NEARUSDT"]);
+        w.edit(|agent| agent.auto_pairs.as_mut().unwrap().next_scan_at = None)
+            .await;
+        w.run().await.unwrap();
+        assert_eq!(w.pairs().await, ["SUIUSDT", "NEARUSDT"]);
+        let mut left = vec!["NEARUSDT SHORT"];
+        if stays {
+            left.push("SUIUSDT CLOSE");
+        }
+        assert_eq!(w.waiting().await, left);
+        let decisions = w.ok("GET", "/api/decisions", None).await;
+        let all = decisions.as_array().unwrap();
+        let retired = all.iter().find(|d| d["outcome"] == "SIGNAL_EXPIRED");
+        let why = "The agent no longer trades this pair";
+        assert_eq!(retired.unwrap()["outcomeDetail"], why);
+        w.rt().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn the_last_pair_leaves() {
+    let w = World::new().await;
+    w.leaves(&["SUIUSDT"], &["SUIUSDT"]).await;
+    w.order("SUIUSDT", None, None).await;
+    w.start().await;
+    assert_eq!(w.model.asked(), (0, 1));
+    // The position the agent watches changes, which begins a cycle long before the next is due.
+    w.close("SUIUSDT").await;
+    until("the pair to leave", async || w.pairs().await.is_empty()).await;
+    until("the cycle to end", async || !w.busy().await).await;
+    let agent = w.agent().await;
+    let auto = agent.auto_pairs.unwrap();
+    assert!(auto.leaving.is_empty());
+    assert_eq!((agent.status.as_str(), agent.running), ("WAITING", true));
+    assert_eq!(agent.next_run_at, auto.next_scan_at);
+    assert_eq!(w.model.asked(), (0, 1));
     w.rt().shutdown().await;
 }

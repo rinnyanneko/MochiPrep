@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use super::agent_cycle::{
     add_usage, ask, is_stale_entry, truncate_utf16, Completion, SaveFailure, NO_FEED,
 };
+use super::agent_execution::PAIR_GONE;
 use super::agents::{CycleReply, CycleTrigger};
 use super::ai_api::HOUR_MS;
 use super::execution::ExecutionTarget;
@@ -82,7 +83,7 @@ pub(super) enum ScanStep {
 enum Next {
     Market(Arc<dyn LiveFeed>),
     Candles(Arc<dyn LiveFeed>, Vec<Candidate>),
-    Model(Arc<dyn AiProvider>, ProviderConfig, AiRequest),
+    Model(Arc<dyn AiProvider>, ProviderConfig, Box<AiRequest>),
     End(End),
 }
 
@@ -394,7 +395,7 @@ impl Runtime {
             ),
             context: None,
         };
-        Ok(Next::Model(provider, config, request))
+        Ok(Next::Model(provider, config, Box::new(request)))
     }
 
     /// Gives the agent the picks it can have. Everything here is one step of the actor, up to the
@@ -598,7 +599,6 @@ impl Runtime {
     fn save_scan(&mut self, scan: &mut Scan, end: &End) -> Result<(), ApiError> {
         let mut agent = self.require_agent(&scan.agent.id)?;
         let now = unix_ms();
-        let mut dropped = Vec::new();
         if let Some(auto) = &mut agent.auto_pairs {
             let next = now + i64::from(auto.scan_hours) * HOUR_MS;
             match end {
@@ -621,8 +621,6 @@ impl Runtime {
         }
         let (outcome, detail) = match end {
             End::Settled(outcome, settled) => {
-                dropped = agent.symbols.clone();
-                dropped.retain(|symbol| !settled.symbols.contains(symbol));
                 agent.set_pairs(settled.symbols.clone());
                 let mut changes = settled.changes.clone();
                 for change in changes.iter_mut().filter(|c| c.reason == NOT_PICKED) {
@@ -641,18 +639,74 @@ impl Runtime {
         if let (End::Critical(_), Some(detail)) = (end, &detail) {
             self.auto_pause(&mut agent, detail);
         }
+        if matches!(end, End::Stopped) {
+            return rows::insert_pair_scan(self.connection(), &scan.record)
+                .map_err(|e| self.api_error(e));
+        }
+        self.save_pairs(&agent, &scan.agent.symbols, Some(&scan.record))
+    }
+
+    /// Lets go of the pairs `id` is leaving on which nothing is open any more: no position, and no
+    /// order that could open one.
+    pub(super) fn drop_left_pairs(&mut self, id: &str) -> Result<(), ApiError> {
+        let mut agent = self.require_agent(id)?;
+        let Some(auto) = agent.auto_pairs.as_mut().filter(|a| !a.leaving.is_empty()) else {
+            return Ok(());
+        };
+        let store = self.engine.store();
+        let positions = store.list_open_positions(&agent.account_id);
+        let positions = positions.map_err(|e| self.api_error(e))?;
+        let orders = store.list_open_orders(&agent.account_id);
+        let orders = orders.map_err(|e| self.api_error(e))?;
+        let open = |symbol: &String| {
+            positions.iter().any(|p| p.symbol == *symbol)
+                || orders.iter().any(|o| o.symbol == *symbol && !o.reduce_only)
+        };
+        let (stay, gone): (Vec<_>, Vec<_>) = auto.leaving.drain(..).partition(open);
+        auto.leaving = stay;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let before = agent.symbols.clone();
+        let mut left = before.clone();
+        left.retain(|symbol| !gone.contains(symbol));
+        agent.set_pairs(left);
+        self.save_pairs(&agent, &before, None)
+    }
+
+    /// Saves `agent`, which had the pairs `before`, and with it the `scan` that changed them. What
+    /// the agent knew of a pair it has no more is forgotten, and the suggestions it may not follow
+    /// any more are over.
+    fn save_pairs(
+        &mut self,
+        agent: &rows::Agent,
+        before: &[String],
+        scan: Option<&Value>,
+    ) -> Result<(), ApiError> {
+        let mut dropped = before.to_vec();
+        dropped.retain(|symbol| !agent.symbols.contains(symbol));
+        let leaving = agent.auto_pairs.as_ref().map_or(&[][..], |a| &a.leaving);
+        let is_over = |suggestion: &Value| {
+            let of = |symbols: &[String]| symbols.iter().any(|s| suggestion["symbol"] == **s);
+            let action = &suggestion["decision"]["action"];
+            let enters = *action == "LONG" || *action == "SHORT";
+            suggestion["agentId"] == *agent.id && (of(&dropped) || enters && of(leaving))
+        };
         self.engine
             .store()
             .transaction(|| -> Result<(), SaveFailure> {
                 let api = |e| SaveFailure::Api(self.api_error(e));
-                if !matches!(end, End::Stopped) {
-                    rows::save_agent(self.connection(), &agent).map_err(api)?;
+                rows::save_agent(self.connection(), agent).map_err(api)?;
+                self.retire_signal_rows(is_over, PAIR_GONE)
+                    .map_err(SaveFailure::Api)?;
+                match scan {
+                    Some(scan) => rows::insert_pair_scan(self.connection(), scan).map_err(api),
+                    None => Ok(()),
                 }
-                rows::insert_pair_scan(self.connection(), &scan.record).map_err(api)
             })
             .map_err(|e| e.text(self))?;
         self.forget_pairs(&agent.id, &dropped);
-        self.invalidate(&[mochi_domain::Topic::Agents]);
+        self.invalidate(&[mochi_domain::Topic::Agents, mochi_domain::Topic::Decisions]);
         Ok(())
     }
 
