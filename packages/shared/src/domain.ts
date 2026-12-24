@@ -585,15 +585,37 @@ export interface PastTrades {
   recent: { side: 'LONG' | 'SHORT'; minutesHeld: number; netPnl: string }[];
 }
 
+/** How an agent that chooses its own pairs (AUTO) looks for them. */
+export interface AutoPairsSettings {
+  maxPairs: number;
+  /** How long it keeps what a scan found. */
+  scanHours: 1 | 4 | 12 | 24;
+  /** Pairs a scan never picks. */
+  exclude: SymbolId[];
+}
+
+export interface AutoPairs extends AutoPairsSettings {
+  /** Null: due now, with the next cycle. */
+  nextScanAt: number | null;
+  /** Scans that failed in a row. */
+  failures: number;
+  /** Dropped pairs that still have a position or an order: the agent only closes or protects these. */
+  leaving: SymbolId[];
+  /** Why the last scan failed. */
+  problem: string | null;
+}
+
 export interface Agent {
   id: string;
   name: string;
   providerId: string;
   model: string;
-  /** The first of `symbols`. */
+  /** The first of `symbols`; empty for an AUTO agent that has none now. */
   symbol: SymbolId;
   /** Every pair the agent trades, in the order picked. One model call decides them all. */
   symbols: SymbolId[];
+  /** Set for an agent that chooses its own pairs. */
+  autoPairs?: AutoPairs;
   timeframe: Timeframe;
   strategy: string;
   accountId: string;
@@ -615,6 +637,36 @@ export interface Agent {
   consecutiveErrors: number;
   isDemo: boolean;
   createdAt: number;
+}
+
+/** What a scan did with one pair, and why. */
+export interface PairChange {
+  symbol: SymbolId;
+  /** LEAVING: dropped, and still held, so it goes once it is flat. SKIPPED: picked, and could not be used. */
+  change: 'ADDED' | 'KEPT' | 'LEAVING' | 'DROPPED' | 'SKIPPED';
+  /** From the model for a pair it picked, otherwise from the core. */
+  reason: string;
+}
+
+/** `GET /api/agents/{id}/scans`: one look of an AUTO agent for its pairs. */
+export interface PairScan extends Pick<DecisionRecord, 'model' | 'rawResponse' | 'latencyMs' | 'inputTokens' | 'outputTokens' | 'estimatedCost'> {
+  id: string;
+  agentId: string;
+  ts: number;
+  trigger: 'SCHEDULE' | 'RUN_ONCE' | 'SCAN_NOW';
+  /** NO_SLOTS: what it holds fills its maximum, so nothing was looked at. */
+  outcome: 'PICKED' | 'NO_PAIRS' | 'NO_SLOTS' | 'FAILED' | 'STOPPED';
+  /** Why it failed. */
+  detail: string | null;
+  /** How many pairs the exchange has, how many passed the filter, and how many the model was shown. */
+  market: number;
+  passed: number;
+  looked: number;
+  maxPairs: number | null;
+  changes: PairChange[];
+  /** Null: due with the next cycle. */
+  nextScanAt: number | null;
+  providerKind: ProviderKind | null;
 }
 
 /** How risky a template's author calls it. A label to choose by: the risk settings are what limits an agent. */
