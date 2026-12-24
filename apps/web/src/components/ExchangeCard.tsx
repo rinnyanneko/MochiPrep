@@ -138,8 +138,8 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
     }
   };
 
-  const limit = (label: string, key: 'maxNotional' | 'maxLeverage' | 'maxDailyLossPct' | 'maxOpenPositions') => (
-    <Field label={label}>
+  const limit = (label: string, key: 'maxNotional' | 'maxLeverage' | 'maxDailyLossPct' | 'maxOpenPositions' | 'maxRiskPerTradePct', about?: { hint: string; className: string }) => (
+    <Field label={label} {...about}>
       <Input type="number" min={0} step="any" value={limits[key]} onChange={(e) => setLimits({ ...limits, [key]: Number(e.target.value) })} />
     </Field>
   );
@@ -177,11 +177,12 @@ export function ConnectForm({ target, preset, onClose }: { target: ConnectTarget
         </label>
       </div>
       <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Account ceilings')}</h3>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {limit(t('Max per order (USDT)'), 'maxNotional')}
         {limit(t('Max leverage (x)'), 'maxLeverage')}
         {limit(t('Max daily loss (%)'), 'maxDailyLossPct')}
         {limit(t('Max positions'), 'maxOpenPositions')}
+        {limit(t('Risk per trade (%)'), 'maxRiskPerTradePct', { hint: t('Agents only: how much of the equity a trade may lose at its stop loss. It decides how large their positions are.'), className: 'col-span-2' })}
       </div>
       <p className="mt-3 text-xs text-ink-3">
         {t('Enforced on every order from you or any agent. A stop loss is always required. The key must be Trade only: a key with withdrawal permission is refused.')}
@@ -210,6 +211,17 @@ function ConnectDialog({ target, preset, onClose }: { target: ConnectTarget; pre
     <Dialog open onOpenChange={onClose} title={preset ? t('Reconnect {name}', { name: preset.name }) : t('Connect {name}', { name: target.name })} description={t('Credentials stay in backend memory unless you save them encrypted below. Unsaved, you enter them again after a restart.')} wide>
       <ConnectForm target={target} preset={preset} onClose={onClose} />
     </Dialog>
+  );
+}
+
+/** The account's ceilings, as the arm dialog restates them before real orders are allowed. */
+export function ArmLimits({ limits }: Readonly<{ limits: RiskSettings }>) {
+  return (
+    <ul className="mb-3 space-y-1 text-[13px] text-ink-2">
+      <li>{t('Up to {maxNotional} USDT per order, {maxLeverage}x leverage', { maxNotional: limits.maxNotional, maxLeverage: limits.maxLeverage })}</li>
+      <li>{t('Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss', { maxOpenPositions: limits.maxOpenPositions, maxDailyLossPct: limits.maxDailyLossPct })}</li>
+      <li>{t('Agents size each trade to lose at most {maxRiskPerTradePct}% of the equity at its stop loss', { maxRiskPerTradePct: limits.maxRiskPerTradePct })}</li>
+    </ul>
   );
 }
 
@@ -243,10 +255,7 @@ export function ArmDialog({ status, onClose, onArmed, reason }: Readonly<{ statu
   return (
     <Dialog open onOpenChange={close} title={t('Arm {name}?', { name: status.name })} description={t('Arming allows real orders from you and from running agents. It ends at Stop All, Disarm, or a backend restart, even when the key is saved.')}>
       {reason && <p className="mb-3 text-[13px] text-ink-2" data-testid="arm-reason">{reason}</p>}
-      <ul className="mb-3 space-y-1 text-[13px] text-ink-2">
-        <li>{t('Up to {maxNotional} USDT per order, {maxLeverage}x leverage', { maxNotional: status.limits.maxNotional, maxLeverage: status.limits.maxLeverage })}</li>
-        <li>{t('Up to {maxOpenPositions} positions, new orders stop after a {maxDailyLossPct}% daily loss', { maxOpenPositions: status.limits.maxOpenPositions, maxDailyLossPct: status.limits.maxDailyLossPct })}</li>
-      </ul>
+      <ArmLimits limits={status.limits} />
       <p className="mb-3 rounded-md bg-down-soft px-3 py-2 text-[13px] font-semibold text-down" data-testid="arm-dyor">{t(DYOR_NOTICE)}</p>
       <Field label={t('Type {phrase} to confirm', { phrase: ARM_PHRASE })}>
         <Input autoComplete="off" value={phrase} onChange={(e) => setPhrase(e.target.value)} aria-label={t('Arm confirmation')} />

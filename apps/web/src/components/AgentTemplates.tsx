@@ -4,6 +4,7 @@ import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTempl
 import { ExportDialog } from '@/components/ExportDialog';
 import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
+import { tighterCeilings } from '@/lib/ceilings';
 import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, RISK_LEVELS, riskLevelLabel, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
 import { attempt, useApp, useQuery } from '@/store';
 import { t, tn } from '@/lib/i18n';
@@ -28,14 +29,16 @@ function trailingNote(trails: boolean, allowed: boolean, staged: boolean): strin
   return t('Off: this agent cannot set, change or remove trailing stops.');
 }
 
-/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. */
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean }>) {
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. `ceilings` are the limits of the agent's account: each one below the agent's own is named under its field, since it is the one that applies. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true, ceilings }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean; ceilings?: RiskSettings | null }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
   const staged = stages ? value.risk.stagedTrailingExit : undefined;
+  const tighter = tighterCeilings(value.risk, ceilings);
   const number = (label: string, key: keyof RiskSettings) => (
     <Field label={label}>
       <Input type="number" step="any" min={0} value={value.risk[key] as number} onChange={(e) => setRisk({ [key]: Number(e.target.value) })} />
+      {tighter[key] !== undefined && <span className="mt-1 block text-[11px] text-warn" data-testid="ceiling-note">{t("The account's ceiling applies: {ceiling}", { ceiling: tighter[key] })}</span>}
     </Field>
   );
   const replay = source === 'REPLAY';
