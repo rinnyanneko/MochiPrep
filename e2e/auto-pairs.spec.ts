@@ -10,7 +10,8 @@ const LISTS = [
 ];
 const stubLists = async (page: Page) => {
   await page.route('**/api/instruments/lists', (route) => route.fulfill({ json: LISTS }));
-  await page.route('**/api/instruments/available', (route) => route.fulfill({ json: ['BTCUSDT', 'DOGEUSDT', 'SUIUSDT'].map((symbol) => ({ symbol })) }));
+  // As the core does: without the owner's own pairs.
+  await page.route('**/api/instruments/available', (route) => route.fulfill({ json: ['DOGEUSDT', 'SUIUSDT'].map((symbol) => ({ symbol })) }));
 };
 
 const agent = {
@@ -78,8 +79,9 @@ test('a new agent on AUTO is saved with its settings and no pairs', async ({ pag
   await form.getByPlaceholder('Careful Kinako').fill('Scout Mochi');
   await form.getByLabel('AI provider').selectOption({ label: 'E2E model' });
   const auto = form.getByRole('button', { name: 'AUTO', exact: true });
-  await auto.click();
+  await auto.press('Space');
   await expect(auto).toHaveAttribute('aria-pressed', 'true');
+  await expect(auto).toBeFocused();
   await expect(form.getByText('Pairs (chosen by the agent)')).toBeVisible();
   await expect(form.getByRole('button', { name: 'BTC', exact: true })).toHaveCount(0);
   await expect(form.getByLabel('At most')).toHaveValue('5');
@@ -90,20 +92,23 @@ test('a new agent on AUTO is saved with its settings and no pairs', async ({ pag
   await never.fill('dgoe');
   await never.press('Enter');
   await expect(form.getByText('OKX does not list DGOEUSDT.')).toBeVisible();
-  await never.fill('doge');
-  await never.press('Enter');
-  await expect(form.getByTestId('never-choose')).toHaveText('DOGEUSDT');
+  for (const pair of ['btc', 'doge']) {
+    await never.fill(pair);
+    await never.press('Enter');
+  }
+  await expect(form.getByTestId('never-choose')).toHaveText('BTCUSDTDOGEUSDT');
 
   // Off and on again: the pairs are back as they were picked, and so are the settings.
-  await auto.click();
+  await auto.press('Space');
+  await expect(auto).toBeFocused();
   await expect(form.getByRole('button', { name: 'BTC', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await auto.click();
   await expect(form.getByLabel('At most')).toHaveValue('3');
-  await expect(form.getByTestId('never-choose')).toHaveText('DOGEUSDT');
+  await expect(form.getByTestId('never-choose')).toHaveText('BTCUSDTDOGEUSDT');
   await form.getByRole('button', { name: 'Create agent' }).click();
   await expect(form).toHaveCount(0);
   expect(sent.map((s) => s.url)).toEqual(['/api/accounts', '/api/agents']);
-  expect(sent[1]!.body).toMatchObject({ accountId: 'live-new', symbols: [], autoPairs: { maxPairs: 3, scanHours: 12, exclude: ['DOGEUSDT'] } });
+  expect(sent[1]!.body).toMatchObject({ accountId: 'live-new', symbols: [], autoPairs: { maxPairs: 3, scanHours: 12, exclude: ['BTCUSDT', 'DOGEUSDT'] } });
 });
 
 test('AUTO waits for the pair lists, so no account is made for an agent that may be refused', async ({ page, request }) => {
@@ -132,6 +137,31 @@ test('AUTO waits for the pair lists, so no account is made for an agent that may
   await form.getByRole('button', { name: 'Retry' }).click();
   await expect(create).toBeEnabled();
   await expect(form.getByText('Lists are out')).toHaveCount(0);
+});
+
+test('a pair to leave out is taken only once the exchange has said what it lists', async ({ page, request }) => {
+  await seed(request);
+  await stubLists(page);
+  let broken = true;
+  await page.route('**/api/instruments/available', (route) => (broken ? route.fulfill({ status: 400, json: { error: 'The exchange is out' } }) : route.fallback()));
+  await openLive(page);
+  await page.getByRole('button', { name: 'New agent' }).first().click();
+  const form = page.getByRole('dialog');
+  await form.getByRole('button', { name: 'AUTO', exact: true }).click();
+  const never = form.getByLabel('Pair never to choose');
+  const add = form.getByRole('button', { name: 'Add pair' });
+  await never.fill('doge/usdt');
+  await expect(form.getByText('The exchange is out')).toBeVisible();
+  await expect(add).toBeDisabled();
+  await never.press('Enter');
+  await expect(form.getByTestId('never-choose')).toHaveCount(0);
+  broken = false;
+  await form.getByRole('button', { name: 'Retry' }).click();
+  await add.click();
+  await expect(form.getByText('OKX does not list DOGE/USDT.')).toBeVisible();
+  await never.fill('doge');
+  await add.click();
+  await expect(form.getByTestId('never-choose')).toHaveText('DOGEUSDT');
 });
 
 test('an edit keeps AUTO, and an account that cannot do it turns it off and says so', async ({ page, request }) => {
@@ -219,16 +249,16 @@ test('a scan is an entry among the decisions', async ({ page, request }) => {
   expect(asked).toBe(1);
 });
 
-test("another agent's scans never show under this one, and a long reason stays inside the page", async ({ page, request }) => {
+test("another agent's scans never show under this one, and long texts from outside stay inside the page", async ({ page, request }) => {
+  const long = 'x'.repeat(200);
   await seed(request);
   await stubLists(page);
   await stubAgent(page);
-  await page.route('**/api/agents', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: [agent, { ...agent, id: 'auto-2', name: 'Slow Mochi' }] }) : route.fallback()));
+  await page.route('**/api/agents', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: [{ ...agent, autoPairs: { ...agent.autoPairs, problem: long } }, { ...agent, id: 'auto-2', name: 'Slow Mochi', statusDetail: long }] }) : route.fallback()));
   await page.route('**/api/decisions?agentId=auto-**', (route) => route.fulfill({ json: [] }));
-  const reason = 'x'.repeat(200);
   const one = {
     id: 's1', agentId: 'auto-1', ts: Date.now() - 1_000, trigger: 'RUN_ONCE', outcome: 'PICKED', detail: null, market: 288, passed: 33, looked: 24, maxPairs: 3,
-    changes: [{ symbol: 'SUIUSDT', change: 'ADDED', reason }], nextScanAt: null, providerKind: 'OPENAI', model: 'momentum', rawResponse: null,
+    changes: [{ symbol: 'SUIUSDT', change: 'ADDED', reason: long }, { symbol: long, change: 'SKIPPED', reason: 'It was not offered this pair' }], nextScanAt: null, providerKind: 'OPENAI', model: 'momentum', rawResponse: null,
     latencyMs: 40, inputTokens: 900, outputTokens: 80, estimatedCost: null,
   };
   await page.route('**/api/agents/auto-1/scans', (route) => route.fulfill({ json: [one] }));
@@ -242,9 +272,12 @@ test("another agent's scans never show under this one, and a long reason stays i
   const card = (name: string) => page.getByText(name, { exact: true }).first();
   await card('Scout Mochi').click();
   await expect(page.getByTestId('scan-row')).toHaveCount(1);
-  await expect(page.getByTestId('scan-detail')).toContainText(reason);
+  await expect(page.getByTestId('scan-detail')).toContainText(long);
   await page.setViewportSize({ width: 375, height: 812 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  // What scrolls is `main`, and the detail's card.
+  const wider = (selector: string) => page.evaluate((s) => { const e = document.querySelector(s)!; return e.scrollWidth - e.clientWidth; }, selector);
+  expect(await wider('main')).toBe(0);
+  expect(await wider(':has(> [data-testid="scan-detail"])')).toBe(0);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await card('Slow Mochi').click();

@@ -33,10 +33,12 @@ export const entryId = (entry: AgentEntry): string => record(entry).id;
 /**
  * Both newest first. The decisions were asked for with `limit`, so when they reach it, scans older
  * than the oldest of them are left out: the list would look as if the agent had decided nothing since.
+ * The newest scan always stays, since it says why the agent has these pairs. Many pairs on a short
+ * schedule reach the limit within hours, long before the next scan.
  */
 export function agentEntries(decisions: DecisionRecord[], scans: PairScan[], limit: number): AgentEntry[] {
   const from = decisions.length >= limit ? decisions.at(-1)!.ts : -Infinity;
-  const all: AgentEntry[] = [...decisions.map((decision) => ({ decision })), ...scans.filter((scan) => scan.ts >= from).map((scan) => ({ scan }))];
+  const all: AgentEntry[] = [...decisions.map((decision) => ({ decision })), ...scans.filter((scan, n) => n === 0 || scan.ts >= from).map((scan) => ({ scan }))];
   // The sort is stable, so of two in the same millisecond the decision stays first: it came after.
   return all.sort((a, b) => record(b).ts - record(a).ts);
 }

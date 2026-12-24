@@ -199,6 +199,8 @@ describe('a scan among the decisions', () => {
     const decisions = [decision('d3', 30), decision('d2', 20)];
     expect(ids(decisions, scans, 2)).toEqual(['d3', 'd2', 's2']);
     expect(ids(decisions, scans, 3)).toEqual(['d3', 'd2', 's2', 's1']);
+    // The newest one stays: it says why the agent has these pairs, and holds Scan now.
+    expect(ids([decision('d9', 90), decision('d8', 80)], scans, 2)).toEqual(['d9', 'd8', 's2']);
   });
 
   it('says what was picked, kept and dropped, and why', () => {
@@ -228,6 +230,13 @@ describe('a scan among the decisions', () => {
     expect(html.includes('looked at')).toBe(outcome === 'NO_PAIRS');
     // No reasons, nothing to say about them.
     expect(html).not.toContain('unverified');
+  });
+
+  it('is due with the next cycle while its time has passed, as after a first failure', () => {
+    const next = (nextScanAt: number | null) => plain(detail(scan({ outcome: 'FAILED', ts: 1_000, nextScanAt })));
+    expect(next(null)).toContain('Next scan With the next cycle');
+    expect(next(900)).toContain('Next scan With the next cycle');
+    expect(next(2_000)).not.toContain('With the next cycle');
   });
 
   it('claims no unknown cost where no model was asked', () => {

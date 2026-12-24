@@ -238,12 +238,13 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
             onSymbols={(next) => set({ symbols: next })}
             kindOf={kindOf}
             exchange={accountExchange ?? 'okx'}
+            own={pairLists?.find((l) => l.exchange === (accountExchange ?? 'okx'))?.symbols}
             value={form.autoPairs}
             onChange={(next) => set({ autoPairs: next })}
           />
           {autoOff && <output className="mt-1 block text-[11px] text-warn" data-testid="auto-off">{t('AUTO is off: {reason}', { reason: autoOff })}</output>}
           {!autoOff && noAutoHere?.fixable && <span className="mt-1 block text-[11px] text-warn" data-testid="auto-needs-plugin">{noAutoHere.text}</span>}
-          {form.auto && !keepsAuto && listsError && (
+          {form.auto && !pairLists && listsError && (
             <span className="mt-1 block text-[11px] text-down" role="alert">{listsError} <Button size="sm" onClick={reloadLists}>{t('Retry')}</Button></span>
           )}
           <span className="mt-1 block text-[11px] text-ink-3">
@@ -335,9 +336,9 @@ export function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent;
           <span className={cn('num block text-xs', pnlClass(change))}>{pct(change)}</span>
         </span>
       </button>
-      {agent.statusDetail && <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs text-warn">{agent.statusDetail}</p>}
+      {agent.statusDetail && <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs wrap-anywhere text-warn">{agent.statusDetail}</p>}
       {agent.autoPairs?.problem && !agent.statusDetail && (
-        <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs break-words text-warn" data-testid="scan-problem">{t('Could not choose pairs: {problem}', { problem: agent.autoPairs.problem })}</p>
+        <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs wrap-anywhere text-warn" data-testid="scan-problem">{t('Could not choose pairs: {problem}', { problem: agent.autoPairs.problem })}</p>
       )}
       {needsArm && !agent.statusDetail && (
         <p className="mt-2 rounded-md bg-down-soft px-2.5 py-1.5 text-xs font-semibold text-down" data-testid="agent-needs-arm">

@@ -35,9 +35,10 @@ export function PairButton({ on, disabled, title, onClick, children }: Readonly<
 /**
  * Toggles pairs on and off, keeping the order they were picked in; the first is an agent's main
  * pair. `locked` pairs stay on. With stocks or commodities among them, each kind has its own row.
- * `first` goes before the pairs.
+ * `first` goes before the pairs, and stays the same element when `instead` takes their place, so a
+ * press on it keeps the focus.
  */
-export function PairPicker({ options, value, onChange, max = MAX_AGENT_PAIRS, locked = NONE, kindOf = CRYPTO, first }: Readonly<{ options: SymbolId[]; value: SymbolId[]; onChange(next: SymbolId[]): void; max?: number; locked?: SymbolId[]; kindOf?: (symbol: SymbolId) => AssetKind; first?: ReactNode }>) {
+export function PairPicker({ options, value, onChange, max = MAX_AGENT_PAIRS, locked = NONE, kindOf = CRYPTO, first, instead }: Readonly<{ options: SymbolId[]; value: SymbolId[]; onChange(next: SymbolId[]): void; max?: number; locked?: SymbolId[]; kindOf?: (symbol: SymbolId) => AssetKind; first?: ReactNode; instead?: ReactNode }>) {
   // A saved pair that is not offered here (an added pair while viewing replay) still shows, so it can be removed.
   const shown = [...options, ...value.filter((s) => !options.includes(s))];
   const full = value.length >= max;
@@ -56,12 +57,12 @@ export function PairPicker({ options, value, onChange, max = MAX_AGENT_PAIRS, lo
       </PairButton>
     );
   };
-  if (groups.length <= 1) {
+  if (instead || groups.length <= 1) {
     return (
-      <fieldset className="flex flex-wrap gap-1.5" data-testid="pair-picker">
+      <fieldset className={instead ? undefined : 'flex flex-wrap gap-1.5'} data-testid="pair-picker">
         <legend className="sr-only">{t('Pairs')}</legend>
         {first}
-        {shown.map(button)}
+        {instead ?? shown.map(button)}
       </fieldset>
     );
   }

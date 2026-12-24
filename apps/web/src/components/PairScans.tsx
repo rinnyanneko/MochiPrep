@@ -86,6 +86,8 @@ export function ScanDetail({ scan, agent, onScanned }: Readonly<{ scan: PairScan
   };
   const line = counts(scan);
   const asked = scan.latencyMs !== null;
+  // The first failures leave the time as it was, so the next cycle tries again.
+  const due = scan.nextScanAt === null || scan.nextScanAt <= scan.ts;
   return (
     <div className="space-y-4 p-5 pt-3" data-testid="scan-detail">
       <div className="flex flex-wrap items-center gap-2">
@@ -95,7 +97,7 @@ export function ScanDetail({ scan, agent, onScanned }: Readonly<{ scan: PairScan
 
       <section>
         <Row label={t('Time')}>{dateTime(scan.ts)}</Row>
-        <Row label={t('Next scan')}>{scan.nextScanAt === null ? t('With the next cycle') : dateTime(scan.nextScanAt)}</Row>
+        <Row label={t('Next scan')}>{due ? t('With the next cycle') : dateTime(scan.nextScanAt)}</Row>
         <Row label={t('Run by')}>{scan.trigger === 'SCAN_NOW' ? t('Scan now') : t(TRIGGERS[scan.trigger])}</Row>
         <Row label={t('Agent')}>{agent.name}</Row>
         <Row label={t('Model')}>{scan.model}</Row>
@@ -112,7 +114,7 @@ export function ScanDetail({ scan, agent, onScanned }: Readonly<{ scan: PairScan
                 <span aria-hidden className={cn('num w-3 shrink-0 text-center font-semibold', CHANGE[c.change].className)}>{CHANGE[c.change].mark}</span>
                 <span className="min-w-0">
                   <span className="sr-only">{t(CHANGE[c.change].label)} </span>
-                  <span className="num font-medium">{c.symbol}</span>
+                  <span className="num font-medium wrap-anywhere">{c.symbol}</span>
                   <span className="block text-xs wrap-anywhere text-ink-3">
                     {c.reason}
                     {c.change === 'LEAVING' && `. ${t('Leaves once nothing is open on it.')}`}

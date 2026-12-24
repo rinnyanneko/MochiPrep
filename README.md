@@ -115,7 +115,7 @@ Each agent has one of two modes:
 
 Press **AUTO**, the first button among the pairs in the agent form, and the agent picks its own pairs from everything its exchange lists. You set three things: the most pairs it may have at once, how often it looks again (every 1, 4, 12 or 24 hours), and pairs it must never choose.
 
-Each look starts with fixed rules. A pair stays only if it is crypto, was listed at least 30 days ago, traded at least 10 million USDT in the last 24 hours, and has a bid/ask spread of at most 0.05%. Pairs that another agent already has on the same account, or that the account already holds, are left out. The agent's own model then picks from at most 25 of the rest, plus the agent's current pairs, by the agent's strategy notes. That is one more AI call for each look. If nothing suits, the agent has no pairs and opens nothing until the next look.
+Each look starts with fixed rules. A pair stays only if it is crypto, was listed at least 30 days ago, traded at least 10 million USDT in the last 24 hours, and has a bid/ask spread of at most 0.05%. Pairs that another agent already has on the same account, or that the account already holds, are left out, and so are built-in pairs you removed from OKX's list. The agent's own model then picks from at most 25 of the rest, plus the agent's current pairs, by the agent's strategy notes. That is one more AI call for each look. If nothing suits, the agent has no pairs and opens nothing until the next look.
 
 A pair that is dropped while a position or an entry order is still open on it stays with the agent, which can only protect or close it, and leaves once nothing is open. Choosing pairs never places an order: every trade still comes from a normal cycle and goes through the same risk checks and limits. When a look fails, the agent keeps the pairs it had, and its card says why.
 
@@ -167,7 +167,7 @@ Each exchange has its own pair list, and the same symbol on two exchanges is two
 
 You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order on that exchange uses it. One pair always stays. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
 
-An agent on **AUTO** adds the pairs it picks to its exchange's list, where they are marked **AUTO**. Such a pair leaves the list by itself once no agent, position or order uses it. Add it yourself to keep it.
+An agent on **AUTO** adds the pairs it picks to its exchange's list, where they are marked **AUTO**. Such a pair leaves the list by itself once no agent, position or order uses it; while a Demo or real account on that exchange is disconnected it stays, since that account may hold it. Add it yourself to keep it.
 
 ## Trading Arena
 

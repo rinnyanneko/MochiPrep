@@ -29,7 +29,7 @@
 - **Pressing AUTO off and on again** in one form keeps the three settings.
 - **Never choose** takes `doge` or `DOGEUSDT`, suggests the exchange's pairs, and refuses one the exchange does not list, so a typo is not silently useless.
 - **One line in the form says what a look costs:** "Each look is one more AI call. If nothing suits, the agent opens nothing."
-- **Old scans do not outlive the decisions beside them.** The list holds the newest 60 decisions; a scan older than the oldest of those is left out, or the list would look as if the agent had decided nothing for days.
+- **Old scans do not outlive the decisions beside them.** The list holds the newest 60 decisions; a scan older than the oldest of those is left out, or the list would look as if the agent had decided nothing for days. The newest scan always stays (added after the final review): five pairs every 15 minutes fill 60 decisions in three hours.
 - **History > Decisions keeps only decisions.** Scans are in the agent's own list on the AI page.
 - **Scan now** is in every scan's detail while the agent is on AUTO. An agent that never scanned has no entry yet, so its first scan comes from **Start** or **Run one cycle**.
 - **The Arena's row** says `AUTO` with the pairs in its tooltip, like the card. The CSV export keeps the pairs.
@@ -126,7 +126,7 @@ Form state: `auto: boolean` and `autoPairs: AutoPairsSettings`; `symbols` stays,
 
 The button is disabled when `noAuto` gives a reason, except for an AUTO agent still on its own account. When a reason appears while AUTO is on (the account was changed), an effect turns AUTO off and the form says `AUTO is off: {reason}` until AUTO is pressed again. Save needs a picked pair with AUTO off; with AUTO on it needs the loaded lists and no reason, except for that same agent on its own account. `dropped-pairs`, `Add more pairs in Settings.` and the "One AI call decides every picked pair" line do not show with AUTO on.
 
-**Never choose** is a small `<form>` (Enter adds) with the exchange's pairs from `/instruments/available` as suggestions, each excluded pair a badge with a remove button.
+**Never choose** is a small `<form>` (Enter adds) with the exchange's pairs as suggestions (`/instruments/available`, which leaves out the owner's own, plus the exchange's pair list), each excluded pair a badge with a remove button.
 
 - [ ] **Step 4: Write the e2e tests**
 
