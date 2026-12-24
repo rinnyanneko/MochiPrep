@@ -82,6 +82,7 @@ Add a provider in **Settings > AI**, paste its key, and pick it when you create 
 - Google Gemini
 - DeepSeek
 - OpenCode
+- OpenRouter
 
 Step-by-step instructions for getting each key are in [How to get API keys](docs/API_KEYS.md).
 

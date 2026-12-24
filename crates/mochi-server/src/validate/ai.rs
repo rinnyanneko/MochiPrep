@@ -112,6 +112,7 @@ pub(super) fn provider_input(input: Input) -> Checked {
                 "GEMINI",
                 "DEEPSEEK",
                 "OPENCODE",
+                "OPENROUTER",
             ],
         )
     });

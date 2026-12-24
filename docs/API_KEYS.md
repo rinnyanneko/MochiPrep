@@ -61,6 +61,14 @@ If the Create key button is greyed out, your role in the organization may not al
 
 MochiPrep uses OpenCode's Chat Completions endpoint. OpenCode says other text models can be used through it too. Free models, whose names end in `-free`, work only in OpenCode's own clients, so choose a paid model here. The full model list is in the [Zen documentation](https://opencode.ai/docs/zen/).
 
+### OpenRouter
+
+1. Sign in to the [API keys page](https://openrouter.ai/keys).
+2. Create a key, give it a credit limit, and copy it. The key starts with `sk-or-v1-`.
+3. In MochiPrep, choose the type **OpenRouter** and leave Base URL empty.
+
+There is no default model. Enter the full name from the [model list](https://openrouter.ai/models), company included, for example `openai/gpt-5.2`.
+
 ### OpenAI-compatible services
 
 For local models or any other service compatible with the OpenAI API, choose the type **OpenAI-compatible** and enter the Base URL up to `/v1`, for example `http://localhost:11434/v1` for Ollama. For a local service that needs no key, put any value in the key field.
