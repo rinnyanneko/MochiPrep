@@ -597,6 +597,7 @@ impl Runtime {
         // Every tick too: a sync pass still out must not hold back a pause that is due.
         self.pause_overdue_syncs();
         self.restore_held_pairs();
+        self.look_for_unused_agent_pairs();
         self.start_paper_feeds();
         if self.live_ticking {
             return;

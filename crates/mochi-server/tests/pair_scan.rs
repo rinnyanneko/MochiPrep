@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use mochi_core::paper::CreateAccountArgs;
 use mochi_domain::{
-    default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus, Quote, Timeframe,
+    default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus,
+    InstrumentSpecification, Quote, Timeframe,
 };
 use mochi_plugin_host::PluginSource;
 use mochi_server::config::config_from;
@@ -52,9 +53,19 @@ impl LiveFeed for Market {
     ) -> FeedResult<'a, Vec<Candle>> {
         OkxFeed.candles(symbol, timeframe, limit)
     }
+    fn list_instruments(&self, _: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        Box::pin(async { Ok(vec![spec("BTCUSDT"), spec("SUIUSDT")]) })
+    }
     fn has_market_summary(&self) -> bool {
         self.whole.load(Ordering::SeqCst)
     }
+}
+
+/// A contract with SOLUSDT's rules.
+fn spec(symbol: &str) -> InstrumentSpecification {
+    let mut spec = default_instrument("SOLUSDT").unwrap();
+    spec.symbol = symbol.into();
+    spec
 }
 
 struct World {
@@ -196,6 +207,41 @@ async fn an_agent_with_no_pairs_is_shown_everywhere() {
     // A scan's model call is part of what the agent costs, and is not a decision.
     assert_eq!(row["estimatedAiCost"], "0.25");
     assert_eq!(row["decisionCount"], 0);
+    w.rt().shutdown().await;
+}
+
+// ---- the pair lists ------------------------------------------------------------------------------
+
+/// The owner finds a pair an agent added among those to add, and adding it makes it theirs.
+#[tokio::test]
+async fn a_pair_an_agent_added_can_still_be_added() {
+    let w = World::new().await;
+    w.rt()
+        .call(|r| {
+            r.take_pair(&ExchangeId::okx(), &spec("SUIUSDT")).unwrap();
+            let mut agent = r.require_agent("agent").unwrap();
+            agent.set_pairs(vec!["SUIUSDT".into()]);
+            rows::save_agent(r.connection(), &agent).unwrap();
+        })
+        .await
+        .unwrap();
+    let lists = w.ok("GET", "/api/instruments/lists", None).await;
+    assert_eq!(lists[0]["agentAdded"], json!(["SUIUSDT"]));
+    let there = "/api/instruments/available";
+    let left = w.ok("GET", there, None).await;
+    assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left[0]["symbol"], "SUIUSDT");
+
+    let add = || Some(json!({"symbol": "SUIUSDT"}));
+    let added = w.ok("POST", "/api/instruments", add()).await;
+    assert_eq!(added, serde_json::to_value(spec("SUIUSDT")).unwrap());
+    let lists = w.ok("GET", "/api/instruments/lists", None).await;
+    assert!(lists[0].get("agentAdded").is_none(), "{lists}");
+    assert_eq!(w.ok("GET", there, None).await, json!([]));
+    assert_eq!(
+        send(&w.state, "POST", "/api/instruments", add()).await,
+        (400, json!({"error": "SUIUSDT is already added"}))
+    );
     w.rt().shutdown().await;
 }
 

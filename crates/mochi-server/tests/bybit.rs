@@ -1397,6 +1397,40 @@ async fn added_pair_reaches_the_bybit_registry_and_feed() {
     w.rt.shutdown().await;
 }
 
+/// As on OKX: a pair an agent added to Bybit's list can be added by the owner too, and is theirs.
+#[tokio::test]
+async fn a_bybit_pair_an_agent_added_can_still_be_added() {
+    let w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        true,
+    )
+    .await;
+    let account = w.bybit_paper().await;
+    w.add_agent(&account, &["BTCUSDT"], "SIGNAL").await;
+    w.rt.call(|r| {
+        let mut spec = mochi_domain::default_instrument("SOLUSDT").unwrap();
+        spec.symbol = "AVAXUSDT".into();
+        r.take_pair(&ExchangeId::new("bybit").unwrap(), &spec)
+            .unwrap();
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.set_pairs(vec!["AVAXUSDT".into()]);
+        mochi_store::rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let there = "/api/instruments/available?exchange=bybit";
+    let (_, left) = w.send("GET", there, None).await;
+    assert!(left.to_string().contains("AVAXUSDT"), "{left}");
+    let add = || Some(json!({ "symbol": "AVAXUSDT" }));
+    let path = "/api/instruments?exchange=bybit";
+    let (status, spec) = w.send("POST", path, add()).await;
+    assert_eq!((status, &spec["symbol"]), (200, &json!("AVAXUSDT")));
+    let (_, left) = w.send("GET", there, None).await;
+    assert!(!left.to_string().contains("AVAXUSDT"), "{left}");
+    assert_eq!(w.send("POST", path, add()).await.0, 400);
+    w.rt.shutdown().await;
+}
+
 /// Only Bybit's own accounts keep a pair in Bybit's list, and the last pair stays.
 #[tokio::test]
 async fn a_bybit_pair_is_removed_on_its_own_terms() {
