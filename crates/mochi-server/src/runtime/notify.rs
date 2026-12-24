@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use mochi_decimal::Dec;
 use mochi_domain::{PositionSide, PositionView, VaultStatus};
+use mochi_exchange::engine::OpenPositionResult;
 use mochi_store::{get_setting, set_setting};
 use mochi_vault::{open, seal, DataKey};
 use serde::{Deserialize, Serialize};
@@ -218,6 +219,8 @@ pub(super) struct Notifier {
     desktop: VecDeque<DesktopNote>,
     desktop_seq: u64,
     pub(super) channels: BTreeMap<&'static str, ChannelConfig>,
+    /// Replaces [`super::position_alert::LOOKUPS`], for tests.
+    pub(super) close_lookups: Option<Vec<Duration>>,
     /// The webhook's sending task, started on its first message.
     sender: Option<mpsc::Sender<Outgoing>>,
     test_sink: Option<TestSink>,
@@ -367,12 +370,17 @@ pub(super) struct PositionSeen {
     pub(super) entry_price: String,
     pub(super) mark_price: Option<String>,
     pub(super) leverage: u32,
+    /// What tells this position from others in the exchange's own records.
+    pub(super) result: Option<Box<OpenPositionResult>>,
 }
 
 /// An exchange account's open positions by symbol.
 pub(super) type PositionsSeen = BTreeMap<String, PositionSeen>;
 
-pub(super) fn positions_seen(positions: &[PositionView]) -> PositionsSeen {
+pub(super) fn positions_seen(
+    positions: &[PositionView],
+    results: &[OpenPositionResult],
+) -> PositionsSeen {
     positions
         .iter()
         .filter(|p| Dec::parse(&p.position.quantity).is_ok_and(|q| !q.is_zero()))
@@ -385,6 +393,11 @@ pub(super) fn positions_seen(positions: &[PositionView]) -> PositionsSeen {
                     entry_price: p.position.entry_price.clone(),
                     mark_price: p.mark_price.clone(),
                     leverage: p.position.leverage,
+                    result: results
+                        .iter()
+                        .find(|result| result.symbol == p.position.symbol)
+                        .cloned()
+                        .map(Box::new),
                 },
             )
         })
@@ -413,7 +426,7 @@ pub(super) fn position_changes(
                 (None, Some(now)) => PositionChange::Opened(now.clone()),
                 (Some(was), None) => PositionChange::Closed(was.clone()),
                 (Some(was), Some(now)) if was.side != now.side => PositionChange::Flipped {
-                    was: was.side,
+                    was: was.clone(),
                     now: now.clone(),
                 },
                 (Some(was), Some(now)) if !same_size(&was.quantity, &now.quantity) => {
@@ -789,6 +802,12 @@ impl Runtime {
         self.notifier.webhook().map(str::to_string)
     }
 
+    /// Waits these long before each look for what a closed position made. For tests.
+    #[cfg(feature = "test-seams")]
+    pub fn set_close_lookups_for_test(&mut self, waits: Vec<Duration>) {
+        self.notifier.close_lookups = Some(waits);
+    }
+
     /// Records messages instead of sending them. For tests.
     pub fn capture_notifications(&mut self) -> TestSink {
         let sink = TestSink::default();
@@ -936,6 +955,7 @@ mod tests {
             entry_price: "100".into(),
             mark_price: Some(mark.into()),
             leverage: 5,
+            result: None,
         }
     }
 
@@ -970,7 +990,7 @@ mod tests {
             (
                 "SOLUSDT",
                 PositionChange::Flipped {
-                    was: Long,
+                    was: position(Long, "10", "100"),
                     now: position(Short, "4", "100"),
                 },
             ),

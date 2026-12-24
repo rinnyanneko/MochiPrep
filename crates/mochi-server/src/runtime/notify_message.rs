@@ -2,8 +2,10 @@
 //! for an integration plugin. The position words and colours are the ones the owner sees in the app. They are kept
 //! there, in the browser, which hands over a copy because nothing is open when a message is sent.
 
+use mochi_decimal::Dec;
 use mochi_domain::time::iso_string;
 use mochi_domain::PositionSide;
+use mochi_exchange::engine::{CloseKind, PositionClose};
 use mochi_plugin_protocol::integration::{Button, Card, CardField};
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +47,23 @@ struct Words {
     side: &'static str,
     size: &'static str,
     entry: &'static str,
+    exit: &'static str,
     mark: &'static str,
     leverage: &'static str,
+    max_size: &'static str,
+    net_pnl: &'static str,
+    gross_pnl: &'static str,
+    fees: &'static str,
+    /// Beside `gross_pnl`: only what the closing fills cost.
+    closing_fee: &'static str,
+    funding: &'static str,
+    held: &'static str,
+    /// Days, hours and minutes, each after its number.
+    units: [&'static str; 3],
+    result: &'static str,
+    liquidated: &'static str,
+    deleveraged: &'static str,
+    no_result: &'static str,
     changed: &'static str,
     agent_paused: &'static str,
     lost_sync: &'static str,
@@ -78,8 +95,21 @@ impl Language {
                 side: "Side",
                 size: "Size",
                 entry: "Entry price",
+                exit: "Exit price",
                 mark: "Mark price",
                 leverage: "Leverage",
+                max_size: "Max size",
+                net_pnl: "Realized PnL (after fees)",
+                gross_pnl: "Realized PnL (before fees)",
+                fees: "Fees",
+                closing_fee: "Closing fee",
+                funding: "Funding",
+                held: "Held",
+                units: ["d", "h", "m"],
+                result: "Result",
+                liquidated: "Liquidated",
+                deleveraged: "Auto-deleveraged",
+                no_result: "Could not get the realized PnL from {}.",
                 changed: "{} position changed",
                 agent_paused: "Agent paused",
                 lost_sync: "Lost sync with {}",
@@ -107,8 +137,21 @@ impl Language {
                 side: "方向",
                 size: "數量",
                 entry: "開倉價",
+                exit: "平倉價",
                 mark: "標記價格",
                 leverage: "槓桿",
+                max_size: "最大數量",
+                net_pnl: "已實現損益（已扣手續費）",
+                gross_pnl: "已實現損益（未扣手續費）",
+                fees: "手續費",
+                closing_fee: "平倉手續費",
+                funding: "資金費用",
+                held: "持倉時間",
+                units: [" 天", " 小時", " 分"],
+                result: "結果",
+                liquidated: "已強平",
+                deleveraged: "自動減倉",
+                no_result: "無法從 {} 取得已實現損益。",
                 changed: "{} 倉位變更",
                 agent_paused: "代理已暫停",
                 lost_sync: "與 {} 失去同步",
@@ -136,8 +179,21 @@ impl Language {
                 side: "方向",
                 size: "数量",
                 entry: "开仓价",
+                exit: "平仓价",
                 mark: "标记价格",
                 leverage: "杠杆",
+                max_size: "最大数量",
+                net_pnl: "已实现盈亏（已扣手续费）",
+                gross_pnl: "已实现盈亏（未扣手续费）",
+                fees: "手续费",
+                closing_fee: "平仓手续费",
+                funding: "资金费用",
+                held: "持仓时间",
+                units: [" 天", " 小时", " 分"],
+                result: "结果",
+                liquidated: "已强平",
+                deleveraged: "自动减仓",
+                no_result: "无法从 {} 取得已实现盈亏。",
                 changed: "{} 仓位变更",
                 agent_paused: "代理已暂停",
                 lost_sync: "与 {} 失去同步",
@@ -165,8 +221,21 @@ impl Language {
                 side: "売買",
                 size: "数量",
                 entry: "建値",
+                exit: "決済価格",
                 mark: "マーク価格",
                 leverage: "レバレッジ",
+                max_size: "最大数量",
+                net_pnl: "実現損益（手数料控除後）",
+                gross_pnl: "実現損益（手数料控除前）",
+                fees: "手数料",
+                closing_fee: "決済手数料",
+                funding: "資金調達料",
+                held: "保有時間",
+                units: ["日", "時間", "分"],
+                result: "結果",
+                liquidated: "強制決済",
+                deleveraged: "自動デレバレッジ",
+                no_result: "{} から実現損益を取得できませんでした。",
                 changed: "{} ポジション変更",
                 agent_paused: "エージェントを一時停止しました",
                 lost_sync: "{} との同期が切れました",
@@ -189,6 +258,64 @@ impl Language {
                 ip_hint_looked_up: "{} は拒否した IP を示していません。ここで照会した IP が取引所から見えたアドレスであることを確認してから、{} の API キーの IP 許可リストに追加し、再接続してください。",
             },
         }
+    }
+}
+
+impl Words {
+    /// What is known of a closed position beside its size: what the last sync saw that a close
+    /// does not change, and what the exchange reported about the close.
+    fn closed_fields(
+        &self,
+        was: &PositionSeen,
+        close: Option<&PositionClose>,
+        fields: &mut Vec<(&'static str, String)>,
+    ) {
+        if let Some(most) = close.and_then(|close| close.max_quantity.as_deref()) {
+            fields.push((self.max_size, grouped(most)));
+        }
+        fields.push((self.entry, grouped(&was.entry_price)));
+        if let Some(exit) = close.and_then(|close| close.exit_price.as_deref()) {
+            fields.push((self.exit, grouped(exit)));
+        }
+        if was.leverage > 0 {
+            fields.push((self.leverage, format!("{}x", was.leverage)));
+        }
+        let Some(close) = close else {
+            return;
+        };
+        if let Some(fees) = &close.fees_paid {
+            let name = if close.after_fees {
+                self.fees
+            } else {
+                self.closing_fee
+            };
+            fields.push((name, usdt(fees)));
+        }
+        // Signed as the app shows it: what was received is a gain.
+        if let Some(funding) = close.funding_paid.as_deref().and_then(negated) {
+            fields.push((self.funding, gain(&funding)));
+        }
+        if let Some(held) = close.held_ms {
+            fields.push((self.held, self.duration(held)));
+        }
+    }
+
+    /// The two largest units: `3d 4h`, `2h 15m`, `8m`.
+    fn duration(&self, ms: i64) -> String {
+        let minutes = ms / 60_000;
+        let [days, hours, minute] = self.units;
+        let parts = match (minutes / 1440, minutes / 60 % 24, minutes % 60) {
+            (0, 0, 0) => return format!("< 1{minute}"),
+            (0, 0, m) => vec![(m, minute)],
+            (0, h, m) => vec![(h, hours), (m, minute)],
+            (d, h, _) => vec![(d, days), (h, hours)],
+        };
+        parts
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, unit)| format!("{count}{unit}"))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -286,7 +413,7 @@ pub(super) enum PositionChange {
     Opened(PositionSeen),
     Closed(PositionSeen),
     Flipped {
-        was: PositionSide,
+        was: PositionSeen,
         now: PositionSeen,
     },
     Resized {
@@ -319,19 +446,34 @@ pub(super) enum IpSeen<'a> {
 }
 
 impl Message {
+    /// `close` is what the exchange says the position that ended made. It leads the fields: a
+    /// desktop notification shows only the first few.
     pub(super) fn position(
         words: &Wording,
         account: &str,
         exchange: &str,
         symbol: &str,
         change: &PositionChange,
+        close: Option<&PositionClose>,
         at: i64,
     ) -> Self {
         let w = words.locale.words();
-        let mut fields = vec![
-            (w.account, account.to_string()),
-            (w.exchange, exchange.to_string()),
-        ];
+        let mut fields = Vec::new();
+        if let Some(close) = close {
+            let name = if close.after_fees {
+                w.net_pnl
+            } else {
+                w.gross_pnl
+            };
+            fields.push((name, gain(&close.pnl)));
+            match close.kind {
+                CloseKind::Ordinary => {}
+                CloseKind::Liquidated => fields.push((w.result, w.liquidated.into())),
+                CloseKind::AutoDeleveraged => fields.push((w.result, w.deleveraged.into())),
+            }
+        }
+        fields.push((w.account, account.to_string()));
+        fields.push((w.exchange, exchange.to_string()));
         let (color, mark, title) = match change {
             PositionChange::Opened(now) => {
                 fields.push((w.size, grouped(&now.quantity)));
@@ -343,6 +485,7 @@ impl Message {
             }
             PositionChange::Closed(was) => {
                 fields.push((w.size, grouped(&was.quantity)));
+                w.closed_fields(was, close, &mut fields);
                 (GREY, "🏁", format!("{} {symbol}", words.close(was.side)))
             }
             PositionChange::Flipped { was, now } => {
@@ -350,7 +493,11 @@ impl Message {
                 (
                     words.side_color(now.side),
                     "🔁",
-                    format!("{} → {} {symbol}", words.close(*was), words.open(now.side)),
+                    format!(
+                        "{} → {} {symbol}",
+                        words.close(was.side),
+                        words.open(now.side)
+                    ),
                 )
             }
             PositionChange::Resized { was, now } => {
@@ -362,7 +509,7 @@ impl Message {
                 (BLUE, "✏️", w.changed.replace("{}", symbol))
             }
         };
-        // A closed position's last synced prices are not its exit: they are left out, not guessed.
+        // A closed position's last synced mark is not its exit: it is left out, not guessed.
         if let PositionChange::Opened(now)
         | PositionChange::Flipped { now, .. }
         | PositionChange::Resized { now, .. } = change
@@ -375,12 +522,16 @@ impl Message {
                 fields.push((w.leverage, format!("{}x", now.leverage)));
             }
         }
+        let ended = matches!(
+            change,
+            PositionChange::Closed(_) | PositionChange::Flipped { .. }
+        );
         Message {
             color,
             mark,
             title,
             fields,
-            note: None,
+            note: (ended && close.is_none()).then(|| w.no_result.replace("{}", exchange)),
             at,
             signal: None,
         }
@@ -675,6 +826,33 @@ fn plain_markdown(text: &str) -> String {
     out
 }
 
+fn negated(amount: &str) -> Option<String> {
+    Some(Dec::parse(amount).ok()?.neg().to_fixed())
+}
+
+/// An amount in USDT to four places, since a small trade's fees and funding are less than a cent.
+/// One smaller than that is shown in full rather than as nothing.
+fn usdt(amount: &str) -> String {
+    let shown = Dec::parse(amount).map_or_else(
+        |_| amount.to_string(),
+        |amount| {
+            let rounded = amount.to_decimal_places(4);
+            if rounded.is_zero() {
+                amount.to_fixed()
+            } else {
+                rounded.to_fixed()
+            }
+        },
+    );
+    format!("{} USDT", grouped(&shown))
+}
+
+/// [`usdt`], a gain with its `+`.
+fn gain(amount: &str) -> String {
+    let gained = Dec::parse(amount).is_ok_and(|a| !a.is_zero() && !a.is_negative());
+    format!("{}{}", if gained { "+" } else { "" }, usdt(amount))
+}
+
 /// A decimal with its thousands grouped and no trailing zeros, digit for digit: `64200.50` reads
 /// `64,200.5`. Anything else is shown as it came.
 pub(super) fn grouped(text: &str) -> String {
@@ -777,13 +955,22 @@ mod tests {
             entry_price: "64200.50".into(),
             mark_price: Some("64215".into()),
             leverage: 10,
+            result: None,
         }
     }
 
     #[test]
     fn a_desktop_notification_is_short_and_printable() {
         let change = PositionChange::Opened(seen(PositionSide::Long, "0.50"));
-        let message = Message::position(&Wording::default(), "Main", "OKX", "BTCUSDT", &change, 0);
+        let message = Message::position(
+            &Wording::default(),
+            "Main",
+            "OKX",
+            "BTCUSDT",
+            &change,
+            None,
+            0,
+        );
         assert_eq!(
             message.desktop(),
             (
@@ -816,7 +1003,8 @@ mod tests {
     #[test]
     fn an_opened_position_is_a_card_in_the_owners_words_and_colours() {
         let change = PositionChange::Opened(seen(PositionSide::Long, "1500.0"));
-        let body = Message::position(&chinese(), "grid_1", "OKX", "BTCUSDT", &change, 0).discord();
+        let body =
+            Message::position(&chinese(), "grid_1", "OKX", "BTCUSDT", &change, None, 0).discord();
         let embed = &body["embeds"][0];
         assert_eq!(embed["title"], "開多 BTCUSDT");
         assert_eq!(embed["color"], 0xff_00_00);
@@ -843,23 +1031,109 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_position_shows_no_price_and_a_flip_names_both_sides() {
+    fn a_close_without_a_result_says_so_and_guesses_nothing() {
         let words = Wording::default();
         let closed = PositionChange::Closed(seen(PositionSide::Short, "2"));
-        let text = Message::position(&words, "Main", "OKX", "ETHUSDT", &closed, 0).plain();
+        let text = Message::position(&words, "Main", "OKX", "ETHUSDT", &closed, None, 0).plain();
         assert_eq!(
             text,
-            "CLOSE SHORT ETHUSDT\nAccount: Main\nExchange: OKX\nSize: 2"
+            "CLOSE SHORT ETHUSDT\nAccount: Main\nExchange: OKX\nSize: 2\n\
+             Entry price: 64,200.5\nLeverage: 10x\nCould not get the realized PnL from OKX."
         );
+    }
+
+    fn made(pnl: &str) -> PositionClose {
+        PositionClose {
+            pnl: pnl.into(),
+            after_fees: true,
+            exit_price: Some("65000".into()),
+            fees_paid: Some("0.5".into()),
+            funding_paid: Some("0.00001".into()),
+            max_quantity: None,
+            held_ms: Some(3 * 86_400_000 + 4 * 3_600_000 + 59 * 60_000),
+            kind: CloseKind::Ordinary,
+        }
+    }
+
+    #[test]
+    fn a_close_leads_with_what_it_made() {
+        let closed = PositionChange::Closed(seen(PositionSide::Long, "0.5"));
+        let mut close = made("-1234.56789");
+        close.max_quantity = Some("1.5".into());
+        close.kind = CloseKind::Liquidated;
+        let message = |words: &Wording, close: &PositionClose| {
+            Message::position(words, "Main", "OKX", "BTCUSDT", &closed, Some(close), 0).plain()
+        };
+        assert_eq!(
+            message(&chinese(), &close),
+            "平多 BTCUSDT\n已實現損益（已扣手續費）: -1,234.5679 USDT\n結果: 已強平\n\
+             帳戶: Main\n交易所: OKX\n數量: 0.5\n最大數量: 1.5\n開倉價: 64,200.5\n平倉價: 65,000\n\
+             槓桿: 10x\n手續費: 0.5 USDT\n資金費用: -0.00001 USDT\n持倉時間: 3 天 4 小時"
+        );
+        // Before fees, and with nothing the exchange left out.
+        let bare = PositionClose {
+            pnl: "2".into(),
+            after_fees: false,
+            exit_price: None,
+            fees_paid: Some("0.03".into()),
+            funding_paid: None,
+            max_quantity: None,
+            held_ms: None,
+            kind: CloseKind::AutoDeleveraged,
+        };
+        assert_eq!(
+            message(&Wording::default(), &bare),
+            "CLOSE LONG BTCUSDT\nRealized PnL (before fees): +2 USDT\nResult: Auto-deleveraged\n\
+             Account: Main\nExchange: OKX\nSize: 0.5\nEntry price: 64,200.5\nLeverage: 10x\n\
+             Closing fee: 0.03 USDT"
+        );
+    }
+
+    #[test]
+    fn a_flip_names_both_sides_and_what_the_first_made() {
         let flipped = PositionChange::Flipped {
-            was: PositionSide::Long,
+            was: seen(PositionSide::Long, "1"),
             now: seen(PositionSide::Short, "4"),
         };
-        let text = Message::position(&words, "Main", "OKX", "SOLUSDT", &flipped, 0).plain();
+        let message = |close: Option<&PositionClose>| {
+            let words = Wording::default();
+            Message::position(&words, "Main", "OKX", "SOLUSDT", &flipped, close, 0).plain()
+        };
+        let text = message(Some(&made("3")));
         assert!(
-            text.starts_with("CLOSE LONG → OPEN SHORT SOLUSDT\n"),
+            text.starts_with(
+                "CLOSE LONG → OPEN SHORT SOLUSDT\nRealized PnL (after fees): +3 USDT\nAccount: Main\n"
+            ),
             "{text}"
         );
+        // The rest is about the position there is now.
+        assert!(text.contains("\nSize: 4\n") && !text.contains("Exit price"));
+        assert!(message(None).ends_with("\nCould not get the realized PnL from OKX."));
+    }
+
+    #[test]
+    fn times_and_small_amounts_stay_readable() {
+        let words = Language::En.words();
+        for (ms, text) in [
+            (0, "< 1m"),
+            (59_999, "< 1m"),
+            (480_000, "8m"),
+            (8_100_000, "2h 15m"),
+            (7_200_000, "2h"),
+            (86_400_000, "1d"),
+            (90_000_000, "1d 1h"),
+        ] {
+            assert_eq!(words.duration(ms), text, "{ms}");
+        }
+        for (amount, text) in [
+            ("0", "0 USDT"),
+            ("12.3", "+12.3 USDT"),
+            ("-0.00004", "-0.00004 USDT"),
+            ("1500.00006", "+1,500.0001 USDT"),
+            ("n/a", "n/a USDT"),
+        ] {
+            assert_eq!(gain(amount), text);
+        }
     }
 
     /// Discord refuses the whole message past these, so the longest one must still fit.

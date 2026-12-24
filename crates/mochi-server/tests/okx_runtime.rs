@@ -4370,6 +4370,173 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
     w.rt.shutdown().await;
 }
 
+/// A BTC long as OKX names one: its id, when it was opened and when it last changed.
+fn named_position(pos_id: &str, opened_at: i64) -> serde_json::Map<String, Value> {
+    let mut position = btc_position("3");
+    position.insert("posId".into(), json!(pos_id));
+    position.insert("cTime".into(), json!(opened_at.to_string()));
+    position.insert("uTime".into(), json!(opened_at.to_string()));
+    position
+}
+
+/// OKX's record of that long, closed 2 h 15 min later.
+fn closed_record(pos_id: &str, opened_at: i64, realized: &str) -> serde_json::Map<String, Value> {
+    json!({
+        "instId": "BTC-USDT-SWAP", "posId": pos_id, "cTime": opened_at.to_string(),
+        "uTime": (opened_at + 8_100_000).to_string(), "realizedPnl": realized, "type": "2",
+        "mgnMode": "isolated", "posSide": "net", "direction": "long", "openMaxPos": "3",
+        "openAvgPx": "60000", "closeAvgPx": "60500", "pnl": "15", "fee": "-0.52",
+        "fundingFee": "-0.01",
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+/// A connected OKX account whose long `p1` is open, with its Discord messages captured.
+async fn watching_a_long(w: &World) -> (PaperAccount, Arc<Mutex<Vec<(String, String)>>>) {
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    let account = w.connect("OKX_LIVE").await;
+    w.okx.state().position = Some(named_position("p1", 1_000));
+    w.rt.sync_exchanges().await.unwrap();
+    (account, sent)
+}
+
+/// The messages sent, once there is one, or none after 10 s.
+async fn first_messages(sent: &Mutex<Vec<(String, String)>>) -> Vec<String> {
+    for _ in 0..200 {
+        let texts: Vec<_> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        if !texts.is_empty() {
+            return texts;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Vec::new()
+}
+
+#[tokio::test]
+async fn a_close_alert_carries_what_the_exchange_says_it_made() {
+    let w = World::new().await;
+    let (account, sent) = watching_a_long(&w).await;
+    {
+        let mut okx = w.okx.state();
+        okx.position = None;
+        okx.positions_history = vec![closed_record("p1", 1_000, "12.34")];
+    }
+    w.rt.sync_exchanges().await.unwrap();
+    assert_eq!(
+        first_messages(&sent).await,
+        [format!(
+            "CLOSE LONG BTCUSDT\nRealized PnL (after fees): +12.34 USDT\nAccount: {}\n\
+             Exchange: OKX\nSize: 0.03\nEntry price: 60,000\nExit price: 60,500\nLeverage: 3x\n\
+             Fees: 0.52 USDT\nFunding: -0.01 USDT\nHeld: 2h 15m",
+            account.name
+        )]
+    );
+    // The launcher shows the same, result first.
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    let note = notes.last().unwrap();
+    assert_eq!(note.title, "CLOSE LONG BTCUSDT");
+    assert!(
+        note.body
+            .starts_with("Realized PnL (after fees): +12.34 USDT · "),
+        "{}",
+        note.body
+    );
+    w.rt.shutdown().await;
+}
+
+/// OKX may write the record a little after the position is gone. The alert waits for it, is sent
+/// once, and never takes the record of another position on the pair, or of a partial close.
+#[tokio::test]
+async fn a_close_alert_waits_for_its_own_record() {
+    let w = World::new().await;
+    let (_, sent) = watching_a_long(&w).await;
+    let mut partly = closed_record("p1", 1_000, "5");
+    partly.insert("type".into(), json!("1"));
+    {
+        let mut okx = w.okx.state();
+        okx.position = None;
+        okx.positions_history = vec![closed_record("p1", 500, "99"), partly];
+    }
+    w.rt.sync_exchanges().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sent.lock().unwrap().is_empty(), "{:?}", sent.lock());
+    w.okx.state().positions_history = vec![
+        closed_record("p1", 500, "99"),
+        closed_record("p1", 1_000, "-7.5"),
+    ];
+    let texts = first_messages(&sent).await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains("\nRealized PnL (after fees): -7.5 USDT\n"),
+        "{texts:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(sent.lock().unwrap().len(), 1, "sent once");
+    w.rt.shutdown().await;
+}
+
+/// The alert still goes out when OKX never lists the close, and says what is missing.
+#[tokio::test]
+async fn a_close_alert_is_sent_without_a_result_that_never_comes() {
+    let w = World::new().await;
+    let (_, sent) = watching_a_long(&w).await;
+    w.rt.call(|r| r.set_close_lookups_for_test(vec![Duration::ZERO, Duration::from_millis(20)]))
+        .await
+        .unwrap();
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    let texts = first_messages(&sent).await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(!texts[0].contains("Realized PnL ("), "{texts:?}");
+    assert!(texts[0].contains("\nEntry price: 60,000\n"), "{texts:?}");
+    assert!(
+        texts[0].ends_with("\nCould not get the realized PnL from OKX."),
+        "{texts:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+/// A read after a disconnect would open a new session with the owner's key, so the alert stops
+/// looking and goes out as it is.
+#[tokio::test]
+async fn a_disconnected_account_is_not_read_for_its_close_alert() {
+    let w = World::new().await;
+    let (account, sent) = watching_a_long(&w).await;
+    w.rt.call(|r| {
+        r.set_close_lookups_for_test(vec![Duration::from_millis(200), Duration::from_millis(50)])
+    })
+    .await
+    .unwrap();
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    w.rt.call(move |r| r.disconnect_exchange(&account.id).unwrap())
+        .await
+        .unwrap();
+    let calls = w.okx.state().calls.len();
+    let texts = first_messages(&sent).await;
+    assert!(
+        texts[0].ends_with("\nCould not get the realized PnL from OKX."),
+        "{texts:?}"
+    );
+    assert_eq!(w.okx.state().calls.len(), calls, "nothing more was read");
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn notification_events_can_be_turned_off() {
     let w = World::new().await;

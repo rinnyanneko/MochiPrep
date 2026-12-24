@@ -2181,6 +2181,79 @@ async fn a_delisted_paper_pair_can_only_be_closed() {
     w.rt.shutdown().await;
 }
 
+/// The launcher's note of `title`, once there is one.
+async fn note_titled(rt: &RuntimeHandle, title: &'static str) -> String {
+    for _ in 0..200 {
+        let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+        if let Some(note) = notes.into_iter().find(|note| note.title == title) {
+            return note.body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    panic!("no note titled {title}: {notes:?}");
+}
+
+/// Bybit's closed PnL is one row per closing order. The alert adds up the rows of the position
+/// that is gone, and leaves out the ones of a part closed before.
+#[tokio::test]
+async fn bybit_close_alert_carries_its_closed_pnl() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w.bybit.outside_trade("BTCUSDT", "Buy", "0.001");
+    w.rt.sync_exchanges().await.unwrap();
+    // Longer than a close must be from the position's last change.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    w.bybit.outside_trade("BTCUSDT", "Sell", "0.001");
+    w.rt.sync_exchanges().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    w.bybit.set_price("BTCUSDT", "76000");
+    w.bybit.system_close("BTCUSDT", "BustTrade");
+    w.rt.sync_exchanges().await.unwrap();
+    let body = note_titled(&w.rt, "CLOSE LONG BTCUSDT").await;
+    // 0.001 BTC from 75,000 to 76,000, less 0.055% of what it closed at.
+    assert!(
+        body.starts_with(
+            "Realized PnL (after fees): +0.9582 USDT · Result: Liquidated · Account: "
+        ),
+        "{body}"
+    );
+    assert!(body.contains(" · Size: 0.001 · "), "{body}");
+    assert!(body.contains(" · Exit price: 76,000 · "), "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The position grew and was closed in two orders before the next sync, and Bybit has listed only
+/// the first. That one alone is all the position was last seen to hold, but not all it closed.
+#[tokio::test]
+async fn bybit_close_alert_does_not_take_a_part_for_the_whole() {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    w.rt.call(|r| r.set_close_lookups_for_test(vec![Duration::ZERO, Duration::from_millis(20)]))
+        .await
+        .unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w.rt.sync_exchanges().await.unwrap();
+    // Longer than a close must be from the position's last change.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    w.bybit.outside_trade("BTCUSDT", "Buy", "0.001");
+    w.bybit.outside_trade("BTCUSDT", "Sell", "0.001");
+    w.bybit.outside_trade("BTCUSDT", "Sell", "0.001");
+    w.bybit.state().closed_rows_late = 1;
+    w.rt.sync_exchanges().await.unwrap();
+    let body = note_titled(&w.rt, "CLOSE LONG BTCUSDT").await;
+    assert!(
+        body.ends_with("Could not get the realized PnL from Bybit."),
+        "{body}"
+    );
+    w.rt.shutdown().await;
+}
+
 /// The launcher's notes saying an exchange refused the key's IP: (title, body).
 async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
     rt.call(|r| r.desktop_notes(0))

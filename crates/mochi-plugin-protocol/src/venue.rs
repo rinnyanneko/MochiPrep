@@ -419,6 +419,18 @@ pub struct VenueFill {
     pub trade_id: Option<VenueField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_ms: Option<VenueField>,
+    /// `buy` or `sell`. This and the rest are for an exchange with no closed-position records
+    /// (`positions_history` empty): the alert of a close adds them up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<VenueField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<VenueField>,
+    /// What this fill realized, before fees: zero when it opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realized_pnl: Option<VenueField>,
+    /// Positive when paid, negative for a rebate. Left out when it was not charged in USDT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<VenueField>,
 }
 
 /// One execution from the account's longer history, paged by bill id.
