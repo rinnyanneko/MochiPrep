@@ -388,7 +388,7 @@ export function AgentsPage() {
   const [managingTemplates, setManagingTemplates] = useState(false);
 
   const selected = agents.find((a) => a.id === selectedId) ?? agents[0];
-  const { data } = useQuery(
+  const { data, reload } = useQuery(
     async () => {
       if (!selected) return null;
       const { id } = selected;
@@ -447,7 +447,7 @@ export function AgentsPage() {
             <CardHeader title={entry && 'scan' in entry ? t('Pair scan') : t('Decision detail')} />
             {!entry && <p className="px-5 pb-6 text-[13px] text-ink-3">{t('Select a decision to inspect it.')}</p>}
             {entry && ('scan' in entry
-              ? selected && <ScanDetail key={entry.scan.id} scan={entry.scan} agent={selected} onScanned={setEntryPicked} />
+              ? selected && <ScanDetail key={entry.scan.id} scan={entry.scan} agent={selected} onScanned={(id) => { setEntryPicked(id); reload(); }} />
               : <DecisionDetail decision={entry.decision} />)}
           </Card>
         </div>

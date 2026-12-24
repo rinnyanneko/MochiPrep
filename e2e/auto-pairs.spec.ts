@@ -182,8 +182,10 @@ test('a scan is an entry among the decisions', async ({ page, request }) => {
   const at = Date.now() - 3_600_000;
   const scans = [scan('s2', at + 2_000), scan('s1', at, { outcome: 'NO_PAIRS', changes: [] })];
   const decision = {
-    id: 'd1', agentId: 'auto-1', agentName: 'Scout Mochi', accountId: 'live-paper', ts: at + 1_000, trigger: 'SCHEDULE', executionMode: 'SIGNAL', providerKind: 'OPENAI', model: 'momentum',
-    symbol: 'SUIUSDT', timeframe: '15m', dataSource: 'LIVE', context: {}, contextDigest: 'x', rawResponse: null, decision: null, riskChecks: [], outcome: 'NO_ACTION', outcomeDetail: 'Nothing to do', ...cost,
+    id: 'd1', agentId: 'auto-1', agentName: 'Scout Mochi', accountId: 'live-paper', source: 'LIVE', venue: 'PAPER', ts: at + 1_000, trigger: 'SCHEDULE',
+    providerKind: 'OPENAI', model: 'momentum', symbol: 'SUIUSDT', timeframe: '15m', snapshot: null, indicators: null, decision: null, rawResponse: null,
+    validationError: null, risk: null, outcome: 'HOLD', outcomeDetail: 'Nothing to do', news: null, newsError: null, signalExpiresAt: null, orderId: null,
+    fillIds: [], isMock: false, ...cost,
   };
   await page.route('**/api/decisions?agentId=auto-1**', (route) => route.fulfill({ json: [decision] }));
   await page.route('**/api/agents/auto-1/scans', (route) => route.fulfill({ json: scans }));
