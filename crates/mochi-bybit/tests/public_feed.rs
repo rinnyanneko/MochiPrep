@@ -335,6 +335,69 @@ async fn list_instruments_follows_the_cursor() {
     assert_eq!(fake.gets_matching("/v5/market/instruments-info").len(), 2);
 }
 
+/// The contract list is paged: a pair on its second page has its listing time like any other.
+#[tokio::test(start_paused = true)]
+async fn market_summary_reads_every_page_of_contracts() {
+    fn listed(symbol: &str, launch: &str, symbol_type: &str) -> Value {
+        let mut row = instrument(symbol, "Trading", "LinearPerpetual", "USDT");
+        row["launchTime"] = json!(launch);
+        row["symbolType"] = json!(symbol_type);
+        row
+    }
+    fn ticker(symbol: &str, bid: &str) -> Value {
+        json!({
+            "symbol": symbol, "lastPrice": "100", "bid1Price": bid, "ask1Price": "100.1",
+            "prevPrice24h": "90", "highPrice24h": "110", "lowPrice24h": "80",
+            "turnover24h": "2500000.5", "volume24h": "25000"
+        })
+    }
+    let (fake, _sockets) = FakeBybit::new();
+    fake.route(
+        "/v5/market/instruments-info?category=linear&limit=1000&cursor=next%3D1",
+        json!({ "nextPageCursor": "", "list": [
+            listed("SOLUSDT", "1634000000000", ""),
+            listed("EURUSDT", "1634000000000", "forex"),
+        ]}),
+    );
+    fake.route(
+        "/v5/market/instruments-info",
+        json!({ "nextPageCursor": "next=1", "list": [
+            listed("BTCUSDT", "1584230400000", ""),
+            listed("ADAUSDT", "0", ""),
+        ]}),
+    );
+    fake.route(
+        "/v5/market/tickers?category=linear",
+        json!({ "category": "linear", "list": [
+            // Nobody bids for it now.
+            ticker("BTCUSDT", ""),
+            ticker("SOLUSDT", "99.9"),
+            ticker("EURUSDT", "99.9"),
+            ticker("ADAUSDT", "99.9"),
+            ticker("BTCUSDT-27MAR26", "99.9"),
+        ]}),
+    );
+    let feed = BybitPublicFeed::with_transport(REST, WS, fake);
+    let rows = feed.market_summary().await.unwrap();
+    let listed: Vec<_> = rows
+        .iter()
+        .map(|r| (r.symbol.as_str(), r.listed_at))
+        .collect();
+    // Bybit writes 0 where it has no launch time.
+    assert_eq!(
+        listed,
+        [("ADAUSDT", None), ("SOLUSDT", Some(1_634_000_000_000))]
+    );
+    assert_eq!(
+        serde_json::to_value(&rows[1]).unwrap(),
+        json!({
+            "symbol": "SOLUSDT", "last": "100", "bid": "99.9", "ask": "100.1", "open24h": "90",
+            "high24h": "110", "low24h": "80", "turnover24h": "2500000.5",
+            "listedAt": 1_634_000_000_000i64
+        })
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn rest_error_codes_are_reported() {
     let (fake, _sockets) = FakeBybit::new();
