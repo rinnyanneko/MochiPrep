@@ -111,6 +111,18 @@ Each agent has one of two modes:
 - **Suggest to me** (the default for new agents). The agent shows its entry, stop and target on the chart and in a list. Nothing is ordered until you accept. Accepting runs the risk checks again and resizes the order at current prices. Suggestions expire after one agent interval.
 - **Trade automatically.** The agent places approved orders without asking you first.
 
+### Let an agent choose its pairs
+
+Press **AUTO**, the first button among the pairs in the agent form, and the agent picks its own pairs from everything its exchange lists. You set three things: the most pairs it may have at once, how often it looks again (every 1, 4, 12 or 24 hours), and pairs it must never choose.
+
+Each look starts with fixed rules. A pair stays only if it is crypto, was listed at least 30 days ago, traded at least 10 million USDT in the last 24 hours, and has a bid/ask spread of at most 0.05%. Pairs that another agent already has on the same account, or that the account already holds, are left out, and so are built-in pairs you removed from OKX's list. The agent's own model then picks from at most 25 of the rest, plus the agent's current pairs, by the agent's strategy notes. That is one more AI call for each look. If nothing suits, the agent has no pairs and opens nothing until the next look.
+
+A pair that is dropped while a position or an entry order is still open on it stays with the agent, which can only protect or close it, and leaves once nothing is open. Choosing pairs never places an order: every trade still comes from a normal cycle and goes through the same risk checks and limits. When a look fails, the agent keeps the pairs it had, and its card says why.
+
+The agent's card and the Arena show **AUTO** where the pairs would be; hover it to see them. Each look is also an entry in the agent's decisions, with what was picked, kept or dropped, and why. **Scan now** in that entry looks again at once. The reasons are the model's own words and are not checked, and pairs an agent picks are not more likely to do well than yours.
+
+AUTO works only on live paper accounts for now, not on Demo or real accounts, and not in the replay. The exchange's plugin must be installed and recent enough. On Binance an agent chooses only among pairs whose leverage limits have been read, which happens for the pairs on your list once you connect a Binance account (Demo or real).
+
 ## Agent templates
 
 A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. It can also carry a risk level, **Low**, **Medium** or **High**, to choose by. The level is only a label: the risk limits are what holds an agent. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
@@ -154,6 +166,8 @@ The chart on **Trading** shows the selected account's trades: markers that say w
 Each exchange has its own pair list, and the same symbol on two exchanges is two pairs. Every list starts with ten pairs: BTC, ETH, BNB, XRP, SOL, TRX, HYPE, ZEC, DOGE and LINK, the largest coins by market cap that OKX lists as USDT perpetuals (stablecoins left out, as of 2026-11-22). To trade another coin, pick the exchange in **Settings > Exchanges** and add it there; only pairs that exchange lists can be added. Any live USDT perpetual the exchange lists on crypto, a stock or ETF, or a commodity can be added, and its contract specifications are read from that exchange. The pair lists and pickers show stocks and ETFs, and commodities, apart from crypto. An agent on a stock or commodity pair is told what the pair is and that its home market can be closed while the contract trades; MochiPrep does not know trading hours or holidays, and agents may trade at any hour the exchange does. Forex and pre-market contracts (companies not listed yet) cannot be added. Binance trades stock and commodity contracts only once you have signed its TradFi agreement on Binance; MochiPrep never signs it for you. To replay a pair you added, tick it in the replay data.
 
 You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order on that exchange uses it. One pair always stays. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
+
+An agent on **AUTO** adds the pairs it picks to its exchange's list, where they are marked **AUTO**. Such a pair leaves the list by itself once no agent, position or order uses it; while a Demo or real account on that exchange is disconnected it stays, since that account may hold it. Add it yourself to keep it.
 
 ## Trading Arena
 

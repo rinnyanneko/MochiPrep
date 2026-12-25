@@ -720,7 +720,18 @@ async fn auto_is_refused_where_it_cannot_work() {
     const OFFLINE: &str =
         "AUTO pairs need live market data, which is turned off (MOCHIPREP_OFFLINE=1)";
     const OLD: &str = "Update the OKX plugin: this version cannot list the whole market";
-    async fn refused(w: &World, account: &str, text: &str) {
+    /// `gap`: what the pair lists say about the account's exchange, when that is the reason.
+    async fn refused(w: &World, account: &str, text: &str, gap: Option<(usize, &str)>) {
+        // One already on AUTO may stay so on its own account.
+        w.edit(|agent| {
+            agent.auto_pairs = None;
+            agent.set_pairs(vec!["BTCUSDT".into()]);
+        })
+        .await;
+        if let Some((row, gap)) = gap {
+            let lists = w.ok("GET", "/api/instruments/lists", None).await;
+            assert_eq!(lists[row]["noAutoPairs"], gap, "{lists}");
+        }
         let body = w.form(account);
         for (method, path) in [("POST", "/api/agents"), ("PUT", "/api/agents/agent")] {
             let (status, answer) = send(&w.state, method, path, Some(body.clone())).await;
@@ -730,7 +741,7 @@ async fn auto_is_refused_where_it_cannot_work() {
 
     let w = World::new().await;
     let replay = w.new_account("Replay", DataSource::Replay, None).await;
-    refused(&w, &replay, REPLAY).await;
+    refused(&w, &replay, REPLAY, None).await;
     for venue in ["OKX_DEMO", "OKX_LIVE"] {
         let account = w.new_account(venue, DataSource::Live, None).await;
         let id = account.clone();
@@ -741,21 +752,22 @@ async fn auto_is_refused_where_it_cannot_work() {
             })
             .await
             .unwrap();
-        refused(&w, &account, DEMO).await;
+        refused(&w, &account, DEMO, None).await;
     }
     w.rt().shutdown().await;
 
     let w = World::with(|o| o.live = Arc::new(mochi_server::runtime::OfflineFeed)).await;
-    refused(&w, &w.account, OFFLINE).await;
+    refused(&w, &w.account, OFFLINE, Some((0, "OFFLINE"))).await;
     w.rt().shutdown().await;
 
     let missing = "Needs the OKX plugin. Install it in Settings > Exchanges.";
     let w = World::with(|o| o.plugin_feed = true).await;
-    refused(&w, &w.account, missing).await;
+    refused(&w, &w.account, missing, Some((0, "PLUGIN"))).await;
     let bybit = w
         .new_account("Bybit", DataSource::Live, Some("bybit"))
         .await;
-    refused(&w, &bybit, &missing.replace("OKX", "Bybit")).await;
+    // Not installed, so it has no list.
+    refused(&w, &bybit, &missing.replace("OKX", "Bybit"), None).await;
     w.rt().shutdown().await;
 
     let w = World::with(|o| {
@@ -768,11 +780,12 @@ async fn auto_is_refused_where_it_cannot_work() {
         o.plugin_sources.insert("bybit".into(), (silent(), bybit));
     })
     .await;
-    refused(&w, &w.account, OLD).await;
+    refused(&w, &w.account, OLD, Some((0, "OLD_PLUGIN"))).await;
     let bybit = w
         .new_account("Bybit", DataSource::Live, Some("bybit"))
         .await;
-    refused(&w, &bybit, &OLD.replace("OKX", "Bybit")).await;
+    let old = Some((1, "OLD_PLUGIN"));
+    refused(&w, &bybit, &OLD.replace("OKX", "Bybit"), old).await;
     w.rt().shutdown().await;
 
     // Another exchange's feed runs only while something needs it: its manifest is enough.
@@ -786,6 +799,29 @@ async fn auto_is_refused_where_it_cannot_work() {
         .new_account("Bybit", DataSource::Live, Some("bybit"))
         .await;
     w.ok("POST", "/api/agents", Some(w.form(&bybit))).await;
+    let lists = w.ok("GET", "/api/instruments/lists", None).await;
+    assert_eq!(lists[1]["exchange"], "bybit");
+    assert!(lists[1].get("noAutoPairs").is_none(), "{lists}");
+    w.rt().shutdown().await;
+}
+
+/// Its strategy or limits have nothing to do with why its exchange cannot be scanned just now.
+#[tokio::test]
+async fn an_auto_agent_can_be_edited_while_its_exchange_cannot_scan() {
+    let w = World::with(|o| o.live = Arc::new(mochi_server::runtime::OfflineFeed)).await;
+    w.has(&["SUIUSDT", "TONUSDT"]).await;
+    let mut body = w.form(&w.account);
+    body["name"] = json!("Renamed");
+    let saved = w.save(&body).await;
+    assert_eq!(saved["name"], "Renamed");
+    assert_eq!(saved["symbols"], json!(["SUIUSDT", "TONUSDT"]));
+    assert_eq!(saved["autoPairs"]["maxPairs"], 3);
+
+    let other = w.new_account("Other", DataSource::Live, None).await;
+    let path = "/api/agents/agent";
+    let (status, answer) = send(&w.state, "PUT", path, Some(w.form(&other))).await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(w.agent().await.account_id, w.account);
     w.rt().shutdown().await;
 }
 

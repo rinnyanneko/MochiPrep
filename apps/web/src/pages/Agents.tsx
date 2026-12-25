@@ -1,22 +1,24 @@
 import { LayoutTemplate, Pause, Pencil, Play, Plus, ScanSearch, Square, StepForward, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type AgentTemplate, type DecisionRecord, type ExchangePluginList, type SymbolId } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, type Agent, type AgentStatus, type AgentTemplate, type AutoPairsSettings, type DecisionRecord, type ExchangePluginList, type PairScan, type SymbolId } from '@mochiprep/shared';
 import { AgentSettingsFields, TemplatesDialog, useAgentTemplates } from '@/components/AgentTemplates';
 import { AgentMessage } from '@/components/AgentMessage';
+import { AgentPairs } from '@/components/AgentPairs';
 import { CeilingsDialog } from '@/components/CeilingsDialog';
 import { ArmDialog } from '@/components/ExchangeCard';
-import { MAX_AGENT_PAIRS, PairPicker } from '@/components/PairPicker';
+import { AgentEntryList, ScanDetail } from '@/components/PairScans';
 import { Mochi, type MochiMood } from '@/components/Mochi';
 import { PageTitle } from '@/components/Shell';
-import { DecisionDetail, DecisionList, GroupedAccountOptions, VenueBadge } from '@/components/trading';
+import { DecisionDetail, GroupedAccountOptions, VenueBadge } from '@/components/trading';
 import { Badge, Button, Card, CardHeader, Dialog, EmptyState, Field, Input, Select, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
+import { agentEntries, autoSettings, entryId, noAuto, pairsLabel } from '@/lib/auto-pairs';
 import { money, pct, pnlClass } from '@/lib/format';
 import { missesItsStages, settingsFromTemplate, templateOption, withStagedExit, type AgentSettings } from '@/lib/templates';
 import { returnPct } from '@/lib/returns';
 import { cn } from '@/lib/utils';
 import { exchangeName, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingStages, supportsTrailingStop, untriedStagesNote } from '@/lib/venue';
-import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairLists, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
+import { attempt, firstPair, marketExchangeOf, useApp, useDateTime, useExchangeSymbols, useAssetKinds, usePairListsQuery, useReplayedExchanges, useReplayedSymbols, usePendingInstruments, useQuery, useSourceAccounts, useSymbols, type AccountView } from '@/store';
 import { msg, t } from '@/lib/i18n';
 
 const STATUS: Record<AgentStatus, { tone: Tone; mood: MochiMood; label: string }> = {
@@ -32,7 +34,10 @@ type Form = AgentSettings & {
   name: string;
   providerId: string;
   model: string;
+  /** The owner's own choice. It waits here, unused, while AUTO is on. */
   symbols: SymbolId[];
+  auto: boolean;
+  autoPairs: AutoPairsSettings;
   accountId: string;
 };
 
@@ -51,11 +56,13 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   const accounts = useSourceAccounts();
   const sharedSymbols = useSymbols();
   const [form, setForm] = useState<Form>(
-    agent ? { ...agent, learnFromTrades: agent.learnFromTrades === true } : {
+    agent ? { ...agent, learnFromTrades: agent.learnFromTrades === true, auto: !!agent.autoPairs, autoPairs: autoSettings(agent) } : {
       name: '',
       providerId: providers.find((p) => p.kind !== 'MOCK')?.id ?? '',
       model: providers.find((p) => p.kind !== 'MOCK')?.defaultModel ?? '',
       symbols: [firstPair(sharedSymbols)],
+      auto: false,
+      autoPairs: autoSettings(null),
       timeframe: '15m',
       strategy: '',
       accountId: 'NEW',
@@ -87,11 +94,15 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   // A Bybit account trades only what Bybit lists, from its own instruments route.
   // `NEW:bybit` makes the new paper account on Bybit; plain `NEW` on OKX.
   const newOn = form.accountId.startsWith('NEW:') ? form.accountId.slice(4) : undefined;
-  const pairLists = usePairLists();
+  const { data: pairLists, error: listsError, reload: reloadLists } = usePairListsQuery();
   // On the replay, new accounts go to the exchanges whose pairs it plays now.
   const replayedExchanges = useReplayedExchanges();
   const accountExchange = newOn ?? marketExchangeOf(selectedAccount);
   const paper = !selectedAccount || selectedAccount.venue === 'PAPER';
+  // An AUTO agent that stays on its account keeps AUTO also while its exchange cannot be scanned.
+  const keepsAuto = !!agent?.autoPairs && form.accountId === agent.accountId;
+  const noAutoHere = keepsAuto ? null : noAuto({ venue: selectedAccount?.venue ?? 'PAPER', marketExchange: accountExchange }, source, pairLists);
+  const [autoOff, setAutoOff] = useState<string | null>(null);
   // Reading its contracts starts the exchange's market data, so its pairs can be picked before the account exists.
   const { error: newOnError } = useQuery(() => (newOn ? api.get(`/instruments/available?exchange=${newOn}`) : Promise.resolve(null)), [newOn]);
   const listedSymbols = useExchangeSymbols(accountExchange);
@@ -135,6 +146,13 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       return { ...f, symbols: kept.length > 0 ? kept : [firstPair(sharedSymbols)] };
     });
   }, [accountExchange, sharedSymbols, agent]);
+  // Nor may AUTO follow the agent to an account it does not work on. The owner is told why it is off.
+  const whyNoAuto = noAutoHere?.text;
+  useEffect(() => {
+    if (!whyNoAuto || !form.auto) return;
+    setForm((f) => ({ ...f, auto: false }));
+    setAutoOff(whyNoAuto);
+  }, [whyNoAuto, form.auto]);
   // Switching to such an account also turns trailing stops off, so the agent never asks for one.
   useEffect(() => {
     if (canTrail) return;
@@ -147,8 +165,11 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
   }, [canStage, stagedTrailingExit]);
 
   // A new account on another exchange is made before the agent: only once its pairs are known and
-  // picked, so a refused agent never leaves an account behind.
-  const newAccountReady = !newOn || (!!exchangeSymbols && form.symbols.every((s) => exchangeSymbols.includes(s)));
+  // picked, so a refused agent never leaves an account behind. With AUTO it has none yet, and what
+  // counts is that its exchange can be scanned.
+  const pairsReady = form.auto
+    ? keepsAuto || (!!pairLists && !noAutoHere)
+    : form.symbols.length > 0 && (!newOn || (!!exchangeSymbols && form.symbols.every((s) => exchangeSymbols.includes(s))));
 
   const save = async () => {
     const done = await attempt(async () => {
@@ -158,7 +179,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
         accountId = created.id;
       }
       const body = { ...form, accountId };
-      const fields = { name: body.name, providerId: body.providerId, model: body.model, symbols: body.symbols, timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop, learnFromTrades: body.learnFromTrades };
+      const fields = { name: body.name, providerId: body.providerId, model: body.model, ...(body.auto ? { symbols: [], autoPairs: body.autoPairs } : { symbols: body.symbols }), timeframe: body.timeframe, strategy: body.strategy, accountId, risk: canTrail ? body.risk : { ...body.risk, trailInsteadOfTakeProfit: false }, intervalSec: body.intervalSec, executionMode: body.executionMode, useNews: body.useNews, allowTrailingStop: canTrail && body.allowTrailingStop, learnFromTrades: body.learnFromTrades };
       return agent ? api.put(`/agents/${agent.id}`, fields) : api.post('/agents', fields);
     });
     if (done) {
@@ -208,14 +229,30 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
           </Select>
         </Field>
         <div className="sm:col-span-2">
-          <span className="mb-1 block text-xs font-semibold text-ink-2">{t('Pairs ({count} of up to {max})', { count: form.symbols.length, max: MAX_AGENT_PAIRS })}</span>
-          <PairPicker options={symbols} value={form.symbols} onChange={(next) => set({ symbols: next })} kindOf={kindOf} />
+          <AgentPairs
+            auto={form.auto}
+            onAuto={(auto) => { set({ auto }); setAutoOff(null); }}
+            blocked={whyNoAuto}
+            options={symbols}
+            symbols={form.symbols}
+            onSymbols={(next) => set({ symbols: next })}
+            kindOf={kindOf}
+            exchange={accountExchange ?? 'okx'}
+            own={pairLists?.find((l) => l.exchange === (accountExchange ?? 'okx'))?.symbols}
+            value={form.autoPairs}
+            onChange={(next) => set({ autoPairs: next })}
+          />
+          {autoOff && <output className="mt-1 block text-[11px] text-warn" data-testid="auto-off">{t('AUTO is off: {reason}', { reason: autoOff })}</output>}
+          {!autoOff && noAutoHere?.fixable && <span className="mt-1 block text-[11px] text-warn" data-testid="auto-needs-plugin">{noAutoHere.text}</span>}
+          {form.auto && !pairLists && listsError && (
+            <span className="mt-1 block text-[11px] text-down" role="alert">{listsError} <Button size="sm" onClick={reloadLists}>{t('Retry')}</Button></span>
+          )}
           <span className="mt-1 block text-[11px] text-ink-3">
-            {t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
+            {form.auto ? t('Each look is one more AI call. If nothing suits, the agent opens nothing.') : t('One AI call decides every picked pair each cycle; each pair still meets the risk engine on its own.')}{' '}
             {source === 'LIVE' && t('This agent trades on {name}: its pairs, prices and contract rules.', { name: exchangeName(accountExchange ?? 'okx') })}{' '}
             {source === 'REPLAY' && accountExchange && t('These are the replay\'s {name} pairs. Choose others in its replay data.', { name: exchangeName(accountExchange) })}
-            {source === 'LIVE' && accountExchange && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
-            {!accountExchange && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
+            {source === 'LIVE' && accountExchange && !form.auto && t('Add more {name} pairs in Settings.', { name: exchangeName(accountExchange) })}
+            {!accountExchange && !form.auto && (source === 'REPLAY' ? t('These are the pairs on the replay. Choose others in its replay data.') : t('Add more pairs in Settings.'))}
           </span>
           {accountExchange && paper && !exchangeSymbols && Object.keys(pending).length > 0 && (
             <output className="mt-1 block text-[11px] text-warn" data-testid="pairs-need-brackets">
@@ -228,7 +265,7 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
               {t("{accountExchange}'s pair list is not known yet, so the picked pairs are kept. It fills in once the account has connected; the server checks them when you save.", { accountExchange: exchangeName(accountExchange) })}
             </span>
           )}
-          {dropped.length > 0 && (
+          {dropped.length > 0 && !form.auto && (
             <span className="mt-1 block text-[11px] text-warn" role="status" data-testid="dropped-pairs">
               {t('Removed pairs {exchange} does not list: {pairs}.', { exchange: accountExchange ? exchangeName(accountExchange) : t('the exchange'), pairs: dropped.join(', ') })}
             </span>
@@ -250,13 +287,13 @@ export function AgentForm({ agent, onClose }: { agent: Agent | null; onClose(): 
       )}
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>{t('Cancel')}</Button>
-        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || form.symbols.length === 0 || !newAccountReady} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
+        <Button variant="primary" disabled={!form.name.trim() || !form.model.trim() || !pairsReady} onClick={save}>{agent ? t('Save') : t('Create agent')}</Button>
       </div>
     </>
   );
 }
 
-function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; selected: boolean; onSelect(): void; onEdit(): void }) {
+export function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; selected: boolean; onSelect(): void; onEdit(): void }) {
   const dateTime = useDateTime();
   const account = useApp((s) => s.accounts.find((a) => a.id === agent.accountId));
   const provider = useApp((s) => s.providers.find((p) => p.id === agent.providerId));
@@ -267,6 +304,7 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
   const needsArm = agent.executionMode === 'AUTO' && isLiveVenue(account?.venue) && exchange?.connected === true && !exchange.armed;
   const armFirst = (reason: string, run: () => void) => (needsArm ? setPendingArm({ reason, run }) : run());
   const status = STATUS[agent.status];
+  const pairs = pairsLabel(agent);
   const equity = Number(account?.balance.equity ?? 0);
   const change = account ? returnPct([account]) : Number.NaN;
 
@@ -283,22 +321,25 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
       <button type="button" className="flex w-full items-center gap-3 text-left" onClick={onSelect} aria-pressed={selected}>
         <Mochi mood={status.mood} size={48} />
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="truncate text-[13px] font-semibold">{agent.name}</span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="max-w-full truncate text-[13px] font-semibold">{agent.name}</span>
             <Badge tone={status.tone} data-testid="agent-status">{t(status.label)}</Badge>
             {account && account.venue !== 'PAPER' && <VenueBadge venue={account.venue} />}
             <Badge tone={agent.executionMode === 'AUTO' ? 'accent' : 'info'} data-testid="agent-mode">{agent.executionMode === 'AUTO' ? t('Auto') : t('Suggest')}</Badge>
             {agent.useNews && <Badge data-testid="agent-news">{t('News')}</Badge>}
           </span>
           <span className="mt-0.5 block truncate text-xs text-ink-3">{provider?.name} · {agent.model}</span>
-          <span className="block truncate text-xs text-ink-3" title={agent.symbols.join(', ')}>{agent.symbols.join(', ')} · {agent.timeframe} · {t('every {interval}', { interval: agent.intervalSec >= 60 ? `${agent.intervalSec / 60}m` : `${agent.intervalSec}s` })}</span>
+          <span className="block truncate text-xs text-ink-3" title={pairs.title}>{pairs.text} · {agent.timeframe} · {t('every {interval}', { interval: agent.intervalSec >= 60 ? `${agent.intervalSec / 60}m` : `${agent.intervalSec}s` })}</span>
         </span>
         <span className="text-right">
           <span className="num block text-sm font-semibold">{money(equity)}</span>
           <span className={cn('num block text-xs', pnlClass(change))}>{pct(change)}</span>
         </span>
       </button>
-      {agent.statusDetail && <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs text-warn">{agent.statusDetail}</p>}
+      {agent.statusDetail && <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs wrap-anywhere text-warn">{agent.statusDetail}</p>}
+      {agent.autoPairs?.problem && !agent.statusDetail && (
+        <p className="mt-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-xs wrap-anywhere text-warn" data-testid="scan-problem">{t('Could not choose pairs: {problem}', { problem: agent.autoPairs.problem })}</p>
+      )}
       {needsArm && !agent.statusDetail && (
         <p className="mt-2 rounded-md bg-down-soft px-2.5 py-1.5 text-xs font-semibold text-down" data-testid="agent-needs-arm">
           {t('{name} is not armed. Starting this agent asks you to arm it.', { name: account?.name })}
@@ -332,6 +373,9 @@ function AgentCard({ agent, selected, onSelect, onEdit }: { agent: Agent; select
   );
 }
 
+/** How many decisions an agent's list goes back. */
+const LISTED = 60;
+
 export function AgentsPage() {
   const source = useApp((s) => s.source);
   const allAgents = useApp((s) => s.agents);
@@ -340,16 +384,30 @@ export function AgentsPage() {
   const agents = allAgents.filter((a) => ids.has(a.accountId));
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Agent | 'new' | null>(null);
-  const [decisionId, setDecisionId] = useState<string | null>(null);
+  // A decision, or a scan among them.
+  const [entryPicked, setEntryPicked] = useState<string | null>(null);
   const [managingTemplates, setManagingTemplates] = useState(false);
 
   const selected = agents.find((a) => a.id === selectedId) ?? agents[0];
-  const { data: decisions } = useQuery(
-    () => (selected ? api.get<DecisionRecord[]>(`/decisions?agentId=${selected.id}&limit=60`) : Promise.resolve([])),
+  const { data, error, reload } = useQuery(
+    async () => {
+      if (!selected) return null;
+      const { id } = selected;
+      const [decisions, scans] = await Promise.all([
+        api.get<DecisionRecord[]>(`/decisions?agentId=${id}&limit=${LISTED}`),
+        // The decisions stay in view without them.
+        api.get<PairScan[]>(`/agents/${id}/scans`).then((list) => ({ list, error: null }), (e: Error) => ({ list: [], error: e.message })),
+      ]);
+      return { id, entries: agentEntries(decisions, scans.list, LISTED), scansError: scans.error };
+    },
     [selected?.id],
     ['decisions'],
   );
-  const decision = decisions?.find((d) => d.id === decisionId) ?? decisions?.[0];
+  // The last answer stays while another agent's loads, and must not show under that one's name.
+  const shown = data && data.id === selected?.id ? data : undefined;
+  const entries = shown?.entries;
+  const unread = error ? t('Decisions could not be loaded: {error}', { error }) : shown?.scansError && t('Pair scans could not be loaded: {error}', { error: shown.scansError });
+  const entry = entries?.find((e) => entryId(e) === entryPicked) ?? entries?.[0];
 
   return (
     <>
@@ -375,18 +433,30 @@ export function AgentsPage() {
         <div className="grid gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,4fr)]">
           <div className="space-y-3">
             {agents.map((agent) => (
-              <AgentCard key={agent.id} agent={agent} selected={agent.id === selected?.id} onSelect={() => { setSelectedId(agent.id); setDecisionId(null); }} onEdit={() => setEditing(agent)} />
+              <AgentCard key={agent.id} agent={agent} selected={agent.id === selected?.id} onSelect={() => { setSelectedId(agent.id); setEntryPicked(null); }} onEdit={() => setEditing(agent)} />
             ))}
           </div>
           <Card className="flex max-h-[720px] flex-col self-start">
             <CardHeader title={t('Decisions')} description={selected?.name} />
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <DecisionList decisions={decisions ?? []} selected={decision?.id} onSelect={(d) => setDecisionId(d.id)} emptyText={t('No decisions yet. Try Analyze now.')} />
+              {unread && <p className="px-5 pb-3 text-xs wrap-anywhere text-down" role="alert">{unread} <Button size="sm" onClick={reload}>{t('Retry')}</Button></p>}
+              {selected && entries && (
+                <AgentEntryList
+                  entries={entries}
+                  agentName={selected.name}
+                  selected={entry && entryId(entry)}
+                  onSelect={setEntryPicked}
+                  emptyText={selected.autoPairs ? t('No decisions yet. The first cycle chooses the pairs.') : t('No decisions yet. Try Analyze now.')}
+                />
+              )}
             </div>
           </Card>
           <Card className="max-h-[720px] self-start overflow-y-auto">
-            <CardHeader title={t('Decision detail')} />
-            {decision ? <DecisionDetail decision={decision} /> : <p className="px-5 pb-6 text-[13px] text-ink-3">{t('Select a decision to inspect it.')}</p>}
+            <CardHeader title={entry && 'scan' in entry ? t('Pair scan') : t('Decision detail')} />
+            {!entry && <p className="px-5 pb-6 text-[13px] text-ink-3">{t('Select a decision to inspect it.')}</p>}
+            {entry && ('scan' in entry
+              ? selected && <ScanDetail key={entry.scan.id} scan={entry.scan} agent={selected} onScanned={(id) => { setEntryPicked(id); reload(); }} />
+              : <DecisionDetail decision={entry.decision} />)}
           </Card>
         </div>
       )}

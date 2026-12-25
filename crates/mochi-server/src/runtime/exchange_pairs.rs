@@ -17,6 +17,7 @@ use mochi_store::{get_setting, set_setting, StoreError};
 use serde::Serialize;
 use tokio::time::Instant;
 
+use super::ai_api::NoAutoPairs;
 use super::exchange::Bracket;
 use super::plugins::{display_name, needs_plugin};
 use super::{execution, Runtime, RuntimeHandle};
@@ -58,6 +59,9 @@ pub struct PairList {
     /// Those of them an agent added, which leave once nothing uses them.
     #[serde(rename = "agentAdded", skip_serializing_if = "Vec::is_empty")]
     pub agent_added: Vec<String>,
+    /// Why no agent on it can choose its own pairs now, as a code the web app has a text for.
+    #[serde(rename = "noAutoPairs", skip_serializing_if = "Option::is_none")]
+    pub no_auto_pairs: Option<&'static str>,
 }
 
 fn default_list() -> Vec<String> {
@@ -171,6 +175,11 @@ impl Runtime {
                 name: display_name(&exchange),
                 symbols: self.pair_list(&exchange),
                 agent_added: self.agent_added(&exchange).to_vec(),
+                no_auto_pairs: self.no_auto_pairs(&exchange).map(|why| match why {
+                    NoAutoPairs::Offline => "OFFLINE",
+                    NoAutoPairs::Plugin(_) => "PLUGIN",
+                    NoAutoPairs::OldPlugin => "OLD_PLUGIN",
+                }),
                 exchange,
             })
             .collect()

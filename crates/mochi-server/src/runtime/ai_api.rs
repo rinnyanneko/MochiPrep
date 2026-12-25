@@ -12,6 +12,14 @@ use serde_json::{value::to_raw_value, Value};
 
 pub(super) const HOUR_MS: i64 = 3_600_000;
 
+/// Why an agent on an exchange cannot choose its own pairs just now.
+pub(super) enum NoAutoPairs {
+    Offline,
+    /// Its plugin is missing or cannot start, with the plugin's own text.
+    Plugin(String),
+    OldPlugin,
+}
+
 impl Runtime {
     /// Why an agent on `account` cannot choose its own pairs. A replay holds only pairs the owner
     /// picked beforehand, so a choice among them would look better than it is; and a Demo or real
@@ -26,35 +34,47 @@ impl Runtime {
             );
         }
         let exchange = account.market();
-        if exchange == ExchangeId::okx() && self.feeds.okx.has_market_summary() {
+        self.no_auto_pairs(&exchange).map(|why| match why {
+            NoAutoPairs::Offline => {
+                "AUTO pairs need live market data, which is turned off (MOCHIPREP_OFFLINE=1)".into()
+            }
+            NoAutoPairs::Plugin(problem) => problem,
+            NoAutoPairs::OldPlugin => format!(
+                "Update the {} plugin: this version cannot list the whole market",
+                display_name(&exchange)
+            ),
+        })
+    }
+    /// The part of [`Self::auto_pairs_refusal`] that is the exchange's.
+    pub(super) fn no_auto_pairs(&self, exchange: &ExchangeId) -> Option<NoAutoPairs> {
+        let is_okx = *exchange == ExchangeId::okx();
+        if is_okx && self.feeds.okx.has_market_summary() {
             return None;
         }
         if !self.exchange_feeds_online {
-            return Some(
-                "AUTO pairs need live market data, which is turned off (MOCHIPREP_OFFLINE=1)"
-                    .into(),
-            );
+            return Some(NoAutoPairs::Offline);
         }
         // Another exchange's feed may not run yet, so its plugin's manifest says what it can do.
-        match self.plugins.venue(&exchange) {
-            Err(missing) => Some(missing.message().to_string()),
-            Ok((_, manifest))
-                if exchange != ExchangeId::okx()
-                    && manifest
-                        .feed
-                        .as_ref()
-                        .is_some_and(|feed| feed.market_summary) =>
-            {
-                None
+        match self.plugins.venue(exchange) {
+            Err(missing) => Some(NoAutoPairs::Plugin(missing.message().to_string())),
+            Ok((_, manifest)) => {
+                let summary = manifest.feed.is_some_and(|feed| feed.market_summary);
+                (is_okx || !summary).then_some(NoAutoPairs::OldPlugin)
             }
-            Ok(_) => Some(format!(
-                "Update the {} plugin: this version cannot list the whole market",
-                display_name(&exchange)
-            )),
         }
     }
-    fn assert_auto_pairs(&self, input: &AgentInput) -> Result<(), ApiError> {
-        if input.auto_pairs.is_none() {
+    /// `before`: the agent as it is saved now, for an edit.
+    fn assert_auto_pairs(
+        &self,
+        input: &AgentInput,
+        before: Option<&rows::Agent>,
+    ) -> Result<(), ApiError> {
+        // One that stays as it was only keeps its settings. Its next scan says what is wrong, and
+        // the owner can still change its strategy or its limits meanwhile.
+        let stays = before.is_some_and(|agent| {
+            agent.auto_pairs.is_some() && agent.account_id == input.account_id
+        });
+        if input.auto_pairs.is_none() || stays {
             return Ok(());
         }
         let account = self.require_account(&input.account_id)?;
@@ -112,7 +132,7 @@ impl Runtime {
         let symbols = input.pairs();
         self.assert_agent_refs(&input.provider_id, &input.account_id, &symbols)?;
         self.assert_agent_trailing(&input)?;
-        self.assert_auto_pairs(&input)?;
+        self.assert_auto_pairs(&input, None)?;
         let agent = rows::Agent {
             id: format!("agent_{}", uuid::Uuid::new_v4()),
             name: input.name,
@@ -146,8 +166,8 @@ impl Runtime {
     pub fn update_agent(&mut self, id: &str, input: AgentInput) -> Result<rows::Agent, ApiError> {
         self.assert_agent_refs(&input.provider_id, &input.account_id, &input.pairs())?;
         self.assert_agent_trailing(&input)?;
-        self.assert_auto_pairs(&input)?;
         let mut agent = self.api_agent(id)?;
+        self.assert_auto_pairs(&input, Some(&agent))?;
         self.assert_agent_editable(id)?;
         let source = self.require_account(&input.account_id)?.source;
         if agent.running && agent.account_id != input.account_id {
