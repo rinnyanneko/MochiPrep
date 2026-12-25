@@ -283,7 +283,66 @@ async fn stages_never_go_to_a_position_opened_after_their_entry_closed() {
         dropped[0].reason,
         "entry position lifetime cannot be confirmed"
     );
+    // The position open now is another one, so the entry they belonged to has to be told from it.
+    let filled = h.order_row(&entry.id).avg_fill_price;
+    assert!(filled.is_some());
+    assert_eq!(dropped[0].entry_price, filled);
     assert!(h.engine.take_dropped_exits().is_empty(), "told once");
+}
+
+#[tokio::test]
+async fn a_stage_that_never_reached_okx_is_told_once_okx_has_no_record_of_it() {
+    let h = connect(Vec::new()).await;
+    h.okx.state().rest_limit_orders = true;
+    let mut request = staged_order();
+    request.order_type = EntryOrderType::Limit;
+    request.price = Some("74500".into());
+    let entry = h.engine.place_order(request).await.unwrap().order;
+    {
+        let mut okx = h.okx.state();
+        okx.fill_resting();
+        okx.drop_next_algo_request = true;
+    }
+    h.sync().await;
+    h.sync().await;
+    // Its outcome is still open, and it may yet turn out to be there.
+    let lost = h.order_row(&stage_id(&entry.id, 1));
+    assert_eq!(lost.status, OrderStatus::Open);
+    assert!(h.engine.take_dropped_exits().is_empty());
+    h.backdate();
+    h.sync().await;
+    assert_eq!(h.order_row(&lost.id).status, OrderStatus::Canceled);
+    let dropped = h.engine.take_dropped_exits();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].exit, ExitLeg::TrailingStage(1));
+    assert_eq!(dropped[0].reason, "OKX has no record of this algo");
+    h.sync().await;
+    assert!(h.engine.take_dropped_exits().is_empty(), "told once");
+}
+
+/// It was never part of an entry: whoever set it was shown the outcome.
+#[tokio::test]
+async fn an_exit_set_by_hand_that_never_reached_okx_is_not_told_as_an_entrys() {
+    let h = Harness::with_position().await;
+    h.okx.state().drop_next_algo_request = true;
+    let mut target = stop("74000");
+    target.take_profit = Some("78000".into());
+    assert!(h.set(target).await.unwrap().pending);
+    h.backdate();
+    h.sync().await;
+    assert!(h
+        .protection_rows()
+        .iter()
+        .any(|row| row.reject_reason.as_deref() == Some("OKX has no record of this algo")));
+    assert!(h.engine.take_dropped_exits().is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_is_only_the_stop_of_the_side_it_closes() {
+    let h = Harness::with_position().await;
+    let stop_of = |side| h.engine.stop_loss_of("BTCUSDT", side);
+    assert_eq!(stop_of(PositionSide::Long).as_deref(), Some("74000"));
+    assert_eq!(stop_of(PositionSide::Short), None);
 }
 
 #[tokio::test]

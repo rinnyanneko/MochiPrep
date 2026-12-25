@@ -101,14 +101,19 @@ impl Runtime {
     }
 
     /// Tells the owner's channels which exits came with an entry and were given up, so that a
-    /// position with less protection than was asked for does not go unseen. Those of one position
+    /// position with less protection than was asked for does not go unseen. Those of one entry
     /// that failed for the same reason share a message.
     pub(super) fn notify_dropped_exits(&mut self, account_id: &str, engine: &ExchangeEngine) {
         let mut groups: Vec<(DroppedExit, Vec<ExitLeg>)> = Vec::new();
         for dropped in engine.take_dropped_exits() {
             let group = groups.iter_mut().find(|(first, _)| {
-                (&first.symbol, first.side, &first.reason)
-                    == (&dropped.symbol, dropped.side, &dropped.reason)
+                (&first.symbol, first.side, &first.entry_price, &first.reason)
+                    == (
+                        &dropped.symbol,
+                        dropped.side,
+                        &dropped.entry_price,
+                        &dropped.reason,
+                    )
             });
             match group {
                 Some((_, exits)) => exits.push(dropped.exit),
@@ -123,18 +128,17 @@ impl Runtime {
         }
         let account = self.account_name(account_id);
         let exchange = self.exchange_name_of(account_id);
-        for (dropped, exits) in groups {
-            let stop = engine.protection_of(&dropped.symbol).stop_loss;
+        for (mut dropped, exits) in groups {
+            let stop = engine.stop_loss_of(&dropped.symbol, dropped.side);
             // It may be the exchange's own words.
-            let reason = self.redact(&dropped.reason);
+            dropped.reason = self.redact(&dropped.reason);
             self.notify(NotifyKind::PositionChanged, |words, at| {
                 Message::exits_dropped(
                     words,
                     (&account, &exchange),
-                    (&dropped.symbol, dropped.side),
+                    &dropped,
                     &exits,
                     stop.as_deref(),
-                    &reason,
                     at,
                 )
             });

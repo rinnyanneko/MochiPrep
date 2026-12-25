@@ -4881,7 +4881,7 @@ async fn an_entrys_exits_that_could_not_be_placed_are_told_once() {
     assert_eq!(texts.len(), 1, "{texts:?}");
     let expected = format!(
         "BTCUSDT: exit not placed\nExits: Take profit, Trailing stop\nSide: LONG\n\
-         Stop loss: 73,350\nAccount: {}\nExchange: OKX\n",
+         Entry price: 75,000\nStop loss: 73,350\nAccount: {}\nExchange: OKX\n",
         account.name
     );
     assert!(texts[0].starts_with(&expected), "{texts:?}");

@@ -172,6 +172,8 @@ pub struct DroppedExit {
     pub symbol: String,
     /// The side of the position it was for.
     pub side: PositionSide,
+    /// What the entry filled at. The position may hold other entries too, or be a later one.
+    pub entry_price: Option<String>,
     pub exit: ExitLeg,
     /// Why, as its order row says.
     pub reason: String,
@@ -1558,6 +1560,15 @@ impl ExchangeEngine {
     /// The exits given up since this was last called: each is told of once.
     pub fn take_dropped_exits(&self) -> Vec<DroppedExit> {
         std::mem::take(&mut self.state().dropped_exits)
+    }
+
+    /// The fixed stop in force for a position on `side`, as the last sync read it back.
+    pub fn stop_loss_of(&self, symbol: &str, side: PositionSide) -> Option<String> {
+        let state = self.state();
+        let stop = state.protection.get(symbol)?.leg(Leg::Sl)?;
+        ((stop.side == OrderSide::Sell) == (side == PositionSide::Long))
+            .then(|| stop.trigger_price.clone())
+            .flatten()
     }
 
     /// Our protection that OKX listed as pending on the last sync, as the runner and risk engine
@@ -3079,13 +3090,15 @@ impl ExchangeEngine {
         .await
     }
 
-    /// Keeps an exit that [`Self::submit_deferred_protection`] just gave up for
-    /// [`Self::take_dropped_exits`], if the position it was for is open. One whose entry never
-    /// filled, or that the owner replaced or removed, is not missing from anything.
-    fn note_dropped_exit(&self, row: &Order, leg: Option<Leg>, snapshot: &PositionSnapshot) {
+    /// Keeps an entry's exit that this sync just gave up for [`Self::take_dropped_exits`], if a
+    /// position on its side is open: it was refused, canceled before it was sent, or never
+    /// arrived. One whose entry never filled, or that the owner replaced or removed, is not
+    /// missing from anything.
+    async fn note_dropped_exit(&self, row: &Order, leg: Option<Leg>, snapshot: &PositionSnapshot) {
         let reason = row.reject_reason.as_deref().unwrap_or_default();
         let reason = match row.status {
             OrderStatus::Rejected => reason,
+            OrderStatus::Canceled if reason == algo_not_arrived(self.deps.venue.name()) => reason,
             OrderStatus::Canceled if reason != ENTRY_NOT_FILLED => {
                 let Some(reason) = reason.strip_prefix(DEFERRED_CANCELED) else {
                     return;
@@ -3100,6 +3113,10 @@ impl ExchangeEngine {
             Some(Leg::Stage(stage)) => ExitLeg::TrailingStage(stage),
             Some(Leg::Sl) | None => return,
         };
+        // One set by hand hangs from no entry, and whoever set it was shown the outcome.
+        let Some(entry) = leg.and_then(|leg| deferred_parent_id(row, leg)) else {
+            return;
+        };
         let venue = self.deps.venue.as_ref();
         let inst_id = venue.instrument_id(&row.symbol);
         let Some((_, size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
@@ -3109,6 +3126,10 @@ impl ExchangeEngine {
         if (row.side == OrderSide::Sell) == short {
             return;
         }
+        // The outcome is saved already, so a failed read only leaves the price out.
+        let entry = entry.to_owned();
+        let entry = self.rows(move |rows| Ok(rows.get_order(&entry)?)).await;
+        let entry_price = entry.ok().flatten().and_then(|entry| entry.avg_fill_price);
         self.state().dropped_exits.push(DroppedExit {
             symbol: row.symbol.clone(),
             side: if short {
@@ -3116,6 +3137,7 @@ impl ExchangeEngine {
             } else {
                 PositionSide::Long
             },
+            entry_price,
             exit,
             reason: reason.to_owned(),
         });
@@ -5057,7 +5079,7 @@ impl ExchangeEngine {
                     let leg = leg_of(slot);
                     self.submit_deferred_protection(slot, &registry, snapshot)
                         .await?;
-                    self.note_dropped_exit(slot, leg, snapshot);
+                    self.note_dropped_exit(slot, leg, snapshot).await;
                 }
                 refresh_readback |= snapshot.held != initial_held
                     || (slot.order_type == OrderType::Market
@@ -5133,6 +5155,7 @@ impl ExchangeEngine {
                 let never_arrived = algo_not_arrived(self.deps.venue.name());
                 self.expire_unconfirmed_order(row, never_arrived.clone(), self.now())
                     .await?;
+                self.note_dropped_exit(row, leg_of(row), snapshot).await;
                 // The row read back may be one another session closed first (replaced or
                 // removed): only this expiry says the stop never arrived.
                 if is_fill_stop(row)

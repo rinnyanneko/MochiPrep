@@ -5,7 +5,7 @@
 use mochi_decimal::Dec;
 use mochi_domain::time::iso_string;
 use mochi_domain::PositionSide;
-use mochi_exchange::engine::{CloseKind, ExitLeg, PositionClose};
+use mochi_exchange::engine::{CloseKind, DroppedExit, ExitLeg, PositionClose};
 use mochi_plugin_protocol::integration::{Button, Card, CardField};
 use serde::{Deserialize, Serialize};
 
@@ -584,15 +584,14 @@ impl Message {
         }
     }
 
-    /// Exits that came with an entry and were given up while its position is open, all for one
-    /// `reason`. `stop_loss` is the fixed stop still in force, when one is known.
+    /// The `exits` that came with one entry and were given up for the same reason, which `dropped`
+    /// has. `stop_loss` is the fixed stop still in force, when one is known.
     pub(super) fn exits_dropped(
         words: &Wording,
         (account, exchange): (&str, &str),
-        (symbol, side): (&str, PositionSide),
+        dropped: &DroppedExit,
         exits: &[ExitLeg],
         stop_loss: Option<&str>,
-        reason: &str,
         at: i64,
     ) -> Self {
         let w = self::words(words.locale);
@@ -606,8 +605,12 @@ impl Message {
             .collect();
         let mut fields = vec![
             (w.exits, names.join(", ")),
-            (w.side, words.side(side).to_string()),
+            (w.side, words.side(dropped.side).to_string()),
         ];
+        // It tells the entry from another on the pair.
+        if let Some(price) = &dropped.entry_price {
+            fields.push((w.entry, grouped(price)));
+        }
         if let Some(stop) = stop_loss {
             fields.push((w.stop_loss, grouped(stop)));
         }
@@ -616,9 +619,9 @@ impl Message {
         Message {
             color: ORANGE,
             mark: "⚠️",
-            title: w.exit_not_placed.replace("{}", symbol),
+            title: w.exit_not_placed.replace("{}", &dropped.symbol),
             fields,
-            note: Some(format!("{}\n{reason}", w.exit_hint)),
+            note: Some(format!("{}\n{}", w.exit_hint, dropped.reason)),
             at,
             signal: None,
         }
@@ -1180,24 +1183,22 @@ mod tests {
     fn a_dropped_exit_says_what_is_left_and_what_to_do() {
         let exits = [ExitLeg::TakeProfit, ExitLeg::TrailingStage(3)];
         let message = |words: &Wording, exits: &[ExitLeg], stop: Option<&str>| {
-            Message::exits_dropped(
-                words,
-                ("Main", "OKX"),
-                ("BTCUSDT", PositionSide::Short),
-                exits,
-                stop,
-                "too small",
-                0,
-            )
-            .plain()
+            let dropped = DroppedExit {
+                symbol: "BTCUSDT".into(),
+                side: PositionSide::Short,
+                entry_price: stop.map(|_| "63000".into()),
+                exit: exits[0],
+                reason: "too small".into(),
+            };
+            Message::exits_dropped(words, ("Main", "OKX"), &dropped, exits, stop, 0).plain()
         };
         assert_eq!(
             message(&chinese(), &exits, Some("64200.5")),
-            "BTCUSDT：出場單未掛上\n出場單: 停利, 移動停損 3\n方向: 做空\n停損: 64,200.5\n\
+            "BTCUSDT：出場單未掛上\n出場單: 停利, 移動停損 3\n方向: 做空\n開倉價: 63,000\n停損: 64,200.5\n\
              帳戶: Main\n交易所: OKX\n\
              MochiPrep 不會再送出。如果還需要，請在這個倉位上手動設定。\ntoo small"
         );
-        // No stop loss is known: it is left out rather than called none.
+        // Neither price is known: they are left out rather than called none.
         assert_eq!(
             message(&Wording::default(), &[ExitLeg::TrailingStop], None),
             "BTCUSDT: exit not placed\nExits: Trailing stop\nSide: SHORT\nAccount: Main\n\
