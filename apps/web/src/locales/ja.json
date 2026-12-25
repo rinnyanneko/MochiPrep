@@ -254,7 +254,7 @@
   "An agent auto-pauses after errors": "エラーでエージェントが自動停止したとき",
   "An exchange sync is lost and agents pause": "取引所との同期が切れてエージェントが停止したとき",
   "A saved exchange key cannot reconnect": "保存した取引所キーで再接続できないとき",
-  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades)": "取引所のポジションの新規・数量変更・決済（約定、損切り、利確、手動取引）",
+  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades), or an exit of its entry could not be placed": "取引所のポジションの新規・数量変更・決済（約定、損切り、利確、手動取引）、または新規注文に付けた決済注文を出せなかったとき",
   "{channel}: sent": "{channel}：送信済み",
   "{channel}: failed ({error})": "{channel}：失敗（{error}）",
   "unknown": "不明",

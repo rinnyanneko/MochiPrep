@@ -93,6 +93,9 @@ pub struct FakeState {
     /// Additional rows returned alongside the position managed by mock order fills.
     pub other_positions: Vec<Row>,
     pub recent_fills: Vec<Row>,
+    /// Types a fill as opening or closing a long or a short (`subType` 3 to 6) instead of only
+    /// bought (1) or sold (2). OKX documents both, and not which one a one-way account gets.
+    pub fills_say_open_or_close: bool,
     /// `account/positions-history` rows, in any order; served newest `uTime` first.
     pub positions_history: Vec<Row>,
     pub execution_history: Vec<Row>,
@@ -158,6 +161,7 @@ impl Default for FakeState {
             position: None,
             other_positions: Vec::new(),
             recent_fills: Vec::new(),
+            fills_say_open_or_close: false,
             positions_history: Vec::new(),
             execution_history: Vec::new(),
             history_down: false,
@@ -904,14 +908,14 @@ fn fill(state: &mut FakeState, order: &Row) {
             .as_ref()
             .and_then(|position| position.get("pos")),
     );
-    let subtype = match (
-        buy,
-        held.is_zero() || held.is_negative() == signed.is_negative(),
-    ) {
-        (true, true) => "3",
-        (false, true) => "4",
-        (false, false) => "5",
-        (true, false) => "6",
+    let opens = held.is_zero() || held.is_negative() == signed.is_negative();
+    let subtype = match (state.fills_say_open_or_close, buy, opens) {
+        (false, true, _) => "1",
+        (false, false, _) => "2",
+        (true, true, true) => "3",
+        (true, false, true) => "4",
+        (true, false, false) => "5",
+        (true, true, false) => "6",
     };
     state.recent_fills.push(object(&json!({
         "instId": order.get("instId"), "ordId": ord_id, "tradeId": trade_id,

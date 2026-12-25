@@ -13,8 +13,8 @@ mod history;
 pub use history::OpenPositionResult;
 mod protection;
 pub use protection::{
-    holds_back_targets, stop_row_awaited, CheckedProtection, ProtectionOrderOptions,
-    ProtectionRetention, UnprotectedFill,
+    holds_back_targets, stop_row_awaited, CheckedProtection, DroppedExit, ExitLeg,
+    ProtectionOrderOptions, ProtectionRetention, UnprotectedFill,
 };
 mod refusal;
 mod sync;
@@ -459,6 +459,8 @@ struct State {
     /// instIds where the last sync saw our algos live with no position: leftovers still being
     /// cancelled.
     leftovers: HashSet<String>,
+    /// Exits given up since [`ExchangeEngine::take_dropped_exits`] last took them, oldest first.
+    dropped_exits: Vec<DroppedExit>,
     /// Per symbol, a position whose fill has no working stop (exchanges without attached legs).
     unprotected: HashMap<String, protection::UnprotectedFill>,
     /// Per symbol in `unprotected`: consecutive syncs that found no position, and since when.

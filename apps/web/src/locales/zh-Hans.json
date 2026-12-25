@@ -254,7 +254,7 @@
   "An agent auto-pauses after errors": "代理因错误而自动暂停",
   "An exchange sync is lost and agents pause": "交易所同步中断，代理因此暂停",
   "A saved exchange key cannot reconnect": "已保存的交易所密钥无法重新连接",
-  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades)": "交易所持仓开仓、变更数量或平仓（成交、止损、止盈、手动交易）",
+  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades), or an exit of its entry could not be placed": "交易所持仓开仓、变更数量或平仓（成交、止损、止盈、手动交易），或开仓附带的出场单无法挂上",
   "{channel}: sent": "{channel}：已发送",
   "{channel}: failed ({error})": "{channel}：失败（{error}）",
   "unknown": "未知",

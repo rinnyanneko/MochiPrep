@@ -465,6 +465,7 @@ impl Runtime {
         if synced {
             self.settle_synced(account_id, pass);
             self.notify_position_changes(account_id, engine);
+            self.notify_dropped_exits(account_id, engine);
         }
         if lost.is_some() || retry_pause {
             self.pause_for_lost_sync(account_id, lost);
