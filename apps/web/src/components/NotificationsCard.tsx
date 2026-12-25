@@ -45,7 +45,7 @@ export const NOTIFY_EVENT_LABELS: { key: NotifyEvent; label: string }[] = [
   { key: 'agentPaused', label: msg('An agent auto-pauses after errors') },
   { key: 'syncLost', label: msg('An exchange sync is lost and agents pause') },
   { key: 'reconnectFailed', label: msg('A saved exchange key cannot reconnect') },
-  { key: 'positionChanged', label: msg('An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades)') },
+  { key: 'positionChanged', label: msg('An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades), or an exit of its entry could not be placed') },
   { key: 'signalNew', label: msg('An agent suggests a trade') },
   { key: 'ipRefused', label: msg("An exchange refuses the key's IP address") },
 ];

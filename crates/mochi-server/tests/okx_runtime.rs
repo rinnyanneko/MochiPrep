@@ -4831,6 +4831,63 @@ async fn a_disconnected_account_is_not_read_for_its_close_alert() {
     w.rt.shutdown().await;
 }
 
+/// An exit that came with its entry and is given up once the position is open changes nothing the
+/// owner sees move, so it is told: once, with those that failed for the same reason together.
+#[tokio::test]
+async fn an_entrys_exits_that_could_not_be_placed_are_told_once() {
+    let w = World::new().await;
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    w.rt.sync_exchanges().await.unwrap();
+    {
+        let mut okx = w.okx.state();
+        okx.rest_limit_orders = true;
+        okx.reject_algo_if = Some(Box::new(|_| true));
+    }
+    let (status, entry) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": account.id, "clientOrderId": "with-exits", "symbol": "BTCUSDT",
+                "side": "BUY", "type": "LIMIT", "price": "74500", "quantity": "0.001",
+                "leverage": 3, "stopLoss": "73350", "takeProfit": "78000",
+                "trailingStop": {"kind": "RATIO", "callback": "0.01", "activationPrice": null},
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{entry}");
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    w.okx.state().fill_resting();
+    for _ in 0..3 {
+        w.rt.sync_exchanges().await.unwrap();
+    }
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .filter(|text| !text.starts_with("OPEN LONG"))
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    let expected = format!(
+        "BTCUSDT: exit not placed\nExits: Take profit, Trailing stop\nSide: LONG\n\
+         Stop loss: 73,350\nAccount: {}\nExchange: OKX\n",
+        account.name
+    );
+    assert!(texts[0].starts_with(&expected), "{texts:?}");
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn notification_events_can_be_turned_off() {
     let w = World::new().await;

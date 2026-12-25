@@ -3,7 +3,7 @@
 //! on a Demo account first (docs/EXCHANGES.md).
 
 use super::*;
-use mochi_domain::{EndedStage, StagePlan, StageStart, TrailingStage};
+use mochi_domain::{EndedStage, PositionSide, StagePlan, StageStart, TrailingStage};
 
 fn plan(callback: &str, size_pct: u32, start: StageStart) -> StagePlan {
     StagePlan {
@@ -162,6 +162,130 @@ async fn an_entry_sends_its_fixed_stop_then_its_stages_in_order() {
     );
 }
 
+/// OKX documents two ways to type a fill and not which one a one-way account gets: bought or
+/// sold, or which side it opened or closed. Read as only the second, no exit that waits for its
+/// entry was ever sent on a real account.
+#[tokio::test]
+async fn stages_are_sent_however_okx_types_the_entrys_fill() {
+    for says_open_or_close in [false, true] {
+        for side in [OrderSide::Buy, OrderSide::Sell] {
+            let h = connect(Vec::new()).await;
+            h.okx.state().fills_say_open_or_close = says_open_or_close;
+            let mut request = staged_order();
+            request.side = side;
+            if side == OrderSide::Sell {
+                request.stop_loss = Some("76650".into());
+                request.trailing_stages[2].start = StageStart::Price("71000".into());
+            }
+            h.engine.place_order(request).await.unwrap();
+            h.sync().await;
+            assert_eq!(h.stages(), [1, 2, 3], "{side:?} {says_open_or_close}");
+            assert!(h.engine.take_dropped_exits().is_empty());
+        }
+    }
+}
+
+/// Without it nobody can tell what OKX sent: MochiPrep keeps no fill as it arrived.
+#[tokio::test]
+async fn a_fill_type_mochiprep_does_not_know_is_named_in_the_reason() {
+    for (kind, named) in [(json!("324"), "324"), (Value::Null, "none")] {
+        let h = connect(Vec::new()).await;
+        h.okx.state().rest_limit_orders = true;
+        let mut request = staged_order();
+        request.order_type = EntryOrderType::Limit;
+        request.price = Some("74500".into());
+        h.engine.place_order(request).await.unwrap();
+        {
+            let mut okx = h.okx.state();
+            okx.fill_resting();
+            okx.recent_fills[0].insert("subType".into(), kind);
+        }
+        h.sync().await;
+        assert!(h.trails_placed().is_empty());
+        let dropped = h.engine.take_dropped_exits();
+        assert_eq!(
+            dropped[0].reason,
+            format!("entry position lifetime cannot be confirmed (fill type {named})")
+        );
+    }
+}
+
+/// Seen on a real account: about one position in six is stamped a millisecond after the fill that
+/// opened it. Taken for a change of its own, its exits would wait for good.
+#[tokio::test]
+async fn a_position_stamped_a_millisecond_after_its_fill_gets_its_stages() {
+    for (later, sent) in [(1, 3), (2, 0)] {
+        let h = connect(Vec::new()).await;
+        h.okx.state().rest_limit_orders = true;
+        let mut request = staged_order();
+        request.order_type = EntryOrderType::Limit;
+        request.price = Some("74500".into());
+        h.engine.place_order(request).await.unwrap();
+        {
+            let mut okx = h.okx.state();
+            okx.fill_resting();
+            let position = okx.position.as_mut().unwrap();
+            position.insert("uTime".into(), json!((START + later).to_string()));
+        }
+        h.advance(60_000);
+        h.sync().await;
+        h.sync().await;
+        assert_eq!(h.trails_placed().len(), sent, "{later} ms later");
+    }
+}
+
+/// The entry was closed and the pair bought again, all by MochiPrep: a sale typed only as sold
+/// ends the entry's position as one typed as a close does.
+#[tokio::test]
+async fn stages_never_go_to_a_position_opened_after_their_entry_closed() {
+    let h = connect(Vec::new()).await;
+    h.okx.state().rest_limit_orders = true;
+    let mut request = staged_order();
+    request.order_type = EntryOrderType::Limit;
+    request.price = Some("74500".into());
+    let entry = h.engine.place_order(request).await.unwrap().order;
+    h.okx.state().fill_resting();
+    for (id, trade, sold) in [("closed", "2", true), ("again", "3", false)] {
+        let mut own = entry.clone();
+        own.id = id.into();
+        own.client_order_id = id.into();
+        own.status = OrderStatus::Filled;
+        own.exchange_order_id = Some(id.into());
+        h.store(|s| s.insert_order(&own).unwrap());
+        h.okx.state().recent_fills.push(row(json!({
+            "instId": "BTC-USDT-SWAP", "ordId": id, "tradeId": trade,
+            "fillTime": START.to_string(), "posSide": "net",
+            "subType": if sold { "2" } else { "1" }, "fillSz": "0.1",
+        })));
+    }
+    h.okx
+        .state()
+        .position
+        .as_mut()
+        .unwrap()
+        .insert("tradeId".into(), json!("3"));
+    h.sync().await;
+    assert!(h.trails_placed().is_empty());
+    for stage in 1..=3 {
+        let row = h.order_row(&stage_id(&entry.id, stage));
+        assert_eq!(row.status, OrderStatus::Canceled);
+    }
+    let dropped = h.engine.take_dropped_exits();
+    let told: Vec<_> = dropped
+        .iter()
+        .map(|d| (d.symbol.as_str(), d.side, d.exit))
+        .collect();
+    assert_eq!(
+        told,
+        [1, 2, 3].map(|n| ("BTCUSDT", PositionSide::Long, ExitLeg::TrailingStage(n)))
+    );
+    assert_eq!(
+        dropped[0].reason,
+        "entry position lifetime cannot be confirmed"
+    );
+    assert!(h.engine.take_dropped_exits().is_empty(), "told once");
+}
+
 #[tokio::test]
 async fn a_break_even_start_is_worked_out_from_the_real_fill() {
     let h = connect(Vec::new()).await;
@@ -242,6 +366,10 @@ async fn a_stage_below_the_minimum_size_is_left_out() {
     let left_out = h.order_row(&stage_id(&entry.id, 2));
     assert_eq!(left_out.status, OrderStatus::Rejected);
     assert!(left_out.reject_reason.unwrap().contains("minimum size"));
+    let dropped = h.engine.take_dropped_exits();
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0].exit, ExitLeg::TrailingStage(2));
+    assert!(dropped[0].reason.contains("minimum size"));
 }
 
 /// The price went past stage 2's start while its entry rested, and not past stage 3's.

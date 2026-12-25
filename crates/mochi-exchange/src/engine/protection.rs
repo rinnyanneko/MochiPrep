@@ -155,8 +155,38 @@ pub struct UnprotectedFill {
     /// When it was first seen.
     pub since: i64,
 }
+
+/// An exit an entry asked for beside its fixed stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitLeg {
+    TakeProfit,
+    TrailingStop,
+    /// By its number.
+    TrailingStage(u32),
+}
+
+/// An exit that came with an entry and was given up while its position is open: it could not be
+/// matched to the position, or it was refused. It is never sent again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedExit {
+    pub symbol: String,
+    /// The side of the position it was for.
+    pub side: PositionSide,
+    pub exit: ExitLeg,
+    /// Why, as its order row says.
+    pub reason: String,
+}
+
 const DEFERRED_POSITION_ADJUSTED: &str =
     "Pending protection: awaiting position adjustment evidence";
+/// How the reason starts of an exit that was given up before it was sent.
+const DEFERRED_CANCELED: &str = "Deferred protection canceled: ";
+const ENTRY_NOT_FILLED: &str = "Deferred protection canceled: entry did not fill";
+/// OKX stamps about one position in six a millisecond after the fill that changed it (seen on a
+/// real account's closed positions), and never before it. A forced reduction in that very
+/// millisecond passes for this lag until its own fill is listed. The exits then sent only reduce,
+/// and the walk back over the fills keeps each within what the position holds.
+const POSITION_STAMP_LAG_MS: i64 = 1;
 
 /// Fields read from the current position inside the same queued step as the edit.
 #[derive(Clone, Copy, Debug, Default)]
@@ -615,6 +645,29 @@ pub(super) fn position_trade_id(position: &VenuePosition) -> Option<u64> {
     trade_id(strict(&position.trade_id))
 }
 
+/// What a fill did to a position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FillEffect {
+    Added,
+    Reduced,
+}
+
+/// What `fill` did to the pair's position if that was on `side`, or `None` when its type does not
+/// say. OKX may type a one-way account's fills only as bought (1) or sold (2) instead of as opening
+/// or closing a long or a short (3 to 6). Those two tell it only together with the side, so the
+/// caller has to know that the position was on it at the time.
+pub(super) fn effect_on(fill: &VenueFill, side: PositionSide) -> Option<FillEffect> {
+    match (strict(&fill.sub_type)?, side) {
+        ("1" | "3", PositionSide::Long) | ("2" | "4", PositionSide::Short) => {
+            Some(FillEffect::Added)
+        }
+        ("2" | "5", PositionSide::Long) | ("1" | "6", PositionSide::Short) => {
+            Some(FillEffect::Reduced)
+        }
+        _ => None,
+    }
+}
+
 fn trade_id(text: Option<&str>) -> Option<u64> {
     text?.parse().ok().filter(|id| *id > 0)
 }
@@ -679,7 +732,7 @@ impl PositionHistory<'_> {
         // execution time can account for the update directly.
         self.trade_row(self.trade)
             .and_then(|row| venue_time(&row.fill_ms))
-            == Some(self.updated_at)
+            .is_some_and(|at| (at..=at + POSITION_STAMP_LAG_MS).contains(&self.updated_at))
     }
 
     fn entry_interval(&self, first_trade: u64, parent: &str) -> Option<EntryInterval> {
@@ -688,10 +741,6 @@ impl PositionHistory<'_> {
         if first > last || last > self.updated_at {
             return None;
         }
-        let (open_type, close_type) = match self.side {
-            PositionSide::Long => ("3", "5"),
-            PositionSide::Short => ("4", "6"),
-        };
         let mut changes = Vec::new();
         for row in self.fills {
             let at = venue_time(&row.fill_ms)?;
@@ -726,14 +775,15 @@ impl PositionHistory<'_> {
             {
                 return None;
             }
-            let opening = strict(&row.sub_type) == Some(open_type);
+            // The walk back below shows that the position was on this side at each of these.
+            let effect = effect_on(row, self.side);
+            let opening = effect == Some(FillEffect::Added);
             let own_exit = if opening {
                 false
             } else {
                 let source =
                     strict(&row.exchange_order_id).and_then(|id| self.reached_exit_parents.get(id));
-                let Some(source) = source.filter(|_| strict(&row.sub_type) == Some(close_type))
-                else {
+                let Some(source) = source.filter(|_| effect == Some(FillEffect::Reduced)) else {
                     return Some(EntryInterval::Different {
                         system: trade.is_none(),
                     });
@@ -1505,6 +1555,11 @@ struct Context {
 }
 
 impl ExchangeEngine {
+    /// The exits given up since this was last called: each is told of once.
+    pub fn take_dropped_exits(&self) -> Vec<DroppedExit> {
+        std::mem::take(&mut self.state().dropped_exits)
+    }
+
     /// Our protection that OKX listed as pending on the last sync, as the runner and risk engine
     /// see it. External algos are not included.
     pub fn protection_of(&self, symbol: &str) -> Protection {
@@ -2937,7 +2992,7 @@ impl ExchangeEngine {
         row: &Order,
         inst_id: &str,
         fills: &[VenueFill],
-        close_subtype: &str,
+        position: PositionSide,
     ) -> Result<HashMap<String, String>, EngineError> {
         let venue = self.deps.venue.as_ref();
         // The proof below requires a complete page. Only look up IDs from fills
@@ -2953,7 +3008,7 @@ impl ExchangeEngine {
                     .as_deref()
                     == Some(inst_id)
                     && strict(&fill.position_side) == Some("net")
-                    && strict(&fill.sub_type) == Some(close_subtype)
+                    && effect_on(fill, position) == Some(FillEffect::Reduced)
             })
             .filter_map(|fill| strict(&fill.exchange_order_id))
             .filter(|id| !id.is_empty())
@@ -3024,6 +3079,48 @@ impl ExchangeEngine {
         .await
     }
 
+    /// Keeps an exit that [`Self::submit_deferred_protection`] just gave up for
+    /// [`Self::take_dropped_exits`], if the position it was for is open. One whose entry never
+    /// filled, or that the owner replaced or removed, is not missing from anything.
+    fn note_dropped_exit(&self, row: &Order, leg: Option<Leg>, snapshot: &PositionSnapshot) {
+        let reason = row.reject_reason.as_deref().unwrap_or_default();
+        let reason = match row.status {
+            OrderStatus::Rejected => reason,
+            OrderStatus::Canceled if reason != ENTRY_NOT_FILLED => {
+                let Some(reason) = reason.strip_prefix(DEFERRED_CANCELED) else {
+                    return;
+                };
+                reason
+            }
+            _ => return,
+        };
+        let exit = match leg {
+            Some(Leg::Tp) => ExitLeg::TakeProfit,
+            Some(Leg::Trail) => ExitLeg::TrailingStop,
+            Some(Leg::Stage(stage)) => ExitLeg::TrailingStage(stage),
+            Some(Leg::Sl) | None => return,
+        };
+        let venue = self.deps.venue.as_ref();
+        let inst_id = venue.instrument_id(&row.symbol);
+        let Some((_, size)) = isolated_net_position(venue, &snapshot.open, &inst_id) else {
+            return;
+        };
+        let short = size.is_negative();
+        if (row.side == OrderSide::Sell) == short {
+            return;
+        }
+        self.state().dropped_exits.push(DroppedExit {
+            symbol: row.symbol.clone(),
+            side: if short {
+                PositionSide::Short
+            } else {
+                PositionSide::Long
+            },
+            exit,
+            reason: reason.to_owned(),
+        });
+    }
+
     async fn submit_deferred_protection(
         &self,
         row: &mut Order,
@@ -3059,9 +3156,7 @@ impl ExchangeEngine {
             return Ok(());
         }
         if !dec(&parent.filled_quantity)?.gt(&super::zero()) {
-            return self
-                .close_row(row, "Deferred protection canceled: entry did not fill")
-                .await;
+            return self.close_row(row, ENTRY_NOT_FILLED).await;
         }
         let attached = venue.capabilities().attached_protection;
         if !attached
@@ -3308,9 +3403,8 @@ impl ExchangeEngine {
                 .unwrap_or(entry_trade);
             // Only a reduction in this entry's interval can make the unanswered exit
             // relevant. Local submission time and exchange fill time can disagree.
-            let close_subtype = if short { "6" } else { "5" };
             let reached_exit_parents = self
-                .reached_exit_parents(row, &inst_id, &fills, close_subtype)
+                .reached_exit_parents(row, &inst_id, &fills, side)
                 .await?;
             let unattributed_closings = fills.iter().filter(|fill| {
                 last_trade_id(&fill.trade_id)
@@ -3320,7 +3414,7 @@ impl ExchangeEngine {
                         .as_deref()
                         == Some(inst_id.as_str())
                     && strict(&fill.position_side) == Some("net")
-                    && strict(&fill.sub_type) == Some(close_subtype)
+                    && effect_on(fill, side) == Some(FillEffect::Reduced)
                     && strict(&fill.exchange_order_id)
                         .is_none_or(|id| !reached_exit_parents.contains_key(id))
             });
@@ -3390,12 +3484,19 @@ impl ExchangeEngine {
                         // persist the exchange ID used to prove position lifetime.
                         return Ok(());
                     }
-                    return self
-                        .close_row(
-                            row,
-                            "Deferred protection canceled: entry position lifetime cannot be confirmed",
-                        )
-                        .await;
+                    // The type is shown nowhere else, and without it an exchange that types
+                    // fills in a way not known here would look like any other mismatch.
+                    let unread = fills
+                        .iter()
+                        .filter(|fill| strict(&fill.exchange_order_id) == Some(order_id))
+                        .find(|fill| effect_on(fill, side).is_none())
+                        .map(|fill| strict(&fill.sub_type).unwrap_or("none"))
+                        .map(|kind| kind.chars().take(16).collect::<String>())
+                        .map_or_else(String::new, |kind| format!(" (fill type {kind})"));
+                    let reason = format!(
+                        "{DEFERRED_CANCELED}entry position lifetime cannot be confirmed{unread}"
+                    );
+                    return self.close_row(row, &reason).await;
                 }
             };
             let explained_by_trade = history.last_trade_accounts_for_update();
@@ -3660,7 +3761,7 @@ impl ExchangeEngine {
             updated.reject_reason = Some(if filled.gt(&super::zero()) {
                 FILL_STOPS_SENT.into()
             } else {
-                "Deferred protection canceled: entry did not fill".into()
+                ENTRY_NOT_FILLED.into()
             });
         }
         // Nothing is written for a session that may no longer send.
@@ -4953,8 +5054,10 @@ impl ExchangeEngine {
                     if !writes.submit_deferred() {
                         continue;
                     }
+                    let leg = leg_of(slot);
                     self.submit_deferred_protection(slot, &registry, snapshot)
                         .await?;
+                    self.note_dropped_exit(slot, leg, snapshot);
                 }
                 refresh_readback |= snapshot.held != initial_held
                     || (slot.order_type == OrderType::Market

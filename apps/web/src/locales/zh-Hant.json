@@ -253,7 +253,7 @@
   "An agent auto-pauses after errors": "代理因錯誤而自動暫停",
   "An exchange sync is lost and agents pause": "交易所同步中斷，代理因此暫停",
   "A saved exchange key cannot reconnect": "已儲存的交易所金鑰無法重新連接",
-  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades)": "交易所持倉開倉、變更數量或平倉（成交、停損、停利、手動交易）",
+  "An exchange position opens, changes size or closes (fills, stops, take-profits, manual trades), or an exit of its entry could not be placed": "交易所持倉開倉、變更數量或平倉（成交、停損、停利、手動交易），或開倉附帶的出場單無法掛上",
   "{channel}: sent": "{channel}：已傳送",
   "{channel}: failed ({error})": "{channel}：失敗（{error}）",
   "unknown": "未知",

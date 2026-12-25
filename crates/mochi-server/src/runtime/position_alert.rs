@@ -1,11 +1,14 @@
-//! The alert that an exchange position opened, changed or closed. A sync only sees that a position
+//! The alert that an exchange position opened, changed or closed, or that an exit its entry asked
+//! for could not be placed. A sync only sees that a position
 //! is gone, so what it made is read from the exchange before the alert of a close is sent. The
 //! alert goes out once, with the result or, when the exchange does not give one, without it.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use mochi_exchange::engine::{EngineError, ExchangeEngine, GonePosition, PositionClose};
+use mochi_exchange::engine::{
+    DroppedExit, EngineError, ExchangeEngine, ExitLeg, GonePosition, PositionClose,
+};
 
 use super::execution::WeakRuntimeHandle;
 use super::notify::{position_changes, positions_seen, NotifyKind};
@@ -95,6 +98,47 @@ impl Runtime {
         let waits = self.notifier.close_lookups.clone();
         let waits = waits.unwrap_or_else(|| LOOKUPS.to_vec());
         tokio::spawn(look_up(handle, engine.clone(), about, waiting, waits));
+    }
+
+    /// Tells the owner's channels which exits came with an entry and were given up, so that a
+    /// position with less protection than was asked for does not go unseen. Those of one position
+    /// that failed for the same reason share a message.
+    pub(super) fn notify_dropped_exits(&mut self, account_id: &str, engine: &ExchangeEngine) {
+        let mut groups: Vec<(DroppedExit, Vec<ExitLeg>)> = Vec::new();
+        for dropped in engine.take_dropped_exits() {
+            let group = groups.iter_mut().find(|(first, _)| {
+                (&first.symbol, first.side, &first.reason)
+                    == (&dropped.symbol, dropped.side, &dropped.reason)
+            });
+            match group {
+                Some((_, exits)) => exits.push(dropped.exit),
+                None => {
+                    let exits = vec![dropped.exit];
+                    groups.push((dropped, exits));
+                }
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let account = self.account_name(account_id);
+        let exchange = self.exchange_name_of(account_id);
+        for (dropped, exits) in groups {
+            let stop = engine.protection_of(&dropped.symbol).stop_loss;
+            // It may be the exchange's own words.
+            let reason = self.redact(&dropped.reason);
+            self.notify(NotifyKind::PositionChanged, |words, at| {
+                Message::exits_dropped(
+                    words,
+                    (&account, &exchange),
+                    (&dropped.symbol, dropped.side),
+                    &exits,
+                    stop.as_deref(),
+                    &reason,
+                    at,
+                )
+            });
+        }
     }
 
     fn send_waiting(&mut self, about: &About, ready: Vec<(Waiting, Option<PositionClose>)>) {

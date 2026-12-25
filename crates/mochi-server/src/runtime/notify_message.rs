@@ -5,7 +5,7 @@
 use mochi_decimal::Dec;
 use mochi_domain::time::iso_string;
 use mochi_domain::PositionSide;
-use mochi_exchange::engine::{CloseKind, PositionClose};
+use mochi_exchange::engine::{CloseKind, ExitLeg, PositionClose};
 use mochi_plugin_protocol::integration::{Button, Card, CardField};
 use serde::{Deserialize, Serialize};
 
@@ -186,6 +186,37 @@ word_table! {
         "{} 倉位變更",
         "{} 仓位变更",
         "{} ポジション変更";
+    exit_not_placed:
+        "{}: exit not placed",
+        "{}：出場單未掛上",
+        "{}：出场单未挂上",
+        "{}：決済注文を出せませんでした";
+    exits:
+        "Exits",
+        "出場單",
+        "出场单",
+        "決済注文";
+    take_profit:
+        "Take profit",
+        "停利",
+        "止盈",
+        "利確";
+    /// One of several has its number after it.
+    trailing_stop:
+        "Trailing stop",
+        "移動停損",
+        "移动止损",
+        "トレーリングストップ";
+    stop_loss:
+        "Stop loss",
+        "停損",
+        "止损",
+        "損切り";
+    exit_hint:
+        "MochiPrep will not send it again. If you still want it, set it on the position by hand.",
+        "MochiPrep 不會再送出。如果還需要，請在這個倉位上手動設定。",
+        "MochiPrep 不会再发送。如果还需要，请在这个仓位上手动设置。",
+        "MochiPrep は再送しません。必要な場合は、このポジションに手動で設定してください。";
     agent_paused:
         "Agent paused",
         "代理已暫停",
@@ -548,6 +579,46 @@ impl Message {
             title,
             fields,
             note: (ended && close.is_none()).then(|| w.no_result.replace("{}", exchange)),
+            at,
+            signal: None,
+        }
+    }
+
+    /// Exits that came with an entry and were given up while its position is open, all for one
+    /// `reason`. `stop_loss` is the fixed stop still in force, when one is known.
+    pub(super) fn exits_dropped(
+        words: &Wording,
+        (account, exchange): (&str, &str),
+        (symbol, side): (&str, PositionSide),
+        exits: &[ExitLeg],
+        stop_loss: Option<&str>,
+        reason: &str,
+        at: i64,
+    ) -> Self {
+        let w = self::words(words.locale);
+        let names: Vec<String> = exits
+            .iter()
+            .map(|exit| match exit {
+                ExitLeg::TakeProfit => w.take_profit.to_owned(),
+                ExitLeg::TrailingStop => w.trailing_stop.to_owned(),
+                ExitLeg::TrailingStage(stage) => format!("{} {stage}", w.trailing_stop),
+            })
+            .collect();
+        let mut fields = vec![
+            (w.exits, names.join(", ")),
+            (w.side, words.side(side).to_string()),
+        ];
+        if let Some(stop) = stop_loss {
+            fields.push((w.stop_loss, grouped(stop)));
+        }
+        fields.push((w.account, account.to_string()));
+        fields.push((w.exchange, exchange.to_string()));
+        Message {
+            color: ORANGE,
+            mark: "⚠️",
+            title: w.exit_not_placed.replace("{}", symbol),
+            fields,
+            note: Some(format!("{}\n{reason}", w.exit_hint)),
             at,
             signal: None,
         }
@@ -1102,6 +1173,36 @@ mod tests {
             "CLOSE LONG BTCUSDT\nRealized PnL (before fees): +2 USDT\nResult: Auto-deleveraged\n\
              Account: Main\nExchange: OKX\nSize: 0.5\nEntry price: 64,200.5\nLeverage: 10x\n\
              Closing fee: 0.03 USDT"
+        );
+    }
+
+    #[test]
+    fn a_dropped_exit_says_what_is_left_and_what_to_do() {
+        let exits = [ExitLeg::TakeProfit, ExitLeg::TrailingStage(3)];
+        let message = |words: &Wording, exits: &[ExitLeg], stop: Option<&str>| {
+            Message::exits_dropped(
+                words,
+                ("Main", "OKX"),
+                ("BTCUSDT", PositionSide::Short),
+                exits,
+                stop,
+                "too small",
+                0,
+            )
+            .plain()
+        };
+        assert_eq!(
+            message(&chinese(), &exits, Some("64200.5")),
+            "BTCUSDT：出場單未掛上\n出場單: 停利, 移動停損 3\n方向: 做空\n停損: 64,200.5\n\
+             帳戶: Main\n交易所: OKX\n\
+             MochiPrep 不會再送出。如果還需要，請在這個倉位上手動設定。\ntoo small"
+        );
+        // No stop loss is known: it is left out rather than called none.
+        assert_eq!(
+            message(&Wording::default(), &[ExitLeg::TrailingStop], None),
+            "BTCUSDT: exit not placed\nExits: Trailing stop\nSide: SHORT\nAccount: Main\n\
+             Exchange: OKX\nMochiPrep will not send it again. If you still want it, set it on \
+             the position by hand.\ntoo small"
         );
     }
 

@@ -10,6 +10,7 @@ use mochi_decimal::Dec;
 use mochi_domain::{ExchangePositionRecord, InstrumentSpecification, PositionSide};
 
 use super::history::{record_of, venue_time};
+use super::protection::{effect_on, FillEffect};
 use super::{dec, zero, EngineError, ExchangeEngine, OpenPositionResult, Registry};
 use crate::venue::{nullish, strict, VenueFill};
 
@@ -45,19 +46,18 @@ impl GonePosition {
 
     /// Whether anything was added to it since it was last seen, or more was closed than it held.
     fn grew(&self, fills: &[VenueFill], spec: &InstrumentSpecification) -> bool {
-        let (opening, closing) = match self.side {
-            PositionSide::Long => ("3", "5"),
-            PositionSide::Short => ("4", "6"),
-        };
-        let typed = |sub_type: &'static str| {
+        let that = |effect: FillEffect| {
             fills.iter().filter(move |fill| {
-                strict(&fill.sub_type) == Some(sub_type)
+                effect_on(fill, self.side) == Some(effect)
                     && self.is_since_last_change(venue_time(&fill.fill_ms))
             })
         };
-        typed(opening).next().is_some()
+        that(FillEffect::Added).next().is_some()
             || self
-                .beside_held(typed(closing).map(|fill| nullish(&fill.fill_size)), spec)
+                .beside_held(
+                    that(FillEffect::Reduced).map(|fill| nullish(&fill.fill_size)),
+                    spec,
+                )
                 .is_some_and(|(closed, held)| closed.gt(&held))
     }
 
@@ -488,6 +488,10 @@ mod tests {
         let (long, short) = (gone(PositionSide::Long), gone(PositionSide::Short));
         assert!(long.grew(&[typed("5", LATER + 1), typed("3", LATER)], &spec()));
         assert!(short.grew(&[typed("4", LATER)], &spec()));
+        // Typed only as bought or sold.
+        assert!(long.grew(&[typed("1", LATER)], &spec()));
+        assert!(!long.grew(&[typed("2", LATER)], &spec()));
+        assert!(short.grew(&[typed("2", LATER)], &spec()));
         // What opened it, what closed it, and the other side opened after it.
         assert!(!long.grew(
             &[typed("4", LATER), typed("5", LATER), typed("3", CHANGED)],
