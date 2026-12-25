@@ -129,6 +129,20 @@ describe('Order ticket specifications', () => {
   });
 });
 
+describe('Order ticket stop loss', () => {
+  const stopField = (html: string) => /Stop loss<\/span>(<input[^>]*>)/.exec(html)?.[1];
+
+  it('says a stop is required on an exchange account, demo or real, which refuses an entry without one', () => {
+    for (const venue of ['OKX_LIVE', 'OKX_DEMO', 'BYBIT_LIVE', 'BINANCE_DEMO'] as const) {
+      expect(stopField(render(venue, 'BTCUSDT', bybitSpecs)), venue).toContain('placeholder="Required"');
+    }
+  });
+
+  it('says a stop is optional on a paper account', () => {
+    expect(stopField(render('PAPER', 'BTCUSDT', INSTRUMENTS))).toContain('placeholder="Optional"');
+  });
+});
+
 describe('Price ticks by account', () => {
   const accounts = [account('BYBIT_DEMO', 'bybit'), account('OKX_LIVE', 'okx'), account('PAPER', 'paper')];
   const ticks = { bybit: { BTCUSDT: '0.10', ONLYBYBITUSDT: '0.0001' } };

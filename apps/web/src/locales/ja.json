@@ -46,6 +46,7 @@
   "My breakout setup": "ブレイクアウト設定",
   "Description": "説明",
   "Optional": "任意",
+  "Required": "必須",
   "Cancel": "キャンセル",
   "Save template": "テンプレートを保存",
   "Create template": "テンプレートを作成",
