@@ -185,7 +185,8 @@ async fn stages_are_sent_however_okx_types_the_entrys_fill() {
     }
 }
 
-/// Without it nobody can tell what OKX sent: MochiPrep keeps no fill as it arrived.
+/// Without it nobody can tell what OKX sent: MochiPrep keeps no fill as it arrived. Only an entry
+/// that added to a position is proven by its fills.
 #[tokio::test]
 async fn a_fill_type_mochiprep_does_not_know_is_named_in_the_reason() {
     for (kind, named) in [(json!("324"), "324"), (Value::Null, "none")] {
@@ -197,6 +198,7 @@ async fn a_fill_type_mochiprep_does_not_know_is_named_in_the_reason() {
         h.engine.place_order(request).await.unwrap();
         {
             let mut okx = h.okx.state();
+            okx.position = Some(row(json!({ "pos": "0.1" })));
             okx.fill_resting();
             okx.recent_fills[0].insert("subType".into(), kind);
         }
@@ -208,6 +210,179 @@ async fn a_fill_type_mochiprep_does_not_know_is_named_in_the_reason() {
             format!("entry position lifetime cannot be confirmed (fill type {named})")
         );
     }
+}
+
+/// Seen on a real account: now and then an entry lost its stages because, it seems, OKX had not
+/// listed its fill ten seconds later. The position itself shows whose it is when the entry made
+/// all of it.
+#[tokio::test]
+async fn stages_do_not_wait_for_okx_to_list_the_fill_of_an_entry_that_made_the_position() {
+    for side in [OrderSide::Buy, OrderSide::Sell] {
+        let h = connect(Vec::new()).await;
+        h.okx.state().rest_limit_orders = true;
+        let mut request = staged_order();
+        request.order_type = EntryOrderType::Limit;
+        request.price = Some("74500".into());
+        request.side = side;
+        if side == OrderSide::Sell {
+            request.price = Some("75500".into());
+            request.stop_loss = Some("76650".into());
+            request.trailing_stages[2].start = StageStart::Price("71000".into());
+        }
+        h.engine.place_order(request).await.unwrap();
+        {
+            let mut okx = h.okx.state();
+            okx.fill_resting();
+            okx.recent_fills.clear();
+        }
+        h.sync().await;
+        assert_eq!(h.stages(), [1, 2, 3], "{side:?}");
+        assert!(h.engine.take_dropped_exits().is_empty());
+    }
+}
+
+/// A pair traded often fills the page OKX lists, which then proves nothing on its own.
+#[tokio::test]
+async fn stages_are_sent_on_a_pair_whose_page_of_fills_is_full() {
+    let h = connect(Vec::new()).await;
+    let older = (1..=100).map(|trade: i64| {
+        row(json!({
+            "instId": "BTC-USDT-SWAP", "ordId": format!("old-{trade}"),
+            "tradeId": trade.to_string(), "fillTime": (START - 1_000 + trade).to_string(),
+            "posSide": "net", "subType": "1", "fillSz": "0.1",
+        }))
+    });
+    h.okx.state().recent_fills.extend(older);
+    h.okx.state().trade_seq = 100;
+    h.engine.place_order(staged_order()).await.unwrap();
+    h.sync().await;
+    assert_eq!(h.stages(), [1, 2, 3]);
+}
+
+/// The position vouches for the entry only as the entry left it: not after a later trade, a
+/// reduction that made no trade of its own, or any change at another time.
+#[tokio::test]
+async fn a_position_changed_since_the_entry_does_not_stand_in_for_its_unlisted_fill() {
+    let later = (START + 2).to_string();
+    for (field, value) in [("tradeId", "9"), ("pos", "0.05"), ("uTime", later.as_str())] {
+        let h = connect(Vec::new()).await;
+        h.okx.state().rest_limit_orders = true;
+        let mut request = staged_order();
+        request.order_type = EntryOrderType::Limit;
+        request.price = Some("74500".into());
+        h.engine.place_order(request).await.unwrap();
+        {
+            let mut okx = h.okx.state();
+            okx.fill_resting();
+            okx.recent_fills.clear();
+            let position = okx.position.as_mut().unwrap();
+            position.insert(field.into(), json!(value));
+        }
+        h.sync().await;
+        h.advance(60_000);
+        h.sync().await;
+        assert!(h.trails_placed().is_empty(), "{field}");
+        assert_eq!(h.engine.take_dropped_exits().len(), 3, "{field}");
+    }
+}
+
+/// Closed and bought again by hand between two fills of the entry, the position is as large as the
+/// entry once more, and only half of it is the entry's. A forced reduction hides the same way.
+#[tokio::test]
+async fn a_position_another_order_changed_during_the_entry_does_not_vouch_for_it() {
+    let by_hand = [
+        ("entry", "1", "1"),
+        ("sold", "2", "2"),
+        ("bought", "3", "1"),
+        ("entry", "4", "1"),
+    ];
+    let forced = [("adl", "-7", "2")];
+    for fills in [&by_hand[..], &forced[..]] {
+        let h = connect(Vec::new()).await;
+        h.okx.state().rest_limit_orders = true;
+        let mut request = staged_order();
+        request.order_type = EntryOrderType::Limit;
+        request.price = Some("74500".into());
+        let entry = h.engine.place_order(request).await.unwrap().order;
+        {
+            let mut okx = h.okx.state();
+            okx.fill_resting();
+            okx.recent_fills.clear();
+            let key = mochi_okx::to_cl_ord_id(&entry.client_order_id);
+            let order = okx.orders.get_mut(&key).unwrap();
+            order.insert("tradeId".into(), json!("4"));
+            let entry_id = order["ordId"].clone();
+            let position = okx.position.as_mut().unwrap();
+            position.insert("tradeId".into(), json!("4"));
+            for (order, trade, kind) in fills {
+                let order = if *order == "entry" {
+                    entry_id.clone()
+                } else {
+                    json!(order)
+                };
+                okx.recent_fills.push(row(json!({
+                    "instId": "BTC-USDT-SWAP", "ordId": order, "tradeId": trade,
+                    "fillTime": START.to_string(), "posSide": "net", "subType": kind,
+                    "fillSz": "0.05",
+                })));
+            }
+        }
+        h.sync().await;
+        h.advance(60_000);
+        h.sync().await;
+        assert!(h.trails_placed().is_empty(), "{fills:?}");
+        assert_eq!(h.engine.take_dropped_exits().len(), 3, "{fills:?}");
+    }
+}
+
+/// A staged entry that filled on top of a position opened in the OKX app while it rested, and its
+/// fill, which OKX has yet to list.
+async fn added_with_late_fill() -> (Harness, String, mochi_okx::Row) {
+    let h = connect(Vec::new()).await;
+    h.okx.state().rest_limit_orders = true;
+    let mut request = staged_order();
+    request.order_type = EntryOrderType::Limit;
+    request.price = Some("74500".into());
+    let entry = h.engine.place_order(request).await.unwrap().order;
+    let late = {
+        let mut okx = h.okx.state();
+        okx.position = Some(row(json!({ "pos": "0.1" })));
+        okx.fill_resting();
+        okx.recent_fills.pop().unwrap()
+    };
+    assert_eq!(h.okx.state().position.as_ref().unwrap()["pos"], "0.2");
+    h.sync().await;
+    h.advance(30_000);
+    h.sync().await;
+    assert!(h.trails_placed().is_empty(), "not proven yet");
+    let row = h.order_row(&stage_id(&entry.id, 1));
+    assert_eq!(row.status, OrderStatus::Open, "not given up yet");
+    (h, entry.id, late)
+}
+
+#[tokio::test]
+async fn stages_added_to_a_position_are_sent_once_okx_lists_their_fill() {
+    let (h, _, late) = added_with_late_fill().await;
+    h.okx.state().recent_fills.push(late);
+    h.sync().await;
+    assert_eq!(h.stages(), [1, 2, 3]);
+    assert!(h.engine.take_dropped_exits().is_empty());
+}
+
+#[tokio::test]
+async fn stages_whose_fill_okx_never_lists_are_given_up_with_that_reason() {
+    let (h, entry, _) = added_with_late_fill().await;
+    h.advance(30_000);
+    h.sync().await;
+    assert!(h.trails_placed().is_empty());
+    let row = h.order_row(&stage_id(&entry, 1));
+    assert_eq!(row.status, OrderStatus::Canceled);
+    let dropped = h.engine.take_dropped_exits();
+    assert_eq!(dropped.len(), 3);
+    assert_eq!(
+        dropped[0].reason,
+        "OKX did not list all of the entry's fills in time"
+    );
 }
 
 /// Seen on a real account: about one position in six is stamped a millisecond after the fill that

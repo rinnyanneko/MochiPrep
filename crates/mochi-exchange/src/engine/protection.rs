@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::venue::{
     nullish, plain_number, strict, truthy, AttachedRef, RejectKind, VenueAdapter, VenueAlgo,
     VenueAlgoOrderType, VenueBalance, VenueCancelAlgo, VenueError, VenueField, VenueFill,
-    VenueMarginMode, VenuePlaceAlgo, VenuePosition,
+    VenueMarginMode, VenueOrder, VenuePlaceAlgo, VenuePosition,
 };
 use mochi_core::paper::StoreFailure;
 use mochi_core::paper::{trailing_trigger, validate_trailing, ProtectionResult};
@@ -734,7 +734,7 @@ impl PositionHistory<'_> {
         // execution time can account for the update directly.
         self.trade_row(self.trade)
             .and_then(|row| venue_time(&row.fill_ms))
-            .is_some_and(|at| (at..=at + POSITION_STAMP_LAG_MS).contains(&self.updated_at))
+            .is_some_and(|at| stamped_by_trade_at(self.updated_at, at))
     }
 
     fn entry_interval(&self, first_trade: u64, parent: &str) -> Option<EntryInterval> {
@@ -824,6 +824,26 @@ impl PositionHistory<'_> {
         }
         Some(EntryInterval::Continuous { own_reduction })
     }
+}
+
+/// Whether a position last updated at `updated_at` was last changed by a trade made at `at`.
+fn stamped_by_trade_at(updated_at: i64, at: i64) -> bool {
+    (at..=at + POSITION_STAMP_LAG_MS).contains(&updated_at)
+}
+
+/// Whether the position is exactly what this entry filled, by the order and the position alone:
+/// the entry's last trade is the last that changed the position, and all that the entry filled is
+/// what is held. For when the list of fills cannot settle it, as it may show the entry's own late.
+fn entry_is_the_position(
+    order: &VenueOrder,
+    entry_trade: u64,
+    filled: &Dec,
+    held: &Held,
+    updated_at: i64,
+) -> bool {
+    held.trade_id == Some(entry_trade)
+        && held.contracts.eq_value(filled)
+        && venue_time(&order.fill_ms).is_some_and(|at| stamped_by_trade_at(updated_at, at))
 }
 
 /// Count only the parent's fills that still belong to the observed position. The order's
@@ -3198,7 +3218,8 @@ impl ExchangeEngine {
             }
         }
         let inst_id = venue.instrument_id(&row.symbol);
-        let confirming = self.now().saturating_sub(parent.updated_at) < POSITION_MISSING_MS;
+        let waited = self.now().saturating_sub(parent.updated_at);
+        let confirming = waited < POSITION_MISSING_MS;
         let context = self.context().await?;
         let replacement = context.open_orders.iter().rev().find(|other| {
             other.symbol == row.symbol
@@ -3449,6 +3470,12 @@ impl ExchangeEngine {
                 }
             });
             let isolated_orders = self.own_order_ids(row, &inst_id, &fills, order_id).await?;
+            let unlisted = fills
+                .iter()
+                .filter(|fill| strict(&fill.exchange_order_id) == Some(order_id))
+                .filter_map(|fill| dec(strict(&fill.fill_size)?).ok())
+                .fold(super::zero(), |listed, size| listed.add(&size))
+                .lt(&expected);
             let history = PositionHistory {
                 venue: self.deps.venue.as_ref(),
                 inst_id: &inst_id,
@@ -3460,19 +3487,46 @@ impl ExchangeEngine {
                 reached_exit_parents: &reached_exit_parents,
                 isolated_orders: &isolated_orders,
             };
-            let filled = match proven_entry_contracts(
-                &history,
-                order_id,
-                &parent.id,
-                entry_trade,
-                &expected,
-            ) {
+            let listed =
+                proven_entry_contracts(&history, order_id, &parent.id, entry_trade, &expected);
+            // Another order's fill since the entry's first may have closed the position and opened
+            // it again, whatever its size is now.
+            let first_entry_at = fills
+                .iter()
+                .filter(|fill| strict(&fill.exchange_order_id) == Some(order_id))
+                .filter_map(|fill| venue_time(&fill.fill_ms))
+                .min()
+                .or_else(|| venue_time(&remote.fill_ms));
+            let interrupted = fills
+                .iter()
+                .filter(|fill| strict(&fill.exchange_order_id) != Some(order_id))
+                .any(|fill| match last_trade_id(&fill.trade_id) {
+                    Some(id) => (first_entry_trade..=position_trade).contains(&id),
+                    None => venue_time(&fill.fill_ms)
+                        .zip(first_entry_at)
+                        .is_none_or(|(at, first)| at >= first),
+                });
+            // What the fills do show counts first: only where they settle nothing may the position
+            // speak for itself.
+            let shown_by_position = listed.is_none()
+                && !awaiting_active
+                && !interrupted
+                && entry_is_the_position(
+                    remote,
+                    entry_trade,
+                    &expected,
+                    &observed,
+                    position_updated_at,
+                );
+            let filled = match listed.or_else(|| shown_by_position.then(|| expected.clone())) {
                 Some(quantity) if quantity.gt(&super::zero()) => quantity,
                 // An unattributed reduction could belong to our own unanswered exit.
                 // Let lookup identify it before rejecting another entry's intent.
                 _ if awaiting_active => return Ok(()),
                 // The position and parent can become visible before the fills endpoint catches up.
+                // On a real account that seemed to take it more than ten seconds.
                 None if confirming
+                    || (unlisted && waited < NEVER_ARRIVED_AFTER_MS)
                     || row.reject_reason.as_deref() == Some(DEFERRED_POSITION_ADJUSTED) =>
                 {
                     return Ok(());
@@ -3506,6 +3560,13 @@ impl ExchangeEngine {
                         // persist the exchange ID used to prove position lifetime.
                         return Ok(());
                     }
+                    if unlisted {
+                        let reason = format!(
+                            "{DEFERRED_CANCELED}{} did not list all of the entry's fills in time",
+                            self.deps.venue.name()
+                        );
+                        return self.close_row(row, &reason).await;
+                    }
                     // The type is shown nowhere else, and without it an exchange that types
                     // fills in a way not known here would look like any other mismatch.
                     let unread = fills
@@ -3521,7 +3582,7 @@ impl ExchangeEngine {
                     return self.close_row(row, &reason).await;
                 }
             };
-            let explained_by_trade = history.last_trade_accounts_for_update();
+            let explained_by_trade = shown_by_position || history.last_trade_accounts_for_update();
             let known_size = !explained_by_trade
                 && self
                     .state()
