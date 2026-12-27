@@ -132,7 +132,8 @@ pub struct FakeState {
     /// Requests to hold at the transport, each once; see [`FakeOkx::hold_next`].
     holds: Vec<Arc<Hold>>,
     algo_seq: u64,
-    trade_seq: u64,
+    /// The last trade id given out.
+    pub trade_seq: u64,
 }
 
 impl Default for FakeState {
