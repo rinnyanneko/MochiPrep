@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ACCOUNT_CONFIG, DEFAULT_LIVE_LIMITS, type ExchangePluginList, type ExchangeStatus, type InstalledExchangePlugin, type PendingExchangePlugin } from '@mochiprep/shared';
-import { StatusGroups, StatusRow, finishSave, saveGroup, trackOpen } from '../src/components/ExchangeCard';
+import { StatusGroups, StatusRow, saveGroup } from '../src/components/ExchangeCard';
+import { finishSave, trackOpen } from '../src/lib/dialogSave';
 import { GroupedAccountOptions } from '../src/components/trading';
 import { api } from '../src/lib/api';
 import type { AccountView } from '../src/store';
@@ -11,6 +12,7 @@ import {
   ExchangesView,
   UpdateForm,
   MissingPluginNotice,
+  NOT_AFFILIATED,
   RemoveForm,
   THIRD_PARTY_WARNING,
 } from '../src/components/ExchangesCard';
@@ -55,6 +57,16 @@ describe('Exchanges card', () => {
     expect(html).toContain('Offline: no catalog');
     expect(html).toContain('Retry');
     expect(html).toContain('Install');
+  });
+
+  it('says who made a plugin, never that a company did', () => {
+    const html = renderToStaticMarkup(<ExchangesView list={list} busy={false} onInstall={noop} onUpdate={noop} onRetry={noop} onRemove={noop} />);
+    expect(html).toContain('By MochiPrep');
+    expect(html).toContain('Third party');
+    expect(html).not.toMatch(/official<|Official/);
+    for (const name of ['OKX', 'Bybit', 'Binance']) expect(EXCHANGES_DESCRIPTION).toContain(name);
+    expect(EXCHANGES_DESCRIPTION).not.toMatch(/official/i);
+    for (const name of ['OKX', 'Bybit', 'Binance', 'Discord', 'Telegram']) expect(NOT_AFFILIATED).toContain(name);
   });
 
   it('offers an update, and a reinstall for a plugin this build cannot run', () => {

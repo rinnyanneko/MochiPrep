@@ -62,6 +62,74 @@ pub fn parse_decisions(
         .collect())
 }
 
+/// A pair the model chose for the agent, with its reason as it wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub symbol: String,
+    pub reason: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Picks {
+    /// Best first.
+    pub ranked: Vec<Pick>,
+    /// The picks that cannot be used, by the symbol the model wrote, and why.
+    pub ignored: Vec<(String, &'static str)>,
+}
+
+/// The answer to a scan: `{"picks": [{"symbol": ..., "reason": ...}]}` and nothing else, best
+/// first. An empty list is an answer. The `Err` refuses the whole of it; a pick that was not
+/// `offered`, comes twice or is past `limit` is only left out.
+pub fn parse_picks(text: &str, offered: &[String], limit: usize) -> Result<Picks, String> {
+    let value: Value = serde_json::from_str(unfenced(text))
+        .map_err(|_| "Response is not valid JSON".to_string())?;
+    let items = match &value {
+        Value::Object(map) if map.len() == 1 => match map.get("picks") {
+            Some(Value::Array(items)) => items,
+            _ => return Err(ONLY_PICKS.to_string()),
+        },
+        _ => return Err(ONLY_PICKS.to_string()),
+    };
+    // As in `parse_decisions`: a runaway answer must not fill the record.
+    if items.len() > offered.len() * 2 {
+        return Err(format!(
+            "Response has {} picks for {} pairs",
+            items.len(),
+            offered.len()
+        ));
+    }
+    let mut picks = Picks {
+        ranked: Vec::new(),
+        ignored: Vec::new(),
+    };
+    for item in items {
+        let (Some(symbol), Some(reason), 2) = (
+            item.get("symbol").and_then(Value::as_str),
+            item.get("reason").and_then(Value::as_str),
+            item.as_object().map_or(0, |map| map.len()),
+        ) else {
+            return Err(ONLY_PICKS.to_string());
+        };
+        let ignored = if !offered.iter().any(|s| s == symbol) {
+            "not on the list"
+        } else if picks.ranked.iter().any(|pick| pick.symbol == symbol) {
+            "picked twice"
+        } else if picks.ranked.len() >= limit {
+            "more than asked for"
+        } else {
+            picks.ranked.push(Pick {
+                symbol: symbol.to_string(),
+                reason: reason.to_string(),
+            });
+            continue;
+        };
+        picks.ignored.push((symbol.to_string(), ignored));
+    }
+    Ok(picks)
+}
+
+const ONLY_PICKS: &str = "Response must be an object whose only key is a \"picks\" array of objects with exactly a \"symbol\" and a \"reason\"";
+
 const ONLY_DECISIONS: &str = "Response must be an object whose only key is a \"decisions\" array";
 
 fn checked_decision(value: &Value) -> Result<AiDecisionData, String> {
@@ -128,6 +196,86 @@ mod tests {
             "More than one decision for BTCUSDT"
         );
         assert_eq!(parsed[1].as_ref().unwrap_err(), "No decision for ETHUSDT");
+    }
+
+    fn picks(items: Value) -> String {
+        json!({ "picks": items }).to_string()
+    }
+    fn pick(symbol: &str) -> Value {
+        json!({"symbol": symbol, "reason": format!("{symbol} suits")})
+    }
+
+    #[test]
+    fn picks_are_read_in_order() {
+        let text = picks(json!([pick("ETHUSDT"), pick("BTCUSDT")]));
+        for text in [text.clone(), format!("```json\n{text}\n```")] {
+            let parsed = parse_picks(&text, &pairs(), 5).unwrap();
+            let got: Vec<(&str, &str)> = parsed
+                .ranked
+                .iter()
+                .map(|p| (p.symbol.as_str(), p.reason.as_str()))
+                .collect();
+            let want = [("ETHUSDT", "ETHUSDT suits"), ("BTCUSDT", "BTCUSDT suits")];
+            assert_eq!(got, want);
+            assert!(parsed.ignored.is_empty());
+        }
+        let none = parse_picks(&picks(json!([])), &pairs(), 5).unwrap();
+        assert!(none.ranked.is_empty() && none.ignored.is_empty());
+    }
+
+    #[test]
+    fn a_pick_that_cannot_be_used_is_left_out() {
+        let offered: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
+        let text = picks(json!([
+            pick("B"),
+            pick("X"),
+            pick("B"),
+            pick("A"),
+            pick("C"),
+            pick("a")
+        ]));
+        let parsed = parse_picks(&text, &offered, 2).unwrap();
+        let ranked: Vec<&str> = parsed.ranked.iter().map(|p| p.symbol.as_str()).collect();
+        assert_eq!(ranked, ["B", "A"]);
+        assert_eq!(
+            parsed.ignored,
+            [
+                ("X".to_string(), "not on the list"),
+                ("B".to_string(), "picked twice"),
+                ("C".to_string(), "more than asked for"),
+                ("a".to_string(), "not on the list"),
+            ]
+        );
+    }
+
+    #[test]
+    fn anything_but_a_picks_array_is_refused_whole() {
+        let mut extra = pick("ETHUSDT");
+        extra["action"] = json!("LONG");
+        for text in [
+            json!([pick("BTCUSDT")]).to_string(),
+            json!({"picks": [], "note": "x"}).to_string(),
+            json!({"decisions": []}).to_string(),
+            json!({"picks": {"BTCUSDT": "x"}}).to_string(),
+            json!({"picks": null}).to_string(),
+            picks(json!(["BTCUSDT"])),
+            picks(json!([{"symbol": "BTCUSDT"}])),
+            picks(json!([{"symbol": "BTCUSDT", "reason": 1}])),
+            picks(json!([{"symbol": "BTCUSDT", "why": "x"}])),
+            picks(json!([pick("BTCUSDT"), extra])),
+        ] {
+            let refused = parse_picks(&text, &pairs(), 5);
+            assert_eq!(refused.unwrap_err(), ONLY_PICKS, "{text}");
+        }
+        assert_eq!(
+            parse_picks("I pick BTCUSDT", &pairs(), 5).unwrap_err(),
+            "Response is not valid JSON"
+        );
+        let many: Vec<Value> = (0..5).map(|_| pick("BTCUSDT")).collect();
+        assert_eq!(
+            parse_picks(&picks(json!(many)), &pairs(), 5).unwrap_err(),
+            "Response has 5 picks for 2 pairs"
+        );
     }
 
     #[test]

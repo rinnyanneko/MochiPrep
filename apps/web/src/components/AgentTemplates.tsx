@@ -1,10 +1,11 @@
-import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Copy, FileDown, FileUp, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskSettings, type Timeframe } from '@mochiprep/shared';
+import { DEFAULT_RISK_SETTINGS, MAX_TRAILING_STAGES, TIMEFRAMES, type AgentTemplate, type AgentTemplateFields, type DataSource, type RiskLevel, type RiskSettings, type Timeframe } from '@mochiprep/shared';
 import { ExportDialog } from '@/components/ExportDialog';
-import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea } from '@/components/ui';
+import { Badge, Button, Dialog, Field, Input, Segmented, Select, Textarea, type Tone } from '@/components/ui';
 import { api } from '@/lib/api';
-import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
+import { higherConfidence, tighterCeilings } from '@/lib/ceilings';
+import { duplicateTemplate, exportTemplates, importNames, importReport, intervalOptions, parseTemplateFile, RISK_LEVELS, riskLevelLabel, templateBody, withStagedExit, withTrailInstead, type AgentSettings } from '@/lib/templates';
 import { attempt, useApp, useQuery } from '@/store';
 import { t, tn } from '@/lib/i18n';
 
@@ -28,14 +29,17 @@ function trailingNote(trails: boolean, allowed: boolean, staged: boolean): strin
   return t('Off: this agent cannot set, change or remove trailing stops.');
 }
 
-/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for any exchange account: the staged exit is then shown as not available yet. */
-export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean }>) {
+/** `trailing` is false for an account whose exchange cannot hold a trailing stop: both trailing controls are then left out. `stages` is false for an account that cannot hold several trailing stops: the staged exit is then shown as not available yet. `ceilings` are the limits of the agent's account: each one stricter than the agent's own is named under its control, since it is the one that applies. `onEditCeilings` opens where the owner changes them. */
+export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, source, trailing = true, stages = true, ceilings, onEditCeilings }: Readonly<{ value: T; onChange(patch: Partial<AgentSettings>): void; source?: DataSource; trailing?: boolean; stages?: boolean; ceilings?: RiskSettings | null; onEditCeilings?(): void }>) {
   const setRisk = (patch: Partial<RiskSettings>) => onChange({ risk: { ...value.risk, ...patch } });
   const trails = value.risk.trailInsteadOfTakeProfit === true;
   const staged = stages ? value.risk.stagedTrailingExit : undefined;
+  const tighter = tighterCeilings(value.risk, ceilings);
+  const floor = higherConfidence(value.risk, ceilings);
   const number = (label: string, key: keyof RiskSettings) => (
     <Field label={label}>
       <Input type="number" step="any" min={0} value={value.risk[key] as number} onChange={(e) => setRisk({ [key]: Number(e.target.value) })} />
+      {tighter[key] !== undefined && <span className="mt-1 block text-[11px] text-warn">{t("The account's ceiling applies: {ceiling}", { ceiling: tighter[key] })}</span>}
     </Field>
   );
   const replay = source === 'REPLAY';
@@ -85,11 +89,14 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
             </span>
           </span>
         </label>
-        <Field label={t('Strategy instructions')} className="sm:col-span-2" hint={t('Sent to the model as style guidance. It cannot override the risk engine.')}>
+        <Field label={t('Strategy instructions')} className="sm:col-span-2" hint={t('Sent to the model as style guidance. It cannot override the risk engine. Each switch you turn on adds its own rules, so you need not write them here.')}>
           <Textarea value={value.strategy} onChange={(e) => onChange({ strategy: e.target.value })} placeholder={t('Trade pullbacks in the direction of the 1h trend...')} />
         </Field>
       </div>
-      <h3 className="mt-4 mb-2 text-sm font-semibold">{t('Risk limits')}</h3>
+      <div className="mt-4 mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">{t('Risk limits')}</h3>
+        {onEditCeilings && <Button size="sm" onClick={onEditCeilings}><SlidersHorizontal /> {t("Change the account's ceilings")}</Button>}
+      </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {number(t('Max leverage (x)'), 'maxLeverage')}
         {number(t('Risk per trade (%)'), 'maxRiskPerTradePct')}
@@ -106,11 +113,13 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
             value={Math.round((value.risk.minConfidence ?? 0) * 100)}
             onChange={(e) => setRisk({ minConfidence: Math.min(100, Math.max(0, Number(e.target.value) || 0)) / 100 })}
           />
+          {floor !== undefined && <span className="mt-1 block text-[11px] text-warn">{t("The account's minimum applies: {minimum}%", { minimum: Math.round(floor * 100) })}</span>}
         </Field>
       </div>
       <label className="mt-3 flex items-center gap-2 text-xs text-ink-2">
         <input type="checkbox" checked={value.risk.requireStopLoss} onChange={(e) => setRisk({ requireStopLoss: e.target.checked })} className="accent-[var(--accent)]" /> {t('Require a stop loss on new positions')}
       </label>
+      {ceilings?.requireStopLoss && !value.risk.requireStopLoss && <p className="mt-1 ml-5 text-[11px] text-warn">{t('The account always requires a stop loss.')}</p>}
       {trailing && <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
         <input
           type="checkbox"
@@ -152,7 +161,7 @@ export function AgentSettingsFields<T extends AgentSettings>({ value, onChange, 
           {t('Staged trailing exit')}
           <span className="block text-[11px] text-ink-3">
             {t('Closes in stages with several trailing stops. It changes how wins and losses are spread and does not promise better results.')}{' '}
-            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper accounts for now.')}
+            {stages ? t('New positions carry no take profit, and the fixed stop is set just behind the first stage.') : t('Works only on paper and OKX accounts for now. OKX needs an up-to-date plugin: see Settings > Exchanges.')}
           </span>
         </span>
       </label>
@@ -187,7 +196,10 @@ const BLANK: AgentTemplateFields = {
   useNews: false,
   allowTrailingStop: false,
   learnFromTrades: false,
+  riskLevel: null,
 };
+
+const RISK_LEVEL_TONES: Record<RiskLevel, Tone> = { LOW: 'neutral', MEDIUM: 'warn', HIGH: 'down' };
 
 /** Creates a template (no `id`) or saves changes to a user template. */
 function TemplateEditor({ id, initial, onClose }: Readonly<{ id?: string; initial: AgentTemplateFields; onClose(): void }>) {
@@ -216,6 +228,12 @@ function TemplateEditor({ id, initial, onClose }: Readonly<{ id?: string; initia
       <div className="mb-3 grid gap-3 sm:grid-cols-2">
         <Field label={t('Template name')}><Input value={form.name} maxLength={60} onChange={(e) => set({ name: e.target.value })} placeholder={t('My breakout setup')} /></Field>
         <Field label={t('Description')}><Input value={form.description} maxLength={300} onChange={(e) => set({ description: e.target.value })} placeholder={t('Optional')} /></Field>
+        <Field label={t('Risk level')} hint={t('A label to choose by. It changes no limit: the risk limits below do that.')}>
+          <Select value={form.riskLevel ?? ''} onChange={(e) => set({ riskLevel: (e.target.value || null) as RiskLevel | null })}>
+            <option value="">{t('Not set')}</option>
+            {RISK_LEVELS.map((level) => <option key={level} value={level}>{riskLevelLabel(level)}</option>)}
+          </Select>
+        </Field>
       </div>
       <AgentSettingsFields value={form} onChange={set} />
       <div className="mt-4 flex justify-end gap-2">
@@ -350,8 +368,9 @@ export function TemplatesDialog({ onClose }: Readonly<{ onClose(): void }>) {
         {templates.map((template) => (
           <li key={template.id} className="flex items-start gap-3 rounded-md border border-line px-3 py-2" data-testid="template-row">
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-2">
-                <span className="truncate text-sm font-semibold">{template.name}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="max-w-full truncate text-sm font-semibold">{template.name}</span>
+                {template.riskLevel && <Badge tone={RISK_LEVEL_TONES[template.riskLevel]}>{riskLevelLabel(template.riskLevel)}</Badge>}
                 {template.builtIn && <Badge>{t('Built-in')}</Badge>}
                 <Badge tone={template.executionMode === 'AUTO' ? 'accent' : 'info'}>{template.executionMode === 'AUTO' ? t('Auto') : t('Suggest')}</Badge>
               </span>

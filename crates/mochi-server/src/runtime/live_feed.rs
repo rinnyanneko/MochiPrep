@@ -8,8 +8,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use futures_util::future::BoxFuture;
 use mochi_domain::{
-    Candle, DataSource, ExchangeId, FeedState, FeedStatus, InstrumentSpecification, Quote,
-    Timeframe,
+    Candle, DataSource, ExchangeId, FeedState, FeedStatus, InstrumentSpecification, MarketSummary,
+    Quote, Timeframe,
 };
 use mochi_plugin_host::Supervisor;
 
@@ -24,6 +24,7 @@ pub const INSTALL_OKX_TEXT: &str = "Install the OKX plugin for live market data"
 const CANNOT_LIST: &str = "This feed cannot list instruments";
 /// The same for candles, which every Node feed has; only a test's own feed lacks them.
 const NO_CANDLES: &str = "This feed has no candles";
+const NO_MARKET_SUMMARY: &str = "This feed has no market summary";
 /// What the offline feed answers instead of OKX data.
 pub const OFFLINE_TEXT: &str = "Live OKX market data is turned off (MOCHIPREP_OFFLINE=1)";
 
@@ -76,6 +77,16 @@ pub trait LiveFeed: Send + Sync {
     fn history_page(&self) -> Option<usize> {
         None
     }
+    /// Whether [`LiveFeed::market_summary`] can answer. When false (a plugin from before the
+    /// request existed, no plugin, or offline), that call gives the reason and sends nothing.
+    fn has_market_summary(&self) -> bool {
+        false
+    }
+    /// One row per pair this feed could trade: prices, 24-hour turnover and listing time. Up to
+    /// a minute old.
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
+        Box::pin(async { Err(NO_MARKET_SUMMARY.to_string()) })
+    }
 }
 
 /// A feed with no connection: no quotes, no candles, no instrument list.
@@ -111,6 +122,10 @@ impl LiveFeed for OfflineFeed {
     }
 
     fn list_instruments(&self, _fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        Box::pin(async { Err(OFFLINE_TEXT.to_string()) })
+    }
+
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
         Box::pin(async { Err(OFFLINE_TEXT.to_string()) })
     }
 }
@@ -168,6 +183,10 @@ impl LiveFeed for NeedsPluginFeed {
     }
 
     fn list_instruments(&self, _fresh: bool) -> FeedResult<'_, Vec<InstrumentSpecification>> {
+        Box::pin(async { Err(self.refusal.clone()) })
+    }
+
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
         Box::pin(async { Err(self.refusal.clone()) })
     }
 
@@ -341,5 +360,14 @@ impl LiveFeed for SwitchFeed {
 
     fn history_page(&self) -> Option<usize> {
         self.current().history_page()
+    }
+
+    fn has_market_summary(&self) -> bool {
+        self.current().has_market_summary()
+    }
+
+    fn market_summary(&self) -> FeedResult<'_, Vec<MarketSummary>> {
+        let feed = self.current();
+        Box::pin(async move { feed.market_summary().await })
     }
 }

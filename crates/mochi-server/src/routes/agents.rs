@@ -14,7 +14,11 @@ use axum::{
     Json, Router,
 };
 use mochi_store::rows;
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
+
+/// How many scans one agent's list goes back.
+const SCANS_SHOWN: usize = 50;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/agents", get(list).post(create))
@@ -45,6 +49,8 @@ pub fn router() -> Router<AppState> {
             post(|s, p, h, b| action(s, p, h, b, "run")),
         )
         .route("/api/agents/{id}/message", post(message))
+        .route("/api/agents/{id}/scan", post(scan))
+        .route("/api/agents/{id}/scans", get(scans))
         .route("/api/signals/{id}/execute", post(execute))
         .route("/api/signals/{id}/dismiss", post(dismiss))
 }
@@ -114,6 +120,28 @@ async fn message(
     Ok(Json(
         json!({ "queued": record.is_none(), "record": record }),
     ))
+}
+/// Looks for pairs now, whether or not a scan is due, and nothing else. Answers with the scan's
+/// record, also for one that failed or was stopped.
+async fn scan(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    body(&state, &headers, &bytes).await?;
+    Ok(Json(state.runtime.scan_pairs(id).await?))
+}
+/// The agent's newest scans, newest first.
+async fn scans(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Box<RawValue>>>, ApiError> {
+    let list = call(&state, move |r| {
+        r.api_agent(&id)?;
+        rows::list_pair_scans(r.connection(), &id, SCANS_SHOWN).map_err(|e| r.api_error(e))
+    });
+    Ok(Json(list.await?))
 }
 async fn action(
     State(state): State<AppState>,

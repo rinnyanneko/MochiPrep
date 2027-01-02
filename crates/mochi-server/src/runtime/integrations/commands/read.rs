@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::confirm::decision_lines;
 use super::parse::{Command, SIGNAL_PREFIX};
 use super::reply::Reply;
-use super::{account_label, text, Asked};
+use super::{account_label, pairs_text, text, Asked};
 use crate::error::ApiError;
 use crate::runtime::arena::{arena_rows, Attribution};
 use crate::runtime::chart_image::{chart_png, Mark};
@@ -206,7 +206,7 @@ impl Asked<'_> {
             let account = account.map_or_else(String::new, |a| account_label(w, a));
             let value = format!(
                 "{} · {}\n{account}\n{}",
-                agent.symbols.join(", "),
+                pairs_text(agent),
                 agent.execution_mode,
                 state(agent)
             );
@@ -228,7 +228,7 @@ impl Asked<'_> {
         let (agent, account, row, decisions) = read.await??;
         let mut reply = Reply::new("🤖", agent.name.clone())
             .field(w.account, account_label(w, &account))
-            .field(w.pair, agent.symbols.join(", "))
+            .field(w.pair, pairs_text(&agent))
             .field(w.mode, agent.execution_mode.clone())
             .field(w.status, state(&agent));
         if let Some(row) = row {

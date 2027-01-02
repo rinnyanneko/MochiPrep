@@ -45,6 +45,20 @@ describe('TrailingRows', () => {
     expect(render([row()], [], '')).not.toContain(warning);
     expect(render([], [], '95')).not.toContain(warning);
   });
+
+  it('shows the account\'s note once the rows are more than one ordinary trailing stop', () => {
+    const noted = (rows: StageRow[], note: string | null = 'Never on OKX itself') => renderToStaticMarkup(<TrailingRows rows={rows} before={[]} stopLoss="90" canSpread note={note} onChange={() => {}} />);
+    const shown = 'data-testid="untried-stages"';
+    expect(noted([row(), row({ stage: 2, sizePct: '50' })])).toContain('Never on OKX itself');
+    expect(noted([row({ sizePct: '50' })])).toContain(shown);
+    expect(noted([row({ start: 'BREAKEVEN' })])).toContain(shown);
+    // One trailing stop on the whole position is what an account always could have.
+    expect(noted([row()])).not.toContain(shown);
+    expect(noted([])).not.toContain(shown);
+    // While the callback is still being typed.
+    for (const callback of ['', '-', '1.', 'x']) expect(noted([row({ callback }), row({ stage: 2, callback })])).toContain(shown);
+    expect(noted([row(), row({ stage: 2 })], null)).not.toContain(shown);
+  });
 });
 
 describe('PositionsTable', () => {

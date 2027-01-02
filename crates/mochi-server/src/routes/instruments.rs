@@ -13,7 +13,7 @@ use mochi_domain::{ExchangeId, InstrumentSpecification};
 use serde_json::{json, Value};
 
 use crate::error::ApiError;
-use crate::runtime::PairList;
+use crate::runtime::{PairList, Runtime};
 use crate::validate::{self, AddInstrumentInput, Schema};
 use crate::AppState;
 
@@ -96,7 +96,14 @@ async fn feed_error(state: &AppState, message: String) -> ApiError {
     }
 }
 
-/// `availableInstruments`: OKX's list (5 min cache) minus the pairs already offered. With
+/// Whether the owner has `symbol` on `exchange`'s list. One an agent added leaves by itself, so
+/// the owner can still add it.
+fn owned(runtime: &Runtime, exchange: &ExchangeId, symbol: &str) -> bool {
+    runtime.offers_on(exchange, symbol)
+        && !runtime.agent_added(exchange).iter().any(|s| s == symbol)
+}
+
+/// `availableInstruments`: OKX's list (5 min cache) minus the pairs the owner has. With
 /// `?exchange=bybit`, that exchange's, read without a key through its plugin, which starts for it.
 async fn available(
     State(state): State<AppState>,
@@ -107,7 +114,7 @@ async fn available(
         let specs = state
             .runtime
             .call(move |runtime| {
-                specs.retain(|spec| !runtime.offers_on(&exchange, &spec.symbol));
+                specs.retain(|spec| !owned(runtime, &exchange, &spec.symbol));
                 specs
             })
             .await?;
@@ -123,7 +130,7 @@ async fn available(
         .call(move |runtime| {
             specs
                 .into_iter()
-                .filter(|spec| !runtime.offers(&spec.symbol))
+                .filter(|spec| !owned(runtime, &ExchangeId::okx(), &spec.symbol))
                 .collect::<Vec<_>>()
         })
         .await?;
@@ -131,7 +138,8 @@ async fn available(
 }
 
 /// `addInstrument`: refused if already added, then looked up in a fresh OKX list. A built-in pair
-/// the owner removed comes back with the spec it kept, without asking OKX.
+/// the owner removed comes back with the spec it kept, without asking OKX, and one an agent added
+/// becomes the owner's.
 async fn add(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -144,11 +152,16 @@ async fn add(
     if let Some(exchange) = super::market::other_exchange(query.as_deref())? {
         return add_on(&state, exchange, symbol).await.map(Json);
     }
-    let (restored, live) = {
+    let (known, live) = {
         let symbol = symbol.clone();
         state
             .runtime
             .call(move |runtime| {
+                if runtime.keep_pair(&ExchangeId::okx(), &symbol)? {
+                    let mut specs = runtime.instruments().iter();
+                    let kept = specs.find(|spec| spec.symbol == symbol).cloned();
+                    return Ok((kept, runtime.live()));
+                }
                 if runtime.offers(&symbol) {
                     return Err(ApiError::bad_request(format!("{symbol} is already added")));
                 }
@@ -156,7 +169,7 @@ async fn add(
             })
             .await??
     };
-    if let Some(spec) = restored {
+    if let Some(spec) = known {
         return Ok(Json(spec));
     }
     let specs = match live.list_instruments(true).await {
@@ -187,7 +200,12 @@ async fn add_on(
     };
     state
         .runtime
-        .call(move |runtime| runtime.add_exchange_pair(&exchange, &symbol))
+        .call(move |runtime| {
+            if runtime.keep_pair(&exchange, &symbol)? {
+                return Ok(());
+            }
+            runtime.add_exchange_pair(&exchange, &symbol)
+        })
         .await??;
     Ok(spec)
 }

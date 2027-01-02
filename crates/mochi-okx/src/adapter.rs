@@ -179,6 +179,8 @@ impl FromRow for VenueFill {
             fill_size: text(row, "fillSz"),
             trade_id: text(row, "tradeId"),
             fill_ms: text(row, "fillTime"),
+            // OKX lists closed positions whole, so what each fill made is not needed.
+            ..VenueFill::default()
         }
     }
 }

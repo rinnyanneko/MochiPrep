@@ -18,8 +18,8 @@ use mochi_domain::{
 };
 use mochi_server::runtime::agents::CycleTrigger;
 use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{LiveFeed, PluginStatus};
-use mochi_server::{app, AppState, RuntimeHandle};
+use mochi_server::runtime::{LiveFeed, PluginStatus, Runtime, ARM_PHRASE};
+use mochi_server::{app, ApiError, AppState, RuntimeHandle};
 use mochi_store::rows;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -34,6 +34,34 @@ pub fn wall_clock() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
+}
+
+/// The session `account` has now, which arming names; `None` while disconnected.
+pub fn session_of(r: &Runtime, account: &str) -> Option<String> {
+    let statuses = r.exchange_statuses().unwrap();
+    statuses
+        .into_iter()
+        .find(|status| status.account_id == account)?
+        .session_id
+}
+
+/// Arms the session `account` has now.
+pub fn arm_now(r: &mut Runtime, account: &str) -> Result<(), ApiError> {
+    let session = session_of(r, account);
+    r.arm(account, ARM_PHRASE, session.as_deref())
+}
+
+/// Arms the session `account` has now through `exchange`'s route, as the web app does: the
+/// status first, then the phrase with the session it named.
+pub async fn arm(state: &AppState, exchange: &str, account: &str) -> (u16, Value) {
+    let (_, statuses) = send(state, "GET", "/api/exchange/status", None).await;
+    let shown = statuses.as_array().unwrap();
+    let shown = shown.iter().find(|status| status["accountId"] == account);
+    let body = json!({
+        "confirmation": ARM_PHRASE, "sessionId": shown.unwrap()["sessionId"],
+    });
+    let path = format!("/api/exchange/{exchange}/{account}/arm");
+    send(state, "POST", &path, Some(body)).await
 }
 
 /// One authenticated request through the app: its status, and its body as JSON (null if none).
@@ -194,6 +222,7 @@ pub async fn add_agent(rt: &RuntimeHandle, account: &str, symbols: &[&str], mode
                 use_news: false,
                 allow_trailing_stop: false,
                 learn_from_trades: false,
+                auto_pairs: None,
                 status: "IDLE".into(),
                 running: false,
                 next_run_at: None,
@@ -244,4 +273,43 @@ pub async fn wait_for_plugin(
         "the {name} plugin is {:?}, not {state:?}",
         plugin_state(rt, exchange).await
     );
+}
+
+/// The launcher's note of `title`, once there is one.
+async fn note_titled(rt: &RuntimeHandle, title: &'static str) -> String {
+    for _ in 0..200 {
+        let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+        if let Some(note) = notes.into_iter().find(|note| note.title == title) {
+            return note.body;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let notes = rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    panic!("no note titled {title}: {notes:?}");
+}
+
+/// The launcher's notes saying an exchange refused the key's IP: (title, body).
+pub async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
+    rt.call(|r| r.desktop_notes(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.title.contains("refused the key's IP"))
+        .map(|n| (n.title, n.body))
+        .collect()
+}
+
+/// Waits longer than a close must be from the position's last change to count as its close.
+pub async fn let_a_close_count() {
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+}
+
+/// The alert of the account's BTC long, which `close` closes on the exchange after a sync has
+/// seen it.
+pub async fn close_alert(rt: &RuntimeHandle, close: impl FnOnce()) -> String {
+    rt.sync_exchanges().await.unwrap();
+    let_a_close_count().await;
+    close();
+    rt.sync_exchanges().await.unwrap();
+    note_titled(rt, "CLOSE LONG BTCUSDT").await
 }

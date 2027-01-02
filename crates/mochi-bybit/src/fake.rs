@@ -225,6 +225,8 @@ pub struct FakeState {
     orders: Vec<Order>,
     executions: Vec<ExecutionRow>,
     closed: Vec<ClosedRow>,
+    /// How many of the newest closed-PnL rows are not listed yet: Bybit may be late with one.
+    pub closed_rows_late: usize,
     seqs: BTreeMap<String, i64>,
     next_id: u64,
     advanced_ms: i64,
@@ -299,6 +301,7 @@ impl FakeState {
             orders: Vec::new(),
             executions: Vec::new(),
             closed: Vec::new(),
+            closed_rows_late: 0,
             seqs: BTreeMap::new(),
             next_id: 1,
             advanced_ms: 0,
@@ -1515,7 +1518,11 @@ impl FakeState {
             })
             .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.time));
-        let rows: Vec<Value> = rows.into_iter().map(|row| row.json.clone()).collect();
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .skip(self.closed_rows_late)
+            .map(|row| row.json.clone())
+            .collect();
         let limit = params
             .get("limit")
             .and_then(|limit| limit.parse().ok())
@@ -1632,6 +1639,20 @@ impl FakeBybit {
             },
         };
         state.apply_fill(symbol, side, &position.size, &price, &ctx, exec_type);
+    }
+
+    /// A market order placed outside MochiPrep, filled at once at the current price.
+    pub fn outside_trade(&self, symbol: &str, side: &str, qty: &str) {
+        let mut state = self.state();
+        let price = state.price(symbol);
+        let ctx = FillCtx {
+            order_id: state.fresh_id("fake-outside-order"),
+            link_id: String::new(),
+            order_qty: dec(qty),
+            stop_order_type: String::new(),
+            create_type: "CreateByUser".into(),
+        };
+        state.apply_fill(symbol, side, &dec(qty), &price, &ctx, "Trade");
     }
 
     /// Moves Bybit's clock forward, so closed orders age.

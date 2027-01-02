@@ -40,7 +40,7 @@ jobs:
           fi
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir bundles \
-            --pattern latest.json --pattern '*.msi' --pattern '*-setup.exe' \
+            --pattern latest.json --pattern '*-setup.exe' \
             --pattern '*.AppImage' --pattern '*.app.tar.gz' --pattern '*.sig'
           node scripts/stable-update.mjs stable-release.json "$PACKAGE_BASE" bundles publication
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

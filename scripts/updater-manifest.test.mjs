@@ -19,9 +19,7 @@ const sigFor = (name) =>
 /** Every asset a complete v0.1.0 draft holds, as the six legs upload them. */
 const releaseAssets = [
   'MochiPrep_0.1.0_x64-setup.exe', 'MochiPrep_0.1.0_x64-setup.exe.sig',
-  'MochiPrep_0.1.0_x64_en-US.msi', 'MochiPrep_0.1.0_x64_en-US.msi.sig',
   'MochiPrep_0.1.0_arm64-setup.exe', 'MochiPrep_0.1.0_arm64-setup.exe.sig',
-  'MochiPrep_0.1.0_arm64_en-US.msi', 'MochiPrep_0.1.0_arm64_en-US.msi.sig',
   'MochiPrep_0.1.0_x64.dmg', 'MochiPrep_x64.app.tar.gz', 'MochiPrep_x64.app.tar.gz.sig',
   'MochiPrep_0.1.0_aarch64.dmg', 'MochiPrep_aarch64.app.tar.gz', 'MochiPrep_aarch64.app.tar.gz.sig',
   'MochiPrep_0.1.0_amd64.deb', 'MochiPrep_0.1.0_amd64.deb.sig',
@@ -53,10 +51,11 @@ test('each key points at the right bundle with its own signature', () => {
   const expect = {
     'windows-x86_64': 'MochiPrep_0.1.0_x64-setup.exe',
     'windows-x86_64-nsis': 'MochiPrep_0.1.0_x64-setup.exe',
-    'windows-x86_64-msi': 'MochiPrep_0.1.0_x64_en-US.msi',
+    // What a launcher installed by an earlier release's .msi asks for.
+    'windows-x86_64-msi': 'MochiPrep_0.1.0_x64-setup.exe',
     'windows-aarch64': 'MochiPrep_0.1.0_arm64-setup.exe',
     'windows-aarch64-nsis': 'MochiPrep_0.1.0_arm64-setup.exe',
-    'windows-aarch64-msi': 'MochiPrep_0.1.0_arm64_en-US.msi',
+    'windows-aarch64-msi': 'MochiPrep_0.1.0_arm64-setup.exe',
     'darwin-x86_64': 'MochiPrep_x64.app.tar.gz',
     'darwin-x86_64-app': 'MochiPrep_x64.app.tar.gz',
     'darwin-aarch64': 'MochiPrep_aarch64.app.tar.gz',
@@ -118,9 +117,9 @@ test('a bundle whose signature was listed but not read is an error', () => {
 });
 
 test('a signature that is not a base64 minisign box is refused', () => {
-  const raw = { ...signaturesOf(releaseAssets), 'MochiPrep_0.1.0_x64_en-US.msi.sig': 'untrusted comment: raw\nRUQ\n' };
-  assert.throws(() => buildManifest({ tag: TAG, assets: releaseAssets, signatures: raw, pubDate }), /x64_en-US\.msi\.sig is not base64/);
-  const notMinisign = { ...signaturesOf(releaseAssets), 'MochiPrep_0.1.0_x64_en-US.msi.sig': Buffer.from('hello').toString('base64') };
+  const raw = { ...signaturesOf(releaseAssets), 'MochiPrep_0.1.0_x64-setup.exe.sig': 'untrusted comment: raw\nRUQ\n' };
+  assert.throws(() => buildManifest({ tag: TAG, assets: releaseAssets, signatures: raw, pubDate }), /x64-setup\.exe\.sig is not base64/);
+  const notMinisign = { ...signaturesOf(releaseAssets), 'MochiPrep_0.1.0_x64-setup.exe.sig': Buffer.from('hello').toString('base64') };
   assert.throws(
     () => buildManifest({ tag: TAG, assets: releaseAssets, signatures: notMinisign, pubDate }),
     /does not decode to a minisign signature/,
@@ -188,11 +187,11 @@ test('Dev uses the next Stable patch base and publishes commit-addressed bundles
   const manifest = buildDevManifest(candidate);
   assert.equal(manifest.commit, commit);
   assert.equal(manifest.platforms['windows-x86_64-msi'].url,
-    'https://updates.example.com/0.1.2-dev.42-' + commit + '-r1/MochiPrep_0.1.2-dev.42_x64_en-US.msi');
+    'https://updates.example.com/0.1.2-dev.42-' + commit + '-r1/MochiPrep_0.1.2-dev.42_x64-setup.exe');
   const rerun = buildDevManifest({ ...candidate, attempt: '2' });
   assert.equal(rerun.version, manifest.version);
   assert.match(rerun.platforms['windows-x86_64-msi'].url, /\/0\.1\.2-dev\.42-[a-f0-9]{40}-r2\//);
-  assert.throws(() => buildDevManifest({ ...candidate, assets: assets.filter((name) => !name.endsWith('arm64_en-US.msi.sig')) }), /windows-aarch64-msi/);
+  assert.throws(() => buildDevManifest({ ...candidate, assets: assets.filter((name) => !name.endsWith('arm64-setup.exe.sig')) }), /windows-aarch64-nsis/);
   assert.throws(() => buildDevManifest({ ...candidate, signatures: signaturesOf(assets) }), /does not sign version/);
 });
 

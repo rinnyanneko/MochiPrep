@@ -20,10 +20,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use futures_util::{SinkExt, StreamExt};
+use mochi_decimal::Dec;
 use mochi_domain::jsnum::{js_number_string, js_string_to_number};
 use mochi_domain::{
-    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, Quote, Timeframe,
-    DEFAULT_SYMBOLS,
+    Candle, DataSource, FeedState, FeedStatus, InstrumentSpecification, MarketSummary, Quote,
+    Timeframe, DEFAULT_SYMBOLS,
 };
 pub use mochi_exchange::http::HttpReply;
 use mochi_exchange::http::TIMEOUT_TEXT;
@@ -44,6 +45,9 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 pub const REST_POLL_EVERY: Duration = Duration::from_secs(5);
 pub const CANDLE_CACHE: Duration = Duration::from_secs(3);
 pub const INSTRUMENT_CACHE: Duration = Duration::from_secs(300);
+/// Reading a whole market is the feed's costliest request, and a day's turnover hardly moves in
+/// a minute.
+pub const MARKET_SUMMARY_CACHE: Duration = Duration::from_secs(60);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// A socket not open by then is dropped and redialled; a hung handshake would never end itself.
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
@@ -148,6 +152,59 @@ pub fn build_quote(symbol: &str, p: &Partial) -> Option<Quote> {
     })
 }
 
+/// What an exchange said about one contract, before [`summary_row`] decides whether it is
+/// enough.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryFields {
+    pub last: Option<String>,
+    pub bid: Option<String>,
+    pub ask: Option<String>,
+    pub open: Option<String>,
+    pub high: Option<String>,
+    pub low: Option<String>,
+    /// In USDT.
+    pub turnover: Option<String>,
+    /// ms. `None` is kept: the core decides what an unknown listing time means.
+    pub listed_at: Option<i64>,
+}
+
+/// The longest price or turnover a row may hold. The core stops a plugin whose answer is too long
+/// for one line, and with it every other request in flight, so no number may grow without end.
+const MAX_NUMBER_TEXT: usize = 64;
+
+/// A row of the market summary, or `None` when a price or the turnover is missing or unusable,
+/// or the prices contradict each other: a contract is left out rather than given a guess. A
+/// turnover of zero is a contract nobody traded, and is kept.
+pub fn summary_row(symbol: String, fields: SummaryFields) -> Option<MarketSummary> {
+    let read = |text: Option<String>| {
+        let text = text.filter(|t| t.len() <= MAX_NUMBER_TEXT)?;
+        let value = Dec::parse(&text).ok().filter(|v| !v.is_negative())?;
+        Some((text, value))
+    };
+    let price = |text| read(text).filter(|(_, value)| !value.is_zero());
+    let (last, _) = price(fields.last)?;
+    let (bid, bid_value) = price(fields.bid)?;
+    let (ask, ask_value) = price(fields.ask)?;
+    let (open_24h, _) = price(fields.open)?;
+    let (high_24h, high_value) = price(fields.high)?;
+    let (low_24h, low_value) = price(fields.low)?;
+    let (turnover_24h, _) = read(fields.turnover)?;
+    if ask_value.lt(&bid_value) || high_value.lt(&low_value) {
+        return None;
+    }
+    Some(MarketSummary {
+        symbol,
+        last,
+        bid,
+        ask,
+        open_24h,
+        high_24h,
+        low_24h,
+        turnover_24h,
+        listed_at: fields.listed_at,
+    })
+}
+
 /// How one REST poll changes a symbol's [`Partial`]: applied under the feed's lock to what is
 /// known then. `None` keeps nothing.
 pub type Merge = Box<dyn FnOnce(Partial) -> Option<Partial> + Send>;
@@ -232,6 +289,15 @@ pub trait FeedProtocol: Default + Send + Sync + 'static {
         _progress: &(dyn Fn(usize) + Send + Sync),
     ) -> impl Future<Output = Result<Vec<Candle>, String>> + Send {
         async { Err(format!("{} serves no replay history", Self::PROVIDER)) }
+    }
+
+    /// One row per contract MochiPrep could trade, from [`summary_row`]. An exchange without it
+    /// leaves `feed.market_summary` out of its manifest, and is not asked.
+    fn market_summary(
+        &self,
+        _rest: &Rest,
+    ) -> impl Future<Output = Result<Vec<MarketSummary>, String>> + Send {
+        async { Err(format!("{} has no market summary", Self::PROVIDER)) }
     }
 }
 
@@ -369,7 +435,12 @@ struct Shared<P> {
     ws_url: String,
     tls: Arc<rustls::ClientConfig>,
     state: Mutex<State>,
+    /// The last read and when it ended. Apart from `state`, whose lock is never held across an
+    /// await: this one is, so whoever asks during a read waits for it and shares its answer.
+    market_summary: tokio::sync::Mutex<Option<(Instant, SummaryAnswer)>>,
 }
+
+type SummaryAnswer = Result<Vec<MarketSummary>, String>;
 
 /// The data behind a poisoned lock is still consistent: no update panics halfway.
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -430,6 +501,7 @@ impl<P: FeedProtocol> PublicFeed<P> {
                 ws_url: ws_url.to_string(),
                 tls,
                 state: Mutex::new(state),
+                market_summary: tokio::sync::Mutex::new(None),
             }),
         }
     }
@@ -591,6 +663,22 @@ impl<P: FeedProtocol> PublicFeed<P> {
         let specs = shared.protocol.instruments(&shared.rest).await?;
         lock(&shared.state).instrument_cache = Some((Instant::now(), specs.clone()));
         Ok(specs)
+    }
+
+    /// One row per contract MochiPrep could trade, cached for a minute. A failure goes only to
+    /// those who were already waiting for that read; the next to ask reads again.
+    pub async fn market_summary(&self) -> Result<Vec<MarketSummary>, String> {
+        let asked = Instant::now();
+        let shared = &self.shared;
+        let mut cache = shared.market_summary.lock().await;
+        match &*cache {
+            Some((at, Ok(rows))) if at.elapsed() < MARKET_SUMMARY_CACHE => return Ok(rows.clone()),
+            Some((at, Err(text))) if *at > asked => return Err(text.clone()),
+            _ => {}
+        }
+        let answer = shared.protocol.market_summary(&shared.rest).await;
+        *cache = Some((Instant::now(), answer.clone()));
+        answer
     }
 }
 
@@ -910,6 +998,7 @@ async fn serve_socket<P: FeedProtocol>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     struct Quiet;
@@ -965,6 +1054,214 @@ mod tests {
         fn dial(&self, _url: String) -> BoxFuture<'static, io::Result<Box<dyn Connection>>> {
             Box::pin(std::future::pending())
         }
+    }
+
+    fn full_row() -> SummaryFields {
+        let text = |t: &str| Some(t.to_string());
+        SummaryFields {
+            last: text("2"),
+            bid: text("1.90"),
+            ask: text("2.1"),
+            open: text("1"),
+            high: text("3"),
+            low: text("1"),
+            turnover: text("500"),
+            listed_at: None,
+        }
+    }
+
+    #[test]
+    fn a_summary_row_keeps_the_exchanges_own_text() {
+        let row = summary_row("BTCUSDT".into(), full_row()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            json!({
+                "symbol": "BTCUSDT", "last": "2", "bid": "1.90", "ask": "2.1", "open24h": "1",
+                "high24h": "3", "low24h": "1", "turnover24h": "500"
+            })
+        );
+        let listed = SummaryFields {
+            listed_at: Some(1_600_000_000_000),
+            ..full_row()
+        };
+        let row = summary_row("BTCUSDT".into(), listed).unwrap();
+        assert_eq!(row.listed_at, Some(1_600_000_000_000));
+    }
+
+    /// One absurd number, such as a turnover worked out from "1e100000", must not make the whole
+    /// answer too long to send.
+    #[test]
+    fn a_summary_row_with_an_endless_number_is_left_out() {
+        let with_turnover = |digits: usize| {
+            let turnover = Some("1".repeat(digits));
+            summary_row(
+                "BTCUSDT".into(),
+                SummaryFields {
+                    turnover,
+                    ..full_row()
+                },
+            )
+        };
+        assert!(with_turnover(MAX_NUMBER_TEXT).is_some());
+        assert!(with_turnover(MAX_NUMBER_TEXT + 1).is_none());
+    }
+
+    /// Guessing any of these would put a made-up number in front of whoever ranks the pairs.
+    #[test]
+    fn a_summary_row_needs_every_price() {
+        type Field = fn(&mut SummaryFields) -> &mut Option<String>;
+        let prices: [(&str, Field); 6] = [
+            ("last", |f| &mut f.last),
+            ("bid", |f| &mut f.bid),
+            ("ask", |f| &mut f.ask),
+            ("open", |f| &mut f.open),
+            ("high", |f| &mut f.high),
+            ("low", |f| &mut f.low),
+        ];
+        let kept = |field: Field, value: Option<&str>| {
+            let mut fields = full_row();
+            *field(&mut fields) = value.map(str::to_string);
+            summary_row("BTCUSDT".into(), fields).is_some()
+        };
+        for (name, field) in prices {
+            for bad in [None, Some(""), Some("0"), Some("-1"), Some("abc")] {
+                assert!(!kept(field, bad), "{name} {bad:?}");
+            }
+        }
+        // A pair nobody traded today is real; one with no turnover at all is not known.
+        let turnover: Field = |f| &mut f.turnover;
+        assert!(kept(turnover, Some("0")));
+        for bad in [None, Some(""), Some("-1"), Some("abc")] {
+            assert!(!kept(turnover, bad), "turnover {bad:?}");
+        }
+        // Crossed prices: OKX documents an ask below the bid before a pair opens.
+        assert!(!kept(|f| &mut f.ask, Some("1.8")));
+        assert!(kept(|f| &mut f.ask, Some("1.9")));
+        assert!(!kept(|f| &mut f.high, Some("0.5")));
+    }
+
+    /// Counts its reads of the whole market, each taking a second; the first `failing` fail.
+    #[derive(Default)]
+    struct Counting {
+        reads: AtomicUsize,
+        failing: AtomicUsize,
+    }
+
+    impl FeedProtocol for Counting {
+        const PROVIDER: &'static str = "counting";
+        const PING: &'static str = "ping";
+
+        fn subscription(&self, symbol: &str) -> Vec<Value> {
+            Quiet.subscription(symbol)
+        }
+
+        fn on_message(
+            &self,
+            raw: &str,
+            symbols: &[String],
+            partials: &mut HashMap<String, Partial>,
+        ) -> Option<Quote> {
+            Quiet.on_message(raw, symbols, partials)
+        }
+
+        fn build_quote(&self, symbol: &str, partial: &Partial) -> Option<Quote> {
+            Quiet.build_quote(symbol, partial)
+        }
+
+        async fn poll(&self, rest: &Rest, symbol: &str) -> Option<Merge> {
+            Quiet.poll(rest, symbol).await
+        }
+
+        async fn candles(
+            &self,
+            rest: &Rest,
+            symbol: &str,
+            timeframe: Timeframe,
+            limit: usize,
+        ) -> Result<Vec<Candle>, String> {
+            Quiet.candles(rest, symbol, timeframe, limit).await
+        }
+
+        async fn instruments(&self, rest: &Rest) -> Result<Vec<InstrumentSpecification>, String> {
+            Quiet.instruments(rest).await
+        }
+
+        async fn market_summary(&self, _rest: &Rest) -> Result<Vec<MarketSummary>, String> {
+            let read = self.reads.fetch_add(1, Ordering::SeqCst);
+            sleep(Duration::from_secs(1)).await;
+            if read < self.failing.load(Ordering::SeqCst) {
+                return Err("counting HTTP 503".into());
+            }
+            Ok(vec![summary_row("BTCUSDT".into(), full_row()).unwrap()])
+        }
+    }
+
+    fn counting(failing: usize) -> PublicFeed<Counting> {
+        let feed = PublicFeed::<Counting>::with_transport(
+            "http://x.test",
+            "ws://x.test",
+            Arc::new(Silent),
+        );
+        let protocol = &feed.shared.protocol;
+        protocol.failing.store(failing, Ordering::SeqCst);
+        feed
+    }
+
+    /// Agents that scan at the same moment share one read, and so do those within a minute.
+    #[tokio::test(start_paused = true)]
+    async fn the_market_summary_is_read_once_a_minute() {
+        let feed = counting(0);
+        let reads = || feed.shared.protocol.reads.load(Ordering::SeqCst);
+        let (first, second) = tokio::join!(feed.market_summary(), feed.market_summary());
+        assert_eq!(first.unwrap().len(), 1);
+        assert_eq!(second.unwrap().len(), 1);
+        assert_eq!(reads(), 1);
+        sleep(Duration::from_secs(59)).await;
+        feed.market_summary().await.unwrap();
+        assert_eq!(reads(), 1);
+        sleep(Duration::from_secs(1)).await;
+        feed.market_summary().await.unwrap();
+        assert_eq!(reads(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_market_summary_is_not_kept() {
+        let feed = counting(1);
+        assert_eq!(
+            feed.market_summary().await.unwrap_err(),
+            "counting HTTP 503"
+        );
+        assert_eq!(feed.market_summary().await.unwrap().len(), 1);
+        assert_eq!(feed.shared.protocol.reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// Whoever waited for a read that failed hears why at once. Reading again for each of them
+    /// would load an exchange that is already refusing, and outlast the core's timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_market_summary_is_shared_with_those_who_waited() {
+        let feed = counting(1);
+        let started = Instant::now();
+        let (first, second, third) = tokio::join!(
+            feed.market_summary(),
+            feed.market_summary(),
+            feed.market_summary()
+        );
+        for answer in [first, second, third] {
+            assert_eq!(answer.unwrap_err(), "counting HTTP 503");
+        }
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
+        assert_eq!(feed.shared.protocol.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(feed.market_summary().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_feed_without_a_market_summary_says_so() {
+        let feed =
+            PublicFeed::<Quiet>::with_transport("http://x.test", "ws://x.test", Arc::new(Silent));
+        assert_eq!(
+            feed.market_summary().await.unwrap_err(),
+            "quiet has no market summary"
+        );
     }
 
     /// A task of an earlier run that is past its last await when `stop()` and `start()` land

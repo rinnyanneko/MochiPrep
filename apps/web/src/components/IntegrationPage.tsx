@@ -2,7 +2,7 @@ import { ArrowLeft, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { InstalledIntegration, IntegrationAccess, IntegrationConfigField } from '@mochiprep/shared';
 import { currentLocale, msg, t } from '@/lib/i18n';
-import { PluginKey, STATE_LABEL } from './ExchangesCard';
+import { MakerBadge, PluginKey, STATE_LABEL } from './ExchangesCard';
 import { Badge, Button, Field, Input, Select, type Tone } from './ui';
 
 const STATE: Record<InstalledIntegration['state'], { text: string; tone: Tone }> = {
@@ -275,7 +275,7 @@ export function IntegrationBadges({ plugin }: Readonly<{ plugin: InstalledIntegr
   return (
     <>
       <span className="num text-xs text-ink-3">{plugin.version}</span>
-      {plugin.official ? <Badge tone="up">{t('Official')}</Badge> : <Badge tone="warn">{t('Third party')}</Badge>}
+      <MakerBadge official={plugin.official} />
       <Badge tone={STATE[plugin.state].tone}>{t(STATE[plugin.state].text)}</Badge>
       {connection && <Badge tone={connection.tone}>{t(connection.text)}</Badge>}
     </>

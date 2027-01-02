@@ -12,6 +12,7 @@ test-support = []
 [dependencies]
 # catch_unwind, so a failed session still answers its queued calls; the feed's socket.
 futures-util = { workspace = true }
+mochi-decimal = { path = "../mochi-decimal" }
 mochi-domain = { path = "../mochi-domain" }
 mochi-exchange = { path = "../mochi-exchange" }
 mochi-plugin-protocol = { path = "../mochi-plugin-protocol" }

@@ -317,6 +317,8 @@ fn fill_of(execution: &Execution) -> VenueFill {
         fill_size: text(&execution.exec_qty),
         trade_id: trade_id_of(execution).and_then(text),
         fill_ms: text(&execution.exec_time),
+        // Bybit lists what each closing order made, so what each fill made is not needed.
+        ..VenueFill::default()
     }
 }
 
@@ -764,6 +766,7 @@ impl VenueAdapter for BybitAdapter {
                 // Ruling 2: Bybit's trailing stop is a position setting without an id.
                 trailing: false,
                 trailing_spread: true,
+                trailing_stages: false,
             },
             key_permissions: true,
             demo: true,

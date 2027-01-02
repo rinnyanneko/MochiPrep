@@ -49,8 +49,28 @@ export function supportsTrailingStop(venue: AccountVenue, plugins: ExchangePlugi
   return connect ? connect.trailingStop : id === 'okx';
 }
 
-/** Whether the account can hold several trailing stops on one position. Paper and replay only so far. */
-export const supportsTrailingStages = (venue: AccountVenue): boolean => exchangeIdOf(venue) === null;
+/**
+ * Whether the account can hold several trailing stops on one position: paper and replay always, an
+ * exchange when its plugin's manifest says so. OKX's is known before the plugin list loads, so a
+ * form opened meanwhile does not drop an agent's setting.
+ */
+export function supportsTrailingStages(venue: AccountVenue, plugins: ExchangePluginList | null): boolean {
+  const id = exchangeIdOf(venue);
+  if (id === null) return true;
+  const connect = plugins?.installed.find((p) => p.id === id)?.connect;
+  return connect ? connect.trailingStages === true : id === 'okx';
+}
+
+/**
+ * What to tell the owner before real money has several trailing stops on one position: null for
+ * paper and Demo. The owner opened real money before the Demo checks in docs/EXCHANGES.md were
+ * done; this goes once they are.
+ */
+export function untriedStagesNote(venue: AccountVenue): string | null {
+  const id = exchangeIdOf(venue);
+  if (id === null || !isLiveVenue(venue)) return null;
+  return t('Several trailing stops on one position have only been tested against a simulated exchange, never on {name} itself, Demo included. Start with a small position and compare the orders in the {name} app.', { name: exchangeName(id) });
+}
 
 /**
  * Whether the venue's exchange can trail by a price spread, not only by a ratio, from its plugin's

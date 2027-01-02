@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { NOTIFY_EVENT_LABELS, SaveGate, deliveryOf, deliveryOptions, parsePingIds, pingDraft, pluginOptions, setDelivery, setPluginDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
+import { NOTIFY_EVENT_LABELS, SaveGate, deliveryOf, deliveryOptions, parsePingIds, pluginOptions, setDelivery, setFeed, setPluginDelivery, testSummary, type NotifyRouting } from '../src/components/NotificationsCard';
 
 // The store reads the page from the URL when it loads.
 vi.hoisted(() => {
@@ -57,15 +57,18 @@ describe('notifications card', () => {
     expect(saved.syncLost.plugins).toEqual({ 'acme/gone': 'ping' });
   });
 
+  it('switches one event of the RSS feed, and leaves the other places alone', () => {
+    const first = setFeed(routing, 'syncLost', 'on');
+    expect(first).toEqual({ ...routing, rss: ['syncLost'] });
+    const second = setFeed(setFeed(first, 'agentPaused', 'on'), 'agentPaused', 'on');
+    expect(second.rss).toEqual(['syncLost', 'agentPaused']);
+    expect(setFeed(second, 'syncLost', 'off').rss).toEqual(['agentPaused']);
+    expect(setFeed(routing, 'syncLost', 'off').rss).toEqual([]);
+  });
+
   it('reads ping ids from a comma list', () => {
     expect(parsePingIds(' 111, 222 ,,333 ')).toEqual(['111', '222', '333']);
     expect(parsePingIds('')).toEqual([]);
-  });
-
-  it('keeps ping ids being typed when another save reloads the card', () => {
-    expect(pingDraft('111, 22', true, ['111'])).toBe('111, 22');
-    expect(pingDraft('', false, ['111', '222'])).toBe('111, 222');
-    expect(pingDraft('old', false, [])).toBe('');
   });
 
   it('sends overlapping saves one at a time, and shows only what the last one says', async () => {
@@ -110,5 +113,6 @@ describe('notifications card', () => {
     // A plugin's place is named as its column is.
     const places = [{ key: 'acme/c1', plugin: 'Acme', name: 'Alerts', private: false, deliveries: ['on' as const] }];
     expect(testSummary([{ channel: 'acme/c1', ok: true, error: null }], places)).toBe('Acme · Alerts: sent');
+    expect(testSummary([{ channel: 'rss', ok: true, error: null }])).toBe('RSS: sent');
   });
 });

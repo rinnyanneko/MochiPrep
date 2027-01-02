@@ -481,18 +481,126 @@ async fn rest_poll_makes_a_quote_while_the_socket_is_down() {
     assert_eq!(quote.ts, 1_767_225_600_100);
 }
 
+fn symbol(name: &str, base: &str, kind: &str, status: &str, quote: &str) -> Value {
+    json!({ "symbol": name, "pair": name, "contractType": kind, "status": status,
+        "baseAsset": base, "quoteAsset": quote, "marginAsset": quote,
+        "filters": [
+            { "filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.10" },
+            { "filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "1000", "stepSize": "0.001" },
+            { "filterType": "MIN_NOTIONAL", "notional": "100" }
+        ] })
+}
+
+/// The three public answers the whole market is read from. ETH and ADA are whole; BTC's next
+/// quarter is not a perpetual; ETH's row in the 24-hour answer has no bid or ask of its own.
+fn route_market(fake: &FakeBinance, books: &[&str]) {
+    let pairs = ["ETHUSDT", "ADAUSDT", "BTCUSDT_260327"];
+    let day = |name: &&str| {
+        json!({ "symbol": name, "lastPrice": "100", "openPrice": "90", "highPrice": "110",
+            "lowPrice": "80", "volume": "25000", "quoteVolume": "2500000.50" })
+    };
+    let book = |name: &&str| {
+        json!({ "symbol": name, "bidPrice": "99.9", "bidQty": "1", "askPrice": "100.1",
+            "askQty": "1" })
+    };
+    let rows: Vec<Value> = pairs.iter().map(day).collect();
+    fake.route("/fapi/v1/ticker/24hr", json!(rows));
+    let rows: Vec<Value> = books.iter().map(book).collect();
+    fake.route("/fapi/v1/ticker/bookTicker", json!(rows));
+    fake.route("/fapi/v1/fundingInfo", json!([]));
+    let mut eth = symbol("ETHUSDT", "ETH", "PERPETUAL", "TRADING", "USDT");
+    eth["onboardDate"] = json!(1_569_398_400_000i64);
+    fake.route(
+        "/fapi/v1/exchangeInfo",
+        json!({ "symbols": [
+            eth,
+            symbol("ADAUSDT", "ADA", "PERPETUAL", "TRADING", "USDT"),
+            symbol("BTCUSDT_260327", "BTC", "CURRENT_QUARTER", "TRADING", "USDT"),
+        ] }),
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn market_summary_joins_prices_book_and_contracts() {
+    let (fake, _dialled) = FakeBinance::new();
+    route_market(&fake, &["ETHUSDT", "ADAUSDT", "BTCUSDT_260327"]);
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let rows = feed.market_summary().await.unwrap();
+    let listed: Vec<_> = rows
+        .iter()
+        .map(|r| (r.symbol.as_str(), r.listed_at))
+        .collect();
+    assert_eq!(
+        listed,
+        [("ADAUSDT", None), ("ETHUSDT", Some(1_569_398_400_000))]
+    );
+    assert_eq!(
+        serde_json::to_value(&rows[1]).unwrap(),
+        json!({
+            "symbol": "ETHUSDT", "last": "100", "bid": "99.9", "ask": "100.1", "open24h": "90",
+            "high24h": "110", "low24h": "80", "turnover24h": "2500000.50",
+            "listedAt": 1_569_398_400_000i64
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pair_without_a_book_is_left_out_of_the_market_summary() {
+    let (fake, _dialled) = FakeBinance::new();
+    route_market(&fake, &["ADAUSDT"]);
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let rows = feed.market_summary().await.unwrap();
+    let symbols: Vec<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
+    assert_eq!(symbols, ["ADAUSDT"]);
+}
+
+/// A pair the contract list leaves out cannot be traded, so it must not be offered here either.
+#[tokio::test(start_paused = true)]
+async fn the_market_summary_has_only_pairs_the_contract_list_has() {
+    let (fake, _dialled) = FakeBinance::new();
+    // The first matching route answers, so this one stands for `route_market`'s.
+    fake.route(
+        "/fapi/v1/fundingInfo",
+        json!([{ "symbol": "ADAUSDT", "fundingIntervalHours": 0.5 }]),
+    );
+    route_market(&fake, &["ETHUSDT", "ADAUSDT"]);
+    let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+    let rows = feed.market_summary().await.unwrap();
+    let specs = feed.list_instruments(true).await.unwrap();
+    let rows: Vec<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
+    let specs: Vec<&str> = specs.iter().map(|s| s.symbol.as_str()).collect();
+    assert_eq!(specs, ["ETHUSDT"]);
+    assert_eq!(rows, specs);
+}
+
+/// Half a market would look like a whole one with fewer pairs.
+#[tokio::test(start_paused = true)]
+async fn a_failed_request_fails_the_market_summary() {
+    for failing in [
+        "/fapi/v1/ticker/24hr",
+        "/fapi/v1/ticker/bookTicker",
+        "/fapi/v1/exchangeInfo",
+        "/fapi/v1/fundingInfo",
+    ] {
+        let (fake, _dialled) = FakeBinance::new();
+        route_market(&fake, &["ETHUSDT", "ADAUSDT"]);
+        // Without its route the fake answers 404.
+        fake.routes
+            .lock()
+            .unwrap()
+            .retain(|(path, _)| path != failing);
+        let feed = BinancePublicFeed::with_transport(REST, WS, fake);
+        assert_eq!(
+            feed.market_summary().await.unwrap_err(),
+            "Binance HTTP 404",
+            "{failing}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn instruments_are_partial_with_funding_intervals() {
     let (fake, _dialled) = FakeBinance::new();
-    let symbol = |name: &str, base: &str, kind: &str, status: &str, quote: &str| {
-        json!({ "symbol": name, "pair": name, "contractType": kind, "status": status,
-            "baseAsset": base, "quoteAsset": quote, "marginAsset": quote,
-            "filters": [
-                { "filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.10" },
-                { "filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "1000", "stepSize": "0.001" },
-                { "filterType": "MIN_NOTIONAL", "notional": "100" }
-            ] })
-    };
     fake.route(
         "/fapi/v1/exchangeInfo",
         json!({ "symbols": [

@@ -2,7 +2,7 @@
 
 This page is for people who write an integration plugin: a program that posts MochiPrep's notifications to a chat platform, and passes on what its people ask there. For exchange plugins, see [Plugin protocol](PLUGIN_PROTOCOL.md).
 
-**Status.** This is protocol version 1. It may still change until the first release with the official Discord and Telegram plugins (`crates/mochi-integration-discord`, `crates/mochi-integration-telegram`), and a plugin that answers a different version is refused. Fields and events added since then are optional: `hello` names what the core can do in `features`, and a plugin uses only those.
+**Status.** This is protocol version 1. It may still change until the first release with MochiPrep's own Discord and Telegram plugins (`crates/mochi-integration-discord`, `crates/mochi-integration-telegram`), and a plugin that answers a different version is refused. Fields and events added since then are optional: `hello` names what the core can do in `features`, and a plugin uses only those.
 
 A plugin is a program that MochiPrep starts and talks to over its standard input and output. The wire types are Rust types in `crates/mochi-plugin-protocol/src/integration.rs`. The exact JSON shapes are in [`integration-protocol.schema.json`](integration-protocol.schema.json), which is generated from those types: `MOCHI_UPDATE_SCHEMA=1 cargo test -p mochi-plugin-protocol` rewrites it, and the test fails when the file is out of date.
 

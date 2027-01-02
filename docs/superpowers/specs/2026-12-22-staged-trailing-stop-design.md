@@ -1,7 +1,11 @@
 # Staged trailing stop
 
 **Status:** approved by the owner on 2026-12-22, with stages by hand in the position's protection
-dialog added at that point. Nothing is built.
+dialog added at that point. Built for paper (phase 1) and OKX (phase 2).
+
+**Changed on 2026-12-23:** the owner opened stages to real-money OKX accounts before the checks in
+"Check on OKX Demo before real money" were done, knowing that nothing has run on OKX itself. The
+checks stay open. The web app and the guide say so wherever real money can use stages.
 
 **Why:** the owner exits by trailing stops, not by a fixed stop and target. A wide trailing stop on
 the whole position stands in for the stop loss. Once it has moved up to a small profit, a tighter
@@ -149,8 +153,8 @@ The 1.1 and the 10% are constants in the first version, not settings.
 
 ## Check on OKX Demo before real money
 
-Until the owner has seen these on a Demo account, an account trading real money refuses the setting
-with a clear reason. The owner enters the Demo keys.
+Real money no longer waits for these (see the change of 2026-12-23 at the top); they are still to be
+done. The owner enters the Demo keys.
 
 1. OKX accepts five trailing stops plus a fixed stop on one position, together several times its
    size, and what limit it sets if not. A lower limit becomes the most stages allowed on OKX.

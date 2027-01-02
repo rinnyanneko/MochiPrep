@@ -129,6 +129,25 @@ fn okx_account() -> PaperAccount {
 
 /// A runtime whose OKX goes to the fake, with an OKX_LIVE account connected through the seam.
 async fn world(armed: bool) -> World {
+    world_as(AccountVenue::okx_live(), armed, None).await
+}
+
+/// [`world`] for an account on `venue`, with `provider` answering its agents.
+async fn world_as(
+    venue: AccountVenue,
+    armed: bool,
+    provider: Option<Arc<dyn AiProvider>>,
+) -> World {
+    world_with(venue, armed, provider, |_| {}).await
+}
+
+/// [`world_as`], with the runtime's options changed by `change` before it starts.
+async fn world_with(
+    venue: AccountVenue,
+    armed: bool,
+    provider: Option<Arc<dyn AiProvider>>,
+    change: fn(&mut RuntimeOptions),
+) -> World {
     let okx = FakeOkx::new();
     let clock = Arc::new(AtomicI64::new(START));
     let now: Arc<dyn Fn() -> i64 + Send + Sync> = {
@@ -142,10 +161,18 @@ async fn world(armed: bool) -> World {
         prices: Mutex::new(("74999".into(), "75001".into(), "75000".into())),
     });
     options.exchange_clock = now;
+    if let Some(provider) = provider {
+        options.provider_factory = Some(Arc::new(move |_, _| Ok(provider.clone())));
+    }
     okx_plugin::install_trading(&mut options, &okx);
+    change(&mut options);
     let runtime = RuntimeHandle::start(options).unwrap();
+    let account = PaperAccount {
+        venue,
+        ..okx_account()
+    };
     runtime
-        .call(|r| r.engine().store().insert_account(&okx_account()).unwrap())
+        .call(move |r| r.engine().store().insert_account(&account).unwrap())
         .await
         .unwrap();
     runtime
@@ -889,6 +916,7 @@ async fn keeps_exponent_notation_out_of_an_agent_order() {
                     use_news: false,
                     allow_trailing_stop: false,
                     learn_from_trades: false,
+                    auto_pairs: None,
                     status: "IDLE".into(),
                     running: false,
                     next_run_at: None,
@@ -946,7 +974,10 @@ fn meta(id: &str) -> ProtectionMeta {
 
 /// A connected, armed account holding a long with a stop at 74000 attached on entry.
 async fn world_with_position() -> World {
-    let w = world(true).await;
+    with_position(world(true).await).await
+}
+
+async fn with_position(w: World) -> World {
     let (_, filled) = send(&w.state, "POST", "/api/orders", Some(order("entry"))).await;
     assert_eq!(filled["order"]["status"], "FILLED");
     w.okx.state().calls.clear();
@@ -1557,6 +1588,7 @@ fn okx_agent(id: &str, execution_mode: &str) -> rows::Agent {
         use_news: false,
         allow_trailing_stop: false,
         learn_from_trades: false,
+        auto_pairs: None,
         status: "WAITING".into(),
         running: true,
         next_run_at: Some(START + 900_000),
@@ -1692,26 +1724,228 @@ async fn an_okx_accounts_closed_positions_come_from_okx_history() {
     assert_eq!(one[0]["symbol"], "ZZZUSDT");
 }
 
-/// Staged trailing stops are paper only so far: an exchange account says so, and sends nothing.
-#[tokio::test]
-async fn an_okx_account_refuses_trailing_stages() {
-    let w = world_with_position().await;
-    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
-    let stages = json!([
+// ---- staged trailing stops ---------------------------------------------------------------------
+
+const OLD_PLUGIN: &str = "The OKX plugin in use does not support staged trailing stops. Settings > Exchanges shows whether an update is available.";
+
+fn stages() -> Value {
+    json!([
         { "kind": "RATIO", "callback": "0.02", "sizePct": 100, "start": null },
         { "kind": "RATIO", "callback": "0.01", "sizePct": 50, "start": "BREAKEVEN" },
-    ]);
-    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages });
-    let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
-    assert_eq!(status, 400);
+    ])
+}
+
+/// A provider that always answers with this text.
+struct Says(String);
+
+impl AiProvider for Says {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Openai
+    }
+    fn complete<'a>(&'a self, _: &'a AiRequest) -> CompletionFuture<'a> {
+        Box::pin(async {
+            Ok(AiResponse {
+                text: self.0.clone(),
+                input_tokens: Some(1.0),
+                output_tokens: Some(1.0),
+            })
+        })
+    }
+}
+
+async fn add_provider(w: &World) {
+    w.state
+        .runtime
+        .call(|r| {
+            let provider = json!({
+                "id": "remote", "name": "r", "kind": "OPENAI", "baseUrl": null,
+                "defaultModel": "m", "inputPricePerMTok": null, "outputPricePerMTok": null,
+                "createdAt": 1,
+            });
+            let provider = serde_json::from_value(provider).unwrap();
+            rows::insert_provider(r.connection(), &provider).unwrap();
+            r.set_key("remote", "ai-key").unwrap();
+        })
+        .await
+        .unwrap();
+}
+
+/// An agent's settings as the web app sends them, with the staged exit on.
+fn staged_agent_input() -> Value {
+    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
+    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    json!({
+        "name": "Agent", "providerId": "remote", "model": "m", "symbols": ["BTCUSDT"],
+        "timeframe": "15m", "strategy": "", "accountId": ACCOUNT, "risk": risk, "intervalSec": 900,
+    })
+}
+
+#[tokio::test]
+async fn an_agent_on_a_real_money_okx_account_can_have_the_staged_exit() {
+    let w = world_as(AccountVenue::okx_live(), true, None).await;
+    add_provider(&w).await;
+    let (status, agent) = send(&w.state, "POST", "/api/agents", Some(staged_agent_input())).await;
+    assert_eq!(status, 200, "{agent}");
     assert_eq!(
-        refused["error"],
-        "Staged trailing stops are not available on OKX yet."
+        agent["risk"]["stagedTrailingExit"],
+        json!({ "count": 3, "exact": true })
     );
+    w.state.runtime.shutdown().await;
+}
+
+/// The plugin's own word is what keeps stages off an exchange. One from before stages is refused
+/// on real money too, before anything is sent.
+#[tokio::test]
+async fn an_okx_plugin_from_before_stages_refuses_them() {
+    let old = okx_plugin::without_stages;
+    let w = with_position(world_with(AccountVenue::okx_live(), true, None, old).await).await;
+    add_provider(&w).await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": stages() });
+    let (status, refused) = send(&w.state, "PUT", &path, Some(body)).await;
+    assert_eq!((status, &refused["error"]), (400, &json!(OLD_PLUGIN)));
     assert!(posts(&w).is_empty());
+
+    let (status, refused) = send(&w.state, "POST", "/api/agents", Some(staged_agent_input())).await;
+    assert_eq!((status, &refused["error"]), (400, &json!(OLD_PLUGIN)));
 
     // Removing stages that cannot exist is no reason to refuse the rest of the edit.
     let body = json!({ "stopLoss": "74500", "takeProfit": null, "trailingStages": null });
     assert_eq!(send(&w.state, "PUT", &path, Some(body)).await.0, 200);
+    w.state.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn stages_are_set_kept_and_removed_on_okx_demo() {
+    stages_are_set_kept_and_removed(AccountVenue::okx_demo()).await;
+}
+
+#[tokio::test]
+async fn stages_are_set_kept_and_removed_on_real_money_okx() {
+    stages_are_set_kept_and_removed(AccountVenue::okx_live()).await;
+}
+
+async fn stages_are_set_kept_and_removed(venue: AccountVenue) {
+    let w = with_position(world_as(venue, true, None).await).await;
+    let path = format!("/api/positions/{ACCOUNT}/BTCUSDT/protection");
+    let numbers = || async {
+        let path = format!("/api/accounts/{ACCOUNT}/positions");
+        let (_, positions) = send(&w.state, "GET", &path, None).await;
+        let stages = positions[0]["trailingStages"].as_array().cloned();
+        let stages = stages.into_iter().flatten();
+        stages
+            .map(|s| s["stage"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let edit = |body: Value| {
+        let (state, path) = (&w.state, &path);
+        async move { send(state, "PUT", path, Some(body)).await }
+    };
+    // The web leaves `trailingStop` out when it sends stages: they still replace the one there.
+    let single = json!({ "kind": "RATIO", "callback": "0.03", "activationPrice": null });
+    let (status, body) =
+        edit(json!({ "stopLoss": "74000", "takeProfit": null, "trailingStop": single })).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, set) =
+        edit(json!({ "stopLoss": "74000", "takeProfit": null, "trailingStages": stages() })).await;
+    assert_eq!(status, 200, "{set}");
+    assert_eq!(set["after"]["trailingStop"], Value::Null, "{set}");
+    assert_eq!(numbers().await, [1, 2]);
+
+    let (status, _) = edit(json!({ "stopLoss": "74200", "takeProfit": null })).await;
+    assert_eq!(status, 200);
+    assert_eq!(numbers().await, [1, 2], "absent keeps them");
+
+    let (status, _) =
+        edit(json!({ "stopLoss": "74200", "takeProfit": null, "trailingStages": null })).await;
+    assert_eq!(status, 200);
+    assert_eq!(numbers().await, [0u64; 0]);
+    w.state.runtime.shutdown().await;
+}
+
+/// One cycle of an automatic agent that exits in three stages, on an account of `venue`, with the
+/// runtime's options changed by `change`.
+async fn staged_agent_cycle(
+    venue: AccountVenue,
+    change: fn(&mut RuntimeOptions),
+) -> (World, Value) {
+    let decision = json!({
+        "symbol": "BTCUSDT", "action": "LONG", "orderType": "MARKET", "entryPrice": null,
+        "stopLoss": null, "takeProfit": null, "reason": "test", "confidence": 0.5,
+        "expiresAt": null,
+        "trailingStages": { "kind": "RATIO", "stages": [
+            { "callback": 0.02, "sizePct": 100, "start": null },
+            { "callback": 0.012, "sizePct": 50, "start": "BREAKEVEN" },
+            { "callback": 0.005, "sizePct": 100, "start": 90000 },
+        ]},
+    });
+    let provider = Arc::new(Says(decision.to_string()));
+    let w = world_with(venue, true, Some(provider), change).await;
+    add_provider(&w).await;
+    let mut agent = okx_agent("staged", "AUTO");
+    let mut risk = serde_json::to_value(default_risk_settings()).unwrap();
+    risk["stagedTrailingExit"] = json!({ "count": 3, "exact": true });
+    agent.risk = serde_json::value::to_raw_value(&risk).unwrap();
+    let runtime = w.state.runtime.clone();
+    runtime
+        .call(move |r| rows::insert_agent(r.connection(), &agent).unwrap())
+        .await
+        .unwrap();
+    let record = runtime
+        .run_cycle("staged", CycleTrigger::RunOnce)
+        .await
+        .unwrap()
+        .unwrap();
+    (w, record)
+}
+
+/// The whole way: the model's stages, the fixed stop the risk engine puts behind them, the entry,
+/// and each stage on OKX.
+#[tokio::test]
+async fn a_staged_agent_opens_on_okx_demo_with_every_stage() {
+    a_staged_agent_opens_with_every_stage(AccountVenue::okx_demo()).await;
+}
+
+#[tokio::test]
+async fn a_staged_agent_opens_on_real_money_okx_with_every_stage() {
+    a_staged_agent_opens_with_every_stage(AccountVenue::okx_live()).await;
+}
+
+async fn a_staged_agent_opens_with_every_stage(venue: AccountVenue) {
+    let (w, record) = staged_agent_cycle(venue, |_| {}).await;
+    let runtime = &w.state.runtime;
+    assert_eq!(record["outcome"], "EXECUTED", "{record}");
+    runtime
+        .execution(ACCOUNT)
+        .await
+        .unwrap()
+        .positions(ACCOUNT.into())
+        .await
+        .unwrap();
+    let (stop, trails) = {
+        let okx = w.okx.state();
+        let trails: Vec<_> = okx
+            .algo_placed
+            .iter()
+            .filter(|a| a["ordType"] == "move_order_stop")
+            .map(|a| a["callbackRatio"].clone())
+            .collect();
+        let entry = &okx.placed[0]["attachAlgoOrds"][0];
+        (entry["slTriggerPx"].clone(), trails)
+    };
+    assert_eq!(stop, record["risk"]["sized"]["stopLoss"], "{record}");
+    assert_eq!(trails, ["0.02", "0.012", "0.005"]);
+    runtime.shutdown().await;
+}
+
+/// The setting outlives a step back to a plugin from before stages. The entry is then refused with
+/// the reason, never sent without its stages.
+#[tokio::test]
+async fn a_staged_agent_on_a_plugin_from_before_stages_sends_nothing() {
+    let (w, record) =
+        staged_agent_cycle(AccountVenue::okx_live(), okx_plugin::without_stages).await;
+    assert_eq!(record["outcome"], "RISK_REJECTED", "{record}");
+    assert!(record["risk"].to_string().contains(OLD_PLUGIN), "{record}");
+    assert!(w.okx.state().placed.is_empty());
     w.state.runtime.shutdown().await;
 }

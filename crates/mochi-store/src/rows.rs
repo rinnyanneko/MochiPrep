@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
 pub use crate::ai::*;
+pub use crate::pair_scans::*;
 use serde_json::value::RawValue;
 use serde_json::Value;
 
@@ -28,9 +29,11 @@ pub struct Agent {
     pub name: String,
     pub provider_id: String,
     pub model: String,
-    /// The first of `symbols`, kept for readers that know one pair per agent.
+    /// The first of `symbols`, kept for readers that know one pair per agent. Empty for an agent
+    /// that chooses its own pairs and has none.
     pub symbol: String,
-    /// Every pair the agent trades, `symbol` first. Empty means just `symbol`.
+    /// Every pair the agent trades, `symbol` first. Empty means just `symbol`, or with
+    /// `auto_pairs` no pair at all.
     #[serde(default)]
     pub symbols: Vec<String>,
     pub timeframe: String,
@@ -45,6 +48,9 @@ pub struct Agent {
     /// costs. Written only when on, so an agent without it reads as it did before the switch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub learn_from_trades: bool,
+    /// The agent chooses its own pairs. Written only when on, like the switch above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pairs: Option<AutoPairs>,
     pub status: String,
     pub running: bool,
     pub next_run_at: Option<i64>,
@@ -53,6 +59,37 @@ pub struct Agent {
     pub consecutive_errors: i64,
     pub is_demo: bool,
     pub created_at: i64,
+}
+
+impl Agent {
+    /// Sets the pairs the agent trades, with `symbol` as the first, or empty with none.
+    pub fn set_pairs(&mut self, symbols: Vec<String>) {
+        self.symbol = symbols.first().cloned().unwrap_or_default();
+        self.symbols = symbols;
+    }
+}
+
+/// How an agent chooses its own pairs, and where its scans stand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoPairs {
+    pub max_pairs: u32,
+    pub scan_hours: u32,
+    /// Pairs a scan never picks.
+    pub exclude: Vec<String>,
+    /// When the next scan is due. `None`: now.
+    #[serde(default)]
+    pub next_scan_at: Option<i64>,
+    /// Scans that failed in a row.
+    #[serde(default)]
+    pub failures: u32,
+    /// Pairs a scan dropped that still have a position or an order. The agent may only close or
+    /// protect these, and each goes once nothing of it is left.
+    #[serde(default)]
+    pub leaving: Vec<String>,
+    /// Why the last scan failed.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// `providerViews()`: the provider config without its extra-header values (they can hold
@@ -92,8 +129,16 @@ pub(crate) fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         .map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
         })?;
-    // A row written before agents had several pairs, or by a test that sets only `symbol`.
-    if symbols.is_empty() {
+    let auto_pairs: Option<AutoPairs> = row
+        .get::<_, Option<String>>("auto_pairs")?
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
+        })?;
+    // A row written before agents had several pairs, or by a test that sets only `symbol`. An
+    // agent that chooses its own pairs may really have none.
+    if symbols.is_empty() && auto_pairs.is_none() {
         symbols.push(symbol.clone());
     }
     Ok(Agent {
@@ -112,6 +157,7 @@ pub(crate) fn agent_from_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         use_news: row.get::<_, i64>("use_news")? != 0,
         allow_trailing_stop: row.get::<_, i64>("allow_trailing_stop")? != 0,
         learn_from_trades: row.get::<_, i64>("learn_from_trades")? != 0,
+        auto_pairs,
         status: row.get("status")?,
         running: row.get::<_, i64>("running")? != 0,
         next_run_at: row.get("next_run_at")?,
@@ -188,7 +234,7 @@ fn header_names(json: &str) -> Result<Vec<String>, StoreError> {
 }
 
 /// Each `body` is the record Node wrote with `JSON.stringify`, so it goes out as it is.
-fn bodies(
+pub(crate) fn bodies(
     stmt: &mut rusqlite::Statement<'_>,
     params: impl rusqlite::Params,
 ) -> Result<Vec<Box<RawValue>>, StoreError> {
@@ -234,6 +280,17 @@ pub fn list_decisions(
 pub fn decision_stats(conn: &Connection, agent_id: &str) -> Result<DecisionStats, StoreError> {
     let mut stmt = conn.prepare("SELECT body FROM decisions WHERE agent_id=?")?;
     let texts = stmt.query_map([agent_id], |row| row.get::<_, String>(0))?;
+    let (count, estimated_cost) = count_and_cost(texts)?;
+    Ok(DecisionStats {
+        count,
+        estimated_cost,
+    })
+}
+
+/// How many records, and the JS-number sum of every `estimatedCost` that is not null.
+pub(crate) fn count_and_cost(
+    texts: impl Iterator<Item = rusqlite::Result<String>>,
+) -> Result<(usize, Option<f64>), StoreError> {
     let mut count = 0;
     let mut cost: Option<f64> = None;
     for text in texts {
@@ -249,10 +306,7 @@ pub fn decision_stats(conn: &Connection, agent_id: &str) -> Result<DecisionStats
         };
         cost = Some(cost.unwrap_or(0.0) + value);
     }
-    Ok(DecisionStats {
-        count,
-        estimated_cost: cost,
-    })
+    Ok((count, cost))
 }
 
 pub struct AgentExecution {

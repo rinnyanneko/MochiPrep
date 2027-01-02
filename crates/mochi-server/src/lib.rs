@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod operation_log;
 pub mod routes;
+pub mod rss;
 pub mod runtime;
 pub mod validate;
 

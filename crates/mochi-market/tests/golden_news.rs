@@ -25,7 +25,26 @@ fn cases<'a>(golden: &'a Value, key: &str) -> &'a [Value] {
 fn built_in_sources_match() {
     let golden = golden();
     let node: Vec<NewsSource> = serde_json::from_value(golden["builtIns"].clone()).unwrap();
-    assert_eq!(default_news_sources(), node);
+    // Node had only the crypto feeds; the ones about the economy were added after them.
+    let sources = default_news_sources();
+    assert_eq!(sources[..node.len()], node);
+    let economy: Vec<(&str, bool)> = sources[node.len()..]
+        .iter()
+        .map(|s| (s.name.as_str(), s.enabled))
+        .collect();
+    assert_eq!(
+        economy,
+        [
+            ("Federal Reserve", true),
+            ("CNBC Economy", true),
+            ("European Central Bank", false),
+            ("SEC", false),
+        ]
+    );
+    for source in &sources {
+        assert!(source.built_in, "{}", source.id);
+        assert_eq!(validate_feed_url(&source.url), None, "{}", source.id);
+    }
 }
 
 #[test]

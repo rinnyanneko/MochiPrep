@@ -21,9 +21,9 @@ import { groupAccounts } from '@/lib/accountGroups';
 import { api } from '@/lib/api';
 import { actionLabel, sideLabel } from '@/lib/effect';
 import { UNKNOWN_TICK, money, pct, pnlClass, price, qty, shortId, signedMoney } from '@/lib/format';
-import { NEW_ROW, aiStagesText, externalBadgeLabel, isDecimal, lacksStop, rowProblem, rowsOf, sameRow, shiftPoint, stagesText, trailingChange, trailingText, type StageRow } from '@/lib/protection';
+import { NEW_ROW, aiStagesText, externalBadgeLabel, isDecimal, isStaged, lacksStop, rowProblem, rowsOf, sameRow, shiftPoint, stagesText, trailingChange, trailingText, type StageRow } from '@/lib/protection';
 import { directionTerm } from '@/lib/terms';
-import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, venueSuffix } from '@/lib/venue';
+import { demoLabel, exchangeIdOf, exchangeName, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, untriedStagesNote, venueSuffix } from '@/lib/venue';
 import { formatDateTime, formatShortTime } from '@/lib/display';
 import { cn } from '@/lib/utils';
 import { attempt, useApp, useDateTime, usePriceTicks, useQuery, useSourceAccounts } from '@/store';
@@ -89,7 +89,7 @@ export function trailKindOptions(canSpread: boolean): { value: TrailKind; label:
 let newRows = 0;
 
 /** Several trailing stops at once. Each is an order of its own, and the first to fill leaves the rest in place. */
-export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; onChange(rows: StageRow[]): void }>) {
+export function TrailingRows({ rows, before, stopLoss, canSpread, note, onChange }: Readonly<{ rows: StageRow[]; before: StageRow[]; stopLoss: string; canSpread: boolean; note?: string | null; onChange(rows: StageRow[]): void }>) {
   const set = (index: number, patch: Partial<StageRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   return (
     <div className="space-y-3">
@@ -127,6 +127,7 @@ export function TrailingRows({ rows, before, stopLoss, canSpread, onChange }: Re
       {lacksStop(stopLoss, rows) && (
         <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="no-stop">{t('Nothing closes the whole position from the start. Set a stop loss, or a trailing stop of 100% that starts at once.')}</p>
       )}
+      {note && isStaged(rows) && <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="untried-stages">{note}</p>}
     </div>
   );
 }
@@ -152,7 +153,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
   const canTrail = supportsTrailingStop(venue, plugins);
   // Nor a price spread where the exchange trails by a ratio only (Binance).
   const canSpread = supportsTrailingSpread(venue, plugins);
-  const canStage = supportsTrailingStages(venue);
+  const canStage = supportsTrailingStages(venue, plugins);
   const save = async () => {
     const problem = canStage ? rows.map(rowProblem).find((p) => p !== null) : undefined;
     if (problem) return toast('error', problem);
@@ -174,9 +175,10 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
     setSaving(false);
     if (!result) return;
     // On OKX an unanswered placement is resolved later; the dialog must not claim it is in force.
+    // The edit stopped there, and confirming that one placement does not send what came after it.
     if (result.pending) {
       const name = exchangeName(exchangeIdOf(venue) ?? 'okx');
-      toast('warn', t('Sent to {name}, awaiting confirmation. The old protection stays until {name} confirms.', { name }));
+      toast('warn', t('Sent to {name}, awaiting confirmation. The old protection stays until {name} confirms. If you changed more than one thing, check the position then: the rest may not have been done, and you need to set it again.', { name }));
     }
     onClose();
   };
@@ -187,7 +189,7 @@ function ProtectionDialog({ position, onClose }: { position: PositionView; onClo
         <Field label={t('Take profit')}><Input inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setTargetEdited(true); }} /></Field>
       </div>
       <div className="mt-4 space-y-3">
-        {canStage && <TrailingRows rows={rows} before={before} stopLoss={stop} canSpread={canSpread} onChange={setRows} />}
+        {canStage && <TrailingRows rows={rows} before={before} stopLoss={stop} canSpread={canSpread} note={untriedStagesNote(venue)} onChange={setRows} />}
         {!canStage && canTrail && <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink-2">{t('Trailing stop')}</span>
           <Segmented<TrailKind>
@@ -470,7 +472,7 @@ const OUTCOME: Record<DecisionOutcome, { label: string; tone: Tone }> = {
 };
 
 /** What started a cycle, as the decision details say it. */
-const TRIGGERS: Record<DecisionRecord['trigger'], string> = {
+export const TRIGGERS: Record<DecisionRecord['trigger'], string> = {
   SCHEDULE: msg('Schedule'),
   RUN_ONCE: msg('Run once'),
   ANALYZE: msg('Analyze now'),
@@ -482,39 +484,62 @@ export const OUTCOME_OPTIONS = Object.entries(OUTCOME).map(([value, o]) => ({ va
 
 export const actionTone = (action?: string): Tone => (action === 'LONG' ? 'rise' : action === 'SHORT' ? 'fall' : action === 'CLOSE' ? 'accent' : 'neutral');
 
+export function DecisionRow({ decision: d, selected, onSelect }: Readonly<{ decision: DecisionRecord; selected: boolean; onSelect(d: DecisionRecord): void }>) {
+  return (
+    <button
+      type="button"
+      data-testid="decision-row"
+      onClick={() => onSelect(d)}
+      className={cn('flex w-full flex-col gap-1 px-5 py-2.5 text-left transition-colors hover:bg-surface-2', selected && 'bg-surface-2')}
+    >
+      <span className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-semibold">{d.agentName}</span>
+        <span className="num text-xs text-ink-2">{d.symbol}</span>
+        {d.decision && <Badge tone={actionTone(d.decision.action)}>{actionLabel(d.decision.action)}</Badge>}
+        <OutcomeBadge outcome={d.outcome} />
+        <span className="num ml-auto text-[11px] text-ink-3"><When ts={d.ts} /></span>
+      </span>
+      <span className="line-clamp-1 text-xs text-ink-3">{d.decision?.reason.replace(/^\[DEMO[^\]]*\]\s*/, '') ?? d.outcomeDetail ?? t('No decision')}</span>
+    </button>
+  );
+}
+
 export function DecisionList({ decisions, selected, onSelect, emptyText }: { decisions: DecisionRecord[]; selected?: string; onSelect(d: DecisionRecord): void; emptyText: string }) {
   if (decisions.length === 0) return <p className="px-5 py-8 text-center text-[13px] text-ink-3">{emptyText}</p>;
   return (
     <ul className="divide-y divide-line">
-      {decisions.map((d) => (
-        <li key={d.id}>
-          <button
-            type="button"
-            data-testid="decision-row"
-            onClick={() => onSelect(d)}
-            className={cn('flex w-full flex-col gap-1 px-5 py-2.5 text-left transition-colors hover:bg-surface-2', selected === d.id && 'bg-surface-2')}
-          >
-            <span className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-semibold">{d.agentName}</span>
-              <span className="num text-xs text-ink-2">{d.symbol}</span>
-              {d.decision && <Badge tone={actionTone(d.decision.action)}>{actionLabel(d.decision.action)}</Badge>}
-              <OutcomeBadge outcome={d.outcome} />
-              <span className="num ml-auto text-[11px] text-ink-3"><When ts={d.ts} /></span>
-            </span>
-            <span className="line-clamp-1 text-xs text-ink-3">{d.decision?.reason.replace(/^\[DEMO[^\]]*\]\s*/, '') ?? d.outcomeDetail ?? t('No decision')}</span>
-          </button>
-        </li>
-      ))}
+      {decisions.map((d) => <li key={d.id}><DecisionRow decision={d} selected={selected === d.id} onSelect={onSelect} /></li>)}
     </ul>
   );
 }
 
-const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+export const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
   <div className="flex justify-between gap-4 py-1 text-[13px]">
     <span className="text-ink-3">{label}</span>
     <span className="num min-w-0 text-right break-words">{children}</span>
   </div>
 );
+
+/** What the model call behind a decision or a scan took. */
+export const AiUse = ({ record: r }: { record: Pick<DecisionRecord, 'latencyMs' | 'inputTokens' | 'outputTokens' | 'estimatedCost'> }) => (
+  <>
+    <Row label={t('Latency')}>{r.latencyMs === null ? '–' : `${r.latencyMs} ms`}</Row>
+    <Row label={t('Tokens in / out')}>{r.inputTokens ?? '–'} / {r.outputTokens ?? '–'}</Row>
+    <Row label={t('Estimated cost')}>{r.estimatedCost === null ? t('Unknown (set prices in Settings)') : `$${r.estimatedCost}`}</Row>
+  </>
+);
+
+/** The model's reply as it came, behind a button. */
+export function RawResponse({ text }: Readonly<{ text: string | null }>) {
+  const [shown, setShown] = useState(false);
+  if (!text) return null;
+  return (
+    <section>
+      <Button size="sm" variant="ghost" onClick={() => setShown(!shown)}>{shown ? t('Hide raw AI response') : t('Show raw AI response')}</Button>
+      {shown && <pre className="num mt-2 max-h-56 overflow-auto rounded-md bg-surface-2 p-3 text-[11px] break-words whitespace-pre-wrap">{text}</pre>}
+    </section>
+  );
+}
 
 const protectionText = (p: Protection) =>
   `SL ${p.stopLoss ?? '–'} · TP ${p.takeProfit ?? '–'} · ${t('trailing {detail}', { detail: p.trailingStages?.length ? stagesText(p.trailingStages) : trailingText(p.trailingStop) })}`;
@@ -522,7 +547,6 @@ const protectionText = (p: Protection) =>
 export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
   const dateTime = useDateTime();
   const tick = usePriceTicks()(d.accountId, d.symbol);
-  const [showRaw, setShowRaw] = useState(false);
   const ai = d.decision;
   return (
     <div className="space-y-4 p-5 pt-3" data-testid="decision-detail">
@@ -639,18 +663,11 @@ export function DecisionDetail({ decision: d }: { decision: DecisionRecord }) {
         {d.protectionAfter && <Row label={t('Protection after')}>{protectionText(d.protectionAfter)}</Row>}
         <Row label={t('Order ID')}>{shortId(d.orderId)}</Row>
         <Row label={t('Fill IDs')}>{d.fillIds.length ? d.fillIds.map(shortId).join(', ') : '–'}</Row>
-        <Row label={t('Latency')}>{d.latencyMs === null ? '–' : `${d.latencyMs} ms`}</Row>
-        <Row label={t('Tokens in / out')}>{d.inputTokens ?? '–'} / {d.outputTokens ?? '–'}</Row>
-        <Row label={t('Estimated cost')}>{d.estimatedCost === null ? t('Unknown (set prices in Settings)') : `$${d.estimatedCost}`}</Row>
+        <AiUse record={d} />
       </section>
 
       {d.validationError && <p className="rounded-md bg-down-soft px-3 py-2 text-[13px] text-down">{t('Rejected output: {validationError}', { validationError: d.validationError })}</p>}
-      {d.rawResponse && (
-        <section>
-          <Button size="sm" variant="ghost" onClick={() => setShowRaw(!showRaw)}>{showRaw ? t('Hide raw AI response') : t('Show raw AI response')}</Button>
-          {showRaw && <pre className="num mt-2 max-h-56 overflow-auto rounded-md bg-surface-2 p-3 text-[11px] break-words whitespace-pre-wrap">{d.rawResponse}</pre>}
-        </section>
-      )}
+      <RawResponse text={d.rawResponse} />
     </div>
   );
 }

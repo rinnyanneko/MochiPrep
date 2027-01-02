@@ -9,7 +9,7 @@ use crate::venue::{
     js_number, nullish, strict, truthy, VenueAdapter, VenueBalance, VenueField, VenuePosition,
 };
 
-use super::protection::{effective_of, ProtectionMap};
+use super::protection::{effective_of, ended_stages, ProtectionMap};
 use super::sync::isolated_net;
 use super::{dec, zero, EngineError, ExchangeEngine, LiveRows, Registry};
 
@@ -85,14 +85,25 @@ impl ExchangeEngine {
         let size = dec(nullish(&p.size).unwrap_or("undefined"))?;
         let side = position_side(p, size.is_negative());
         let size = if size.is_negative() { size.neg() } else { size };
-        let quantity = size.mul(&dec(&spec.venue_contract_value)?).to_fixed();
-        let entry = rows
-            .list_orders(account_id, 200)?
+        let held = size.mul(&dec(&spec.venue_contract_value)?);
+        let quantity = held.to_fixed();
+        let trailing_stages = match read_back {
+            Some(entry) => entry.stage_views(&held)?,
+            None => Vec::new(),
+        };
+        let orders = rows.list_orders(account_id, 200)?;
+        // As on a paper account, shown beside the stages that are left.
+        let ended_stages = if trailing_stages.is_empty() {
+            Vec::new()
+        } else {
+            ended_stages(&orders, &symbol, side, &trailing_stages, venue.name())
+        };
+        let entry = orders
             .into_iter()
             .find(|o| o.symbol == symbol && !o.reduce_only && o.status == OrderStatus::Filled);
         Ok(vec![PositionView {
-            ended_stages: Vec::new(),
-            trailing_stages: Vec::new(),
+            ended_stages,
+            trailing_stages,
             position: Position {
                 id: position_id(venue, p, side),
                 account_id: account_id.to_string(),

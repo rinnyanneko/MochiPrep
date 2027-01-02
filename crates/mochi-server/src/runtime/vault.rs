@@ -83,7 +83,7 @@ fn vault_error(error: VaultError) -> ApiError {
     }
 }
 
-fn store_failure(error: StoreError) -> StoreFailure {
+pub(super) fn store_failure(error: StoreError) -> StoreFailure {
     StoreFailure::new(StoreFailureKind::Other, error.to_string())
 }
 
@@ -423,6 +423,8 @@ impl Runtime {
         let store = self.engine.store();
         store
             .transaction(|| -> Result<(), StoreFailure> {
+                // The feed's link goes with the vault, and its entries with the link.
+                self.forget_rss(store.connection()).map_err(store_failure)?;
                 mochi_store::delete_vault(store.connection()).map_err(store_failure)
             })
             .map_err(|e| self.api_error(e))?;

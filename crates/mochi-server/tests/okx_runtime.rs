@@ -313,9 +313,16 @@ impl World {
             .unwrap()
     }
 
+    /// Arms the session the account has now.
     async fn arm(&self, id: &str, phrase: &str) -> Result<(), ApiError> {
         let (id, phrase) = (id.to_string(), phrase.to_string());
-        self.rt.call(move |r| r.arm(&id, &phrase)).await.unwrap()
+        self.rt
+            .call(move |r| {
+                let session = exchange_harness::session_of(r, &id);
+                r.arm(&id, &phrase, session.as_deref())
+            })
+            .await
+            .unwrap()
     }
 
     async fn place(&self, account_id: &str) -> Value {
@@ -761,8 +768,9 @@ async fn a_connect_writes_the_account_and_its_status_in_node_order() {
             "lastSyncAt",
             "error",
             "limits",
-            // After Node's keys: Node had no plugins.
-            "plugin"
+            // After Node's keys: Node had no plugins, and armed whichever session there was.
+            "plugin",
+            "sessionId"
         ]
     );
     assert_eq!(statuses[0]["connected"], true);
@@ -804,6 +812,499 @@ async fn a_connect_writes_the_account_and_its_status_in_node_order() {
     w.rt.shutdown().await;
 }
 
+/// Ceilings no test account has, so a write of them shows.
+fn loose_limits() -> Value {
+    json!({"maxLeverage":20,"maxRiskPerTradePct":5,"maxDailyLossPct":50,"maxOpenPositions":9,
+           "requireStopLoss":true,"maxQuoteAgeSec":10,"maxNotional":90000})
+}
+
+/// The two bodies `/api/exchange/okx/connect` takes for a reconnect of `account_id` with the
+/// fake's key (uid 42): Node's own, and the generic one with `fields`.
+fn reconnect_bodies(account_id: &str) -> [Value; 2] {
+    let common = json!({
+        "accountId": account_id, "name": "OKX", "environment": "OKX_LIVE",
+        "limits": loose_limits(), "remember": false,
+    });
+    let with = |extra: Value| {
+        let mut body = common.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    [
+        with(json!({ "apiKey": API_KEY, "secretKey": SECRET_KEY, "passphrase": PASSPHRASE })),
+        with(json!({ "fields": {
+            "api_key": API_KEY, "secret_key": SECRET_KEY, "passphrase": PASSPHRASE,
+        } })),
+    ]
+}
+
+/// The owner picked one account and entered another one's key: neither account's ceilings,
+/// session, arming or saved key change, on OKX's own body and the generic one.
+#[tokio::test]
+async fn a_reconnect_with_another_accounts_key_changes_nothing() {
+    let w = World::new().await;
+    enable(&w).await;
+    let keys_own = w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.arm(&keys_own.id, ARM_PHRASE).await.unwrap();
+    let mut picked_limits = default_live_limits();
+    picked_limits.max_notional = 25.0;
+    let picked = PaperAccount {
+        id: "acct_picked".into(),
+        name: "Picked".into(),
+        exchange_uid: Some("41".into()),
+        live_limits: Some(picked_limits),
+        ..keys_own.clone()
+    };
+    let row = picked.clone();
+    w.rt.call(move |r| r.engine().store().insert_account(&row).unwrap())
+        .await
+        .unwrap();
+    // A sync may move these on its own.
+    let settled = |mut statuses: Vec<Value>| {
+        for status in &mut statuses {
+            status["lastSyncAt"] = Value::Null;
+        }
+        statuses
+    };
+    let before = settled(w.statuses().await);
+    let saved = w.rt.open_saved_key_for_test(&keys_own.id).await.unwrap();
+
+    for body in reconnect_bodies(&picked.id) {
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(
+            (status, answer),
+            (
+                400,
+                json!({"error": "This API key belongs to a different OKX account than Picked, so nothing was changed. Enter a key made on Picked, or connect the other account separately."})
+            )
+        );
+        assert_eq!(settled(w.statuses().await), before);
+        assert_eq!(
+            w.rt.open_saved_key_for_test(&keys_own.id).await.unwrap(),
+            saved
+        );
+    }
+    // A key for an account MochiPrep does not have yet is no reason to add one either.
+    w.rt.call(|r| {
+        r.connection()
+            .execute(
+                "UPDATE accounts SET exchange_uid='43' WHERE exchange_uid='42'",
+                [],
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    for body in reconnect_bodies(&picked.id) {
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 400, "{answer}");
+        assert_eq!(w.account_count().await, 2);
+    }
+    w.rt.shutdown().await;
+}
+
+/// An account that is gone, or on the other environment, is not connected and no other is made
+/// for the key, which is never sent to OKX.
+#[tokio::test]
+async fn a_reconnect_of_an_account_that_is_not_there_sends_nothing() {
+    let w = World::new().await;
+    let demo = w.connect("OKX_DEMO").await;
+    let accounts = w.account_count().await;
+    w.okx.state().calls.clear();
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    for id in ["acct_gone", &demo.id] {
+        for body in reconnect_bodies(id) {
+            let (status, answer) = w
+                .send("POST", "/api/exchange/okx/connect", Some(body))
+                .await;
+            assert_eq!(
+                (status, answer),
+                (404, json!({"error": "Unknown account"})),
+                "{id}"
+            );
+        }
+    }
+    assert_eq!(w.account_count().await, accounts);
+    assert!(
+        !w.okx
+            .state()
+            .calls
+            .iter()
+            .any(|call| call.ends_with("/account/config")),
+        "the key was never tried"
+    );
+    w.rt.shutdown().await;
+}
+
+/// A reconnect by hand is not an unlock's: it replaces a session that is already open, takes the
+/// ceilings it brought, and starts disarmed.
+#[tokio::test]
+async fn a_reconnect_by_hand_with_the_accounts_own_key_replaces_its_session() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    for body in reconnect_bodies(&account.id) {
+        w.arm(&account.id, ARM_PHRASE).await.unwrap();
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["id"], account.id.as_str());
+        let status = &w.statuses().await[0];
+        assert_eq!(status["connected"], true);
+        assert_eq!(status["armed"], false);
+        assert_eq!(status["limits"], loose_limits());
+    }
+    assert_eq!(w.account_count().await, 1);
+    w.rt.shutdown().await;
+}
+
+const ANOTHER_SESSION: &str = "This account was connected again, or its ceilings were changed, after they were shown to you. Check the ceilings it has now, then type the phrase again.";
+
+/// Arming names the session whose ceilings the owner read. Connected again meanwhile, with other
+/// ceilings or the same ones, the account stays disarmed until the owner reads them anew.
+#[tokio::test]
+async fn arming_is_refused_for_a_session_the_owner_was_not_shown() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": ARM_PHRASE, "sessionId": status["sessionId"] }))
+    };
+    for body in reconnect_bodies(&account.id) {
+        let shown = w.statuses().await[0].clone();
+        assert!(shown["sessionId"].is_string(), "{shown}");
+        let (status, answer) = w
+            .send("POST", "/api/exchange/okx/connect", Some(body))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+        assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+        let now = w.statuses().await[0].clone();
+        assert_eq!(now["armed"], false);
+        let (status, answer) = w.send("POST", &path, arm(&now)).await;
+        assert_eq!((status, answer), (200, json!({"ok": true})));
+        assert_eq!(w.statuses().await[0]["armed"], true);
+    }
+    w.rt.shutdown().await;
+}
+
+/// Saves `change` over the ceilings the account shows now, as the web app's dialog does.
+async fn save_ceilings(w: &World, id: &str, change: Value, phrase: Option<&str>) -> (u16, Value) {
+    let statuses = w.statuses().await;
+    let shown = &statuses.iter().find(|s| s["accountId"] == id).unwrap()["limits"];
+    let mut limits = shown.clone();
+    limits
+        .as_object_mut()
+        .unwrap()
+        .extend(change.as_object().unwrap().clone());
+    let mut body = json!({ "limits": limits, "shown": shown });
+    if let Some(phrase) = phrase {
+        body["confirmation"] = json!(phrase);
+    }
+    w.send("PUT", &format!("/api/accounts/{id}/limits"), Some(body))
+        .await
+}
+
+/// The owner sets the ceilings of a connected account without its key: the session stays, and
+/// the next order meets the new ones.
+#[tokio::test]
+async fn the_owner_changes_an_accounts_ceilings_while_it_stays_connected() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    // `place` orders 75 USDT.
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 50 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["liveLimits"]["maxNotional"], 50);
+    let refused = w.place(&account.id).await;
+    assert!(
+        refused["order"]["rejectReason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("LIMIT_NOTIONAL")),
+        "{refused}"
+    );
+    // Demo funds need no phrase, whichever way a ceiling moves.
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 5000 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let placed = w.place(&account.id).await;
+    assert_eq!(placed["order"]["status"], "FILLED", "{placed}");
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["armed"], true);
+    assert_eq!(status["limits"]["maxNotional"], 5000);
+    // The rest stay as they were.
+    assert_eq!(status["limits"]["maxLeverage"], 3);
+    w.rt.shutdown().await;
+}
+
+/// The phrase was typed for the ceilings shown with it, so a higher one takes it again; a lower
+/// one does not. The account stays armed throughout, and its agents keep running.
+#[tokio::test]
+async fn raising_a_ceiling_of_an_armed_account_takes_the_phrase() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    // Disarmed, it takes none: the phrase that arms is typed under the new ceilings.
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 200 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+
+    for phrase in [None, Some("trade real money")] {
+        let (status, answer) =
+            save_ceilings(&w, &account.id, json!({ "maxNotional": 300 }), phrase).await;
+        assert_eq!(
+            (status, answer),
+            (
+                400,
+                json!({"error": "This account is armed, so raising a ceiling takes the phrase. Type exactly: TRADE REAL MONEY"})
+            )
+        );
+        assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 200);
+    }
+    let (status, answer) = save_ceilings(
+        &w,
+        &account.id,
+        json!({ "maxNotional": 300 }),
+        Some(ARM_PHRASE),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "maxNotional": 150 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    // One raised is enough, whatever the others do.
+    let (status, _) = save_ceilings(
+        &w,
+        &account.id,
+        json!({ "maxNotional": 100, "maxLeverage": 5 }),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["armed"], true);
+    assert_eq!(status["limits"]["maxNotional"], 150);
+    w.rt.shutdown().await;
+}
+
+/// An arm dialog left open shows the old ceilings, so its phrase arms nothing once they changed.
+#[tokio::test]
+async fn arming_is_refused_for_ceilings_changed_after_they_were_shown() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": ARM_PHRASE, "sessionId": status["sessionId"] }))
+    };
+    let shown = w.statuses().await[0].clone();
+    // Saved as they were: what was shown still holds.
+    let (status, answer) = save_ceilings(&w, &account.id, json!({}), None).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(w.statuses().await[0]["sessionId"], shown["sessionId"]);
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxLeverage": 9 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+    assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+    let now = w.statuses().await[0].clone();
+    assert_eq!(now["armed"], false);
+    let (status, answer) = w.send("POST", &path, arm(&now)).await;
+    assert_eq!((status, answer), (200, json!({ "ok": true })));
+    w.rt.shutdown().await;
+}
+
+/// A save from a page that shows older ceilings would undo the newer ones unseen.
+#[tokio::test]
+async fn ceilings_changed_after_they_were_shown_are_not_overwritten() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    let path = format!("/api/accounts/{}/limits", account.id);
+    let shown = w.statuses().await[0]["limits"].clone();
+    let (status, _) = save_ceilings(&w, &account.id, json!({ "maxNotional": 20 }), None).await;
+    assert_eq!(status, 200);
+    let mut limits = shown.clone();
+    limits["maxLeverage"] = json!(2);
+    let (status, answer) = w
+        .send(
+            "PUT",
+            &path,
+            Some(json!({ "limits": limits, "shown": shown })),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            409,
+            json!({"error": "This account's ceilings were changed after they were shown to you. Check the ceilings it has now, then make your change again."})
+        )
+    );
+    let now = &w.statuses().await[0]["limits"];
+    assert_eq!(now["maxNotional"], 20);
+    assert_eq!(now["maxLeverage"], 3);
+    w.rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_ceilings_route_checks_the_account_and_the_values() {
+    let w = World::new().await;
+    let account = w.connect("OKX_DEMO").await;
+    let shown = w.statuses().await[0]["limits"].clone();
+    let body = json!({ "limits": shown, "shown": shown });
+    let (status, answer) = w
+        .send("PUT", "/api/accounts/nope/limits", Some(body.clone()))
+        .await;
+    assert_eq!(
+        (status, answer),
+        (404, json!({ "error": "Unknown account" }))
+    );
+    let (status, paper) = w
+        .send(
+            "POST",
+            "/api/accounts",
+            Some(json!({ "name": "Paper", "source": "LIVE", "initialBalance": "10000" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{paper}");
+    let path = format!("/api/accounts/{}/limits", paper["id"].as_str().unwrap());
+    let (status, answer) = w.send("PUT", &path, Some(body)).await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "Only exchange accounts have ceilings." })
+        )
+    );
+    let (status, answer) =
+        save_ceilings(&w, &account.id, json!({ "requireStopLoss": false }), None).await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({ "error": "New positions on an exchange account always need a stop loss." })
+        )
+    );
+    for change in [
+        json!({ "maxNotional": 0 }),
+        json!({ "maxLeverage": 101 }),
+        json!({ "maxOpenPositions": 1.5 }),
+        json!({ "maxDailyLossPct": 101 }),
+        json!({ "maxRiskPerTradePct": 0 }),
+        json!({ "maxQuoteAgeSec": 0 }),
+    ] {
+        let (status, answer) = save_ceilings(&w, &account.id, change, None).await;
+        assert_eq!(status, 400, "{answer}");
+    }
+    assert_eq!(w.statuses().await[0]["limits"], shown);
+    w.rt.shutdown().await;
+}
+
+/// Ceilings changed while the account is disconnected, or while an unlock is reconnecting it,
+/// are the ones it reconnects with: a saved key brings none of its own.
+#[tokio::test]
+async fn an_unlock_reconnects_with_the_ceilings_the_owner_set_meanwhile() {
+    let mut w = World::new().await;
+    enable(&w).await;
+    let account = w.connect_with("OKX_LIVE", true).await.unwrap();
+    w.restart().await;
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 40 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let (reached, release) = w.rt.hold_next_connect_for_test().await.unwrap();
+    let unlocking = tokio::spawn({
+        let rt = w.rt.clone();
+        async move { rt.unlock(PASSWORD.into()).await }
+    });
+    reached.await.unwrap();
+    assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 40);
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 30 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    release.send(()).unwrap();
+    let outcome = unlocking.await.unwrap().unwrap();
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    let status = &w.statuses().await[0];
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["armed"], false);
+    assert_eq!(status["limits"]["maxNotional"], 30);
+    w.rt.shutdown().await;
+}
+
+/// Ceilings saved while a reconnect by hand is out are newer than the ones it brought.
+#[tokio::test]
+async fn a_reconnect_keeps_ceilings_the_owner_set_while_it_was_out() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let (reached, release) = w.rt.hold_next_connect_for_test().await.unwrap();
+    let connecting = tokio::spawn({
+        let rt = w.rt.clone();
+        let id = account.id.clone();
+        async move {
+            rt.connect_okx(connect_input("OKX_LIVE", false), Some(id))
+                .await
+        }
+    });
+    reached.await.unwrap();
+    let (status, answer) = save_ceilings(&w, &account.id, json!({ "maxNotional": 30 }), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let shown = w.statuses().await[0]["sessionId"].clone();
+    release.send(()).unwrap();
+    let connected = connecting.await.unwrap().unwrap();
+    assert_eq!(connected.live_limits.unwrap().max_notional, 30.0);
+    let status = &w.statuses().await[0];
+    assert_ne!(status["sessionId"], shown, "the reconnect registered");
+    assert_eq!(status["limits"]["maxNotional"], 30);
+    // A later reconnect brings its own again.
+    w.connect("OKX_LIVE").await;
+    assert_eq!(w.statuses().await[0]["limits"]["maxNotional"], 100);
+    w.rt.shutdown().await;
+}
+
+/// A client that does not say which session it means arms nothing.
+#[tokio::test]
+async fn arming_without_naming_the_session_is_refused() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let path = format!("/api/exchange/okx/{}/arm", account.id);
+    let (status, answer) = w
+        .send("POST", &path, Some(json!({ "confirmation": ARM_PHRASE })))
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({"error": "This request does not say which connection to arm. Reload the page and try again, or send the account's sessionId from /api/exchange/status."})
+        )
+    );
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.rt.shutdown().await;
+}
+
+/// A page left open over a restart reads the new token by itself, so what it knew of the old
+/// session must match nothing.
+#[tokio::test]
+async fn a_session_from_before_a_restart_arms_nothing() {
+    let mut w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    let shown = w.statuses().await[0]["sessionId"].clone();
+    w.restart().await;
+    assert!(w.statuses().await[0].get("sessionId").is_none());
+    w.connect("OKX_LIVE").await;
+    let (status, answer) = w
+        .send(
+            "POST",
+            &format!("/api/exchange/okx/{}/arm", account.id),
+            Some(json!({ "confirmation": ARM_PHRASE, "sessionId": shown })),
+        )
+        .await;
+    assert_eq!((status, answer), (409, json!({ "error": ANOTHER_SESSION })));
+    assert_eq!(w.statuses().await[0]["armed"], false);
+    w.rt.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_exchange_routes_check_the_account_and_the_phrase() {
     let w = World::new().await;
@@ -824,9 +1325,7 @@ async fn the_exchange_routes_check_the_account_and_the_phrase() {
         (status, body),
         (400, json!({"error": "Type exactly: TRADE REAL MONEY"}))
     );
-    let (status, body) = w
-        .send("POST", &arm, Some(json!({"confirmation": ARM_PHRASE})))
-        .await;
+    let (status, body) = exchange_harness::arm(&w.state, "okx", &account.id).await;
     assert_eq!((status, body), (200, json!({"ok": true})));
     assert_eq!(w.statuses().await[0]["armed"], true);
     let disarm = format!("/api/exchange/okx/{}/disarm", account.id);
@@ -967,6 +1466,7 @@ async fn unknown_exchange_lists_but_refuses_connect() {
         environment: account.venue.clone(),
         limits: default_live_limits(),
         remember: false,
+        account_id: None,
     };
     let error =
         w.rt.connect_okx(input, Some(account.id.clone()))
@@ -1720,6 +2220,31 @@ async fn a_suggestion_accepted_on_a_real_account_still_passes_account_ceilings()
         .parse()
         .unwrap();
     assert!(notional <= 100.0);
+    w.rt.shutdown().await;
+}
+
+/// An agent's entry is sized by the risk per trade. Lowered while the entry is on its way, that
+/// size is too large, so it is not sent; the agent judges the market anew in its next cycle.
+#[tokio::test]
+async fn an_agents_entry_is_not_sent_once_the_risk_per_trade_it_was_sized_for_is_lowered() {
+    let w = World::new().await;
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    let agent = w.agent_on(&account.id, "AUTO").await;
+    let hold = w.okx.hold_next("POST", "/account/set-leverage");
+    let (record, ()) = tokio::join!(w.cycle(&agent, CycleTrigger::RunOnce), async {
+        tokio::time::timeout(Duration::from_secs(10), hold.reached())
+            .await
+            .expect("the entry is on its way");
+        let lower = json!({ "maxRiskPerTradePct": 0.01 });
+        let (status, answer) = save_ceilings(&w, &account.id, lower, None).await;
+        assert_eq!(status, 200, "{answer}");
+        hold.release();
+    });
+    assert_eq!(record["outcome"], "ORDER_REJECTED", "{record}");
+    let detail = record["outcomeDetail"].as_str().unwrap();
+    assert!(detail.starts_with("LIMIT_RISK: "), "{detail}");
+    assert!(w.okx.state().placed.is_empty());
     w.rt.shutdown().await;
 }
 
@@ -4136,6 +4661,230 @@ async fn position_changes_and_lost_syncs_are_sent_to_notification_channels() {
     assert!(texts[1].starts_with("平多 BTCUSDT\n帳戶: "), "{texts:?}");
     assert!(texts[2].starts_with("與 OKX 失去同步\n"), "{texts:?}");
     assert!(texts.iter().all(|t| !t.contains("secret-webhook-token")));
+    w.rt.shutdown().await;
+}
+
+/// A BTC long as OKX names one: its id, when it was opened and when it last changed.
+fn named_position(pos_id: &str, opened_at: i64) -> serde_json::Map<String, Value> {
+    let mut position = btc_position("3");
+    position.insert("posId".into(), json!(pos_id));
+    position.insert("cTime".into(), json!(opened_at.to_string()));
+    position.insert("uTime".into(), json!(opened_at.to_string()));
+    position
+}
+
+/// OKX's record of that long, closed 2 h 15 min later.
+fn closed_record(pos_id: &str, opened_at: i64, realized: &str) -> serde_json::Map<String, Value> {
+    json!({
+        "instId": "BTC-USDT-SWAP", "posId": pos_id, "cTime": opened_at.to_string(),
+        "uTime": (opened_at + 8_100_000).to_string(), "realizedPnl": realized, "type": "2",
+        "mgnMode": "isolated", "posSide": "net", "direction": "long", "openMaxPos": "3",
+        "openAvgPx": "60000", "closeAvgPx": "60500", "pnl": "15", "fee": "-0.52",
+        "fundingFee": "-0.01",
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+/// A connected OKX account whose long `p1` is open, with its Discord messages captured.
+async fn watching_a_long(w: &World) -> (PaperAccount, Arc<Mutex<Vec<(String, String)>>>) {
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    let account = w.connect("OKX_LIVE").await;
+    w.okx.state().position = Some(named_position("p1", 1_000));
+    w.rt.sync_exchanges().await.unwrap();
+    (account, sent)
+}
+
+/// The messages sent, once there is one, or none after 10 s.
+async fn first_messages(sent: &Mutex<Vec<(String, String)>>) -> Vec<String> {
+    for _ in 0..200 {
+        let texts: Vec<_> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        if !texts.is_empty() {
+            return texts;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Vec::new()
+}
+
+#[tokio::test]
+async fn a_close_alert_carries_what_the_exchange_says_it_made() {
+    let w = World::new().await;
+    let (account, sent) = watching_a_long(&w).await;
+    {
+        let mut okx = w.okx.state();
+        okx.position = None;
+        okx.positions_history = vec![closed_record("p1", 1_000, "12.34")];
+    }
+    w.rt.sync_exchanges().await.unwrap();
+    assert_eq!(
+        first_messages(&sent).await,
+        [format!(
+            "CLOSE LONG BTCUSDT\nRealized PnL (after fees): +12.34 USDT\nAccount: {}\n\
+             Exchange: OKX\nSize: 0.03\nEntry price: 60,000\nExit price: 60,500\nLeverage: 3x\n\
+             Fees: 0.52 USDT\nFunding: -0.01 USDT\nHeld: 2h 15m",
+            account.name
+        )]
+    );
+    // The launcher shows the same, result first.
+    let notes = w.rt.call(|r| r.desktop_notes(0)).await.unwrap();
+    let note = notes.last().unwrap();
+    assert_eq!(note.title, "CLOSE LONG BTCUSDT");
+    assert!(
+        note.body
+            .starts_with("Realized PnL (after fees): +12.34 USDT · "),
+        "{}",
+        note.body
+    );
+    w.rt.shutdown().await;
+}
+
+/// OKX may write the record a little after the position is gone. The alert waits for it, is sent
+/// once, and never takes the record of another position on the pair, or of a partial close.
+#[tokio::test]
+async fn a_close_alert_waits_for_its_own_record() {
+    let w = World::new().await;
+    let (_, sent) = watching_a_long(&w).await;
+    let mut partly = closed_record("p1", 1_000, "5");
+    partly.insert("type".into(), json!("1"));
+    {
+        let mut okx = w.okx.state();
+        okx.position = None;
+        okx.positions_history = vec![closed_record("p1", 500, "99"), partly];
+    }
+    w.rt.sync_exchanges().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sent.lock().unwrap().is_empty(), "{:?}", sent.lock());
+    w.okx.state().positions_history = vec![
+        closed_record("p1", 500, "99"),
+        closed_record("p1", 1_000, "-7.5"),
+    ];
+    let texts = first_messages(&sent).await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains("\nRealized PnL (after fees): -7.5 USDT\n"),
+        "{texts:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(sent.lock().unwrap().len(), 1, "sent once");
+    w.rt.shutdown().await;
+}
+
+/// The alert still goes out when OKX never lists the close, and says what is missing.
+#[tokio::test]
+async fn a_close_alert_is_sent_without_a_result_that_never_comes() {
+    let w = World::new().await;
+    let (_, sent) = watching_a_long(&w).await;
+    w.rt.call(|r| r.set_close_lookups_for_test(vec![Duration::ZERO, Duration::from_millis(20)]))
+        .await
+        .unwrap();
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    let texts = first_messages(&sent).await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(!texts[0].contains("Realized PnL ("), "{texts:?}");
+    assert!(texts[0].contains("\nEntry price: 60,000\n"), "{texts:?}");
+    assert!(
+        texts[0].ends_with("\nCould not get the realized PnL from OKX."),
+        "{texts:?}"
+    );
+    w.rt.shutdown().await;
+}
+
+/// A read after a disconnect would open a new session with the owner's key, so the alert stops
+/// looking and goes out as it is.
+#[tokio::test]
+async fn a_disconnected_account_is_not_read_for_its_close_alert() {
+    let w = World::new().await;
+    let (account, sent) = watching_a_long(&w).await;
+    w.rt.call(|r| {
+        r.set_close_lookups_for_test(vec![Duration::from_millis(200), Duration::from_millis(50)])
+    })
+    .await
+    .unwrap();
+    w.okx.state().position = None;
+    w.rt.sync_exchanges().await.unwrap();
+    w.rt.call(move |r| r.disconnect_exchange(&account.id).unwrap())
+        .await
+        .unwrap();
+    let calls = w.okx.state().calls.len();
+    let texts = first_messages(&sent).await;
+    assert!(
+        texts[0].ends_with("\nCould not get the realized PnL from OKX."),
+        "{texts:?}"
+    );
+    assert_eq!(w.okx.state().calls.len(), calls, "nothing more was read");
+    w.rt.shutdown().await;
+}
+
+/// An exit that came with its entry and is given up once the position is open changes nothing the
+/// owner sees move, so it is told: once, with those that failed for the same reason together.
+#[tokio::test]
+async fn an_entrys_exits_that_could_not_be_placed_are_told_once() {
+    let w = World::new().await;
+    let (status, _) = w
+        .send(
+            "PUT",
+            "/api/settings/notifications/discord",
+            Some(json!({ "url": DISCORD_URL })),
+        )
+        .await;
+    assert_eq!(status, 200);
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let account = w.connect("OKX_LIVE").await;
+    w.arm(&account.id, ARM_PHRASE).await.unwrap();
+    w.rt.sync_exchanges().await.unwrap();
+    {
+        let mut okx = w.okx.state();
+        okx.rest_limit_orders = true;
+        okx.reject_algo_if = Some(Box::new(|_| true));
+    }
+    let (status, entry) = w
+        .send(
+            "POST",
+            "/api/orders",
+            Some(json!({
+                "accountId": account.id, "clientOrderId": "with-exits", "symbol": "BTCUSDT",
+                "side": "BUY", "type": "LIMIT", "price": "74500", "quantity": "0.001",
+                "leverage": 3, "stopLoss": "73350", "takeProfit": "78000",
+                "trailingStop": {"kind": "RATIO", "callback": "0.01", "activationPrice": null},
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{entry}");
+    let sent = w.rt.call(|r| r.capture_notifications()).await.unwrap();
+    w.okx.state().fill_resting();
+    for _ in 0..3 {
+        w.rt.sync_exchanges().await.unwrap();
+    }
+    let texts: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .filter(|text| !text.starts_with("OPEN LONG"))
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    let expected = format!(
+        "BTCUSDT: exit not placed\nExits: Take profit, Trailing stop\nSide: LONG\n\
+         Entry price: 75,000\nStop loss: 73,350\nAccount: {}\nExchange: OKX\n",
+        account.name
+    );
+    assert!(texts[0].starts_with(&expected), "{texts:?}");
     w.rt.shutdown().await;
 }
 

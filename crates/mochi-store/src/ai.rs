@@ -16,9 +16,9 @@ pub fn get_agent(conn: &Connection, id: &str) -> Result<Option<Agent>, StoreErro
 pub fn insert_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
     conn.execute(
         "INSERT INTO agents (id,name,provider_id,model,symbol,symbols,timeframe,strategy,account_id,
-            risk,interval_sec,execution_mode,use_news,allow_trailing_stop,learn_from_trades,status,running,
+            risk,interval_sec,execution_mode,use_news,allow_trailing_stop,learn_from_trades,auto_pairs,status,running,
             next_run_at,last_run_at,status_detail,consecutive_errors,is_demo,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             a.id,
             a.name,
@@ -35,6 +35,7 @@ pub fn insert_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
             a.use_news,
             a.allow_trailing_stop,
             a.learn_from_trades,
+            auto_pairs_json(a)?,
             a.status,
             a.running,
             a.next_run_at,
@@ -52,7 +53,7 @@ pub fn save_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
     conn.execute(
         "UPDATE agents SET name=?,provider_id=?,model=?,symbol=?,symbols=?,timeframe=?,strategy=?,
             account_id=?,risk=?,interval_sec=?,execution_mode=?,use_news=?,allow_trailing_stop=?,
-            learn_from_trades=?,status=?,running=?,next_run_at=?,last_run_at=?,status_detail=?,consecutive_errors=?
+            learn_from_trades=?,auto_pairs=?,status=?,running=?,next_run_at=?,last_run_at=?,status_detail=?,consecutive_errors=?
          WHERE id=?",
         params![
             a.name,
@@ -69,6 +70,7 @@ pub fn save_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
             a.use_news,
             a.allow_trailing_stop,
             a.learn_from_trades,
+            auto_pairs_json(a)?,
             a.status,
             a.running,
             a.next_run_at,
@@ -80,18 +82,26 @@ pub fn save_agent(conn: &Connection, a: &Agent) -> Result<(), StoreError> {
     )?;
     Ok(())
 }
-/// The stored pair list. An agent built with an empty list (only `symbol` set) trades that one.
+/// The stored pair list. An agent built with an empty list (only `symbol` set) trades that one,
+/// unless it chooses its own pairs: then it has none.
 fn symbols_json(a: &Agent) -> Result<String, StoreError> {
-    let symbols = if a.symbols.is_empty() {
+    let symbols = if a.symbols.is_empty() && a.auto_pairs.is_none() {
         std::slice::from_ref(&a.symbol)
     } else {
         a.symbols.as_slice()
     };
     Ok(serde_json::to_string(symbols)?)
 }
+fn auto_pairs_json(a: &Agent) -> Result<Option<String>, StoreError> {
+    Ok(a.auto_pairs
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?)
+}
 pub fn delete_agent(conn: &Connection, id: &str) -> Result<(), StoreError> {
     grouped_delete(conn, |conn| {
         conn.execute("DELETE FROM decisions WHERE agent_id=?", [id])?;
+        conn.execute("DELETE FROM pair_scans WHERE agent_id=?", [id])?;
         conn.execute("DELETE FROM agents WHERE id=?", [id])?;
         Ok(())
     })

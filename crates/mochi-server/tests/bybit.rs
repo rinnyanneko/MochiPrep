@@ -12,7 +12,7 @@ use std::time::Duration;
 use mochi_bybit::fake::{FakeBybit, API_KEY, SECRET_KEY};
 use mochi_bybit::public::{self, BoxFuture, Connection};
 use mochi_bybit::{HttpReply, HttpRequest, Transport};
-use mochi_core::paper::CreateAccountArgs;
+use mochi_core::paper::{CreateAccountArgs, PaperStore};
 use mochi_domain::{
     default_instrument, default_risk_settings, Candle, DataSource, ExchangeId, FeedStatus,
     InstrumentSpecification, Quote, ServerEvent, Timeframe, ToastLevel, Topic, VaultStatus,
@@ -34,7 +34,10 @@ use tokio::sync::broadcast;
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
 
-use exchange_harness::{decision, okx_quote, wall_clock, Model, FIFTEEN_MINUTES, OKX_PRICE};
+use exchange_harness::{
+    close_alert, decision, ip_refusals, let_a_close_count, okx_quote, wall_clock, Model,
+    FIFTEEN_MINUTES, OKX_PRICE,
+};
 
 const REST: &str = "https://bybit.test";
 const MINUTE: i64 = 60_000;
@@ -897,13 +900,7 @@ async fn bybit_saved_key_reconnects_disarmed() {
             r#"{{"apiKey":"{API_KEY}","secretKey":"{SECRET_KEY}","environment":"BYBIT_LIVE"}}"#
         )
     );
-    let (status, _) = w
-        .send(
-            "POST",
-            &format!("/api/exchange/bybit/{id}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
-        )
-        .await;
+    let (status, _) = exchange_harness::arm(&w.state, "bybit", &id).await;
     assert_eq!(status, 200);
     assert_eq!(w.statuses().await[0]["armed"], true);
 
@@ -1400,6 +1397,40 @@ async fn added_pair_reaches_the_bybit_registry_and_feed() {
     w.rt.shutdown().await;
 }
 
+/// As on OKX: a pair an agent added to Bybit's list can be added by the owner too, and is theirs.
+#[tokio::test]
+async fn a_bybit_pair_an_agent_added_can_still_be_added() {
+    let w = World::build(
+        |s| s.add_instrument("AVAXUSDT", "0.1", "0.1", "0.001", "50"),
+        true,
+    )
+    .await;
+    let account = w.bybit_paper().await;
+    w.add_agent(&account, &["BTCUSDT"], "SIGNAL").await;
+    w.rt.call(|r| {
+        let mut spec = mochi_domain::default_instrument("SOLUSDT").unwrap();
+        spec.symbol = "AVAXUSDT".into();
+        r.take_pair(&ExchangeId::new("bybit").unwrap(), &spec)
+            .unwrap();
+        let mut agent = r.require_agent("agent").unwrap();
+        agent.set_pairs(vec!["AVAXUSDT".into()]);
+        mochi_store::rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let there = "/api/instruments/available?exchange=bybit";
+    let (_, left) = w.send("GET", there, None).await;
+    assert!(left.to_string().contains("AVAXUSDT"), "{left}");
+    let add = || Some(json!({ "symbol": "AVAXUSDT" }));
+    let path = "/api/instruments?exchange=bybit";
+    let (status, spec) = w.send("POST", path, add()).await;
+    assert_eq!((status, &spec["symbol"]), (200, &json!("AVAXUSDT")));
+    let (_, left) = w.send("GET", there, None).await;
+    assert!(!left.to_string().contains("AVAXUSDT"), "{left}");
+    assert_eq!(w.send("POST", path, add()).await.0, 400);
+    w.rt.shutdown().await;
+}
+
 /// Only Bybit's own accounts keep a pair in Bybit's list, and the last pair stays.
 #[tokio::test]
 async fn a_bybit_pair_is_removed_on_its_own_terms() {
@@ -1679,7 +1710,7 @@ async fn bybit_agent_never_needs_a_trailing_stop() {
         (status, body),
         (
             400,
-            json!({ "error": "Staged trailing stops are not available on Bybit yet." })
+            json!({ "error": "The Bybit plugin in use does not support staged trailing stops. Settings > Exchanges shows whether an update is available." })
         )
     );
     let mut plain = input;
@@ -1859,6 +1890,100 @@ async fn generic_routes_check_the_exchange() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The generic connect route keeps a reconnect to the account it names: another account's key
+/// changes neither account.
+#[tokio::test]
+async fn a_bybit_reconnect_with_another_accounts_key_changes_nothing() {
+    let w = World::new().await;
+    let (status, own) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200, "{own}");
+    let id = own["id"].as_str().unwrap().to_string();
+    w.rt.call(move |r| {
+        let store = r.engine().store();
+        let mut picked = store.get_account(&id).unwrap().unwrap();
+        picked.id = "acct_picked".into();
+        picked.name = "Picked".into();
+        picked.exchange_uid = Some("2002".into());
+        store.insert_account(&picked).unwrap();
+    })
+    .await
+    .unwrap();
+    let settled = |mut statuses: Vec<Value>| {
+        for status in &mut statuses {
+            status["lastSyncAt"] = Value::Null;
+        }
+        statuses
+    };
+    let before = settled(w.statuses().await);
+    let reconnect = |account: &str| {
+        Some(json!({
+            "accountId": account, "name": "Bybit", "environment": "BYBIT_LIVE",
+            "fields": { "api_key": API_KEY, "secret_key": SECRET_KEY },
+            "limits": {"maxLeverage":20,"maxRiskPerTradePct":5,"maxDailyLossPct":50,"maxOpenPositions":9,
+                       "requireStopLoss":true,"maxQuoteAgeSec":10,"maxNotional":90000},
+        }))
+    };
+    let (status, answer) = w
+        .send(
+            "POST",
+            "/api/exchange/bybit/connect",
+            reconnect("acct_picked"),
+        )
+        .await;
+    assert_eq!(
+        (status, answer),
+        (
+            400,
+            json!({"error": "This API key belongs to a different Bybit account than Picked, so nothing was changed. Enter a key made on Picked, or connect the other account separately."})
+        )
+    );
+    assert_eq!(settled(w.statuses().await), before);
+    // Its own key reconnects it, session open or not, with the ceilings it brought.
+    let own = own["id"].as_str().unwrap();
+    let (status, answer) = w
+        .send("POST", "/api/exchange/bybit/connect", reconnect(own))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["id"], own);
+    assert_eq!(answer["liveLimits"]["maxNotional"], 90000);
+    w.rt.shutdown().await;
+}
+
+/// The generic arm route arms only the session whose ceilings the owner was shown.
+#[tokio::test]
+async fn bybit_arming_is_refused_for_a_session_the_owner_was_not_shown() {
+    let w = World::new().await;
+    let (status, account) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200, "{account}");
+    let path = format!(
+        "/api/exchange/bybit/{}/arm",
+        account["id"].as_str().unwrap()
+    );
+    let arm = |status: &Value| {
+        Some(json!({ "confirmation": "TRADE REAL MONEY", "sessionId": status["sessionId"] }))
+    };
+    let shown = w.statuses().await[0].clone();
+    assert!(shown["sessionId"].is_string(), "{shown}");
+    let (status, _) = w.connect("BYBIT_LIVE", false).await;
+    assert_eq!(status, 200);
+    let (status, answer) = w.send("POST", &path, arm(&shown)).await;
+    assert_eq!(status, 409, "{answer}");
+    let (status, answer) = w
+        .send(
+            "POST",
+            &path,
+            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
+        )
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    let now = w.statuses().await[0].clone();
+    assert_eq!(now["armed"], false);
+    let (status, answer) = w.send("POST", &path, arm(&now)).await;
+    assert_eq!((status, answer), (200, json!({ "ok": true })));
+    assert_eq!(w.statuses().await[0]["armed"], true);
     w.rt.shutdown().await;
 }
 
@@ -2093,15 +2218,62 @@ async fn a_delisted_paper_pair_can_only_be_closed() {
     w.rt.shutdown().await;
 }
 
-/// The launcher's notes saying an exchange refused the key's IP: (title, body).
-async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
-    rt.call(|r| r.desktop_notes(0))
+/// A Demo account with a long of 0.001 BTC at 75,000, synced only when the test says so.
+async fn with_a_long() -> World {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w
+}
+
+/// Bybit's closed PnL is one row per closing order. The alert adds up the rows of the position
+/// that is gone, and leaves out the ones of a part closed before.
+#[tokio::test]
+async fn bybit_close_alert_carries_its_closed_pnl() {
+    let w = with_a_long().await;
+    w.bybit.outside_trade("BTCUSDT", "Buy", "0.001");
+    w.rt.sync_exchanges().await.unwrap();
+    let_a_close_count().await;
+    w.bybit.outside_trade("BTCUSDT", "Sell", "0.001");
+    let body = close_alert(&w.rt, || {
+        w.bybit.set_price("BTCUSDT", "76000");
+        w.bybit.system_close("BTCUSDT", "BustTrade");
+    })
+    .await;
+    // 0.001 BTC from 75,000 to 76,000, less 0.055% of what it closed at.
+    assert!(
+        body.starts_with(
+            "Realized PnL (after fees): +0.9582 USDT · Result: Liquidated · Account: "
+        ),
+        "{body}"
+    );
+    assert!(body.contains(" · Size: 0.001 · "), "{body}");
+    assert!(body.contains(" · Exit price: 76,000 · "), "{body}");
+    w.rt.shutdown().await;
+}
+
+/// The position grew and was closed in two orders before the next sync, and Bybit has listed only
+/// the first. That one alone is all the position was last seen to hold, but not all it closed.
+#[tokio::test]
+async fn bybit_close_alert_does_not_take_a_part_for_the_whole() {
+    let w = with_a_long().await;
+    w.rt.call(|r| r.set_close_lookups_for_test(vec![Duration::ZERO, Duration::from_millis(20)]))
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|n| n.title.contains("refused the key's IP"))
-        .map(|n| (n.title, n.body))
-        .collect()
+        .unwrap();
+    let body = close_alert(&w.rt, || {
+        for side in ["Buy", "Sell", "Sell"] {
+            w.bybit.outside_trade("BTCUSDT", side, "0.001");
+        }
+        w.bybit.state().closed_rows_late = 1;
+    })
+    .await;
+    assert!(
+        body.ends_with("Could not get the realized PnL from Bybit."),
+        "{body}"
+    );
+    w.rt.shutdown().await;
 }
 
 #[tokio::test]

@@ -675,7 +675,15 @@ export const useAssetKinds = (exchange: string | undefined): ((symbol: SymbolId)
 };
 
 /** One exchange's own pair list. */
-export interface PairList { exchange: string; name: string; symbols: SymbolId[] }
+export interface PairList {
+  exchange: string;
+  name: string;
+  symbols: SymbolId[];
+  /** Those of them an agent added. They leave once nothing uses them. Absent when there are none. */
+  agentAdded?: SymbolId[];
+  /** Why no agent on this exchange can choose its own pairs now. Absent when one can. */
+  noAutoPairs?: 'OFFLINE' | 'PLUGIN' | 'OLD_PLUGIN';
+}
 
 /** OKX's pair list and every other installed exchange's. Null until loaded. */
 export const usePairLists = (): PairList[] | null => usePairListsQuery().data;

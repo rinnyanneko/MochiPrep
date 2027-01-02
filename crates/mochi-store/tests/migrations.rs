@@ -510,6 +510,56 @@ fn closed_position_details_keep_older_records_and_wait_for_the_plugin() {
     assert_eq!(store.position_history_backfill("a").unwrap(), None);
 }
 
+/// The owner never said how risky an older template is, so no level is made up for it.
+#[test]
+fn templates_saved_before_the_risk_level_have_none() {
+    let conn = open_in_memory_bare();
+    let level = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "030_template_risk_level.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..level]).unwrap();
+    conn.execute(
+        "INSERT INTO agent_templates (id,name,description,strategy,timeframe,interval_sec,
+           execution_mode,risk,use_news,allow_trailing_stop,learn_from_trades,created_at,updated_at)
+         VALUES ('tpl_1','Mine','','Buy dips','5m',300,'SIGNAL',?,0,0,0,1,1)",
+        [serde_json::to_string(&mochi_domain::default_risk_settings()).unwrap()],
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let kept = mochi_store::templates::get_agent_template(&conn, "tpl_1")
+        .unwrap()
+        .unwrap();
+    assert_eq!((kept.name.as_str(), kept.risk_level), ("Mine", None));
+}
+
+#[test]
+fn an_agent_from_before_auto_pairs_reads_the_same() {
+    let conn = open_in_memory_bare();
+    let auto = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "031_auto_pairs.sql")
+        .unwrap();
+    migrate_with(&conn, &MIGRATIONS[..auto]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO providers (id,name,kind,default_model,extra_headers,created_at)
+           VALUES ('p','P','OPENAI','m','{}',1);
+         INSERT INTO accounts (id,name,source,initial_balance,wallet_balance,used_margin,
+             realized_pnl,fees_paid,funding_paid,config,created_at)
+           VALUES ('acct','A','LIVE','0','0','0','0','0','0','{}',1);
+         INSERT INTO agents (id,name,provider_id,model,symbol,symbols,timeframe,strategy,
+             account_id,risk,interval_sec,execution_mode,use_news,allow_trailing_stop,
+             learn_from_trades,status,running,consecutive_errors,is_demo,created_at)
+           VALUES ('a','Mine','p','m','BTCUSDT','[\"BTCUSDT\",\"ETHUSDT\"]','5m','Buy dips',
+             'acct','{}',300,'AUTO',0,0,0,'IDLE',0,0,0,1);",
+    )
+    .unwrap();
+    migrate_with(&conn, MIGRATIONS).unwrap();
+    let kept = mochi_store::rows::get_agent(&conn, "a").unwrap().unwrap();
+    assert_eq!(kept.symbols, ["BTCUSDT", "ETHUSDT"]);
+    assert_eq!(kept.auto_pairs, None);
+}
+
 #[test]
 fn the_built_in_telegram_channel_is_deleted_and_discord_kept() {
     let conn = open_in_memory_bare();

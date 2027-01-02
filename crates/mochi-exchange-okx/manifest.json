@@ -1,7 +1,7 @@
 {
   "id": "okx",
   "name": "OKX",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "protocol_version": 1,
   "environments": ["demo", "live"],
   "credential_fields": [
@@ -10,7 +10,7 @@
     { "name": "passphrase", "label": "Passphrase", "secret": true }
   ],
   "capabilities": {
-    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true },
+    "native_protection": { "stop_loss": true, "take_profit": true, "trailing": true, "trailing_stages": true },
     "key_permissions": true,
     "demo": true,
     "client_order_lookup_window_secs": null,
@@ -27,6 +27,6 @@
     "execution_history": 100,
     "positions_history": 100
   },
-  "feed": { "provider": "OKX public", "history_page": 100 },
+  "feed": { "provider": "OKX public", "history_page": 100, "market_summary": true },
   "ip_refusal_codes": ["50110"]
 }

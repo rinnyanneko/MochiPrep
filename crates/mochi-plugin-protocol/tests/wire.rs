@@ -113,6 +113,17 @@ fn okx_rule_matches_adapter() {
 }
 
 #[test]
+fn market_summary_request_shape() {
+    let envelope = Envelope {
+        id: 2,
+        request: Request::MarketSummary,
+    };
+    let json = serde_json::to_string(&envelope).unwrap();
+    assert_eq!(json, r#"{"id":2,"method":"market_summary"}"#);
+    assert_eq!(serde_json::from_str::<Envelope>(&json).unwrap(), envelope);
+}
+
+#[test]
 fn schema_file_is_current() {
     let schema = serde_json::json!({
         "envelope": schemars::schema_for!(Envelope),
@@ -402,6 +413,46 @@ fn okx_0_1_1_manifest_has_the_new_defaults() {
     assert!(!manifest.capabilities.replaces_lost_stops);
     assert!(manifest.capabilities.native_protection.trailing_spread);
     assert!(!manifest.feed.unwrap().instruments_partial);
+}
+
+/// A plugin from before the field says nothing, and is never asked.
+#[test]
+fn market_summary_is_off_unless_declared() {
+    let mut manifest: Manifest = serde_json::from_str(OKX_0_1_1_MANIFEST).unwrap();
+    assert!(!manifest.feed.as_ref().unwrap().market_summary);
+    assert!(!serde_json::to_string(&manifest)
+        .unwrap()
+        .contains("market_summary"));
+    manifest.feed.as_mut().unwrap().market_summary = true;
+    let json = serde_json::to_string(&manifest).unwrap();
+    assert!(json.contains(r#""market_summary":true"#));
+    assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
+}
+
+/// Only a plugin that says so may be sent several trailing stops: one built before the field
+/// existed says nothing.
+#[test]
+fn only_okx_declares_trailing_stages() {
+    let stages = |file: &str| {
+        let manifest: Manifest = serde_json::from_str(file).unwrap();
+        manifest.capabilities.native_protection.trailing_stages
+    };
+    assert!(stages(include_str!(
+        "../../mochi-exchange-okx/manifest.json"
+    )));
+    for (case, file) in [
+        ("OKX 0.1.1", OKX_0_1_1_MANIFEST),
+        (
+            "Bybit",
+            include_str!("../../mochi-exchange-bybit/manifest.json"),
+        ),
+        (
+            "Binance",
+            include_str!("../../mochi-exchange-binance/manifest.json"),
+        ),
+    ] {
+        assert!(!stages(file), "{case}");
+    }
 }
 
 #[test]

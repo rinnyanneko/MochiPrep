@@ -79,6 +79,9 @@ test('the replay downloads only the ticked pairs, each from its own exchange', a
   await pairs.getByRole('button', { name: 'SOL', exact: true }).click();
   await expect(page.getByTestId('replay-estimate')).toContainText('for one pair from OKX');
   await expect(page.getByTestId('saved-range')).toContainText('OKX: BTC · Bybit: BTC');
+  // The owner picks what is downloaded: no agent chooses here.
+  await expect(pairs.getByRole('button', { name: 'BTC', exact: true })).toBeVisible();
+  await expect(pairs.getByRole('button', { name: 'AUTO', exact: true })).toHaveCount(0);
   // Bybit's list replaces OKX's in the picker; OKX's picks stay, named below it.
   await page.getByLabel('Replay exchange').selectOption('bybit');
   await expect(pairs.getByRole('button', { name: 'SOL', exact: true })).toHaveCount(0);

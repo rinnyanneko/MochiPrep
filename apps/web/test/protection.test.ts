@@ -66,6 +66,9 @@ describe('trailing stop rows', () => {
     expect(edited(1, { callback: '1' })).toEqual([null, null, '110']);
     expect(edited(1, { price: '107' })).toEqual([null, '107', '110']);
     expect(edited(2, { callback: '0.5' })).toEqual([null, '105', '110']);
+    // An exchange reports where it would close now, never the best price it follows.
+    const onExchange = rowsOf({ trailingStop: { kind: 'RATIO', callback: '0.02', activationPrice: '105', extreme: null, triggerPrice: '106' } });
+    expect(trailingChange([{ ...onExchange[0]!, callback: '1' }], onExchange, true)).toMatchObject({ trailingStop: { callback: '0.01', activationPrice: null } });
     const single = rowsOf({ trailingStop: { kind: 'RATIO', callback: '0.02', activationPrice: '105', extreme: '108', triggerPrice: '106' } });
     expect(trailingChange([{ ...single[0]!, callback: '1' }], single, true).trailingStop).toEqual({ kind: 'RATIO', callback: '0.01', activationPrice: null });
   });

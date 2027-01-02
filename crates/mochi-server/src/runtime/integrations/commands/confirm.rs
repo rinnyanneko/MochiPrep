@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::parse::Command;
 use super::reply::{Reply, ORANGE, RED};
-use super::{account_label, text, Asked, Caller};
+use super::{account_label, pairs_text, text, Asked, Caller};
 use crate::error::ApiError;
 use crate::runtime::agents::{Terms, Told, ToldEnd};
 use crate::runtime::notify_message::{grouped, truncate};
@@ -222,7 +222,7 @@ impl Asked<'_> {
                 let (agent, account, terms) = found.await??;
                 let question = Reply::new("❓", w.auto_q.replace("{}", &agent.name))
                     .field(w.account, self.account_line(&account, terms.armed))
-                    .field(w.pair, agent.symbols.join(", "));
+                    .field(w.pair, pairs_text(&agent));
                 let plan = Confirmed::Auto {
                     agent: agent.id,
                     terms,
@@ -234,7 +234,7 @@ impl Asked<'_> {
                 let (agent, account, terms) = found.await??;
                 let question = Reply::new("❓", w.tell_q.replace("{}", &agent.name))
                     .field(w.account, self.account_line(&account, terms.armed))
-                    .field(w.pair, agent.symbols.join(", "))
+                    .field(w.pair, pairs_text(&agent))
                     .note(text.clone());
                 let plan = Confirmed::Tell {
                     agent: agent.id,
@@ -258,8 +258,8 @@ impl Asked<'_> {
         let title = if resume { w.resume_q } else { w.start_q };
         let question = Reply::new("❓", title.replace("{}", &agent.name))
             .field(w.account, self.account_line(&account, armed))
-            .field(w.mode, agent.execution_mode)
-            .field(w.pair, agent.symbols.join(", "));
+            .field(w.mode, agent.execution_mode.clone())
+            .field(w.pair, pairs_text(&agent));
         Ok((plan, question))
     }
 

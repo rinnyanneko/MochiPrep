@@ -6,7 +6,7 @@ import { OrdersTable, VenueBadge, WAITING_FOR_STOP, trailKindOptions } from '../
 import { ArenaPage, BINANCE_OPEN_ONLY_NOTE, BYBIT_OPEN_ONLY_NOTE, chartNote } from '../src/pages/Arena';
 import { TradeTicket } from '../src/pages/Paper';
 import { ARENA_VIEWS, arenaView, isExchangeView } from '../src/lib/arena';
-import { demoLabel, exchangeIdOf, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingSpread, supportsTrailingStop, venueSuffix } from '../src/lib/venue';
+import { demoLabel, exchangeIdOf, exchangeNames, isLiveVenue, stopAfterFillNote, supportsTrailingSpread, supportsTrailingStages, supportsTrailingStop, untriedStagesNote, venueSuffix } from '../src/lib/venue';
 import type { AccountView } from '../src/store';
 
 // The store reads the page from the URL when it loads.
@@ -95,6 +95,33 @@ describe('Binance badges and venues', () => {
     expect(venueSuffix('BINANCE_LIVE')).toBe(' (REAL MONEY)');
     expect(venueSuffix('BINANCE_DEMO')).toBe(' (Binance Demo)');
     expect(exchangeNames(['BINANCE_DEMO', 'BYBIT_LIVE', 'OKX_DEMO'])).toBe('OKX, Binance and Bybit');
+  });
+});
+
+describe('Trailing stages', () => {
+  it('are offered on paper and on an exchange whose manifest declares them, real money included', () => {
+    const connect = (target: ConnectTarget, trailingStages?: boolean) => ({ ...target, connect: { environments: ['demo', 'live'], credentialFields: fields, trailingStop: true, trailingStages } });
+    const list = (...targets: unknown[]) => ({ ...plugins, installed: targets }) as ExchangePluginList;
+    const declared = list(connect(okx, true), connect(bybit));
+    expect(supportsTrailingStages('PAPER', null)).toBe(true);
+    expect(supportsTrailingStages('OKX_DEMO', declared)).toBe(true);
+    expect(supportsTrailingStages('OKX_LIVE', declared)).toBe(true);
+    expect(supportsTrailingStages('BYBIT_DEMO', declared)).toBe(false);
+    // An OKX plugin from before stages.
+    expect(supportsTrailingStages('OKX_DEMO', list(connect(okx)))).toBe(false);
+    expect(supportsTrailingStages('OKX_LIVE', list(connect(okx)))).toBe(false);
+  });
+
+  it('are known for OKX before the plugin list loads, so an open form keeps the setting', () => {
+    expect(supportsTrailingStages('OKX_DEMO', null)).toBe(true);
+    expect(supportsTrailingStages('OKX_LIVE', null)).toBe(true);
+    expect(supportsTrailingStages('BINANCE_DEMO', null)).toBe(false);
+  });
+
+  it('say on real money alone that they never ran on the exchange itself', () => {
+    expect(untriedStagesNote('OKX_LIVE')).toContain('never on OKX itself');
+    expect(untriedStagesNote('OKX_DEMO')).toBeNull();
+    expect(untriedStagesNote('PAPER')).toBeNull();
   });
 });
 

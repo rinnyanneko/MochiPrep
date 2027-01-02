@@ -2,15 +2,15 @@
 
 use mochi_decimal::Dec;
 use mochi_domain::{
-    EntryOrderType, Order, OrderRequest, OrderStatus, OrderType, Position, PositionSide,
-    Protection, StagePlan, StageStart, TrailingStage, TrailingStopSpec,
+    EntryOrderType, Order, OrderRequest, OrderStatus, OrderType, Position, Protection, StagePlan,
+    TrailingStage, TrailingStopSpec,
 };
 
 use super::engine::PaperExecutionEngine;
 use super::store::PaperStore;
 use super::types::{
-    closing_side, dec, given, math_error, resolve_stages, same_trailing, stage_of,
-    trailing_spec_of, zero, EngineError, EngineEvent,
+    closing_side, dec, given, math_error, same_trailing, stage_of, trailing_spec_of, EngineError,
+    EngineEvent,
 };
 use crate::staged;
 
@@ -166,10 +166,7 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .map_err(|e| math_error("the stage size", e))
     }
 
-    /// The stages the owner asks for on an open position, with every start as a price and the
-    /// numbers of the unchanged ones kept. A break-even that the price has already passed is a
-    /// start at once. A stage too small to place is refused here, where the owner can be told,
-    /// rather than left out.
+    /// [`staged::by_hand`] for an open position.
     pub fn stages_by_hand(
         &self,
         account_id: &str,
@@ -185,62 +182,22 @@ impl<S: PaperStore> PaperExecutionEngine<S> {
             .get_open_position(account_id, symbol)?
             .ok_or_else(|| EngineError::Invalid(format!("No open {symbol} position")))?;
         let current = self.protection_of(account_id, symbol)?.trailing_stages;
-        let instrument = self.instrument(&account.market(), symbol)?;
-        let entry = dec(&position.entry_price)?;
         let quote = (self.get_quote)(&account, symbol)
             .ok_or_else(|| EngineError::Invalid("No market data".to_string()))?;
-        let last = dec(&quote.last)?;
-        let tick = dec(&instrument.price_tick)?;
-        let failed = |e| math_error("the trailing stages", e);
-        if let Some(refused) =
-            staged::callback_refusal(position.side, &last, plans, &current, &tick)
-                .map_err(failed)?
-        {
-            return Err(EngineError::Invalid(refused));
-        }
-        let mut stages = resolve_stages(
-            position.side,
-            &entry,
+        staged::by_hand(
+            &staged::ByHand {
+                side: position.side,
+                entry: &dec(&position.entry_price)?,
+                last: &dec(&quote.last)?,
+                quantity: &dec(&position.quantity)?,
+                current: &current,
+                fees: &account.config,
+                instrument: self.instrument(&account.market(), symbol)?,
+            },
             plans,
-            &account.config,
-            &instrument.price_tick,
-        )?;
-        for (stage, plan) in stages.iter_mut().zip(plans) {
-            let Some(start) = &stage.spec.activation_price else {
-                continue;
-            };
-            // A short's break-even is below its entry by the whole spread, which may be the wider.
-            if !dec(start)?.gt(&zero()) {
-                return Err(EngineError::Invalid(format!(
-                    "stage {} can never start: its price would be {start}",
-                    stage.stage
-                )));
-            }
-            let ahead = match position.side {
-                PositionSide::Long => dec(start)?.gt(&last),
-                PositionSide::Short => dec(start)?.lt(&last),
-            };
-            // A stage in force with this very start is the one asked for again: keeping its price
-            // lets it be matched and left alone, best price and all.
-            let in_force = current
-                .iter()
-                .any(|c| c.size_pct == stage.size_pct && c.spec == stage.spec);
-            if plan.start == StageStart::Breakeven && !ahead && !in_force {
-                stage.spec.activation_price = None;
-            }
-        }
-        let stages = staged::number_stages(&current, stages).map_err(failed)?;
-        let min = dec(&instrument.min_quantity)?;
-        for stage in stages.iter().filter(|s| s.size_pct < 100) {
-            // One left as it was keeps the size it was made with.
-            if !current.contains(stage) && self.stage_part(&position, stage.size_pct)?.lt(&min) {
-                return Err(EngineError::Invalid(format!(
-                    "A trailing stop of {}% is below the minimum size of this position",
-                    stage.size_pct
-                )));
-            }
-        }
-        Ok(stages)
+        )
+        .map_err(|e| math_error("the trailing stages", e))?
+        .map_err(EngineError::Invalid)
     }
 
     /// Flat positions cannot be reduced: clears every reduce-only order on the symbol.

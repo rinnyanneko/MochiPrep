@@ -585,15 +585,37 @@ export interface PastTrades {
   recent: { side: 'LONG' | 'SHORT'; minutesHeld: number; netPnl: string }[];
 }
 
+/** How an agent that chooses its own pairs (AUTO) looks for them. */
+export interface AutoPairsSettings {
+  maxPairs: number;
+  /** How long it keeps what a scan found. */
+  scanHours: 1 | 4 | 12 | 24;
+  /** Pairs a scan never picks. */
+  exclude: SymbolId[];
+}
+
+export interface AutoPairs extends AutoPairsSettings {
+  /** Null: due now, with the next cycle. */
+  nextScanAt: number | null;
+  /** Scans that failed in a row. */
+  failures: number;
+  /** Dropped pairs that still have a position or an order: the agent only closes or protects these. */
+  leaving: SymbolId[];
+  /** Why the last scan failed. */
+  problem: string | null;
+}
+
 export interface Agent {
   id: string;
   name: string;
   providerId: string;
   model: string;
-  /** The first of `symbols`. */
+  /** The first of `symbols`; empty for an AUTO agent that has none now. */
   symbol: SymbolId;
   /** Every pair the agent trades, in the order picked. One model call decides them all. */
   symbols: SymbolId[];
+  /** Set for an agent that chooses its own pairs. */
+  autoPairs?: AutoPairs;
   timeframe: Timeframe;
   strategy: string;
   accountId: string;
@@ -617,6 +639,39 @@ export interface Agent {
   createdAt: number;
 }
 
+/** What a scan did with one pair, and why. */
+export interface PairChange {
+  symbol: SymbolId;
+  /** LEAVING: dropped, and still held, so it goes once it is flat. SKIPPED: picked, and could not be used. */
+  change: 'ADDED' | 'KEPT' | 'LEAVING' | 'DROPPED' | 'SKIPPED';
+  /** From the model for a pair it picked, otherwise from the core. */
+  reason: string;
+}
+
+/** `GET /api/agents/{id}/scans`: one look of an AUTO agent for its pairs. */
+export interface PairScan extends Pick<DecisionRecord, 'model' | 'rawResponse' | 'latencyMs' | 'inputTokens' | 'outputTokens' | 'estimatedCost'> {
+  id: string;
+  agentId: string;
+  ts: number;
+  trigger: 'SCHEDULE' | 'RUN_ONCE' | 'SCAN_NOW';
+  /** NO_SLOTS: what it holds fills its maximum, so nothing was looked at. */
+  outcome: 'PICKED' | 'NO_PAIRS' | 'NO_SLOTS' | 'FAILED' | 'STOPPED';
+  /** Why it failed. */
+  detail: string | null;
+  /** How many pairs the exchange has, how many passed the filter, and how many the model was shown. */
+  market: number;
+  passed: number;
+  looked: number;
+  maxPairs: number | null;
+  changes: PairChange[];
+  /** Null: due with the next cycle. */
+  nextScanAt: number | null;
+  providerKind: ProviderKind | null;
+}
+
+/** How risky a template's author calls it. A label to choose by: the risk settings are what limits an agent. */
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
+
 /** The agent form settings a template saves. Provider, model, symbol and account belong to the agent. */
 export interface AgentTemplateFields {
   name: string;
@@ -629,6 +684,8 @@ export interface AgentTemplateFields {
   useNews: boolean;
   allowTrailingStop: boolean;
   learnFromTrades: boolean;
+  /** Null when the owner has not said. */
+  riskLevel: RiskLevel | null;
 }
 
 /**
@@ -645,7 +702,7 @@ export interface AgentTemplate extends AgentTemplateFields {
 }
 
 /** MOCK only appears on a provider row left from before the mock AI was removed; it cannot run. */
-export type ProviderKind = 'MOCK' | 'OPENAI_COMPATIBLE' | 'OPENAI' | 'ANTHROPIC' | 'GEMINI' | 'DEEPSEEK' | 'OPENCODE';
+export type ProviderKind = 'MOCK' | 'OPENAI_COMPATIBLE' | 'OPENAI' | 'ANTHROPIC' | 'GEMINI' | 'DEEPSEEK' | 'OPENCODE' | 'OPENROUTER';
 
 export interface ProviderConfig {
   id: string;
@@ -840,6 +897,8 @@ export interface ExchangeStatus {
   permissionsUnverified?: boolean;
   /** Positions with a fill whose exchange-held stop could not be placed yet (Binance). Absent when none. */
   unprotectedFills?: UnprotectedFill[];
+  /** The connected session. Arming sends it back, so it applies only to the `limits` shown with it. Absent while disconnected. */
+  sessionId?: string;
 }
 
 /** A fill left without its exchange-held stop: the pair, its position's side, why (redacted), and since when (ms). */
@@ -887,6 +946,8 @@ export interface ExchangePluginConnect {
   trailingStop: boolean;
   /** False when its trailing stop takes a ratio only, no price spread (Binance). Absent means it can. */
   trailingSpread?: boolean;
+  /** The exchange holds several trailing stops on one position at once (OKX). Absent means it cannot. */
+  trailingStages?: boolean;
   /** False when the exchange places an entry's stop only after the fill (Binance). Absent means the stop comes with the entry. */
   attachedProtection?: boolean;
 }

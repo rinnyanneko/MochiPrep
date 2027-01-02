@@ -2188,6 +2188,7 @@ async fn spread_trailing_refused_without_support() {
             spread,
             ProtectionOrderOptions {
                 retain: Default::default(),
+                stages: None,
                 agent_id: Some("agent".into()),
                 decision_id: Some("decision".into()),
                 checked: None,

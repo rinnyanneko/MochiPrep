@@ -81,7 +81,7 @@ async fn setup_with(
  let a=r.engine_mut().create_account(CreateAccountArgs{name:"agent".into(),source,market_exchange:None,initial_balance:None,is_demo:None,config:None}).unwrap();
  rows::insert_provider(r.connection(),&serde_json::from_value(json!({"id":"provider","name":"test","kind":"OPENAI","baseUrl":null,"defaultModel":"test","inputPricePerMTok":1,"outputPricePerMTok":2,"createdAt":1})).unwrap()).unwrap();
  r.set_key("provider","custom-secret-agent-key").unwrap();
- rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,learn_from_trades:false,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
+ rows::insert_agent(r.connection(),&rows::Agent{id:"agent".into(),name:"agent".into(),provider_id:"provider".into(),model:"test".into(),symbol:"BTCUSDT".into(),symbols:vec!["BTCUSDT".into()],timeframe:"15m".into(),strategy:"test".into(),account_id:a.id.clone(),risk:serde_json::value::to_raw_value(&default_risk_settings()).unwrap(),interval_sec:900,execution_mode:mode,use_news:false,allow_trailing_stop:false,learn_from_trades:false,auto_pairs:None,status:"IDLE".into(),running:false,next_run_at:None,last_run_at:None,status_detail:None,consecutive_errors:0,is_demo:false,created_at:1}).unwrap();a.id
  }).await.unwrap();
     (rt, model, account)
 }
@@ -339,6 +339,32 @@ async fn command_panic_preserves_blocked_replay_batch_and_timer_credit() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(rt.replay_state().await.unwrap().now, Some(begin + 120000));
     rt.shutdown().await;
+}
+/// Several pairs share one call, built apart from the single pair's.
+#[tokio::test]
+async fn an_agent_with_several_pairs_is_told_how_to_use_news_too() {
+    for source in [DataSource::Live, DataSource::Replay] {
+        let mut o = RuntimeOptions::new(open_in_memory().unwrap());
+        o.live = feed();
+        o.news = mochi_server::runtime::NewsService::with_transport(
+            Arc::new(NewsFixture { fail: false }),
+            Arc::new(|| 1794268800000),
+        );
+        let (rt, m, _) = setup_with("AUTO", o, source).await;
+        rt.call(|r| {
+            let mut a = r.require_agent("agent").unwrap();
+            a.use_news = true;
+            a.symbols = vec!["BTCUSDT".into(), "ETHUSDT".into()];
+            rows::save_agent(r.connection(), &a).unwrap();
+        })
+        .await
+        .unwrap();
+        cycle(&rt, CycleTrigger::RunOnce).await;
+        let system = m.requests.lock().unwrap()[0].system.clone();
+        assert!(system.contains("\"decisions\""), "{system}");
+        assert_eq!(system.contains("central bank"), source == DataSource::Live);
+        rt.shutdown().await;
+    }
 }
 /// A replay agent with several pairs works on its prompt in the call that starts its cycle.
 #[tokio::test]
@@ -1103,6 +1129,10 @@ async fn optional_news_context_is_bounded_and_never_mixed_into_replay() {
         assert_eq!(r["outcome"], "HOLD");
         let requests = m.requests.lock().unwrap().clone();
         let request = &requests[0];
+        assert_eq!(
+            request.system.contains("central bank"),
+            source == DataSource::Live && enabled
+        );
         if source == DataSource::Live && enabled {
             assert!(request.context.as_ref().unwrap().news.is_some());
             assert!(r["news"].is_array());

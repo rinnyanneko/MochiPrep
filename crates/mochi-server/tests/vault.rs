@@ -637,9 +637,7 @@ async fn save_discord(h: &Harness) -> Result<(), mochi_server::ApiError> {
 }
 
 async fn discord_loaded(h: &Harness) -> bool {
-    h.rt.call(|r| !r.notification_channels().is_empty())
-        .await
-        .unwrap()
+    h.rt.call(|r| r.webhook().is_some()).await.unwrap()
 }
 
 #[tokio::test]
@@ -723,10 +721,7 @@ async fn an_unopenable_sealed_channel_refuses_turning_the_password_off() {
             .unwrap();
     assert!(settings.discord && !settings.locked);
     assert_eq!(settings.unreadable, ["discord"]);
-    h.rt.call(|r| r.delete_notification_channel("discord"))
-        .await
-        .unwrap()
-        .unwrap();
+    h.rt.call(|r| r.delete_webhook()).await.unwrap().unwrap();
     h.rt.disable_vault(PASSWORD.into()).await.unwrap();
     h.rt.shutdown().await;
 }

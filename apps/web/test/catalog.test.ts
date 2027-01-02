@@ -14,7 +14,7 @@ const TEXT_ARGUMENT: Record<string, number> = { t: 0, msg: 0, rich: 0, tn: 1, tc
 const TEXT_ATTRIBUTES = new Set(['title', 'label', 'placeholder', 'aria-label', 'description', 'hint', 'emptyText', 'alt', 'copied', 'detail', 'sub']);
 /** Names, codes and examples, which read the same in every language. */
 const SAME_EVERYWHERE = [
-  /^https?:\/\//, /^HTTP-Referer: /, /^123456:ABC/, /^(Mochi:?|Prep|Discord|Telegram|USDT|UTC|ADA|SL|TP|OKX|Bybit|Binance)$/, /^EMA \d+$/, /^RSI · EMA20 · EMA50$/, /^24h$/, /^ms$/,
+  /^https?:\/\//, /^HTTP-Referer: /, /^123456:ABC/, /^(Mochi:?|Prep|Discord|Telegram|USDT|UTC|ADA|AUTO|SL|TP|OKX|Bybit|Binance)$/, /^EMA \d+$/, /^RSI · EMA20 · EMA50$/, /^24h$/, /^ms$/,
 ];
 
 const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f));

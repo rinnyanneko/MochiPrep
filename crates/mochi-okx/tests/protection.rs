@@ -16,8 +16,8 @@ use mochi_domain::{
     TrailingKind, TrailingStopSpec, TrailingStopView,
 };
 use mochi_exchange::engine::{
-    CheckedProtection, EngineDeps, EngineError, ExchangeEngine, ProtectionOrderOptions, Rows,
-    StoreAccess, StoreWork,
+    CheckedProtection, EngineDeps, EngineError, ExchangeEngine, ExitLeg, ProtectionOrderOptions,
+    Rows, StoreAccess, StoreWork,
 };
 use mochi_okx::fake::{self, FakeOkx, Refusal};
 use mochi_okx::{
@@ -27,6 +27,8 @@ use mochi_store::{open_in_memory, SqlitePaperStore};
 use serde_json::{json, Value};
 
 mod common;
+#[path = "protection/staged.rs"]
+mod staged;
 
 use common::engine::{armed_of, ids_of, market_buy, now_of, NEXT_KEY};
 
@@ -551,7 +553,8 @@ async fn a_trailing_stop_is_added_while_disarmed_in_its_own_move_order_stop_algo
         Some(TrailingStopView {
             spec: trailing,
             extreme: None,
-            trigger_price: Some("74250".into()),
+            // The fake reports 74250, which tracking from 76000 can never give.
+            trigger_price: None,
         })
     );
 }
@@ -1945,6 +1948,8 @@ async fn deferred_trailing_is_canceled_when_parent_never_fills() {
         h.order_row(&format!("{}:trail", entry.id)).status,
         OrderStatus::Canceled
     );
+    // There is no position it would have been for.
+    assert!(h.engine.take_dropped_exits().is_empty());
 }
 
 #[tokio::test]
@@ -2040,6 +2045,10 @@ async fn deferred_trailing_refusal_leaves_fixed_stop_in_force_and_is_never_retri
         Some("74000")
     );
     assert!(h.canceled().is_empty());
+    let dropped = h.engine.take_dropped_exits();
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0].exit, ExitLeg::TrailingStop);
+    assert!(dropped[0].reason.contains("trailing rejected"));
 }
 
 #[tokio::test]
@@ -3330,7 +3339,8 @@ async fn a_deferred_target_accounts_for_adl_after_the_last_ordinary_trade() {
                 + 1;
             position.insert("tradeId".into(), json!(later_trade.to_string()));
             position.insert("pos".into(), json!("0.2"));
-            position.insert("uTime".into(), json!("1800000000002"));
+            // Two milliseconds after that trade: one alone is only how OKX stamps a position.
+            position.insert("uTime".into(), json!("1800000000003"));
             // The position also held 0.1 older contracts. ADL lowers it from 0.3 to 0.2,
             // which still reconciles arithmetically with the two recent buys.
             okx.recent_fills.push(row(json!({
@@ -3342,7 +3352,7 @@ async fn a_deferred_target_accounts_for_adl_after_the_last_ordinary_trade() {
             if with_adl {
                 okx.recent_fills.push(row(json!({
                     "instId": "BTC-USDT-SWAP", "ordId": "adl",
-                    "tradeId": "-1", "fillTime": "1800000000002",
+                    "tradeId": "-1", "fillTime": "1800000000003",
                     "posSide": "net", "subType": "125", "fillSz": "0.1",
                 })));
             }
@@ -4370,6 +4380,7 @@ async fn an_agent_protection_change_refuses_a_replacement_or_resize_after_risk_c
                 stop("73500"),
                 ProtectionOrderOptions {
                     retain: Default::default(),
+                    stages: None,
                     agent_id: Some("agent".into()),
                     decision_id: Some("checked".into()),
                     checked: Some(checked.clone()),
@@ -4414,6 +4425,7 @@ async fn an_agent_protection_change_checks_the_isolated_row_and_its_live_stop() 
             stop("74000"),
             ProtectionOrderOptions {
                 retain: Default::default(),
+                stages: None,
                 agent_id: Some("agent".into()),
                 decision_id: Some("checked".into()),
                 checked: Some(checked.clone()),
@@ -4481,6 +4493,7 @@ async fn a_stop_change_uses_the_liquidation_price_from_the_live_position() {
                 stop("73500"),
                 ProtectionOrderOptions {
                     retain: Default::default(),
+                    stages: None,
                     agent_id: None,
                     decision_id: None,
                     checked,

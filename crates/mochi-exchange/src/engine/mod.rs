@@ -7,12 +7,14 @@
 //! piece of work at a time against the store (in the server, on the runtime task), so network calls
 //! never hold the store and the store never waits on the network.
 
+mod closes;
+pub use closes::{CloseKind, GonePosition, PositionClose};
 mod history;
 pub use history::OpenPositionResult;
 mod protection;
 pub use protection::{
-    holds_back_targets, stop_row_awaited, CheckedProtection, ProtectionOrderOptions,
-    ProtectionRetention, UnprotectedFill,
+    holds_back_targets, stop_row_awaited, CheckedProtection, DroppedExit, ExitLeg,
+    ProtectionOrderOptions, ProtectionRetention, UnprotectedFill,
 };
 mod refusal;
 mod sync;
@@ -24,10 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mochi_core::paper::{CloseAmount, CloseSelection, DailyRisk, PaperStore, StoreFailure};
 use mochi_decimal::Dec;
 use mochi_domain::{
-    default_live_limits, AccountBalance, EntryOrderType, EquityPoint, ExchangeExecutionCursor,
-    ExchangePositionRecord, Fill, InstrumentSpecification, Order, OrderRequest, OrderResult,
-    OrderSide, OrderStatus, OrderType, PaperAccount, PositionSide, PositionView, Protection, Quote,
-    RiskSettings, TrailingKind, TrailingStopSpec,
+    default_account_config, default_live_limits, AccountBalance, EntryOrderType, EquityPoint,
+    ExchangeExecutionCursor, ExchangePositionRecord, Fill, InstrumentSpecification, Order,
+    OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType, PaperAccount, PaperAccountConfig,
+    PositionSide, PositionView, Protection, Quote, RiskSettings, StagePlan, StageStart,
+    TrailingKind, TrailingStopSpec,
 };
 
 use protection::{Held, Miss, ProtectionMap};
@@ -403,6 +406,10 @@ pub enum EngineError {
     OpeningDisarmed,
     #[error(transparent)]
     LeverageSetup(VenueError),
+    /// An opening order that no longer fits its account's ceilings, or whose ceilings could not
+    /// be read again, just before it would have been sent.
+    #[error("{0}")]
+    Ceilings(String),
     /// A selected-position reduction refused before anything reached OKX, with any
     /// staged row already recorded as rejected. The caller may correct and resubmit
     /// under a new client order ID.
@@ -452,6 +459,8 @@ struct State {
     /// instIds where the last sync saw our algos live with no position: leftovers still being
     /// cancelled.
     leftovers: HashSet<String>,
+    /// Exits given up since [`ExchangeEngine::take_dropped_exits`] last took them, oldest first.
+    dropped_exits: Vec<DroppedExit>,
     /// Per symbol, a position whose fill has no working stop (exchanges without attached legs).
     unprotected: HashMap<String, protection::UnprotectedFill>,
     /// Per symbol in `unprotected`: consecutive syncs that found no position, and since when.
@@ -772,9 +781,19 @@ pub(crate) fn side_text(side: PositionSide) -> &'static str {
 struct Prepared {
     prior: Option<(Order, Vec<Fill>)>,
     limits: RiskSettings,
+    fees: PaperAccountConfig,
     registry: Registry,
     open_orders: Vec<Order>,
     equity: Vec<EquityPoint>,
+}
+
+/// What an order was found to fit before it is sent.
+struct Checked<'a> {
+    limits: &'a RiskSettings,
+    /// The side of the position held on its pair then.
+    held_side: Option<PositionSide>,
+    /// See [`ExchangeEngine::place_sized_order`].
+    sized_risk_pct: Option<f64>,
 }
 
 struct SelectedClose {
@@ -1089,6 +1108,25 @@ impl ExchangeEngine {
         self: &Arc<Self>,
         request: OrderRequest,
     ) -> Result<OrderResult, EngineError> {
+        self.place_request(request, None).await
+    }
+
+    /// [`Self::place_order`] for an agent's entry, whose quantity was worked out to lose at most
+    /// `risk_pct` percent of the equity at its stop. The owner can lower the account's risk per
+    /// trade after that, and the quantity is then too large, so the order is refused.
+    pub async fn place_sized_order(
+        self: &Arc<Self>,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> Result<OrderResult, EngineError> {
+        self.place_request(request, Some(risk_pct)).await
+    }
+
+    async fn place_request(
+        self: &Arc<Self>,
+        request: OrderRequest,
+        sized_risk_pct: Option<f64>,
+    ) -> Result<OrderResult, EngineError> {
         self.queued(DeferredRestore::Required, move |engine| {
             Box::pin(async move {
                 let mut prepared = engine
@@ -1118,7 +1156,7 @@ impl ExchangeEngine {
                         engine.deps.venue.name()
                     )));
                 }
-                engine.submit(request, None, prepared).await
+                engine.submit(request, None, prepared, sized_risk_pct).await
             })
         })
         .await
@@ -1163,6 +1201,7 @@ impl ExchangeEngine {
                     || request.stop_loss.is_some()
                     || request.take_profit.is_some()
                     || request.trailing_stop.is_some()
+                    || !request.trailing_stages.is_empty()
                 {
                     return Err(EngineError::message(
                         "A selected position requires a reduce-only order without attached protection",
@@ -1215,7 +1254,7 @@ impl ExchangeEngine {
                     ));
                 }
                 request.leverage = leverage;
-                engine.submit(request, Some(position), prepared).await
+                engine.submit(request, Some(position), prepared, None).await
             })
         })
         .await
@@ -1384,7 +1423,7 @@ impl ExchangeEngine {
                 }
                 request.agent_id = agent_id;
                 request.decision_id = decision_id;
-                engine.submit(request, Some(position), prepared).await
+                engine.submit(request, Some(position), prepared, None).await
             })
         })
         .await
@@ -1584,6 +1623,12 @@ impl ExchangeEngine {
         });
     }
 
+    /// [`Self::positions`] and [`Self::open_results`] of one and the same sync.
+    pub fn positions_and_results(&self) -> (Vec<PositionView>, Vec<OpenPositionResult>) {
+        let state = self.state();
+        (state.positions.clone(), state.open_results.clone())
+    }
+
     /// What each open position has made so far, as of the last sync.
     pub fn open_results(&self) -> Vec<OpenPositionResult> {
         self.state().open_results.clone()
@@ -1604,13 +1649,17 @@ impl ExchangeEngine {
                 }
                 None => None,
             };
-            let limits = rows
-                .get_account(&own)?
+            let account = rows.get_account(&own)?;
+            let fees = account
+                .as_ref()
+                .map_or_else(default_account_config, |account| account.config.clone());
+            let limits = account
                 .and_then(|account| account.live_limits)
                 .unwrap_or_else(default_live_limits);
             Ok(Prepared {
                 prior,
                 limits,
+                fees,
                 registry: Registry(rows.instruments()),
                 open_orders: rows.list_open_orders(&account_id)?,
                 equity: rows.list_equity(&account_id, 2000)?,
@@ -1624,6 +1673,7 @@ impl ExchangeEngine {
         request: OrderRequest,
         fresh_position: Option<SelectedClose>,
         prepared: Prepared,
+        sized_risk_pct: Option<f64>,
     ) -> Result<OrderResult, EngineError> {
         let venue = self.deps.venue.as_ref();
         let close_selection = fresh_position
@@ -1647,7 +1697,10 @@ impl ExchangeEngine {
             }
         }
 
-        let refusal = self.pre_trade_refusal(&order, position.map(|(side, _)| side), &prepared)?;
+        let held_side = position.map(|(side, _)| side);
+        let refusal = self
+            .pre_trade_refusal(&order, held_side, &prepared)?
+            .or_else(|| refusal::sizing_refusal(sized_risk_pct, &prepared.limits));
         let contracts = to_contracts(&order, registry)?;
         let spec = registry.get(&order.symbol)?;
         let executable_quantity = contracts.mul(&dec(&spec.venue_contract_value)?);
@@ -1698,10 +1751,19 @@ impl ExchangeEngine {
                 return Err(error);
             }
         }
-        match self.send(&mut order, body).await {
+        let checked = Checked {
+            limits: &prepared.limits,
+            held_side,
+            sized_risk_pct,
+        };
+        match self.send(&mut order, body, checked).await {
             Ok(()) => {}
             Err(error @ EngineError::SessionRetired) => return Err(error),
-            Err(error @ (EngineError::OpeningDisarmed | EngineError::LeverageSetup(_))) => {
+            Err(
+                error @ (EngineError::OpeningDisarmed
+                | EngineError::LeverageSetup(_)
+                | EngineError::Ceilings(_)),
+            ) => {
                 return self.finish_unsent(order, error.to_string()).await;
             }
             Err(EngineError::Venue(rejection @ VenueError::Rejection { .. })) => {
@@ -1746,7 +1808,12 @@ impl ExchangeEngine {
     }
 
     /// Node's `try` block: leverage for an opening order, the order, and the saved ordId.
-    async fn send(&self, order: &mut Order, body: VenuePlaceOrder) -> Result<(), EngineError> {
+    async fn send(
+        &self,
+        order: &mut Order,
+        body: VenuePlaceOrder,
+        checked: Checked<'_>,
+    ) -> Result<(), EngineError> {
         let venue = self.deps.venue.as_ref();
         if !order.reduce_only {
             self.check_dispatch()?;
@@ -1758,6 +1825,7 @@ impl ExchangeEngine {
                 .set_leverage(&order.symbol, order.leverage)
                 .await
                 .map_err(EngineError::LeverageSetup)?;
+            self.recheck_ceilings(order, checked).await?;
         }
         // Stop All can disarm this account while the leverage request is in flight.
         self.handoff_order(order)?;
@@ -1766,10 +1834,41 @@ impl ExchangeEngine {
         self.rows(move |rows| Ok(rows.save_order(&row)?)).await
     }
 
+    /// The owner can change the account's ceilings while the leverage request is in flight. The
+    /// order must then pass the whole check again under the ones in force.
+    async fn recheck_ceilings(
+        &self,
+        order: &Order,
+        checked: Checked<'_>,
+    ) -> Result<(), EngineError> {
+        let refused = |error: EngineError| match error {
+            EngineError::SessionRetired => error,
+            // Nothing was sent, which any other error would leave in doubt.
+            error => EngineError::Ceilings(error.to_string()),
+        };
+        let mut now = self
+            .prepare(&order.account_id, &order.client_order_id)
+            .await
+            .map_err(refused)?;
+        if now.limits == *checked.limits {
+            return Ok(());
+        }
+        // Its own row is written by now, and does not count against it.
+        now.open_orders.retain(|open| open.id != order.id);
+        let refusal = self
+            .pre_trade_refusal(order, checked.held_side, &now)
+            .map_err(refused)?
+            .or_else(|| refusal::sizing_refusal(checked.sized_risk_pct, &now.limits));
+        match refusal {
+            Some(reason) => Err(EngineError::Ceilings(reason)),
+            None => Ok(()),
+        }
+    }
+
     fn build_order(&self, request: &OrderRequest) -> Order {
         let now = self.now();
         Order {
-            attached_trailing_stages: Vec::new(),
+            attached_trailing_stages: request.trailing_stages.clone(),
             trailing_size_pct: None,
             trailing_stage: None,
             id: (self.deps.new_id)("ord"),
@@ -2004,7 +2103,34 @@ fn align_to_tick(order: &mut Order, registry: &Registry) -> Result<(), EngineErr
     if let Some(spec) = order.attached_trailing_stop.take() {
         order.attached_trailing_stop = Some(align_trailing(spec, &tick)?);
     }
+    order.attached_trailing_stages =
+        align_stages(std::mem::take(&mut order.attached_trailing_stages), &tick)?;
     Ok(())
+}
+
+/// [`align_trailing`] for stages, whose starts are not all prices yet.
+fn align_stages(plans: Vec<StagePlan>, tick: &Dec) -> Result<Vec<StagePlan>, EngineError> {
+    plans
+        .into_iter()
+        .map(|plan| {
+            let price = match &plan.start {
+                StageStart::Price(price) => Some(price.clone()),
+                StageStart::AtOnce | StageStart::Breakeven => None,
+            };
+            let spec = TrailingStopSpec {
+                kind: plan.kind,
+                callback: plan.callback,
+                activation_price: price,
+            };
+            let spec = align_trailing(spec, tick)?;
+            Ok(StagePlan {
+                kind: spec.kind,
+                callback: spec.callback,
+                size_pct: plan.size_pct,
+                start: spec.activation_price.map_or(plan.start, StageStart::Price),
+            })
+        })
+        .collect()
 }
 
 fn align_trailing(spec: TrailingStopSpec, tick: &Dec) -> Result<TrailingStopSpec, EngineError> {

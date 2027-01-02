@@ -26,6 +26,7 @@ const KINDS: { value: Exclude<ProviderKind, 'MOCK'>; label: string; baseUrl: str
   { value: 'GEMINI', label: 'Google Gemini', baseUrl: '', model: '' },
   { value: 'DEEPSEEK', label: 'DeepSeek', baseUrl: '', model: 'deepseek-flash' },
   { value: 'OPENCODE', label: 'OpenCode', baseUrl: '', model: 'deepseek-v4.1-flash' },
+  { value: 'OPENROUTER', label: 'OpenRouter', baseUrl: '', model: '' },
 ];
 
 function parseHeaders(text: string): Record<string, string> {

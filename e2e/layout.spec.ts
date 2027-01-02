@@ -128,6 +128,32 @@ test('an integration upload that ends under another category still asks for appr
   await expect(dialog.getByRole('button', { name: 'Approve plugin' })).toBeDisabled();
 });
 
+// The feed is made up: a real one would open a port on this computer's network.
+test('a feed link shown once is hidden again after leaving its page or its category', async ({ page }) => {
+  const on = { desktop: 'on', discord: 'on' };
+  const routing = { agentPaused: on, syncLost: on, reconnectFailed: on, positionChanged: on, signalNew: on, ipRefused: on, pingDiscord: [], lookupPublicIp: false, rss: ['agentPaused'] };
+  await page.route('**/api/settings/notifications', (route) => route.fulfill({ json: { discord: false, rss: { port: 8788, problem: null }, routing, locked: false, unreadable: [], plugins: [] } }));
+  await page.route('**/api/settings/notifications/rss/links', (route) => route.fulfill({ json: { links: [{ network: null, url: 'http://127.0.0.1:8788/rss/made-up-key' }] } }));
+  await page.goto('/#settings/integrations');
+  const link = page.getByText('made-up-key');
+  const open = () => page.getByRole('button', { name: 'Settings for RSS feed' }).click();
+  const show = page.getByRole('button', { name: 'Show the link' });
+  await open();
+  await show.click();
+  await expect(link).toBeVisible();
+  await page.getByRole('button', { name: 'All integrations' }).filter({ visible: true }).click();
+  await open();
+  await expect(show).toBeVisible();
+  await expect(link).toHaveCount(0);
+
+  await show.click();
+  await expect(link).toBeVisible();
+  await page.getByRole('tab', { name: 'General' }).click();
+  await page.getByRole('tab', { name: 'Integrations' }).click();
+  await expect(show).toBeVisible();
+  await expect(link).toHaveCount(0);
+});
+
 test('what is typed into the ticket survives the window turning narrow and back', async ({ page, request }) => {
   await openTrading(page, request, 'Layout resize');
   const stop = page.getByLabel('Stop loss', { exact: true });

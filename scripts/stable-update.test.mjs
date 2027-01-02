@@ -32,10 +32,10 @@ test('Stable Forgejo bundles are version-bound and carry the original release pu
   assert.equal(result.published_at, '2026-12-07T12:00:00.000Z');
   assert.equal(result.commit, commit);
   assert.equal(result.platforms['windows-x86_64-msi'].url,
-    `${base}/v1.0.0/MochiPrep_1.0.0_x64_en-US.msi`);
+    `${base}/v1.0.0/MochiPrep_1.0.0_x64-setup.exe`);
   assert.throws(() => prepareStable({ ...release, draft: true }, base, source, out, publicKey), /published formal/);
   assert.throws(() => prepareStable({ ...release, tag_name: 'v1.0.1' }, base, source, out, publicKey), /does not match/);
-  writeFileSync(join(source, 'MochiPrep_1.0.0_x64_en-US.msi'), 'changed');
+  writeFileSync(join(source, 'MochiPrep_1.0.0_x64-setup.exe'), 'changed');
   assert.throws(() => prepareStable(release, base, source, out, publicKey), /does not verify/);
 });
 

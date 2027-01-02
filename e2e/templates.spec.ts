@@ -17,18 +17,22 @@ test('a duplicated template pre-fills a new agent, which keeps its own limits', 
   await editor.getByLabel('Template name').fill('E2E careful');
   await editor.getByLabel('Strategy instructions').fill('Only trade the E2E setup.');
   await editor.getByLabel('Max leverage (x)').fill('2');
+  // The copy starts with the level of the template it was made from.
+  await expect(editor.getByLabel('Risk level')).toHaveValue('LOW');
+  await editor.getByLabel('Risk level').selectOption('HIGH');
   await editor.getByRole('button', { name: 'Create template' }).click();
 
   const list = page.getByRole('dialog');
   const row = list.getByTestId('template-row').filter({ hasText: 'E2E careful' });
   await expect(row).toBeVisible();
   await expect(row).toContainText('max 2x');
+  await expect(row).toContainText('High risk');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'New agent' }).click();
   const form = page.getByRole('dialog');
-  await form.getByLabel('Start from template').selectOption({ label: 'E2E careful' });
+  await form.getByLabel('Start from template').selectOption({ label: 'E2E careful (High risk)' });
   await expect(form.getByLabel('Strategy instructions')).toHaveValue('Only trade the E2E setup.');
   await expect(form.getByLabel('Max leverage (x)')).toHaveValue('2');
   await expect(form.getByLabel('Timeframe')).toHaveValue('15m');
@@ -44,7 +48,7 @@ test('a duplicated template pre-fills a new agent, which keeps its own limits', 
   await page.getByRole('button', { name: 'Templates' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Export E2E careful' }).click();
   const exported = await page.getByRole('dialog').getByLabel('Template export').inputValue();
-  expect(JSON.parse(exported)).toMatchObject({ format: 'mochiprep.agent-templates', templates: [{ name: 'E2E careful' }] });
+  expect(JSON.parse(exported)).toMatchObject({ format: 'mochiprep.agent-templates', templates: [{ name: 'E2E careful', riskLevel: 'HIGH' }] });
   await page.getByRole('dialog').getByRole('button', { name: 'Back' }).click();
 
   // Deleting the template leaves the agent as it was.
@@ -62,6 +66,50 @@ test('a duplicated template pre-fills a new agent, which keeps its own limits', 
   const saved = page.getByRole('dialog');
   await expect(saved.getByLabel('Strategy instructions')).toHaveValue('Only trade the E2E setup.');
   await expect(saved.getByLabel('Max leverage (x)')).toHaveValue('2');
+});
+
+test('the staged template turns stages on, and says so when they are taken off again', async ({ page, request }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('replay-time')).toBeVisible();
+  await page.getByRole('button', { name: 'AI', exact: true }).click();
+  // Without an agent yet, the empty list offers the button too.
+  await page.getByRole('button', { name: 'New agent' }).first().click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Start from template').selectOption({ label: 'Staged pullback (Medium risk, built-in)' });
+  await expect(form.getByTestId('staged-exit')).toBeChecked();
+  await expect(form.getByTestId('staged-count')).toHaveValue('3');
+  await expect(form.getByTestId('trail-instead')).not.toBeChecked();
+  await expect(form.getByTestId('stages-missing')).toHaveCount(0);
+
+  await form.getByTestId('staged-exit').uncheck();
+  await expect(form.getByTestId('stages-missing')).toBeVisible();
+
+  // Removed in another tab: the form still holds its instructions, so the note stays.
+  const { token } = (await (await request.get('/api/session')).json()) as { token: string };
+  const headers = { authorization: `Bearer ${token}` };
+  expect((await request.delete('/api/agent-templates/builtin_staged_pullback', { headers })).ok()).toBe(true);
+  await expect(form.getByRole('option', { name: 'Staged pullback (Medium risk, built-in)', exact: true })).toHaveCount(0);
+  await expect(form.getByTestId('stages-missing')).toBeVisible();
+  expect((await request.post('/api/agent-templates/restore-builtins', { headers })).ok()).toBe(true);
+
+  await form.getByLabel('Strategy instructions').fill('My own setup.');
+  await expect(form.getByTestId('stages-missing')).toHaveCount(0);
+});
+
+test('a template shows its name and badges beside its buttons on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Templates' }).click();
+  const row = page.getByTestId('template-row').filter({ hasText: 'High risk' }).filter({ hasText: 'Staged breakout' });
+  const name = row.getByText('Staged breakout', { exact: true });
+  await expect(name).toBeVisible();
+  expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const buttons = (await row.getByRole('button', { name: 'Duplicate Staged breakout' }).boundingBox())!;
+  for (const badge of ['High risk', 'Built-in', 'Suggest']) {
+    const box = (await row.getByText(badge, { exact: true }).boundingBox())!;
+    expect(box.x + box.width, badge).toBeLessThanOrEqual(buttons.x);
+  }
 });
 
 test('a failed template load says so and retries, instead of showing an empty list', async ({ page }) => {

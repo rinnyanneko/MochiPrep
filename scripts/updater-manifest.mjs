@@ -18,17 +18,14 @@ const PRODUCT = 'MochiPrep';
  * The updater bundles a release must hold, by updater-plugin platform.
  *
  * Names are the ones the Tauri CLI 2.12.4 bundler writes with `createUpdaterArtifacts: true`
- * (NSIS `<product>_<version>_<x64|arm64>-setup.exe`, MSI `<product>_<version>_<x64|arm64>_en-US.msi`,
- * AppImage `<product>_<version>_<amd64|aarch64>.AppImage`), except the macOS archive: the bundler
+ * (NSIS `<product>_<version>_<x64|arm64>-setup.exe`, AppImage `<product>_<version>_<amd64|aarch64>.AppImage`), except the macOS archive: the bundler
  * writes `<product>.app.tar.gz` for both architectures, and tauri-action v0.6.2 uploads it as
  * `<product>_<x64|aarch64>.app.tar.gz` so the two legs do not overwrite each other.
  */
 export function updaterBundles(version) {
   return [
     { os: 'windows', arch: 'x86_64', kind: 'nsis', asset: `${PRODUCT}_${version}_x64-setup.exe` },
-    { os: 'windows', arch: 'x86_64', kind: 'msi', asset: `${PRODUCT}_${version}_x64_en-US.msi` },
     { os: 'windows', arch: 'aarch64', kind: 'nsis', asset: `${PRODUCT}_${version}_arm64-setup.exe` },
-    { os: 'windows', arch: 'aarch64', kind: 'msi', asset: `${PRODUCT}_${version}_arm64_en-US.msi` },
     { os: 'darwin', arch: 'x86_64', kind: 'app', asset: `${PRODUCT}_x64.app.tar.gz` },
     { os: 'darwin', arch: 'aarch64', kind: 'app', asset: `${PRODUCT}_aarch64.app.tar.gz` },
     { os: 'linux', arch: 'x86_64', kind: 'appimage', asset: `${PRODUCT}_${version}_amd64.AppImage` },
@@ -37,8 +34,8 @@ export function updaterBundles(version) {
 }
 
 /**
- * The version a tag releases. Only plain X.Y.Z: the MSI bundler refuses pre-release versions,
- * so a pre-release tag could never carry the Windows MSI updater bundle anyway.
+ * The version a tag releases. Only plain X.Y.Z: a release is a Stable version, and Dev builds have
+ * no tag.
  */
 export function versionOfTag(tag) {
   const match = /^v(\d+\.\d+\.\d+)$/.exec(tag ?? '');
@@ -115,7 +112,9 @@ export function manifest({ version, assets, signatures, pubDate = new Date(), no
     // is the NSIS bundle, as tauri-action's `updaterJsonPreferNsis` made it before.
     platforms[`windows-${arch}`] = nsis;
     platforms[`windows-${arch}-nsis`] = nsis;
-    platforms[`windows-${arch}-msi`] = entries.get(`windows-${arch}-msi`);
+    // There is no .msi any more. A launcher that one installed asks for this key, and the .exe takes
+    // its place (crates/mochi-launcher/windows/install-scope.nsh).
+    platforms[`windows-${arch}-msi`] = nsis;
     platforms[`darwin-${arch}`] = app;
     platforms[`darwin-${arch}-app`] = app;
     platforms[`linux-${arch}`] = appimage;

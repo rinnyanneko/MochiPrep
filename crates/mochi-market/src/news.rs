@@ -65,6 +65,8 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_URL_CHARS: usize = 500;
 const MAX_AGE_MS: i64 = 24 * 3_600_000;
 const PER_SOURCE_LIMIT: usize = 3;
+/// How many places in a list the economy keeps, when its feeds have that many recent headlines.
+const ECONOMY_LIMIT: usize = 3;
 
 /// What [`validate_feed_url`] says of a private host; a resolve-time refusal reads the same.
 pub const PUBLIC_HOST_PROBLEM: &str = "Feeds must be on a public host";
@@ -114,7 +116,38 @@ pub fn default_news_sources() -> Vec<NewsSource> {
             "https://cryptoslate.com/feed/",
             false,
         ),
+        // The Fed's own feed names each decision the moment it is out, but not what was decided,
+        // so a news feed that reports results is on beside it.
+        source(
+            "federalreserve",
+            "Federal Reserve",
+            "https://www.federalreserve.gov/feeds/press_monetary.xml",
+            true,
+        ),
+        source(
+            "cnbceconomy",
+            "CNBC Economy",
+            "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
+            true,
+        ),
+        source(
+            "ecb",
+            "European Central Bank",
+            "https://www.ecb.europa.eu/rss/press.html",
+            false,
+        ),
+        source(
+            "sec",
+            "SEC",
+            "https://www.sec.gov/news/pressreleases.rss",
+            false,
+        ),
     ]
+}
+
+/// Whether a source reports on the economy and its rules rather than on crypto.
+fn is_economy(source: &NewsSource) -> bool {
+    source.built_in && ["federalreserve", "cnbceconomy", "ecb", "sec"].contains(&source.id.as_str())
 }
 
 /// `COIN_NAMES`: the words besides the ticker that mean this coin.
@@ -675,6 +708,32 @@ pub fn select_news(
             break;
         }
     }
+    chosen
+}
+
+/// [`select_news`], with up to [`ECONOMY_LIMIT`] of the places kept for `economy` and listed last.
+/// Crypto feeds publish many times an hour, so by age alone a rate decision would be gone from the
+/// list within minutes. A story in both takes one place. `limit` must be more than
+/// [`ECONOMY_LIMIT`].
+fn select_with_economy(
+    crypto: &[NewsItem],
+    economy: &[NewsItem],
+    base_currency: &str,
+    now: i64,
+    limit: usize,
+) -> Vec<NewsItem> {
+    let economy = select_news(economy, base_currency, now, ECONOMY_LIMIT);
+    let told: Vec<String> = economy
+        .iter()
+        .map(|item| item.title.to_lowercase())
+        .collect();
+    let crypto: Vec<NewsItem> = crypto
+        .iter()
+        .filter(|item| !told.contains(&item.title.to_lowercase()))
+        .cloned()
+        .collect();
+    let mut chosen = select_news(&crypto, base_currency, now, limit - economy.len());
+    chosen.extend(economy);
     chosen
 }
 
@@ -1687,7 +1746,8 @@ fn unix_ms() -> i64 {
 type Refresh = Shared<BoxFuture<'static, ()>>;
 
 struct Cache {
-    items: Vec<NewsItem>,
+    crypto: Vec<NewsItem>,
+    economy: Vec<NewsItem>,
     fetched_at: i64,
     last_error: Option<String>,
     /// The refresh in flight, which every reader that needs one awaits.
@@ -1732,7 +1792,8 @@ impl NewsService {
                 transport,
                 now,
                 cache: Mutex::new(Cache {
-                    items: Vec::new(),
+                    crypto: Vec::new(),
+                    economy: Vec::new(),
                     fetched_at: 0,
                     last_error: None,
                     refreshing: None,
@@ -1775,7 +1836,13 @@ impl NewsService {
         }
         let cache = lock(&self.inner.cache);
         NewsResult {
-            items: select_news(&cache.items, base_currency, (self.inner.now)(), limit),
+            items: select_with_economy(
+                &cache.crypto,
+                &cache.economy,
+                base_currency,
+                (self.inner.now)(),
+                limit,
+            ),
             error: cache.last_error.clone(),
         }
     }
@@ -1816,15 +1883,29 @@ async fn refresh(inner: Arc<Inner>, sources: Vec<NewsSource>) {
         .filter(|(_, result)| result.is_err())
         .map(|(source, _)| source.name.as_str())
         .collect();
-    let items: Vec<NewsItem> = results
-        .into_iter()
-        .flat_map(Result::unwrap_or_default)
-        .collect();
-    let mut cache = lock(&inner.cache);
-    // A total outage keeps the last good headlines rather than leaving an agent with none.
-    if !items.is_empty() || enabled.is_empty() {
-        cache.items = items;
+    let mut crypto: Option<Vec<NewsItem>> = None;
+    let mut economy: Option<Vec<NewsItem>> = None;
+    for (source, result) in enabled.iter().zip(results) {
+        let group = if is_economy(source) {
+            &mut economy
+        } else {
+            &mut crypto
+        };
+        group
+            .get_or_insert_default()
+            .extend(result.unwrap_or_default());
     }
+    // When every source of a group is down, its last good headlines stay rather than leaving an
+    // agent with none, except those of a source the owner has turned off since.
+    let replace = |cached: &mut Vec<NewsItem>, read: Option<Vec<NewsItem>>| match read {
+        Some(read) if read.is_empty() => {
+            cached.retain(|item| enabled.iter().any(|source| source.name == item.source));
+        }
+        read => *cached = read.unwrap_or_default(),
+    };
+    let mut cache = lock(&inner.cache);
+    replace(&mut cache.crypto, crypto);
+    replace(&mut cache.economy, economy);
     cache.last_error =
         (!failed.is_empty()).then(|| format!("Could not read: {}", failed.join(", ")));
     cache.fetched_at = (inner.now)();

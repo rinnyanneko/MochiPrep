@@ -12,8 +12,10 @@
 use std::collections::HashMap;
 
 use mochi_domain::jsnum::js_string_to_number;
-use mochi_domain::{AssetKind, Candle, InstrumentSpecification, Quote, Timeframe};
-use mochi_plugin_sdk::feed::{js_number, unix_ms, whole_ms, FeedProtocol, Merge, Rest};
+use mochi_domain::{AssetKind, Candle, InstrumentSpecification, MarketSummary, Quote, Timeframe};
+use mochi_plugin_sdk::feed::{
+    js_number, summary_row, unix_ms, whole_ms, FeedProtocol, Merge, Rest, SummaryFields,
+};
 use serde_json::Value;
 
 use crate::client::{PUBLIC_REST, PUBLIC_WS_LINEAR};
@@ -216,6 +218,43 @@ fn list_of(result: &Value) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Every row of Bybit's linear contract list, which it sends in pages.
+async fn instrument_rows(rest: &Rest) -> Result<Vec<Value>, String> {
+    let mut rows = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..MAX_INSTRUMENT_PAGES {
+        let mut path = "/v5/market/instruments-info?category=linear&limit=1000".to_string();
+        if !cursor.is_empty() {
+            path.push_str(&format!("&cursor={}", encode(&cursor)));
+        }
+        let result = get(rest, &path).await?;
+        rows.extend(list_of(&result)?);
+        cursor = match result.get("nextPageCursor") {
+            None | Some(Value::Null) => return Ok(rows),
+            Some(Value::String(next)) if next.is_empty() => return Ok(rows),
+            Some(Value::String(next)) => next.clone(),
+            // The pages after it stay unread, so the rows so far are not the whole list.
+            Some(_) => return Err("Bybit sent an unreadable page cursor".to_string()),
+        };
+    }
+    Err("Bybit's instrument list did not end".to_string())
+}
+
+/// A contract's row in the market summary, from its ticker. Bybit's `turnover24h` is in USDT.
+fn summary_of(symbol: String, contract: &Value, ticker: &Value) -> Option<MarketSummary> {
+    let fields = SummaryFields {
+        last: text_field(ticker, "lastPrice"),
+        bid: text_field(ticker, "bid1Price"),
+        ask: text_field(ticker, "ask1Price"),
+        open: text_field(ticker, "prevPrice24h"),
+        high: text_field(ticker, "highPrice24h"),
+        low: text_field(ticker, "lowPrice24h"),
+        turnover: text_field(ticker, "turnover24h"),
+        listed_at: whole_ms(js_number(contract.get("launchTime"))).filter(|ms| *ms > 0),
+    };
+    summary_row(symbol, fields)
+}
+
 // ---- the feed -------------------------------------------------------------------------------
 
 /// Bybit's side of the public feed: one `tickers.<SYMBOL>` topic per symbol, and the
@@ -334,30 +373,32 @@ impl FeedProtocol for BybitFeed {
 
     /// Sorted by symbol.
     async fn instruments(&self, rest: &Rest) -> Result<Vec<InstrumentSpecification>, String> {
-        let mut specs = Vec::new();
-        let mut cursor = String::new();
-        let mut complete = false;
-        for _ in 0..MAX_INSTRUMENT_PAGES {
-            let mut path = "/v5/market/instruments-info?category=linear&limit=1000".to_string();
-            if !cursor.is_empty() {
-                path.push_str(&format!("&cursor={}", encode(&cursor)));
-            }
-            let result = get(rest, &path).await?;
-            specs.extend(list_of(&result)?.iter().filter_map(parse_instrument));
-            cursor = result
-                .get("nextPageCursor")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if cursor.is_empty() {
-                complete = true;
-                break;
-            }
-        }
-        if !complete {
-            return Err("Bybit's instrument list did not end".to_string());
-        }
+        let rows = instrument_rows(rest).await?;
+        let mut specs: Vec<_> = rows.iter().filter_map(parse_instrument).collect();
         specs.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         Ok(specs)
+    }
+
+    /// Sorted by symbol.
+    async fn market_summary(&self, rest: &Rest) -> Result<Vec<MarketSummary>, String> {
+        let (tickers, contracts) = tokio::join!(
+            get(rest, "/v5/market/tickers?category=linear"),
+            instrument_rows(rest),
+        );
+        let (tickers, contracts) = (list_of(&tickers?)?, contracts?);
+        let by_symbol: HashMap<&str, &Value> = tickers
+            .iter()
+            .filter_map(|row| Some((row.get("symbol")?.as_str()?, row)))
+            .collect();
+        let mut rows: Vec<_> = contracts
+            .iter()
+            .filter_map(|contract| {
+                let symbol = parse_instrument(contract)?.symbol;
+                let ticker = by_symbol.get(symbol.as_str())?;
+                summary_of(symbol, contract, ticker)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        Ok(rows)
     }
 }

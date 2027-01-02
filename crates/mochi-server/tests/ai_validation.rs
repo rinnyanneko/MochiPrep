@@ -17,11 +17,12 @@ fn ai_validation_matches_node() {
         };
         let actual = validate::check(schema, case.get("input"));
         if let Some(expected) = case.get("error") {
-            assert_eq!(
-                actual.unwrap_err().message(),
-                expected.as_str().unwrap(),
-                "{case}"
-            );
+            // The frozen text lists the providers Node knew; OpenRouter came after it.
+            let expected = expected
+                .as_str()
+                .unwrap()
+                .replace(r#"|"OPENCODE""#, r#"|"OPENCODE"|"OPENROUTER""#);
+            assert_eq!(actual.unwrap_err().message(), expected, "{case}");
         } else {
             assert_eq!(
                 serde_json::to_string(&actual.unwrap()).unwrap(),
@@ -37,6 +38,14 @@ fn ai_validation_matches_node() {
         };
         assert_eq!(result, case["result"], "{case}");
     }
+}
+
+#[test]
+fn openrouter_is_a_provider_type() {
+    let input = json!({"name":"Router","kind":"OPENROUTER","baseUrl":null,"defaultModel":"author/model","inputPricePerMTok":null,"outputPricePerMTok":null});
+    let saved: validate::ProviderInput =
+        validate::parse_body(Schema::ProviderInput, &input).unwrap();
+    assert_eq!(serde_json::to_value(saved.kind).unwrap(), "OPENROUTER");
 }
 
 #[test]
@@ -113,4 +122,59 @@ fn overflow_numbers_fail_closed_without_changing_workspace_json_semantics() {
         );
         assert!(!case["nodeResult"]["ok"].as_bool().unwrap());
     }
+}
+
+#[test]
+fn auto_pairs_settings_are_bounded() {
+    let body = |auto: Value| {
+        json!({"name":"Agent","providerId":"p","model":"m","timeframe":"15m","strategy":"",
+               "accountId":"a","intervalSec":900,"autoPairs":auto})
+    };
+    let auto = |max: Value, hours: Value, exclude: Value| {
+        body(json!({"maxPairs":max,"scanHours":hours,"exclude":exclude}))
+    };
+    let parse = |body: &Value| {
+        validate::parse_body::<validate::AgentInput>(Schema::AgentInput, body)
+            .map_err(|e| e.message().to_string())
+    };
+
+    let kept = parse(&auto(json!(5), json!(4), json!(["DOGEUSDT"]))).unwrap();
+    let settings = kept.auto_pairs.clone().unwrap();
+    assert_eq!((settings.max_pairs, settings.scan_hours), (5, 4));
+    assert_eq!(settings.exclude, ["DOGEUSDT"]);
+    assert!(kept.pairs().is_empty());
+    let short = parse(&body(json!({"maxPairs":1,"scanHours":24}))).unwrap();
+    assert!(short.auto_pairs.unwrap().exclude.is_empty());
+
+    // The pairs of the picker are not used while the agent chooses its own.
+    for symbols in [json!([]), json!(["BTCUSDT"])] {
+        let mut both = auto(json!(5), json!(4), json!([]));
+        both["symbols"] = symbols;
+        assert!(parse(&both).unwrap().pairs().is_empty());
+    }
+
+    let many: Vec<String> = (0..101).map(|n| format!("A{n}USDT")).collect();
+    for bad in [
+        auto(json!(0), json!(4), json!([])),
+        auto(json!(11), json!(4), json!([])),
+        auto(json!(2.5), json!(4), json!([])),
+        auto(json!(5), json!(2), json!([])),
+        auto(json!(5), json!("4"), json!([])),
+        auto(json!(5), json!(4), json!(["DOGEUSDT", "DOGEUSDT"])),
+        auto(json!(5), json!(4), json!(["doge"])),
+        auto(json!(5), json!(4), json!(many)),
+        // Where the scans stand is not the browser's to set.
+        body(json!({"maxPairs":5,"scanHours":4,"nextScanAt":1})),
+        body(json!({"maxPairs":5,"scanHours":4,"leaving":["BTCUSDT"]})),
+        body(json!(true)),
+        // Without it, the pairs are needed as before.
+        body(Value::Null),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+    let mut picked = body(Value::Null);
+    picked["symbols"] = json!(["BTCUSDT"]);
+    let picked = parse(&picked).unwrap();
+    assert!(picked.auto_pairs.is_none());
+    assert_eq!(picked.pairs(), ["BTCUSDT"]);
 }

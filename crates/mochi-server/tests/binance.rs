@@ -21,6 +21,7 @@ use mochi_plugin_host::PluginSource;
 use mochi_server::config::{config_from, Config};
 use mochi_server::runtime::PluginStatus;
 use mochi_server::{AppState, RuntimeHandle, RuntimeOptions};
+use mochi_store::rows;
 use mochi_vault::KdfParams;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -29,7 +30,9 @@ use tokio::io::BufReader;
 #[path = "support/exchange_harness.rs"]
 mod exchange_harness;
 
-use exchange_harness::{decision, wall_clock, Model, OkxFeed, FIFTEEN_MINUTES, OKX_PRICE};
+use exchange_harness::{
+    close_alert, decision, ip_refusals, wall_clock, Model, OkxFeed, FIFTEEN_MINUTES, OKX_PRICE,
+};
 
 const REST: &str = "https://binance.test";
 const WS: &str = "wss://binance.test";
@@ -105,7 +108,22 @@ impl public::Transport for PublicBinance {
             .unwrap_or_default();
         let price = self.price(&symbol);
         let time = wall_clock();
-        let body = if url.contains("/fapi/v1/exchangeInfo") {
+        let every = |row: fn(&str) -> Value| {
+            let symbols = self.binance.state().symbols.clone();
+            let names = symbols.iter().filter_map(|s| s["symbol"].as_str());
+            Value::Array(names.map(row).collect())
+        };
+        let body = if url.ends_with("/fapi/v1/ticker/24hr") {
+            // Every pair passes a scan's filter.
+            every(|symbol| {
+                json!({
+                    "symbol": symbol, "lastPrice": "100", "openPrice": "99", "highPrice": "102",
+                    "lowPrice": "98", "quoteVolume": "50000000",
+                })
+            })
+        } else if url.ends_with("/fapi/v1/ticker/bookTicker") {
+            every(|symbol| json!({ "symbol": symbol, "bidPrice": "100", "askPrice": "100.01" }))
+        } else if url.contains("/fapi/v1/exchangeInfo") {
             json!({ "symbols": self.binance.state().symbols.clone() })
         } else if url.contains("/fapi/v1/fundingInfo") {
             Value::Array(self.binance.state().funding.clone())
@@ -670,13 +688,7 @@ async fn binance_live_pair_waits_for_a_live_bracket_read() {
     assert_eq!(status, 200, "{live}");
     let live = live["id"].as_str().unwrap().to_string();
     assert_eq!(
-        w.send(
-            "POST",
-            &format!("/api/exchange/binance/{live}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" }))
-        )
-        .await
-        .0,
+        exchange_harness::arm(&w.state, "binance", &live).await.0,
         200
     );
     w.binance.state().brackets.insert(
@@ -1440,6 +1452,55 @@ async fn binance_paper_waits_for_one_connect() {
     w.rt.shutdown().await;
 }
 
+/// An agent that chooses its own pairs cannot choose one whose leverage limits are unknown: before
+/// a connect that is every pair, and after it those the connect did not read.
+#[tokio::test]
+async fn binance_scans_need_leverage_limits() {
+    let w = World::with(|s| s.add_symbol("AVAXUSDT", "0.001", "1", "1")).await;
+    let body = json!({ "name": "paper", "source": "LIVE", "exchange": "binance" });
+    let (status, account) = w.send("POST", "/api/accounts", Some(body)).await;
+    assert_eq!(status, 200, "{account}");
+    w.add_agent(account["id"].as_str().unwrap(), &["BTCUSDT"])
+        .await;
+    w.rt.call(|r| {
+        let mut agent = r.require_agent("agent").unwrap();
+        let auto = json!({ "maxPairs": 2, "scanHours": 4, "exclude": [] });
+        agent.auto_pairs = serde_json::from_value(auto).unwrap();
+        rows::save_agent(r.connection(), &agent).unwrap();
+    })
+    .await
+    .unwrap();
+    let agent = || async {
+        w.rt.call(|r| r.require_agent("agent").unwrap())
+            .await
+            .unwrap()
+    };
+    // The feed is up and has listed Binance's contracts.
+    w.binance_quote("BTCUSDT").await;
+    w.cycle().await;
+    let now = agent().await;
+    assert_eq!(now.symbols, ["BTCUSDT"]);
+    let why = "Binance has not reported any leverage limits yet. Connect a Binance account once to read them.";
+    assert_eq!(now.auto_pairs.unwrap().problem.as_deref(), Some(why));
+
+    w.connect_demo().await;
+    let picks = json!({ "picks": [
+        { "symbol": "AVAXUSDT", "reason": "x" }, { "symbol": "SOLUSDT", "reason": "x" },
+    ]});
+    w.answer(picks.to_string());
+    w.cycle().await;
+    let now = agent().await;
+    assert_eq!(now.auto_pairs.unwrap().problem, None);
+    assert_eq!(now.symbols, ["SOLUSDT"]);
+    let prompts = w.prompts();
+    let scan = prompts.iter().find(|p| p.contains("Free slots")).unwrap();
+    assert!(
+        scan.contains("SOLUSDT") && !scan.contains("AVAXUSDT"),
+        "{scan}"
+    );
+    w.rt.shutdown().await;
+}
+
 /// A pending pair outside the built-in list is still tracked by the Binance feed, so an agent
 /// holding a position there gets a quote and its CLOSE runs to a reduce-only exit, never stopping
 /// at "No quote available yet". The web's Binance quotes still leave the pair out.
@@ -1567,13 +1628,7 @@ async fn binance_saved_key_reconnects_disarmed() {
             r#"{{"apiKey":"{API_KEY}","secretKey":"{SECRET_KEY}","environment":"BINANCE_LIVE"}}"#
         )
     );
-    let (status, _) = w
-        .send(
-            "POST",
-            &format!("/api/exchange/binance/{id}/arm"),
-            Some(json!({ "confirmation": "TRADE REAL MONEY" })),
-        )
-        .await;
+    let (status, _) = exchange_harness::arm(&w.state, "binance", &id).await;
     assert_eq!(status, 200);
     assert_eq!(w.statuses().await[0]["armed"], true);
 
@@ -1683,15 +1738,38 @@ async fn okx_and_bybit_routes_unchanged() {
     w.rt.shutdown().await;
 }
 
-/// The launcher's notes saying an exchange refused the key's IP: (title, body).
-async fn ip_refusals(rt: &RuntimeHandle) -> Vec<(String, String)> {
-    rt.call(|r| r.desktop_notes(0))
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|n| n.title.contains("refused the key's IP"))
-        .map(|n| (n.title, n.body))
-        .collect()
+/// A Demo account with a long of 0.001 BTC at 75,000, synced only when the test says so.
+async fn with_a_long() -> World {
+    let w = World::new().await;
+    let id = w.connect_demo().await;
+    w.rt.suspend_periodic_okx_sync_for_test().await.unwrap();
+    let (status, answer) = w.order(&id, "entry").await;
+    assert_eq!(status, 200, "{answer}");
+    w
+}
+
+/// Binance keeps no closed positions, but each fill says what it realized. The alert adds up the
+/// closing fills, here two at two prices, and says the fees are not taken off.
+#[tokio::test]
+async fn binance_close_alert_adds_up_the_closing_fills() {
+    let w = with_a_long().await;
+    w.binance.outside_trade("BTCUSDT", "BUY", "0.001");
+    let body = close_alert(&w.rt, || {
+        for price in ["76000", "77000"] {
+            w.binance.set_price("BTCUSDT", price);
+            w.binance.outside_trade("BTCUSDT", "SELL", "0.001");
+        }
+    })
+    .await;
+    for part in [
+        "Realized PnL (before fees): +3 USDT · ",
+        " · Size: 0.002 · ",
+        " · Exit price: 76,500 · ",
+        " · Closing fee: 0.",
+    ] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
+    w.rt.shutdown().await;
 }
 
 #[tokio::test]

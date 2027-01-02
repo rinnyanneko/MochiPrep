@@ -8,6 +8,7 @@ import { VenueBadge } from '@/components/trading';
 import { exchangeName } from '@/lib/venue';
 import { Badge, Button, Card, CardHeader, EmptyState, Segmented, Table } from '@/components/ui';
 import { arenaCsv } from '@/lib/arenaCsv';
+import { pairsLabel } from '@/lib/auto-pairs';
 import { ARENA_VIEWS, arenaView, compareArenaRows, isExchangeView, isOpenOnlyView, type ArenaView } from '@/lib/arena';
 import { money, pct, pnlClass, signedMoney } from '@/lib/format';
 import { oneOf, useRemembered } from '@/lib/remembered';
@@ -60,6 +61,7 @@ export function chartNote(charted: number, view: ArenaView): string {
 
 export function ArenaPage() {
   const arena = useApp((s) => s.arena);
+  const agents = useApp((s) => s.agents);
   const globalSource = useApp((s) => s.source);
   const setPage = useApp((s) => s.setPage);
   const [view, setView] = useRemembered<ArenaView>('arena.view', globalSource, oneOf(ARENA_VIEWS));
@@ -84,6 +86,8 @@ export function ArenaPage() {
       })),
     [arena, view],
   );
+  // A row does not say whether its agent chooses its own pairs; the agent does.
+  const pairs = (r: ArenaRow) => pairsLabel({ autoPairs: agents.find((a) => a.id === r.agentId)?.autoPairs, symbols: r.symbols });
   const capitals = new Set(charted.map((r) => Number(r.initialBalance)));
 
   return (
@@ -156,7 +160,7 @@ export function ArenaPage() {
                       )}
                       {r.historyUnavailable && <Badge tone="warn">{r.historyUnavailable}</Badge>}
                     </span>
-                    <span className="block truncate text-xs text-ink-3" title={r.symbols.join(', ')}>{r.symbols.join(', ')}</span>
+                    <span className="block truncate text-xs text-ink-3" title={pairs(r).title}>{pairs(r).text}</span>
                   </td>
                   <td className="text-ink-2">{r.providerName}<span className="block text-xs text-ink-3">{r.model}</span></td>
                   <td className="num text-right">

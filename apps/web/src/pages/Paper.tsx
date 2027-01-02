@@ -592,7 +592,8 @@ function OrderTicket({ account, symbol, positions, instrument, specs, notTradabl
       </Field>}
       {!reduceOnly && (
         <div className="grid grid-cols-2 gap-2">
-          <Field label={t('Stop loss')}><Input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} placeholder={t('Optional')} /></Field>
+          {/* The server refuses an exchange entry without a stop, on demo and real accounts alike. */}
+          <Field label={t('Stop loss')}><Input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} placeholder={exchange ? t('Required') : t('Optional')} /></Field>
           <Field label={t('Take profit')}><Input inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} placeholder={t('Optional')} /></Field>
         </div>
       )}

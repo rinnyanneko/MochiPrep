@@ -99,6 +99,11 @@ pub struct NativeProtection {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[schemars(extend("default" = true))]
     pub trailing_spread: bool,
+    /// The exchange holds several trailing stops on one position at once, each an order of its own
+    /// with its own size and activation price, and all of them only ever close it. Absent is
+    /// false, and false is left out when written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trailing_stages: bool,
 }
 
 /// The most rows each paged call returns; a shorter page is the last.
@@ -119,6 +124,10 @@ pub struct FeedInfo {
     /// not tradable, until a bracket read completes it. Absent is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instruments_partial: bool,
+    /// The feed answers `market_summary`: prices, 24-hour turnover and listing time of every
+    /// tradable contract at once. Absent is false, and the core then never asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub market_summary: bool,
 }
 
 /// How the exchange's own instrument id follows from a symbol. The engine asks synchronously, so

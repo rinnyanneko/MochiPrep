@@ -70,6 +70,13 @@ pub struct ClosePosition {
 /// refusal is a 400 with its reason, secrets removed.
 pub trait ExecutionEngine: Send + Sync {
     fn place_order(&self, request: OrderRequest) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
+    /// An agent's entry, whose quantity was worked out to lose at most `risk_pct` percent of the
+    /// equity at its stop loss.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>>;
     fn reduce_position(
         &self,
         _request: OrderRequest,
@@ -142,6 +149,12 @@ pub(super) struct ExchangeSession {
     pub exchange: ExchangeId,
     pub environment: Environment,
     pub armed: Arc<AtomicBool>,
+    /// Names the session and its ceilings to the web app, which sends it back to arm: a new
+    /// session has a new one, and so has a session whose ceilings changed, so the same id always
+    /// means the ceilings shown with it. Random rather than counted: a count starts from zero
+    /// again after a restart, when a page left open could name a session that is gone and match
+    /// the one that took its place.
+    pub shown_id: String,
     /// The key's values (Node's `session.secrets`; for OKX the key, secret and passphrase), so
     /// every text that leaves the runtime has them removed. Wiped when the session goes.
     pub secrets: Vec<Zeroizing<String>>,
@@ -187,6 +200,11 @@ impl SessionLink {
     }
 }
 
+/// A new [`ExchangeSession::shown_id`].
+pub(super) fn new_shown_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 impl ExchangeSession {
     fn retire(self) -> Vec<UnsentOrder> {
         let unsent = self.engine.retire();
@@ -204,13 +222,6 @@ pub(super) fn exchange_of(venue: &AccountVenue) -> Option<(ExchangeId, Environme
             environment,
         } => Some((exchange.clone(), *environment)),
     }
-}
-
-/// Trailing stages are paper only so far.
-pub(super) fn stages_unavailable(exchange: &str) -> ApiError {
-    ApiError::bad_request(format!(
-        "Staged trailing stops are not available on {exchange} yet."
-    ))
 }
 
 /// Node's `new OkxExecutionEngine({...})` for one account on `exchange`, trading through `venue`.
@@ -552,6 +563,15 @@ impl ExecutionEngine for PaperExecution {
         })
     }
 
+    /// A paper account has no ceilings that could change under the order.
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        _risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        self.place_order(request)
+    }
+
     fn cancel_order(&self, order_id: String) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async move {
             self.runtime
@@ -762,6 +782,19 @@ impl ExchangeExecution {
         self.answer(result).await
     }
 
+    /// Refuses trailing stages where the account cannot have them, before anything is sent.
+    async fn allow_stages(&self, account_id: &str) -> Result<(), ApiError> {
+        let id = account_id.to_string();
+        match self
+            .runtime
+            .call(move |r| r.stages_refusal_of(&id))
+            .await??
+        {
+            Some(refusal) => Err(ApiError::bad_request(refusal)),
+            None => Ok(()),
+        }
+    }
+
     /// Invalidates the exchange status when a submit or a protection edit changed the fills
     /// without a working stop (`before` is the list it started from), so the account row's
     /// warning shows or clears now rather than at the next sync.
@@ -781,13 +814,24 @@ impl ExecutionEngine for ExchangeExecution {
         Box::pin(async move {
             // The risk engine refuses these first; an entry must never go out without its exits.
             if !request.trailing_stages.is_empty() {
-                let name = self
-                    .runtime
-                    .call(move |r| r.exchange_name_of(&request.account_id))
-                    .await?;
-                return Err(stages_unavailable(&name));
+                self.allow_stages(&request.account_id).await?;
             }
             self.submit(self.engine.place_order(request)).await
+        })
+    }
+
+    fn place_sized_order(
+        &self,
+        request: OrderRequest,
+        risk_pct: f64,
+    ) -> BoxFuture<'_, Result<OrderResult, ApiError>> {
+        Box::pin(async move {
+            // As in `place_order`.
+            if !request.trailing_stages.is_empty() {
+                self.allow_stages(&request.account_id).await?;
+            }
+            self.submit(self.engine.place_sized_order(request, risk_pct))
+                .await
         })
     }
 
@@ -875,16 +919,12 @@ impl ExecutionEngine for ExchangeExecution {
         meta: ProtectionMeta,
     ) -> BoxFuture<'_, Result<ProtectionResult, ProtectionFailure>> {
         Box::pin(async move {
-            if meta.stages.as_ref().is_some_and(|s| !s.is_empty())
-                || !protection.trailing_stages.is_empty()
-            {
-                let id = account_id.clone();
-                let name = self
-                    .runtime
-                    .call(move |r| r.exchange_name_of(&id))
+            // Stages asked for, not those a change leaves in place. Removing them is always
+            // allowed.
+            if meta.stages.as_ref().is_some_and(|s| !s.is_empty()) {
+                self.allow_stages(&account_id)
                     .await
                     .map_err(ProtectionFailure::refused)?;
-                return Err(ProtectionFailure::refused(stages_unavailable(&name)));
             }
             // An edit can place a stop that covers an unprotected fill, or have one refused.
             let before = self.engine.unprotected_fills();
@@ -899,6 +939,7 @@ impl ExecutionEngine for ExchangeExecution {
                             trailing_stop: meta.keep_trailing,
                             take_profit: meta.keep_take_profit,
                         },
+                        stages: meta.stages,
                         agent_id: meta.agent_id,
                         decision_id: meta.decision_id,
                         checked: meta.checked,
@@ -1013,6 +1054,7 @@ impl RuntimeHandle {
                 exchange,
                 environment,
                 armed: flag,
+                shown_id: new_shown_id(),
                 secrets,
                 was_healthy: true,
                 failing: None,

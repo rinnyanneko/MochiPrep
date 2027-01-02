@@ -63,7 +63,7 @@ fn mark(positions: &[Position], symbol: &str) -> String {
 }
 
 fn pairs(a: &rows::Agent) -> Vec<String> {
-    if a.symbols.is_empty() {
+    if a.symbols.is_empty() && a.auto_pairs.is_none() {
         vec![a.symbol.clone()]
     } else {
         a.symbols.clone()
@@ -251,5 +251,29 @@ impl Runtime {
             }
             watch.seen.insert(leg, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_agent_that_chose_no_pairs_watches_none() {
+        let mut agent = json!({
+            "id": "a", "name": "A", "providerId": "p", "model": "m", "symbol": "",
+            "timeframe": "1m", "strategy": "", "accountId": "acct", "risk": {},
+            "intervalSec": 60, "executionMode": "SIGNAL", "useNews": false,
+            "allowTrailingStop": false, "status": "IDLE", "running": false, "nextRunAt": null,
+            "lastRunAt": null, "statusDetail": null, "consecutiveErrors": 0, "isDemo": false,
+            "createdAt": 1, "autoPairs": {"maxPairs": 3, "scanHours": 4, "exclude": []}
+        });
+        let auto: rows::Agent = serde_json::from_value(agent.clone()).unwrap();
+        assert_eq!(pairs(&auto), Vec::<String>::new());
+        agent["symbol"] = json!("BTCUSDT");
+        agent.as_object_mut().unwrap().remove("autoPairs");
+        let picked: rows::Agent = serde_json::from_value(agent).unwrap();
+        assert_eq!(pairs(&picked), ["BTCUSDT"]);
     }
 }

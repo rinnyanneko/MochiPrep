@@ -134,6 +134,7 @@ async fn openai_family_paths_reserved_headers_json_modes_and_tokens() {
         ProviderKind::OpenaiCompatible,
         ProviderKind::Deepseek,
         ProviderKind::Opencode,
+        ProviderKind::Openrouter,
     ] {
         let (base, captured, task) = serve(vec![success()]).await;
         let p =
@@ -180,7 +181,7 @@ async fn anthropic_path_body_headers_and_text_blocks() {
     assert_eq!(headers["anthropic-version"], "2023-06-01");
     assert_eq!(
         *body,
-        json!({"model":"model/with space","max_tokens":2048,"system":"system","messages":[{"role":"user","content":"user"}]})
+        json!({"model":"model/with space","max_tokens":4096,"system":"system","messages":[{"role":"user","content":"user"}]})
     );
     task.abort();
 }

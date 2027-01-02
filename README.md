@@ -14,7 +14,7 @@ Download the build for your system from the [latest GitHub release](https://gith
 
 | System | Download |
 | --- | --- |
-| Windows | `.msi` or the NSIS `.exe` installer |
+| Windows | `.exe` installer, one per CPU type. It shows the license, then asks who to install for (only you, or everyone on the computer) and where |
 | macOS | `.dmg`, one per CPU type (Apple silicon or Intel) |
 | Linux | `.deb` (`sudo apt install ./MochiPrep_*.deb`) or `.AppImage` (`chmod +x MochiPrep_*.AppImage`, then run it) |
 
@@ -61,7 +61,7 @@ pnpm build
 pnpm start
 ```
 
-Then open <http://localhost:8787>. The release server embeds the UI and listens on `127.0.0.1` only.
+Then open <http://localhost:8787>. The release server embeds the UI and listens on `127.0.0.1` only. The [RSS feed](docs/RSS.md), if you turn it on, has a port of its own that your network can reach.
 
 To run it in Docker instead, see [Self-hosting with Docker](docs/SELF_HOSTING.md). The image is built from source with `docker compose up -d`.
 
@@ -82,6 +82,7 @@ Add a provider in **Settings > AI**, paste its key, and pick it when you create 
 - Google Gemini
 - DeepSeek
 - OpenCode
+- OpenRouter
 
 Step-by-step instructions for getting each key are in [How to get API keys](docs/API_KEYS.md).
 
@@ -103,18 +104,45 @@ To correct an agent, type a message in the box on its card and press **Send**, f
 
 **Trail instead of take profit** makes an agent exit winners with a trailing stop rather than a fixed target. Every new position must carry a trailing stop with an activation price on the profitable side of the entry, so the stop only starts following the price once the trade is in profit, and no take profit. A stop loss is still required, even with **Require a stop loss** off, and it still sizes the trade. A decision that breaks this is refused by the risk checks, not changed. Turning it on also allows trailing stops for that agent. Positions that already have a take profit keep it, but the agent cannot set a new one.
 
-**Staged trailing exit** makes an agent leave a position in stages, with up to five trailing stops that all rest at once, instead of a fixed target. The first closes the whole position and starts at once; the later ones can start once the trade is in profit and close a part or all of it with a tighter distance. You choose an exact number of stages, or a maximum and let the agent pick. It works only on paper and replay accounts for now, and cannot be combined with **Trail instead of take profit**. It changes how wins and losses are spread; it does not promise better results. You can also set several trailing stops on a paper position yourself, from its pencil button. See [Paper engine](docs/PAPER_ENGINE.md#several-trailing-stops-at-once).
+**Staged trailing exit** makes an agent leave a position in stages, with up to five trailing stops that all rest at once, instead of a fixed target. The first closes the whole position and starts at once; the later ones can start once the trade is in profit and close a part or all of it with a tighter distance. You choose an exact number of stages, or a maximum and let the agent pick. It works only on paper, replay and OKX accounts for now, has never run on OKX itself, and cannot be combined with **Trail instead of take profit**. It changes how wins and losses are spread; it does not promise better results. You can also set several trailing stops on such a position yourself, from its pencil button. See [Paper engine](docs/PAPER_ENGINE.md#several-trailing-stops-at-once).
 
 Each agent has one of two modes:
 
 - **Suggest to me** (the default for new agents). The agent shows its entry, stop and target on the chart and in a list. Nothing is ordered until you accept. Accepting runs the risk checks again and resizes the order at current prices. Suggestions expire after one agent interval.
 - **Trade automatically.** The agent places approved orders without asking you first.
 
+### Let an agent choose its pairs
+
+Press **AUTO**, the first button among the pairs in the agent form, and the agent picks its own pairs from everything its exchange lists. You set three things: the most pairs it may have at once, how often it looks again (every 1, 4, 12 or 24 hours), and pairs it must never choose.
+
+Each look starts with fixed rules. A pair stays only if it is crypto, was listed at least 30 days ago, traded at least 10 million USDT in the last 24 hours, and has a bid/ask spread of at most 0.05%. Pairs that another agent already has on the same account, or that the account already holds, are left out, and so are built-in pairs you removed from OKX's list. The agent's own model then picks from at most 25 of the rest, plus the agent's current pairs, by the agent's strategy notes. That is one more AI call for each look. If nothing suits, the agent has no pairs and opens nothing until the next look.
+
+A pair that is dropped while a position or an entry order is still open on it stays with the agent, which can only protect or close it, and leaves once nothing is open. Choosing pairs never places an order: every trade still comes from a normal cycle and goes through the same risk checks and limits. When a look fails, the agent keeps the pairs it had, and its card says why.
+
+The agent's card and the Arena show **AUTO** where the pairs would be; hover it to see them. Each look is also an entry in the agent's decisions, with what was picked, kept or dropped, and why. **Scan now** in that entry looks again at once. The reasons are the model's own words and are not checked, and pairs an agent picks are not more likely to do well than yours.
+
+AUTO works only on live paper accounts for now, not on Demo or real accounts, and not in the replay. The exchange's plugin must be installed and recent enough. On Binance an agent chooses only among pairs whose leverage limits have been read, which happens for the pairs on your list once you connect a Binance account (Demo or real).
+
 ## Agent templates
 
-A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
+A template is a saved set of agent settings: strategy instructions, timeframe, schedule, execution mode, news, trailing stops and risk limits. It can also carry a risk level, **Low**, **Medium** or **High**, to choose by. The level is only a label: the risk limits are what holds an agent. When you create an agent, pick one under **Start from template** to fill in the form, then change anything you like before saving. The template only fills in the form. The agent's limits are checked when it is created, and every order still goes through the risk checks. Provider, model, pair and account are chosen per agent, so templates do not store them.
 
-MochiPrep includes seven built-in templates: **Conservative**, **Balanced**, **Trend following**, **Range reversion**, and three 10x ones: **High leverage**, **High leverage trailing** (exits by trailing stop) and **High leverage trailing + news** (also reads headlines). They are starting points, not proven strategies. All of them use Suggest mode, require a stop loss, and keep risk per trade and the daily loss at or below the defaults. The first four also keep leverage at or below the default; the 10x ones use less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more.
+MochiPrep includes eight built-in templates. They are starting points, not proven strategies. All of them use Suggest mode and require a stop loss.
+
+| Risk level | Template | Trades | Leverage, risk per trade, daily loss |
+| --- | --- | --- | --- |
+| Low | Conservative | 1h trend pullbacks, fixed target | 2x, 0.25%, 1% |
+| Low | Balanced | 15m trend pullbacks, fixed target | 3x, 0.5%, 2% |
+| Medium | Trend following | 1h breakouts with the trend, one trailing stop | 5x, 1%, 3% |
+| Medium | Trend pullback | 1h trend pullbacks, fixed target | 10x, 0.5%, 2% |
+| Medium | Staged pullback | 1h trend pullbacks, three trailing stages | 10x, 0.5%, 2% |
+| Medium | Fast staged pullback | 15m trend pullbacks with looser entries, three trailing stages | 10x, 1%, 3% |
+| High | Range reversion | 5m, from the edges of a range, fixed target | 10x, 2%, 6% |
+| High | Staged breakout | 15m breakouts, three trailing stages, up to three positions | 10x, 2%, 6% |
+
+A built-in is Low when none of its limits is above what a new agent starts with, Medium with more leverage or up to 1% per trade and 3% a day, and High above that. Higher leverage uses less margin for the same risk, since the stop distance sizes the position, but a fast move past the stop costs more. Ten losing trades in a row take about 5% of the account at 0.5% per trade, 10% at 1% and 18% at 2%. The staged ones work on paper and OKX accounts. An exchange account's own limits in Settings still cap whatever a template asks for. To have any template read headlines, turn on **Read recent news headlines** in the form.
+
+You need not explain the switches in the strategy instructions. Trailing stops, staged exits, news and learning from past trades each add their own rules to what the model is told. With a staged exit, the model is told to read a stop distance in your instructions as the first stage and a target as the start of the last one.
 
 Open **AI > Agents > Templates** to manage them:
 
@@ -139,6 +167,8 @@ Each exchange has its own pair list, and the same symbol on two exchanges is two
 
 You can remove any pair there, the built-in ones too, unless an agent, an open position or an open order on that exchange uses it. One pair always stays. A removed pair leaves the pair lists, its prices are no longer followed, and new orders and agents on it are refused. Add it again, or press **Restore built-in pairs**, to get it back. It also comes back by itself if a connected account turns out to hold a position on it, or an open order placed by MochiPrep, so you can always close it. An unfilled order you placed in the exchange's own app does not bring it back until it fills. At least one pair always stays in the list.
 
+An agent on **AUTO** adds the pairs it picks to its exchange's list, where they are marked **AUTO**. Such a pair leaves the list by itself once no agent, position or order uses it; while a Demo or real account on that exchange is disconnected it stays, since that account may hold it. Add it yourself to keep it.
+
 ## Trading Arena
 
 The arena (**AI > Arena**) ranks agents side by side, in five views: **Historical replay**, **Live paper** (live prices, paper accounts), **OKX**, **Bybit** and **Binance** (Demo Trading and real accounts). Paper agents chart their account's equity. Exchange agents chart their own P&L since they were made instead, since deposits and transfers move an exchange account's equity. An exchange agent that shares a pair with another agent on the same account has no P&L of its own. The Bybit view counts open positions only: closed Bybit positions cannot be rebuilt from Bybit's closed-PnL records, so they are not in its results. The Binance view counts open positions only too, since Binance keeps no record that rebuilds a closed position. **Export CSV** on the leaderboard gives the view's rows as a CSV file you can download or copy, in leaderboard order.
@@ -151,17 +181,27 @@ The same card sets your words for direction (LONG / SHORT, BUY / SELL, the local
 
 ## Notifications
 
-In **Settings > Notifications**, add a Discord webhook, or use the [Telegram bot](docs/TELEGRAM.md) or [Discord bot](docs/DISCORD.md) plugin described below, to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing. MochiPrep can also tell you when an agent suggests a trade (live data only, not replays) and when an exchange refuses your API key because of your IP address, which happens when your home IP changes. That alert comes from the regular sync and from reconnecting a saved key; connecting by hand shows the exchange's error on the page instead. It names the IP the exchange saw when its error says it (OKX and Binance do; Bybit does not). If you allow it, MochiPrep then asks `api.ipify.org` for this computer's public IP instead and says it was looked up, since it may not be the address the exchange saw; this is off until you turn it on.
+In **Settings > Integrations**, set up a Discord webhook or an [RSS feed](docs/RSS.md), or use the [Telegram bot](docs/TELEGRAM.md) or [Discord bot](docs/DISCORD.md) plugin described below, to hear about events away from the screen: an agent auto-pausing, a lost exchange sync, a saved key that cannot reconnect, and an exchange position opening, changing size or closing, or left without an exit that its entry asked for. MochiPrep can also tell you when an agent suggests a trade (live data only, not replays) and when an exchange refuses your API key because of your IP address, which happens when your home IP changes. That alert comes from the regular sync and from reconnecting a saved key; connecting by hand shows the exchange's error on the page instead. It names the IP the exchange saw when its error says it (OKX and Binance do; Bybit does not). If you allow it, MochiPrep then asks `api.ipify.org` for this computer's public IP instead and says it was looked up, since it may not be the address the exchange saw; this is off until you turn it on.
 
-For each event, choose **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for the Discord webhook and each place a plugin posts to, separately. **Ping** mentions the Discord user ids you list, so your phone rings; in a private chat with a plugin's bot, **On** arrives silently and **Ping** with sound. Use **Send test** to check them. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
+In **Settings > Notifications**, choose for each event **Off** or **On** for the desktop, and **Off**, **On** or **Ping** for the Discord webhook and each place a plugin posts to, separately. The RSS feed has **Off** and **On**. **Ping** mentions the Discord user ids listed on the webhook's page, so your phone rings; in a private chat with a plugin's bot, **On** arrives silently and **Ping** with sound. Use **Send test** to check them. Alerts are sent from your computer, so only while MochiPrep is running and online. A position alert says what happened to the position, not why: it does not tell a fill from a stop, a take-profit or a trade you made yourself.
 
-**Settings > Integrations** runs plugins that connect MochiPrep to a chat platform, for example as a bot that can write to you privately. A plugin can post these notifications and, if you allow it, take commands from the people you list: show accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app. The official ones are a [Discord bot](docs/DISCORD.md) and a [Telegram bot](docs/TELEGRAM.md) of your own, which you install there; it runs on your computer, so it works only while MochiPrep does. Anyone who wants to write another can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md). An integration plugin runs as you, with no sandbox, so install only ones you trust. One that passes on your commands also passes on your confirmations, so it could confirm one itself.
+The alert of a close leads with the **realized PnL** and adds the size, the entry and exit price, the leverage and, where the exchange reports them, the fees, the funding, how long it was held, and a liquidation or auto-deleveraging. The figures are the exchange's own, never an estimate, so the alert can take up to about 20 seconds while MochiPrep waits for them. If they do not come, or cannot be told apart from another trade on the same pair, it is sent without them and says so. OKX and Bybit report the result after fees. On Binance it is the sum of the closing fills before fees, with the closing fee beside it when it was paid in USDT.
+
+On an exchange, a take profit or trailing stop beside a fixed stop is sent only after the entry has filled. If it then cannot be placed, an alert says which exit is missing, why, and which stop loss is still in force. MochiPrep does not send it again, so set it on the position by hand if you still want it.
+
+The **RSS feed** holds the newest 100 notifications for a reader on this computer or on your own network. It is off until you turn it on. Its link holds a key, and anyone on your network who has the link can read the feed, unencrypted, so use it only on a network you trust. MochiPrep does not put it on the internet. See [the guide](docs/RSS.md).
+
+**Settings > Integrations** also runs plugins that connect MochiPrep to a chat platform, for example as a bot that can write to you privately. A plugin can post these notifications and, if you allow it, take commands from the people you list: show accounts, positions, agents, trades and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app. MochiPrep's own are a [Discord bot](docs/DISCORD.md) and a [Telegram bot](docs/TELEGRAM.md) of your own, which you install there; it runs on your computer, so it works only while MochiPrep does. Anyone who wants to write another can start from the [integration plugin protocol](docs/INTEGRATION_PROTOCOL.md). An integration plugin runs as you, with no sandbox, so install only ones you trust. One that passes on your commands also passes on your confirmations, so it could confirm one itself.
 
 The desktop app also shows the same events as system notifications, with no setup and with its window closed. Turn this off, or send a test, in **Settings > General > Desktop**. If the test does not appear, check that your system allows notifications from MochiPrep. A browser without the desktop app shows none.
 
 ## News
 
-On live data, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first. Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
+On live data, an agent can read recent headlines from RSS feeds. Turn this on per agent, and choose feeds in **Settings > AI**. Agents see up to 8 headlines from the last 24 hours, with headlines about their coin first.
+
+Events outside crypto move it too, so up to three of the eight places are kept for the economy. The Federal Reserve's monetary policy releases and CNBC Economy are on from the start; the European Central Bank and the SEC are there to turn on. The Federal Reserve's own titles say that a decision is out, not what it was, so CNBC is there for the result. An agent that reads news is told to compare each headline with how the price has already moved, never to guess a result, and to wait for closed candles after such an event. It has no calendar of coming events, so it cannot step aside before one.
+
+Headlines are untrusted input: they can be wrong, or written to mislead an AI. The risk checks still limit every order, but they cannot tell a misled decision from a sound one. On a real account, use Suggest mode when news is on.
 
 ## Learning from past trades
 
@@ -169,7 +209,7 @@ An agent normally starts every decision from nothing. Turn on **Learn from past 
 
 ## Trading on OKX
 
-Connect an account in **Settings > Exchanges**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md).
+Connect an account in **Settings > Exchanges**, using Demo Trading or a real account. Your OKX key needs **Trade** permission and must **not** have Withdraw permission. Keys that can withdraw are refused. Step-by-step instructions are in [How to get API keys](docs/API_KEYS.md), and the safety rules are in [Exchanges and OKX](docs/EXCHANGES.md). The account's own limits cap every order from you or an agent, starting at 100 USDT per order. Change them at any time with **Ceilings** on the account's row, or from the form of an agent on that account.
 
 ## Trading on Bybit
 
@@ -183,9 +223,10 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 - MochiPrep keeps its database and launcher settings in your operating system's application data folder. Only your user account should be able to read them. See [the launcher guide](docs/LAUNCHER.md#where-things-live).
 - **AI keys** are unencrypted unless you set a master password. Anyone who can read the database, including backups and copies, can read unencrypted keys. Do not keep the data folder in iCloud, Dropbox or other sync folders.
-- **Notification channels** (a Discord webhook URL) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token.
+- **Notification channels** (a Discord webhook URL) are stored like AI keys: unencrypted unless you set a master password, and never shown in the browser. So are an integration plugin's settings, such as its bot token. The RSS feed's link is stored the same way and shown when you ask for it; the notifications the feed holds are stored unencrypted, as your trades are.
 - **Exchange keys** (OKX, Bybit and Binance) are kept only in memory by default, so they are gone after a restart. You can save them encrypted with your master password when you connect.
 - Keys are never sent to a model or shown in the browser.
+- If you turn on the RSS feed, devices on your network that have its link can read it from your computer.
 - Requests leave your computer only to the AI provider you chose, to OKX, Bybit and Binance when you use them (the OKX public feed also serves live prices, OKX's replay history and OKX paper accounts; a paper account or replayed pair on Bybit or Binance reads that exchange's public feed), to the news feeds you turned on, to Discord or Telegram when you set up notifications, to the sites an integration plugin you installed connects to, and to `api.ipify.org` only if you turn on the public IP lookup.
 
 ## Current limits
@@ -194,7 +235,7 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 - OKX order handling is tested against a simulated exchange. The developer has tried it on a real account and found no problems, but that trial did not check every unverified point. See [Exchanges and OKX](docs/EXCHANGES.md) for what is still unverified.
 - Paper trading uses one maintenance rate per pair, while exchanges use tiers: 0.5% on OKX and Bybit, and on Binance the rate of its first bracket. Simulated liquidation is less accurate on small coins and large positions.
 - Paper fills, funding and liquidation are simplified. There is no order-book queue, partial liquidity, cross margin, or exact exchange-matching liquidation.
-- Several trailing stops on one position work only on paper and replay accounts.
+- Several trailing stops on one position work only on paper, replay and OKX accounts. On OKX they have been tested only against a simulated exchange, never on Demo Trading or a real account, though a real account can use them. See the [checks to do first](docs/EXCHANGES.md#several-trailing-stops-on-okx).
 - Trailing stops and other protection changes on OKX have not been verified on OKX Demo Trading.
 - Bybit has no trailing stops, and its closed positions are not counted in the Arena.
 - The Discord and Telegram plugins have only been run against a simulated Discord and Telegram, never the real ones.
@@ -204,12 +245,16 @@ Install the Binance plugin in **Settings > Exchanges**, then connect a USDⓈ-M 
 
 ## Memory
 
-Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The release notes list the numbers. The budgets are split:
+Every release is measured on Windows x86_64 with the interface closed and the live OKX feed connected. The budgets are split:
 
 - the backend (`mochi-server`) must stay at or under 32 MiB of working set;
 - each exchange plugin process must stay at or under 20 MiB. The OKX plugin, which delivers the live feed, is one such process.
 
 The total of the backend and its plugins is reported but not gated. Each plugin is its own process, and a working set counts the shared libraries a process maps (TLS, HTTP, the async runtime) in every process that maps them, so the sum counts that shared code more than once. Measure it yourself with `node scripts/measure-memory.mjs --binary <mochi-server> --plugin <okx .mochiplugin> --gate` after a release build.
+
+## Not affiliated
+
+MochiPrep is not affiliated with OKX, Bybit, Binance, Discord or Telegram. Its plugins for them show **By MochiPrep**: MochiPrep makes and signs them, those companies do not.
 
 ## License
 
@@ -223,6 +268,7 @@ Charts use [TradingView Lightweight Charts](https://www.tradingview.com/lightwei
 - [Exchanges, OKX, Bybit and Binance](docs/EXCHANGES.md)
 - [Use MochiPrep from Discord](docs/DISCORD.md)
 - [Use MochiPrep from Telegram](docs/TELEGRAM.md)
+- [Read your notifications in an RSS reader](docs/RSS.md)
 - [Plugin protocol](docs/PLUGIN_PROTOCOL.md)
 - [Integration plugin protocol](docs/INTEGRATION_PROTOCOL.md)
 - [How paper trading works](docs/PAPER_ENGINE.md)

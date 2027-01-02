@@ -1,6 +1,6 @@
 # Use MochiPrep from Discord
 
-The official Discord plugin runs a bot of your own. It posts your notifications to a private chat or a channel, and takes commands from the people you list: see accounts, positions, agents and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app.
+MochiPrep's Discord plugin runs a bot of your own. Discord does not make it, and MochiPrep is not affiliated with Discord. It posts your notifications to a private chat or a channel, and takes commands from the people you list: see accounts, positions, agents and charts, pause or stop agents, and, after a confirmation, start agents, close positions and execute suggestions. Arming an account, limits and keys stay in the app.
 
 The bot runs on your computer. It works only while MochiPrep is running and online there. Nobody else runs a server for it, and MochiPrep's authors cannot see it.
 

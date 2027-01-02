@@ -3,15 +3,10 @@ import { useState } from 'react';
 import { DEFAULT_SYMBOLS, INSTRUMENTS, isDefaultSymbol, type ExchangePluginList, type InstrumentSpecification } from '@mochiprep/shared';
 import { api } from '@/lib/api';
 import { attempt, useApp, useAssetKinds, useExchangeInstruments, usePairLists, usePendingInstruments, useQuery, type PairList } from '@/store';
+import { AUTO, pairSymbol } from '@/lib/auto-pairs';
 import { assetKindLabel, assetKindOf, groupByKind } from '@/lib/assets';
 import { Badge, Button, Card, CardHeader, Input, Segmented } from './ui';
 import { t } from '@/lib/i18n';
-
-/** Accepts ada, ADA, ADAUSDT or ADA-USDT-SWAP. */
-const normalize = (text: string) => {
-  const base = text.trim().toUpperCase().replace(/-USDT(-SWAP)?$/, '').replace(/USDT$/, '');
-  return `${base}USDT`;
-};
 
 export function PairsCard() {
   const shared = useApp((s) => s.symbols);
@@ -22,6 +17,7 @@ export function PairsCard() {
   const exchange = own?.exchange ?? 'okx';
   const name = own?.name ?? 'OKX';
   const symbols = own?.symbols ?? shared;
+  const byAgent = lists.find((l) => l.exchange === exchange)?.agentAdded ?? [];
   const on = own ? `?exchange=${exchange}` : '';
   const { specs: ownSpecs } = useExchangeInstruments(own?.exchange);
   const { pending } = usePendingInstruments(own?.exchange);
@@ -39,7 +35,7 @@ export function PairsCard() {
   const add = async () => {
     const typed = text;
     setBusy(true);
-    const spec = await attempt(() => api.post<InstrumentSpecification>(`/instruments${on}`, { symbol: normalize(text) }));
+    const spec = await attempt(() => api.post<InstrumentSpecification>(`/instruments${on}`, { symbol: pairSymbol(text) }));
     setBusy(false);
     if (spec) {
       // Another exchange may have been picked and a pair typed there meanwhile.
@@ -88,6 +84,7 @@ export function PairsCard() {
               {group.symbols.map((symbol) => (
                 <Badge key={symbol} tone={isDefaultSymbol(symbol) ? undefined : 'accent'} title={specs?.[symbol] ? t('Up to {maxLeverage}x, min size {minQuantity}', { maxLeverage: specs[symbol].maxLeverage, minQuantity: specs[symbol].minQuantity }) : pending[symbol]?.notTradable}>
                   {symbol}
+                  {byAgent.includes(symbol) && <span className="text-ink-3" title={t('Added by an agent. It leaves the list once nothing uses it, unless you add it yourself.')}>{AUTO}</span>}
                   <button type="button" aria-label={t('Remove {symbol}', { symbol })} onClick={() => attempt(() => api.del(`/instruments/${symbol}${on}`))}>
                     <X />
                   </button>

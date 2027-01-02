@@ -2,6 +2,7 @@
 set -euo pipefail
 : "${BASE:?}" "${PACKAGE_BASE:?}" "${FORGEJO_USERNAME:?}" "${FORGEJO_PACKAGE_TOKEN:?}" "${CHANNEL:?}" "${GH_TOKEN:?}"
 case "$CHANNEL" in stable|dev) ;; *) exit 1 ;; esac
+if [[ "$CHANNEL" == dev ]]; then : "${VERSION:?}"; fi
 
 feed_branch=update-feed
 feed_repo="https://github.com/$GITHUB_REPOSITORY.git"
@@ -13,8 +14,8 @@ if [[ "${BASE%/}" != "$forgejo_base" ]]; then
   exit 1
 fi
 manifest_path="$CHANNEL/latest.json"
-# The Dev channel's plugins advance with its app: a feed without them would leave Dev
-# builds with the plugins of another version. Stable's are assets of the GitHub release.
+# The Dev channel's plugin catalogs advance with its app: they list the plugins this build changed,
+# and the published ones of those it did not. Stable's are assets of the GitHub release.
 plugins=plugin-publication
 catalogs=(plugins.json plugins.json.minisig integrations.json integrations.json.minisig)
 if [[ "$CHANNEL" == dev ]]; then
@@ -54,6 +55,10 @@ checkout_feed() {
     if [[ "$status" == 3 ]]; then exit 0; fi
     test "$status" = 0
   fi
+  # Each time, since another build may have published since these catalogs were written.
+  if [[ "$CHANNEL" == dev ]]; then
+    node scripts/dev-update.mjs check-kept "$target/dev" "$plugins" "$VERSION"
+  fi
 }
 
 require_current
@@ -63,17 +68,52 @@ asset_url=$(jq -er '.platforms["windows-x86_64-nsis"].url' publication/latest.js
 asset_base=${asset_url%/*}
 [[ "$asset_base" == "${PACKAGE_BASE%/}/"* ]]
 
+# Runs curl for `name`, and leaves the HTTP status in `http_status`, 000 without a whole answer, and
+# what to say of it in `answer`. What may pass is tried again: a refusal, a broken connection or a
+# server error. dev-catalogs.mjs waits as long. The host is behind Cloudflare, whose event log finds
+# a refusal by its ray.
+request() {
+  local name=$1 seconds result ray
+  shift
+  for seconds in 10 30 60 ''; do
+    result=$(curl --proto '=https' --silent --show-error --write-out '%{http_code} %header{cf-ray}' "$@") || result=000
+    read -r http_status ray <<< "$result"
+    answer="HTTP $http_status${ray:+, Cloudflare ray $ray}"
+    case "$http_status" in
+      000|403|408|429|5??) ;;
+      *) return 0 ;;
+    esac
+    if [[ -n "$seconds" ]]; then
+      echo "::notice::Trying $name again in $seconds seconds ($answer)."
+      sleep "$seconds"
+    fi
+  done
+}
+
+# What anyone downloads from the URL must be the file's bytes. False when it is not, or when there is
+# nothing. Not being able to tell stops the script.
+compare_public() {
+  local item=$1 url=$2 name=${2##*/}
+  request "$name" --proto-redir '=https' --location --output existing "$url"
+  case "$http_status" in
+    200) cmp "$item" existing ;;
+    404|410) return 1 ;;
+    *) echo "::error::Could not read $name back ($answer). Run the failed jobs of this workflow again."; exit 1 ;;
+  esac
+}
+
 # Files already there are from an earlier attempt, and must be the same bytes.
 upload() {
-  local item=$1 url=$2 name=${1##*/} status
-  status=$(curl --proto '=https' --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    --user "$FORGEJO_USERNAME:$FORGEJO_PACKAGE_TOKEN" --upload-file "$item" "$url")
-  case "$status" in
+  local item=$1 url=$2 name=${1##*/}
+  request "$name" --output /dev/null --user "$FORGEJO_USERNAME:$FORGEJO_PACKAGE_TOKEN" --upload-file "$item" "$url"
+  case "$http_status" in
     201|409) ;;
-    *) echo "::error::Forgejo rejected $name (HTTP $status)."; exit 1 ;;
+    *) echo "::error::The package host did not take $name ($answer). Run the failed jobs of this workflow again."; exit 1 ;;
   esac
-  curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error --output existing "$url"
-  cmp "$item" existing
+  if ! compare_public "$item" "$url"; then
+    echo "::error::The public $name is not the file of this build."
+    exit 1
+  fi
 }
 
 for item in publication/*; do
@@ -85,8 +125,17 @@ if [[ "$CHANNEL" == dev ]]; then
   # Where the signed catalogs say they are, which may be an earlier attempt's folder.
   jq -er '.plugins[].targets[].url' "$plugins/plugins.json" "$plugins/integrations.json" > plugin-urls
   while IFS= read -r url; do
-    [[ "$url" == "${PACKAGE_BASE%/}/"* ]]
-    upload "$plugins/${url##*/}" "$url"
+    case "$url" in
+      "${PACKAGE_BASE%/}/$VERSION-$GITHUB_SHA-r"*) upload "$plugins/${url##*/}" "$url" ;;
+      # A plugin this build kept is already there. An earlier check found it, but it must be there now.
+      "${PACKAGE_BASE%/}/"*)
+        if ! compare_public "$plugins/${url##*/}" "$url"; then
+          echo "::error::The published ${url##*/} is gone or has changed. Run all jobs of this workflow again."
+          exit 1
+        fi
+        ;;
+      *) exit 1 ;;
+    esac
   done < plugin-urls
 fi
 

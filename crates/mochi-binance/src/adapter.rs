@@ -555,7 +555,21 @@ fn fill_of(trade: &Trade, facts: Option<&OrderFacts>) -> VenueFill {
         fill_size: text(&trade.qty),
         trade_id: trade_id_of(trade, facts).and_then(text),
         fill_ms: text(trade.time.to_string()),
+        side: side_word(trade),
+        price: text(&trade.price),
+        realized_pnl: text(&trade.realized_pnl),
+        fee: (trade.commission_asset == SETTLE_ASSET)
+            .then(|| text(&trade.commission))
+            .flatten(),
     }
+}
+
+fn side_word(trade: &Trade) -> Option<VenueField> {
+    text(match trade.side.as_str() {
+        "BUY" => "buy",
+        "SELL" => "sell",
+        other => other,
+    })
 }
 
 fn bill_of(trade: &Trade, facts: Option<&OrderFacts>) -> VenueBill {
@@ -564,11 +578,7 @@ fn bill_of(trade: &Trade, facts: Option<&OrderFacts>) -> VenueBill {
         symbol: text(&trade.symbol),
         exchange_order_id: text(trade.order_id.to_string()),
         position_side: text("net"),
-        side: text(match trade.side.as_str() {
-            "BUY" => "buy",
-            "SELL" => "sell",
-            other => other,
-        }),
+        side: side_word(trade),
         trade_id: trade_id_of(trade, facts).and_then(text),
         fill_ms: text(trade.time.to_string()),
     }
@@ -1022,6 +1032,8 @@ impl VenueAdapter for BinanceAdapter {
                 trailing: true,
                 // Ruling 4: Binance trails by a callback rate only.
                 trailing_spread: false,
+                // The engine can hold stages, but nothing here has run against Binance.
+                trailing_stages: false,
             },
             key_permissions: true,
             demo: true,

@@ -9,6 +9,7 @@
 
 mod agent_cycle;
 mod agent_execution;
+mod agent_pairs;
 pub(crate) mod arena;
 pub(crate) mod attribution;
 mod candles;
@@ -38,12 +39,15 @@ pub mod news;
 pub mod notify;
 pub mod notify_message;
 pub mod notify_routing;
+mod pair_scan;
 pub mod plugin_feed;
 pub mod plugins;
+mod position_alert;
 pub mod redact;
 mod removed_pairs;
 pub mod replay_clock;
 mod replay_data;
+pub mod rss_feed;
 mod scheduling;
 mod track_record;
 mod vault;
@@ -51,6 +55,7 @@ pub use vault::{UnlockOutcome, VAULT_RESET_PHRASE};
 
 use std::borrow::Cow;
 use std::fmt::Display;
+use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -154,6 +159,11 @@ pub struct RuntimeOptions {
     /// The official catalog of integration plugins ([`catalog::Catalog::integrations`]). `None`
     /// offline.
     pub integration_catalog: Option<catalog::Catalog>,
+    /// The port the API is served on, which the RSS feed must not take.
+    pub api_port: Option<u16>,
+    /// The address the RSS feed is served on: every one of this computer's, for its network to
+    /// reach. Tests stay on loopback, since Windows asks about each new program that does not.
+    pub rss_host: Ipv4Addr,
     /// Timestamps exchange engine decisions, in Unix milliseconds. Tests fix it.
     pub exchange_clock: Now,
     pub operation_logs: Option<Arc<crate::operation_log::OperationLog>>,
@@ -212,6 +222,8 @@ impl RuntimeOptions {
             plugins_dir: None,
             plugin_catalog: None,
             integration_catalog: None,
+            api_port: None,
+            rss_host: Ipv4Addr::UNSPECIFIED,
             exchange_clock: Arc::new(unix_ms),
             operation_logs: None,
             #[cfg(feature = "test-seams")]
@@ -409,6 +421,9 @@ impl RuntimeHandle {
             },
         )?;
         runtime.replay_history = options.replay_history;
+        runtime.api_port = options.api_port;
+        runtime.rss_host = options.rss_host;
+        runtime.follow_rss_config();
         #[cfg(feature = "test-seams")]
         {
             runtime.test_hooks.startup_gate = startup_gate;
@@ -564,6 +579,7 @@ pub struct Runtime {
     /// The built-in pairs the owner removed (see [`removed_pairs`]).
     removed_pairs: Vec<&'static str>,
     exchange_pairs: exchange_pairs::ExchangePairs,
+    agent_pairs: agent_pairs::AgentPairs,
     /// The replay plays recorded OKX history rather than the synthetic tape.
     replay_history: bool,
     replay_download: Option<replay_data::Download>,
@@ -592,12 +608,18 @@ pub struct Runtime {
     session_seq: u64,
     /// The `session_seq` of each account's last change.
     session_changed_at: std::collections::HashMap<String, u64>,
+    /// The `session_seq` of each account's last change of ceilings outside a connect, so a
+    /// connect that began before it keeps them rather than writing the ones it brought.
+    ceilings_changed_at: std::collections::HashMap<String, u64>,
     /// Accounts owing a lost-sync pause that did not complete. Kept per account, not per
     /// session, so a reconnect does not drop it: retried on every sync until it succeeds, and
     /// until then the account's agents are not scheduled.
     pause_owed: std::collections::HashSet<String>,
     /// Where outside notifications go (see [`notify`]).
     notifier: notify::Notifier,
+    rss: rss_feed::RssFeed,
+    rss_host: Ipv4Addr,
+    api_port: Option<u16>,
     /// The exchange plugins sessions trade through.
     plugins: ExchangePlugins,
     /// Set while the live feed comes from the OKX plugin, so it can follow plugin changes.
@@ -805,6 +827,7 @@ impl Runtime {
             builtin,
             removed_pairs: Vec::new(),
             exchange_pairs: Default::default(),
+            agent_pairs: Default::default(),
             replay_history: false,
             replay_download: None,
             replay_error: None,
@@ -820,6 +843,7 @@ impl Runtime {
             retired_unsent_orders: Default::default(),
             session_seq: 0,
             session_changed_at: Default::default(),
+            ceilings_changed_at: Default::default(),
             pause_owed: Default::default(),
             plugins: exchanges.plugins,
             live_switch: exchanges.live_switch,
@@ -851,6 +875,9 @@ impl Runtime {
             exchange_pending: Default::default(),
             exchange_quotes: exchanges.quotes,
             notifier: Default::default(),
+            rss: Default::default(),
+            rss_host: Ipv4Addr::UNSPECIFIED,
+            api_port: None,
         };
 
         // Demo mode and the mock AI were removed: a database that used them loses the demo
@@ -865,6 +892,7 @@ impl Runtime {
         }
         runtime.load_removed_pairs()?;
         runtime.load_exchange_pairs()?;
+        runtime.load_agent_pairs();
 
         if !has_vault(runtime.connection())? {
             runtime.agents.keys = rows::get_provider_keys(runtime.connection())?;

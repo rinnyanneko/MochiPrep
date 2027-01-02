@@ -17,6 +17,7 @@ use mochi_store::{get_setting, set_setting, StoreError};
 use serde::Serialize;
 use tokio::time::Instant;
 
+use super::ai_api::NoAutoPairs;
 use super::exchange::Bracket;
 use super::plugins::{display_name, needs_plugin};
 use super::{execution, Runtime, RuntimeHandle};
@@ -55,6 +56,12 @@ pub struct PairList {
     pub exchange: ExchangeId,
     pub name: String,
     pub symbols: Vec<String>,
+    /// Those of them an agent added, which leave once nothing uses them.
+    #[serde(rename = "agentAdded", skip_serializing_if = "Vec::is_empty")]
+    pub agent_added: Vec<String>,
+    /// Why no agent on it can choose its own pairs now, as a code the web app has a text for.
+    #[serde(rename = "noAutoPairs", skip_serializing_if = "Option::is_none")]
+    pub no_auto_pairs: Option<&'static str>,
 }
 
 fn default_list() -> Vec<String> {
@@ -167,6 +174,12 @@ impl Runtime {
             .map(|exchange| PairList {
                 name: display_name(&exchange),
                 symbols: self.pair_list(&exchange),
+                agent_added: self.agent_added(&exchange).to_vec(),
+                no_auto_pairs: self.no_auto_pairs(&exchange).map(|why| match why {
+                    NoAutoPairs::Offline => "OFFLINE",
+                    NoAutoPairs::Plugin(_) => "PLUGIN",
+                    NoAutoPairs::OldPlugin => "OLD_PLUGIN",
+                }),
                 exchange,
             })
             .collect()
@@ -230,19 +243,23 @@ impl Runtime {
         symbol: &str,
     ) -> Result<(), ApiError> {
         if *exchange == ExchangeId::okx() {
-            return self.remove_instrument(symbol);
+            self.remove_instrument(symbol)?;
+            self.forget_mark(exchange, symbol);
+            return Ok(());
         }
-        let list = self.pair_list(exchange);
-        if !list.iter().any(|s| s == symbol) {
+        // Not the list as shown: a pair the exchange delisted has to be able to leave too.
+        if !self.offers_on(exchange, symbol) {
             return Err(ApiError::bad_request(format!(
                 "{symbol} is not an added pair"
             )));
         }
-        if list.len() <= 1 {
+        if self.pair_list(exchange).iter().all(|s| s == symbol) {
             return Err(ApiError::bad_request("Keep at least one pair"));
         }
         self.assert_unused_on(exchange, symbol)?;
-        self.change_list(exchange, symbol, false)
+        self.change_list(exchange, symbol, false)?;
+        self.forget_mark(exchange, symbol);
+        Ok(())
     }
 
     fn change_list(

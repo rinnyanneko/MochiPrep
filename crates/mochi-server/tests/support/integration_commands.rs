@@ -13,11 +13,11 @@ use mochi_exchange_okx::mochi_okx::fake::{FakeOkx, API_KEY, PASSPHRASE, SECRET_K
 use mochi_plugin_protocol::integration::{Answer, Choice, Origin};
 use mochi_server::operation_log::OperationLog;
 use mochi_server::runtime::live_feed::FeedResult;
-use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime, ARM_PHRASE};
+use mochi_server::runtime::{ClosePosition, LiveFeed, Runtime};
 use mochi_server::validate::{self, Schema};
 use mochi_store::rows;
 
-use super::exchange_harness::{add_agent, cycle, decision, wall_clock, Model, OkxFeed};
+use super::exchange_harness::{add_agent, arm_now, cycle, decision, wall_clock, Model, OkxFeed};
 use super::*;
 
 const ALL: &[&str] = &[
@@ -231,7 +231,7 @@ impl Chat {
 
     async fn arm(&self, account: &str) {
         let id = account.to_string();
-        let armed = self.rt().call(move |r| r.arm(&id, ARM_PHRASE)).await;
+        let armed = self.rt().call(move |r| arm_now(r, &id)).await;
         armed.unwrap().unwrap();
     }
 
@@ -644,6 +644,38 @@ async fn an_agents_card_matches_the_arena() {
     assert!(text.contains(&format!("Result: {pnl}")), "{text}");
     assert!(text.contains("Trades: 0"), "{text}");
     assert!(text.contains("BTCUSDT HOLD"), "{text}");
+    c.end().await;
+}
+
+/// An empty field would make Discord refuse the whole answer.
+#[tokio::test]
+async fn an_agent_that_chooses_its_pairs_is_shown_as_auto() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for (pairs, shown) in [
+        (vec![], "AUTO"),
+        (vec!["BTCUSDT", "ETHUSDT"], "AUTO: BTCUSDT, ETHUSDT"),
+    ] {
+        c.rt()
+            .call(move |r| {
+                let mut agent = r.require_agent("agent").unwrap();
+                agent.auto_pairs =
+                    serde_json::from_value(json!({"maxPairs": 3, "scanHours": 4, "exclude": []}))
+                        .unwrap();
+                agent.set_pairs(pairs.into_iter().map(str::to_string).collect());
+                rows::save_agent(r.connection(), &agent).unwrap();
+            })
+            .await
+            .unwrap();
+        let list = said(&c.ask("agents").await);
+        assert!(list.contains(&format!("agent: {shown} · SIGNAL")), "{list}");
+        for command in ["agent agent", "start agent", "mode agent auto"] {
+            let card = c.ask(command).await;
+            let text = said(&card);
+            assert!(text.contains(&format!(": {shown}\n")), "{command}: {text}");
+            assert!(card.fields.iter().all(|f| !f.value.is_empty()), "{card:?}");
+        }
+    }
     c.end().await;
 }
 
@@ -1126,6 +1158,34 @@ async fn a_paper_agent_is_told_at_once() {
     c.end().await;
 }
 
+/// It looks for pairs at its next scan, not because someone told it something.
+#[tokio::test]
+async fn an_agent_without_pairs_is_not_told() {
+    let c = Chat::new(ALL).await;
+    add_agent(c.rt(), &c.main, &["BTCUSDT"], "SIGNAL").await;
+    for pairs in [vec![], vec!["BTCUSDT".to_string()]] {
+        let none = pairs.is_empty();
+        let mut agent = c.agent().await;
+        // A scan is due.
+        let auto = json!({"maxPairs": 3, "scanHours": 4, "exclude": []});
+        agent.auto_pairs = serde_json::from_value(auto).unwrap();
+        agent.set_pairs(pairs);
+        c.w.db(move |conn| rows::save_agent(conn, &agent).unwrap())
+            .await;
+        let card = c.ask("tell agent hello").await;
+        if none {
+            let why = "This agent has no pairs now. It looks for some at its next scan.";
+            assert!(said(&card).contains(why), "{card:?}");
+        } else {
+            assert_eq!(card.title, "agent answered");
+        }
+        assert_eq!(c.model.model.prompts().len(), usize::from(!none));
+        let auto = c.agent().await.auto_pairs.unwrap();
+        assert_eq!((auto.failures, auto.problem), (0, None));
+    }
+    c.end().await;
+}
+
 #[tokio::test]
 async fn an_armed_auto_agent_needs_confirmation() {
     let c = Chat::new(ALL).await;
@@ -1163,7 +1223,7 @@ async fn arming_meanwhile_asks_for_confirmation() {
     add_agent(c.rt(), &account, &["BTCUSDT"], "AUTO").await;
     let id = account.clone();
     // Disarmed when the command arrives, armed before it is looked at.
-    let (resume, armed) = c.busy_until(move |r| r.arm(&id, ARM_PHRASE).unwrap()).await;
+    let (resume, armed) = c.busy_until(move |r| arm_now(r, &id).unwrap()).await;
     let told = c.origin();
     c.send(&told, "tell agent buy more");
     tokio::time::sleep(Duration::from_millis(200)).await;
