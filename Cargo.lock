@@ -2531,7 +2531,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "indexmap 2.14.2",
@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-binance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "hmac",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-bybit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "hmac",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-decimal",
  "mochi-domain",
@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-decimal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-decimal",
  "serde",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-exchange"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-core",
  "mochi-decimal",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-exchange-binance"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "mochi-binance",
@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-exchange-bybit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "mochi-bybit",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-exchange-okx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "mochi-domain",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-integration-discord"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-integration-telegram"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "mochi-integration-telegram",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-launcher"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-launcher-core",
  "notify-rust",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-launcher-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",
@@ -2759,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-market"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-okx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-plugin-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -2828,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-plugin-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-decimal",
  "mochi-domain",
@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-plugin-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "mochi-decimal",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mochi-ai",
  "mochi-core",
@@ -2928,7 +2928,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-vault"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
